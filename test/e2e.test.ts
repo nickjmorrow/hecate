@@ -385,6 +385,47 @@ test("an agent that keeps changing one file is told to step back", { timeout: 18
   }
 });
 
+test("done means the check passes; a passed task is committed; the next task starts a fresh session with Hecate's notes", { timeout: 300_000 }, async () => {
+  const t = await setup("fresh");
+  try {
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: t.dir, encoding: "utf8" });
+    // A check script, so the file the work writes is not itself part of the check.
+    mkdirSync(join(t.dir, "scripts"), { recursive: true });
+    writeFileSync(join(t.dir, "scripts", "greeting-check.sh"), "grep -q 'from Hecate' GREETING.md\n");
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "start");
+    await t.h.app("PUT", "/v1/projects/fresh", { name: "Demo fresh", path: t.dir, checkCommand: "sh scripts/greeting-check.sh" });
+    const first = (await t.h.app("POST", "/v1/projects/fresh/tasks", { brief: `Write a greeting file. STUB:bad-first Target: ${t.dir}` })).body;
+    let row = await answerUntilEnd(t, "fresh");
+    assert.equal(row.state, "done", row.endReason ?? "");
+    let events = (await t.h.app("GET", "/v1/projects/fresh/events")).body;
+    assert.ok(events.some((e: any) => e.kind === "agent_nudged" && /The check fails, so the task is not done yet/.test(e.data.text)), "turned back when it tried to finish");
+    assert.equal(events.filter((e: any) => e.kind === "task_sent_back").length, 0, "fixed before the independent check, so never sent back");
+    const done = events.find((e: any) => e.kind === "task_done");
+    assert.match(done.data.commit, /^[0-9a-f]{7,}$/);
+    assert.match(git("log", "-1", "--format=%an|%s"), /^Hecate\|Write a greeting file/);
+    assert.equal(git("status", "--porcelain").trim(), "", "its files are committed");
+
+    // The next task in the project: a new SDK session, told about the last task by Hecate.
+    const second = (await t.h.app("POST", "/v1/projects/fresh/tasks", { brief: `Write a greeting file again. Target: ${t.dir}` })).body;
+    row = await until(async () => {
+      for (const i of (await t.h.app("GET", "/v1/inbox")).body) if (i.projectId === "fresh") await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: i.kind === "approval" ? "Deny" : i.defaultLabel });
+      const r = await t.row();
+      return r.taskId === second.id && ["done", "failed"].includes(r.state) ? r : null;
+    }, 200_000);
+    events = (await t.h.app("GET", "/v1/projects/fresh/events")).body;
+    const starts = events.filter((e: any) => e.kind === "session_started");
+    const firstIds = new Set(starts.filter((e: any) => e.taskId === first.id).map((e: any) => e.data.sdkSessionId));
+    const secondStart = starts.find((e: any) => e.taskId === second.id);
+    assert.equal(secondStart.data.resumed, false);
+    assert.ok(!firstIds.has(secondStart.data.sdkSessionId), "a new session, not the last task's");
+    assert.match(fake.log.prompts.find((p) => p.includes("Write a greeting file again")) ?? "", /Notes from the last task in this project[\s\S]*How it ended: done/);
+  } finally {
+    await t.stop();
+  }
+});
+
 test("he stops a running task, then retries it", { timeout: 180_000 }, async () => {
   const t = await setup("halt");
   try {

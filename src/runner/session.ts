@@ -15,7 +15,7 @@ import {
   type StopHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { InboxItem, Park, Project, Task, TaskResult, TaskState, Verdict } from "../shared/types.ts";
-import { changedFiles, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
+import { changedFiles, commitTask, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 
@@ -24,6 +24,8 @@ const STOP_GRACE_MS = 15_000;
 /** How often to retry handing unread messages back to the hub (a restart takes a few seconds). */
 const GIVE_BACK_TRIES = 30;
 const STOPPED = "This task was stopped (by the owner, or at its time limit). Do nothing more: end your turn now.";
+/** How many times the check may turn a worker back when it tries to finish, before the independent check decides. */
+const DONE_CHECK_TRIES = 2;
 /** Edits to one file in one run before the agent is told to step back. */
 const EDIT_NUDGE = 6;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -321,6 +323,8 @@ async function runSession(
     onTurn?: (t: Turn) => Promise<void>;
     /** Every message the session sends: it is alive. */
     onMessage?: () => void;
+    /** The check, run when the worker tries to finish: a failure turns it back (at most DONE_CHECK_TRIES times). */
+    doneCheck?: () => Promise<{ ok: boolean; text: string } | null>;
   },
 ): Promise<SessionResult> {
   const { hub } = s;
@@ -417,8 +421,21 @@ async function runSession(
     return { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext: text } };
   };
 
+  let doneChecks = 0;
   const stop: HookCallback = async (input) => {
     const i = input as StopHookInput;
+    // Done means the check passes: a worker that tries to finish with it failing is turned back to fix it.
+    if (role === "worker" && !parked && !opts.isStopped?.() && opts.doneCheck && doneChecks < DONE_CHECK_TRIES) {
+      const c = await opts.doneCheck();
+      // Stopped while the check ran (his Stop, a limit, the runner): it is not the agent's to fix.
+      if (parked || opts.isStopped?.() || opts.abort.signal.aborted) return {};
+      if (c && !c.ok) {
+        doneChecks++;
+        const text = `The check fails, so the task is not done yet: ${failureLine(c.text)}`;
+        await hub.event({ ...ids, kind: "agent_nudged", data: { text } });
+        return { decision: "block" as const, reason: `${text}\n\n${c.text}\n\nFix it, then finish.` };
+      }
+    }
     // A parked turn ends however it ends: the question is already in his inbox.
     if (role === "worker" && !parked && !i.stop_hook_active && endsWithQuestion(i.last_assistant_message)) return { decision: "block" as const, reason: NO_CHAT_QUESTIONS };
     return {};
@@ -453,7 +470,8 @@ async function runSession(
       hooks: {
         PreToolUse: [{ hooks: [preToolUse], timeout: 300 }],
         PostToolUse: [{ hooks: [postToolUse] }],
-        Stop: [{ hooks: [stop] }],
+        // Long enough for both commands at their own timeout.
+        Stop: [{ hooks: [stop], timeout: 2 * 15 * 60 + 60 }],
       },
       canUseTool: role === "worker" ? canUseTool : undefined,
       ...confinement(s),
@@ -553,6 +571,11 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   let conversation: Conversation | null = null;
   let stopSession: (() => Promise<void>) | null = null;
   let stoppedByOwner = false;
+  /** The check files as they were at the start (or as he last accepted them). */
+  let checkBaseline: { files: CheckFiles | null } = { files: null };
+  // Where the task started, and the files the check made when the worker tried to finish (not the worker's work).
+  let checkStart: Parameters<typeof changedFiles>[2] | null = null;
+  const checkMade = new Set<string>();
   // The time limits, checked while a worker runs: its work time in all, and how long since it last said anything.
   let limitHit: string | null = null;
   let runStarted = 0;
@@ -599,13 +622,15 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   }
 
   async function work(): Promise<void> {
-    const resumeFrom = await hub.resume(project.id);
+    // A run that picks the task up again (after his answer, or after the runner stopped in the middle of it) resumes
+    // the task's own session. A new task starts a fresh one, told about the last task by Hecate's own note.
+    const state: TaskState = task.state?.start ? { ...task.state } : await firstState();
+    const picksUp = !!task.state?.start && (!!state.park || state.interrupted);
+    const resumeFrom = picksUp ? await hub.resume(task.id) : { sdkSessionId: null, costTotal: 0 };
     let sdkSessionId = resumeFrom.sdkSessionId;
     let runningTotal = resumeFrom.costTotal;
-
-    // A run that picks the task up again: after his answer, or after the runner stopped in the middle of it.
-    const state: TaskState = task.state?.start ? { ...task.state } : await firstState();
-    let prompt = `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)`;
+    const notes = sdkSessionId ? null : (await hub.handoff(task.id)).text;
+    let prompt = `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)${notes ? `\n\n${notes}` : ""}`;
     let grant: { tool: string; inputHash: string } | null = null;
     // The park stays in the hub until the resumed session has acted on his answer (its first turn, or the grant
     // used), so a crash in between resumes with the answer again rather than asking him twice.
@@ -626,7 +651,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     };
     // The start is kept in the hub, so a resumed run still judges only this task's work and the check as it was.
     const baseline = { files: fromPairs(state.checkFiles) };
+    checkBaseline = baseline;
     const start = { commit: state.start.commit, dirty: new Map(state.start.dirty) };
+    checkStart = start;
 
     for (let round = state.round; ; round++) {
       if (round !== state.round) {
@@ -649,6 +676,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         onStoppable: (stop) => (stopSession = stop),
         isStopped: () => stoppedByOwner || !!limitHit,
         onMessage: () => (lastSign = Date.now()),
+        doneCheck: checkedBy ? doneCheck : undefined,
         grant,
         onGrantUsed: answerTaken,
         onInit: async (id) => {
@@ -714,6 +742,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         state.interrupts = 0;
         await hub.setState(task.id, state);
       }
+      // What the work changed, read before the check and the acceptance command can add files of their own (coverage,
+      // build output).
+      // Files the check made as the worker finished (the Stop hook) are left out the same way.
+      const changed = (await changedFiles(s, project.path, start))?.filter((f) => !checkMade.has(f)) ?? null;
       const det = await projectCheck(worker.id, baseline);
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);
@@ -721,8 +753,6 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       const result: TaskResult = { status: "failed", summary: oneLine(r.text, 500), filesChanged: [], outsideOwned: [], checks: [], verdict: null };
       if (det) result.checks.push({ name: "project check", command: project.checkCommand!, ok: det.ok, output: det.text });
-      // What the work changed, read before the acceptance command can add files of its own (coverage, build output).
-      const changed = await changedFiles(s, project.path, start);
       result.filesChanged = changed ?? [];
       if (task.spec) result.outsideOwned = changed === null ? [] : outsideOwned(changed, task.spec.owns);
       if (task.spec && det?.ok !== false) {
@@ -781,7 +811,12 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       await hub.event({ ...base, kind: "verdict", data: { result: verdict.pass ? "pass" : "fail", text: verdictText } });
 
       if (verdict.pass) {
-        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done." } });
+        // The task ends with a commit of its own files, so the next one starts from it.
+        const subject = (task.spec?.objective ?? task.brief).split("\n")[0].trim().slice(0, 72) || "Hecate task";
+        // Never a file he had changed before the task, even one the agent changed too: his edits stay his to commit.
+        const own = result.filesChanged.filter((f) => !start.dirty.has(f));
+        const commit = await commitTask(s, project.path, own, start.commit, `${subject}\n\nDone by a Hecate agent (task ${task.id.slice(0, 8)}); checked: ${result.checks.map((c) => c.name).join(", ") || "reviewer"}.`);
+        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done.", commit } });
         return;
       }
       // The same failure after a fix is a loop: stop rather than spend another round. After the last round, he is
@@ -890,6 +925,36 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     }
     const { outcome } = await hub.release(task.id, "interrupted", state);
     s.log(`[${project.id}] task ${task.id.slice(0, 8)} handed back mid-task (${outcome})`);
+  }
+
+  /** The project's check and the brief's acceptance command, as the worker tries to finish; the first failure. */
+  async function doneCheck(): Promise<{ ok: boolean; text: string } | null> {
+    // A check the worker has changed is not run here: the independent check asks him about it first.
+    if (checkBaseline.files && weakenedCheckFiles(checkBaseline.files, project.path).length) return null;
+    const from = checkStart;
+    const before = new Set((from && (await changedFiles(s, project.path, from))) || []);
+    try {
+      return await runDoneChecks();
+    } finally {
+      if (from) for (const f of (await changedFiles(s, project.path, from)) ?? []) if (!before.has(f)) checkMade.add(f);
+    }
+  }
+
+  async function runDoneChecks(): Promise<{ ok: boolean; text: string }> {
+    for (const command of [project.checkCommand, task.spec?.acceptance]) {
+      if (!command) continue;
+      // A long check is not the agent going quiet.
+      const alive = setInterval(() => (lastSign = Date.now()), 5_000);
+      lastSign = Date.now();
+      try {
+        const c = await runCheck({ command, projectPath: project.path, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
+        if (!c.ok) return c;
+      } finally {
+        clearInterval(alive);
+        lastSign = Date.now();
+      }
+    }
+    return { ok: true, text: "" };
   }
 
   /** The task's first run: where it starts and the check files as they are, read before the worker can touch them. */

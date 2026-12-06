@@ -50,8 +50,13 @@ export class HubClient {
   setSdkSession(id: string, sdkSessionId: string, costTotal?: number) {
     return this.call("PUT", `/v1/sessions/${id}/sdk`, { sdkSessionId, costTotal });
   }
-  resume(projectId: string): Promise<{ sdkSessionId: string | null; costTotal: number }> {
-    return this.call("GET", `/v1/projects/${encodeURIComponent(projectId)}/resume`);
+  /** The task's own last worker session, for a run that picks it up again. */
+  resume(taskId: string): Promise<{ sdkSessionId: string | null; costTotal: number }> {
+    return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/resume`);
+  }
+  /** What the task is told about the project's last task. */
+  handoff(taskId: string): Promise<{ text: string | null }> {
+    return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/handoff`);
   }
   /** `final: false` for a turn's share while the session goes on (it is taken off the hold); the last one releases it. */
   cost(c: { projectId: string; taskId: string; sessionId: string; role: "worker" | "verifier"; usd: number; inputTokens?: number; outputTokens?: number; model?: string | null; final?: boolean }) {

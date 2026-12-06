@@ -263,16 +263,55 @@ export async function gitSummary(s: { privatePaths: string[]; hubPort: number },
   const git = (args: string[], maxBuffer: number) =>
     sandboxedExec(["/usr/bin/git", ...SAFE_GIT, ...args], { projectPath: path, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 60_000, maxBuffer, env: GIT_ENV });
   if (!existsSync(join(path, ".git"))) return "(not a git repository: read the files the brief names)";
-  const filters = (await git(["config", "--get-regexp", "^filter\\."], 1 << 20)).stdout
-    .split("\n")
-    .map((l) => l.split(/\s/)[0].match(/^filter\.(.+)\.[^.]+$/)?.[1])
-    .filter((n): n is string => !!n);
-  const blank = [...new Set(filters)].flatMap((n) => ["-c", `filter.${n}.clean=`, "-c", `filter.${n}.smudge=`, "-c", `filter.${n}.process=`]);
+  const blank = await blankFilters(git);
   const status = await git([...blank, "status", "--short"], 1 << 20);
   if (!status.ok) return "(not a git repository: read the files the brief names)";
   const diff = await git([...blank, "diff", "--no-ext-diff", "--no-textconv", "HEAD"], 8 << 20);
   const log = await git(["log", "--no-show-signature", "--oneline", "-5"], 1 << 20);
   return `git status --short:\n${status.stdout || "(clean)"}\n\nrecent commits:\n${log.stdout}\n\ngit diff HEAD (cut at 20,000 characters):\n${diff.stdout.slice(0, 20_000)}`;
+}
+
+/** `-c` settings that turn off every filter driver the repo's config names (a filter runs code on add and diff). */
+async function blankFilters(git: (args: string[], maxBuffer: number) => Promise<{ stdout: string }>): Promise<string[]> {
+  const filters = (await git(["config", "--get-regexp", "^filter\\."], 1 << 20)).stdout
+    .split("\n")
+    .map((l) => l.split(/\s/)[0].match(/^filter\.(.+)\.[^.]+$/)?.[1])
+    .filter((n): n is string => !!n);
+  return [...new Set(filters)].flatMap((n) => ["-c", `filter.${n}.clean=`, "-c", `filter.${n}.smudge=`, "-c", `filter.${n}.process=`]);
+}
+
+/**
+ * Commits a passed task's own files (and nothing he had changed himself), so the next task starts from a commit.
+ * Runs sandboxed like every other git call, with hooks and filters off. Returns the commit, or null when there was
+ * nothing left to commit (the agent committed its work itself) or git refused.
+ */
+export async function commitTask(s: { privatePaths: string[]; hubPort: number }, path: string, files: string[], startCommit: string | null, message: string): Promise<string | null> {
+  if (startCommit === null || !existsSync(join(path, ".git"))) return null;
+  // File names are the agent's: read literally, never as globs or pathspec magic ("*", ":(top)…").
+  const git = gitIn(s, path, { GIT_LITERAL_PATHSPECS: "1" });
+  const head = async () => {
+    const h = await git(["rev-parse", "--short", "HEAD"], 1 << 16);
+    return h.ok ? h.stdout.trim() : null;
+  };
+  const blank = await blankFilters(git);
+  const pending = files.length ? await git([...blank, "status", "--porcelain", "--untracked-files=all", "--", ...files]) : null;
+  if (!pending?.ok || !pending.stdout.trim()) {
+    // Nothing left: the agent committed its work itself, if HEAD moved.
+    const now = await head();
+    return now && !startCommit.startsWith(now) ? now : null;
+  }
+  const add = await git([...blank, "add", "-A", "--", ...files]);
+  if (!add.ok) {
+    await git(["reset", "-q", "--", ...files]); // a partial add: leave his index as it was
+    return null;
+  }
+  const who = ["-c", "user.name=Hecate", "-c", "user.email=hecate@localhost", "-c", "commit.gpgsign=false"];
+  const commit = await git([...blank, ...who, "commit", "--no-verify", "-q", "-m", message, "--", ...files]);
+  if (!commit.ok) {
+    await git(["reset", "-q", "--", ...files]); // leave his index as it was
+    return null;
+  }
+  return head();
 }
 
 /** Git's empty tree: what a repository with no commit yet is compared against. */
@@ -294,9 +333,9 @@ const hashFile = (path: string) => {
   }
 };
 
-function gitIn(s: { privatePaths: string[]; hubPort: number }, path: string) {
+function gitIn(s: { privatePaths: string[]; hubPort: number }, path: string, env: Record<string, string> = {}) {
   return (args: string[], maxBuffer = 8 << 20) =>
-    sandboxedExec(["/usr/bin/git", ...SAFE_GIT, "-c", "core.quotePath=false", ...args], { projectPath: path, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 60_000, maxBuffer, env: GIT_ENV });
+    sandboxedExec(["/usr/bin/git", ...SAFE_GIT, "-c", "core.quotePath=false", ...args], { projectPath: path, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 60_000, maxBuffer, env: { ...GIT_ENV, ...env } });
 }
 
 /** Files that differ from `since` (committed, staged, unstaged, new or deleted); null if git could not say. Renames count as both paths. */

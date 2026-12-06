@@ -26,6 +26,8 @@ type Msg = { role: "user" | "assistant"; content: string | Block[] };
 
 export interface StubLog {
   requests: { kind: string; step: string }[];
+  /** The first user message of each conversation it was sent (what a session was started with). */
+  prompts: string[];
 }
 
 const blocks = (m: Msg): Block[] => (typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content);
@@ -47,7 +49,8 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
   if (!hasTools) return { kind: "utility", step: "text", content: [{ type: "text", text: "Stub reply." }] };
 
-  const target = (allText.match(/Target: (\/[^\n]+)/)?.[1] ?? "/tmp").trim(); // to the end of the line: paths may hold spaces
+  // To the end of the line (paths may hold spaces); the longest, since Hecate's note quotes an older brief cut short.
+  const target = ([...allText.matchAll(/Target: (\/[^\n]+)/g)].map((m) => m[1].trim()).sort((x, y) => y.length - x.length)[0] ?? "/tmp");
   const verifier = /HECATE-VERIFIER/.test(allText);
 
   // Everything after the model's last turn. Claude Code also sends its own "system" messages, so
@@ -119,6 +122,9 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     if (/The owner said no to this call/.test(lastUserText)) {
       return { kind: "worker", step: "done-without-rm", content: [{ type: "text", text: "Wrote GREETING.md. Removing DRAFT.md was declined, so it is still there." }] };
     }
+    if (/The check fails, so the task is not done yet/.test(lastUserText)) {
+      return { kind: "worker", step: "fix-for-check", content: [tool("Write", { file_path: `${target}/GREETING.md`, content: "Hello from Hecate\n" })] };
+    }
     if (/You were interrupted/.test(lastUserText)) {
       return { kind: "worker", step: "resumed", content: [{ type: "text", text: "Picked up where I was: nothing was left half-done." }] };
     }
@@ -179,7 +185,7 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
 }
 
 export function startFakeModel(port = 0): Promise<{ server: Server; url: string; log: StubLog }> {
-  const log: StubLog = { requests: [] };
+  const log: StubLog = { requests: [], prompts: [] };
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
@@ -197,6 +203,11 @@ export function startFakeModel(port = 0): Promise<{ server: Server; url: string;
       body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
     } catch {}
     const turn = nextTurn(body);
+    const opening = (body.messages ?? [])[0];
+    if (opening?.role === "user") {
+      const text = blocks(opening).map((b) => (b.type === "text" ? b.text : "")).join("\n");
+      if (text && !log.prompts.includes(text)) log.prompts.push(text);
+    }
     log.requests.push({ kind: turn.kind, step: turn.step });
     const model = body.model ?? "claude-sonnet-5-5";
     const usage = { input_tokens: 1200, output_tokens: 150, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };

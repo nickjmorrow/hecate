@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { changedFiles, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
+import { changedFiles, commitTask, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
 
 function scratch() {
   const base = mkdtempSync(join(tmpdir(), "hecate-check-test-"));
@@ -183,6 +183,39 @@ test("changed files come from git since the task started; the brief's owned path
 
     // The start commit is gone: git cannot say, and that is not taken for "nothing changed".
     assert.equal(await changedFiles(sb, s.project, { commit: "0".repeat(40), dirty: new Map() }), null);
+  } finally {
+    s.done();
+  }
+});
+
+test("a passed task is committed: only its own files, names read literally, a first commit works, his index is left alone", async () => {
+  const s = scratch();
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: s.project, encoding: "utf8" });
+  const sb = { privatePaths: [s.priv], hubPort: 1 };
+  const write = (f: string, t: string) => writeFileSync(join(s.project, f), t);
+  try {
+    git("init", "-q");
+    // No commit yet: the task's commit is the repository's first.
+    const fresh = await startPoint(sb, s.project);
+    write("a.txt", "a\n");
+    const first = await commitTask(sb, s.project, ["a.txt"], fresh.commit, "First");
+    assert.match(first ?? "", /^[0-9a-f]{7,}$/);
+    assert.equal(git("log", "--format=%an %s").trim(), "Hecate First");
+
+    write("mine.txt", "his own, staged\n");
+    git("add", "mine.txt");
+    const start = await startPoint(sb, s.project);
+    write("*", "a file named star\n"); // as a pathspec this would match every file
+    write("b.txt", "b\n");
+    const c = await commitTask(sb, s.project, ["*"], start.commit, "Star");
+    assert.ok(c);
+    assert.deepEqual(git("show", "--name-only", "--format=", "HEAD").trim().split("\n"), ["*"]);
+    assert.match(git("status", "--porcelain"), /^A  mine\.txt$/m); // still staged, not committed
+    assert.match(git("status", "--porcelain"), /^\?\? b\.txt$/m);
+
+    // Nothing left to commit, but the agent made a commit itself: that one is reported.
+    git("commit", "-qm", "by the agent", "--", "mine.txt");
+    assert.equal(await commitTask(sb, s.project, [], c && start.commit, "None"), git("rev-parse", "--short", "HEAD").trim());
   } finally {
     s.done();
   }

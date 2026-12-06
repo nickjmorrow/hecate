@@ -370,7 +370,11 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("POST", "/v1/sessions", ["runner"], (_r, b) => ({ id: store.addSession({ projectId: b.projectId, taskId: b.taskId ?? null, role: b.role }) }));
   route("PUT", "/v1/sessions/:id/sdk", ["runner"], (_r, b, p) => (store.setSdkSession(p.id, b.sdkSessionId, b.costTotal), { ok: true }));
-  route("GET", "/v1/projects/:id/resume", ["runner"], (_r, _b, p) => store.lastWorkerSdkSession(p.id));
+  route("GET", "/v1/tasks/:id/resume", ["runner"], (_r, _b, p) => store.lastWorkerSdkSession(p.id));
+  route("GET", "/v1/tasks/:id/handoff", ["runner"], (_r, _b, p) => {
+    const task = store.task(p.id) ?? fail(404, "no such task");
+    return { text: store.handoff(task.projectId, task.id) };
+  });
 
   route("POST", "/v1/tasks/claim", ["runner"], () => ({ task: store.claimTask() }));
   route("GET", "/v1/budget", ["runner", "app"], (_r, _b, _p, url, role) => {
