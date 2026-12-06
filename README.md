@@ -83,7 +83,7 @@ The Node tests cover the hub API and token roles, caps and spend holds, releasin
 
 ## Status
 
-First version, run on one Mac with the stand-in model. The Mac app and the iPhone app (in a simulator) have been seen live against the hub. Not yet checked: a real model run, and the inbox's Answer buttons pressed in the app (answers so far went through the same hub endpoint). Known limits: sandboxed commands can still read files outside Hecate's own folder that the user can read; spend holds live in the hub's memory; one runner at a time.
+First version, run on one Mac. Checked: the full path on the stand-in model; one real task on the real model (a file written, the independent check passed, about $0.08 recorded); the Mac app and the iPhone app (in a simulator) live against the hub. Not yet checked: the inbox's Answer buttons pressed in the app (answers so far went through the same hub endpoint). Known limits: sandboxed commands can still read files outside Hecate's own folder that the user can read; spend holds live in the hub's memory; one runner at a time, and restarting it fails tasks it left half-done.
 
 ## Design
 
