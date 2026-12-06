@@ -60,16 +60,30 @@ public struct HubClient: Sendable {
         return try await send(r, as: [HubEvent].self)
     }
     /// Text to a project's agent: its open task gets it, or it starts a new task.
-    public func message(project: String, text: String) async throws -> MessageResult {
-        try await send(request("POST", "/v1/projects/\(project)/messages", body: ["text": text]), as: MessageResult.self)
+    /// `model`: for a task this starts, the model he picked (nil: the project's default).
+    public func message(project: String, text: String, model: String? = nil) async throws -> MessageResult {
+        var body: [String: Any] = ["text": text]
+        if let model { body["model"] = model }
+        return try await send(request("POST", "/v1/projects/\(project)/messages", body: body), as: MessageResult.self)
     }
     public func stop(task: String) async throws {
         struct OK: Decodable { let ok: Bool }
         _ = try await send(request("POST", "/v1/tasks/\(task)/stop", body: [:]), as: OK.self)
     }
-    public func retry(task: String) async throws {
+    /// `model`: nil keeps the task's own.
+    public func retry(task: String, model: String? = nil) async throws {
         struct Queued: Decodable { let id: String }
-        _ = try await send(request("POST", "/v1/tasks/\(task)/retry", body: [:]), as: Queued.self)
+        _ = try await send(request("POST", "/v1/tasks/\(task)/retry", body: model.map { ["model": $0] } ?? [:]), as: Queued.self)
+    }
+
+    public func models() async throws -> ModelsInfo { try await send(request("GET", "/v1/models"), as: ModelsInfo.self) }
+    public func setOrchestratorModel(_ model: String) async throws {
+        struct Set: Decodable { let model: String }
+        _ = try await send(request("PUT", "/v1/orchestrator/model", body: ["model": model]), as: Set.self)
+    }
+    public func setProjectModel(_ project: String, _ model: String) async throws {
+        struct Set: Decodable { let model: String }
+        _ = try await send(request("PUT", "/v1/projects/\(project)/model", body: ["model": model]), as: Set.self)
     }
     public func answer(_ id: String, with label: String) async throws -> InboxItem {
         try await send(request("POST", "/v1/inbox/\(id)/answer", body: ["answer": label]), as: InboxItem.self)

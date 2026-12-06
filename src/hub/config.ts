@@ -12,7 +12,7 @@ export interface Config {
   perTaskCapUsd: number;
   /** Private file (mode 600) holding the Anthropic Console API key. Never in a repo. */
   apiKeyFile: string;
-  model: string;
+  /** The reviewer's model: "auto" (the worker's family, Sonnet at least) or a model id. Tasks' own models are chosen in the app. */
   verifierModel: string;
   /** Hosts agent sessions' shell commands may reach. Everything else, the hub included, is refused by the sandbox. */
   allowedDomains: string[];
@@ -26,7 +26,7 @@ export interface Config {
   maxRounds: number;
   /** Hours after which a question or approval he has not answered is marked stale. */
   staleAfterHours: number;
-  /** The orchestrator agent's model, and the most one of its wake-ups may spend (it counts against the monthly cap). */
+  /** The orchestrator's model until he picks one in the app ("auto" or a model id), and the most one of its wake-ups may spend (it counts against the monthly cap). */
   orchestratorModel: string;
   orchestratorTurnCapUsd: number;
   /**
@@ -41,15 +41,14 @@ export const DEFAULTS: Config = {
   monthlyCapUsd: 25,
   perTaskCapUsd: 2,
   apiKeyFile: "~/.hecate/anthropic-api-key",
-  model: "claude-sonnet-5-5",
-  verifierModel: "claude-sonnet-5-5",
+  verifierModel: "auto",
   allowedDomains: ["registry.npmjs.org"],
   projectsDir: "~/Projects",
   taskTimeLimitMin: 60,
   taskIdleLimitMin: 20,
   maxRounds: 3,
   staleAfterHours: 72,
-  orchestratorModel: "claude-sonnet-5-5",
+  orchestratorModel: "auto",
   orchestratorTurnCapUsd: 0.5,
   agentCommitIdentity: null,
 };

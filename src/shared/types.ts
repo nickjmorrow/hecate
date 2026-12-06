@@ -99,6 +99,8 @@ export interface Task {
   claimedAt: string | null;
   /** What the runner keeps between runs of the task, so a resumed run carries on rather than starting over. */
   state: TaskState | null;
+  /** The model chosen for it: "auto" (picked from the work when it runs) or a model id. */
+  model: string;
 }
 
 /** Who a task's commit is by, and how it is signed: the repo's own settings, read before the agent ran. */
@@ -134,6 +136,8 @@ export interface TaskState {
   activeMs?: number;
   /** Each failed round's reason, oldest first: a repeat stops the task, and they go to him as the dead ends. */
   failures?: { hash: string; text: string }[];
+  /** The model Automatic picked for the task, kept so every run of it uses the same one. */
+  pick?: { model: string; why: string | null; engine: string };
 }
 
 export interface Park {
@@ -188,6 +192,8 @@ export interface Project {
   checkCommand: string | null;
   budgetUsd: number | null;
   sort: number;
+  /** The model its new tasks start on: "auto" or a model id. */
+  model: string;
 }
 
 export interface Budget {

@@ -14,6 +14,8 @@
         @State private var draft = ""
         /// Set when the draft holds a message the agent never read (the task stopped first).
         @State private var returned = false
+        /// The model he picked in the box for the next task or a retry; nil: the project's default (a retry keeps its own).
+        @State private var nextModel: String?
 
         private static let shown = 300
 
@@ -41,9 +43,14 @@
         private func header(_ p: ProjectRow) -> some View {
             HeaderA(title: p.name, subtitle: p.state.label.lowercased(), dot: LookA.color(p.state), live: p.state.isLive) {
                 HStack(spacing: 14) {
-                    Text([Money.usd(p.costUsd), model].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
+                    Text([Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
                     if let task = p.taskId, !taskOpen(p), p.state.canRetry {
-                        Button { Task { await store.retry(task: task) } } label: {
+                        Button {
+                            Task {
+                                await store.retry(task: task, model: nextModel)
+                                nextModel = nil
+                            }
+                        } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "arrow.clockwise").font(LookA.icon(10, .bold))
                                 Text("Retry")
@@ -51,16 +58,40 @@
                         }
                         .buttonStyle(ActionButtonA(kind: .stop))
                         .disabled(store.sending.contains("retry-\(task)"))
-                        .help("Queue the last brief again")
+                        .help("Queue the last brief again, on \(ModelName.display(retryModel(p)))")
                     }
                 }
             }
         }
 
-        /// The model of the project's latest session, as Claude Code names it.
-        private var model: String? {
-            (store.board?.spend.recent ?? []).first { $0.projectId == projectID }.map { ModelName.display($0.model) }
+        /// The model the newest task ran on (or is chosen for), as Claude Code names it.
+        private func model(_ p: ProjectRow) -> String? {
+            p.taskId == nil ? nil : ModelText.label(choice: p.taskModel, used: p.taskModelUsed)
         }
+
+        /// While a task runs, the picker sets the project's default for new tasks. Otherwise it picks the model for
+        /// the next task or a retry, and can keep it as the project's default.
+        private func picker(_ p: ProjectRow, open: Bool) -> ModelPickerA {
+            let byDefault = p.model ?? "auto"
+            if open {
+                return ModelPickerA(label: "New tasks: \(ModelName.display(byDefault))", title: "Model for \(p.name)'s new tasks",
+                                    choice: byDefault, note: "The running task keeps its model; your pick applies to the tasks after it.") { m in
+                    Task { await store.setProjectModel(p.id, m) }
+                }
+            }
+            let next = nextModel ?? byDefault
+            let keep: (title: String, action: () -> Void)? = next == byDefault ? nil : ("Use \(ModelName.display(next)) for all new tasks in \(p.name)", {
+                Task { await store.setProjectModel(p.id, next) }
+            })
+            var note = "\(p.name)'s default: \(ModelName.display(byDefault))."
+            if p.taskId != nil, p.state.canRetry { note += " Retry runs on \(ModelName.display(retryModel(p))) unless you pick another here." }
+            return ModelPickerA(label: ModelName.display(next), title: "Model for the next task", choice: next, note: note, extra: keep) { m in
+                nextModel = m == byDefault ? nil : m
+            }
+        }
+
+        /// What Retry runs on: his pick in the box, else the task's own model.
+        private func retryModel(_ p: ProjectRow) -> String { nextModel ?? p.taskModel ?? "auto" }
 
         // MARK: Transcript
 
@@ -109,7 +140,7 @@
             return ComposerA(draft: $draft,
                              placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
                              fieldName: open ? "Message to \(p.name)" : "New task for \(p.name)",
-                             model: model,
+                             model: picker(p, open: open),
                              stop: stop,
                              busy: store.sending.contains("message-\(projectID)"),
                              hints: open ? "Esc to stop · hold right ⌥ to talk" : "Starts a task · hold right ⌥ to talk",
@@ -135,7 +166,7 @@
             returned = false
             Task {
                 // Refused (the hub is down, or the text is too long): give the text back so nothing is lost.
-                if await !store.message(project: projectID, text: text) { draft = text }
+                if await !store.message(project: projectID, text: text, model: nextModel) { draft = text } else { nextModel = nil }
             }
         }
     }

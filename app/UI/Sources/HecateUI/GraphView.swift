@@ -128,7 +128,8 @@ private struct TaskRow: View {
                 Text(task.project).textRole(.callout, weight: .semibold).foregroundStyle(ThemeColor.text)
                 if task.round > 1 { Chip("Round \(task.round)", tone: .warning) }
                 Spacer(minLength: Space.s)
-                Text(Money.usd(task.costUsd)).textRole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
+                Text("\(ModelText.label(choice: task.model, used: task.modelUsed)) · \(Money.usd(task.costUsd))")
+                    .textRole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
             }
             Text(task.objective).textRole(.fine).foregroundStyle(ThemeColor.dim).fixedSize(horizontal: false, vertical: true)
             StageLine(stages: task.stages)

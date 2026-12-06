@@ -1,5 +1,6 @@
 // The runner's side of the hub API. It holds the runner token, which can post events and inbox
 // items and wait for answers, but cannot answer anything.
+import type { ModelEntry } from "../shared/models.ts";
 import type { Budget, EventKind, InboxItem, Option, Project, Task, TaskState } from "../shared/types.ts";
 import type { Pending } from "./orchestrator.ts";
 
@@ -109,6 +110,13 @@ export class HubClient {
   orchestratorBudget(): Promise<Budget> {
     return this.call("GET", "/v1/budget?for=orchestrator");
   }
+  /** What the orchestrator's model was for its latest wake-up, and what decided it. */
+  orchestratorPicked(p: { model: string; why: string | null; engine: string }) {
+    return this.call("PUT", "/v1/orchestrator/picked", p);
+  }
+  putModels(models: ModelEntry[]) {
+    return this.call("PUT", "/v1/runner/models", { models });
+  }
   orchestratorPending(): Promise<Pending> {
     return this.call("GET", "/v1/orchestrator/pending");
   }
@@ -122,7 +130,7 @@ export class HubClient {
   orchestratorProject(projectId: string) {
     return this.call("GET", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}`);
   }
-  orchestratorStart(brief: { projectId: string; objective: string; acceptance: string; owns: string[]; outOfScope?: string[]; budgetUsd?: number; requestId?: string | null }) {
+  orchestratorStart(brief: { projectId: string; objective: string; acceptance: string; owns: string[]; outOfScope?: string[]; budgetUsd?: number; model?: string; requestId?: string | null }) {
     return this.call("POST", "/v1/orchestrator/tasks", brief);
   }
   orchestratorMessage(projectId: string, text: string) {

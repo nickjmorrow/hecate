@@ -137,6 +137,10 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       costUsd: store.spent({ projectId: p.id }),
       monthCostUsd: store.spent({ projectId: p.id, since }),
       budgetUsd: p.budgetUsd,
+      /** The model its new tasks start on ("auto" or an id); its latest task's choice and the model it really ran on. */
+      model: p.model,
+      taskModel: d.taskId ? (store.task(d.taskId)?.model ?? null) : null,
+      taskModelUsed: d.taskId ? store.modelUsed(d.taskId) : null,
     };
   });
 

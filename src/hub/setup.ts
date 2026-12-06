@@ -4,6 +4,18 @@
 import type { Config } from "./config.ts";
 import { BACKLOG_LIMIT, MAX_OPEN } from "./orchestrator.ts";
 import { DONE_CHECK_TRIES } from "../shared/types.ts";
+import { CLASSIFY_TIMEOUT_MS, LARGE_BRIEF_CHARS, LARGE_OWNS, SHORT_MESSAGE_CHARS, SMALL_BRIEF_CHARS, SMALL_OWNS } from "../shared/models.ts";
+
+const CLASSIFY_SECONDS = CLASSIFY_TIMEOUT_MS / 1000;
+
+/** How Automatic picks a model, in the words the How it works screen shows. Kept beside the rules in shared/models.ts. */
+export const AUTOMATIC_RULES = [
+  `Opus for design, research, refactoring, migration, security or performance work, or a brief over ${LARGE_BRIEF_CHARS} characters or touching more than ${LARGE_OWNS} files or folders.`,
+  `Haiku for a small mechanical edit (a typo, rename, version bump, formatting, lint or comments) with a brief under ${SMALL_BRIEF_CHARS} characters touching at most ${SMALL_OWNS} files.`,
+  `When those rules don't settle it, Haiku reads the brief and picks (a fraction of a cent, at most ${CLASSIFY_SECONDS} seconds); if it can't, Sonnet. Each pick records what decided it.`,
+  `The reviewer runs on the worker's model, Sonnet at the least. The orchestrator runs on Opus when your request asks for planning, design or research, on Sonnet for a message under ${SHORT_MESSAGE_CHARS} characters, and otherwise as Haiku picks (never Haiku itself).`,
+  "Each is the family's current model, as Claude Code resolves it. You can pick a model instead for the orchestrator, for each project's new tasks, and for a task when you start or retry it.",
+];
 
 export interface LoopStep {
   title: string;
@@ -22,10 +34,14 @@ export interface HarnessRule {
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const minutes = (n: number) => (n >= 60 && n % 60 === 0 ? `${n / 60} h` : `${n} min`);
 
-export function setupView(config: Config): { loop: LoopStep[]; harness: HarnessRule[]; models: { worker: string; verifier: string; orchestrator: string } } {
+export function setupView(
+  config: Config,
+  orchestratorModel: string,
+): { loop: LoopStep[]; harness: HarnessRule[]; models: { worker: string; verifier: string; orchestrator: string }; automatic: string[] } {
   const rounds = config.maxRounds;
   return {
-    models: { worker: config.model, verifier: config.verifierModel, orchestrator: config.orchestratorModel },
+    models: { worker: "auto", verifier: config.verifierModel, orchestrator: orchestratorModel },
+    automatic: AUTOMATIC_RULES,
     loop: [
       {
         title: "You ask",
@@ -50,7 +66,7 @@ export function setupView(config: Config): { loop: LoopStep[]; harness: HarnessR
       {
         title: "Independent check",
         what: "The check and the brief's command run again in the sandbox, changes outside the brief's files are refused, then a separate read-only reviewer judges the files against the brief, without the agent's own summary.",
-        value: config.verifierModel,
+        value: config.verifierModel === "auto" ? "the worker's model, Sonnet at the least" : config.verifierModel,
       },
       {
         title: "Send back",

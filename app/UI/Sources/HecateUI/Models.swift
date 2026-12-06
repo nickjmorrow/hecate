@@ -84,6 +84,10 @@ public struct ProjectRow: Codable, Equatable, Identifiable, Sendable {
     public var taskId: String?
     /// Why the last task ended without finishing.
     public var endReason: String?
+    /// The model its new tasks start on ("auto" or an id); the newest task's choice, and what it really ran on.
+    public var model: String?
+    public var taskModel: String?
+    public var taskModelUsed: String?
 }
 
 public struct GoalRow: Codable, Equatable, Identifiable, Sendable {
@@ -185,6 +189,8 @@ public struct Setup: Codable, Equatable, Sendable {
     public var harness: [HarnessRule]
     /// The models each kind of agent runs on (missing from an older hub).
     public var models: Models?
+    /// How Automatic picks a model, one rule a line.
+    public var automatic: [String]?
 
     public struct Models: Codable, Equatable, Sendable {
         public var worker: String?
@@ -235,6 +241,9 @@ public struct GraphTask: Codable, Equatable, Sendable, Identifiable {
     public var round: Int
     public var stages: [Stage]
     public var costUsd: Double
+    /// The model chosen for it ("auto" or an id), and the one it really ran on.
+    public var model: String?
+    public var modelUsed: String?
 
     public struct Stage: Codable, Equatable, Sendable {
         public enum Key: String, Codable, Sendable { case brief, work, check, done }
@@ -292,4 +301,29 @@ public struct Workspace: Codable, Equatable, Sendable {
         public var lastActivity: Date
         public var branch: String?
     }
+}
+
+/// The models the hub's runner reported from Claude Code, and the orchestrator's choice.
+public struct ModelsInfo: Codable, Equatable, Sendable {
+    public var models: [ModelOption]
+    /// "auto" or a model id.
+    public var orchestrator: String
+    /// The model the orchestrator's last turn really ran on.
+    public var orchestratorUsed: String?
+    /// Its latest wake-up's pick: the model, why, and which engine decided it.
+    public var orchestratorPicked: Picked?
+
+    public struct Picked: Codable, Equatable, Sendable {
+        public var model: String?
+        public var why: String?
+        public var engine: String?
+    }
+}
+
+public struct ModelOption: Codable, Equatable, Sendable, Identifiable {
+    public var value: String
+    public var displayName: String
+    public var description: String
+    public var resolvedModel: String?
+    public var id: String { value }
 }

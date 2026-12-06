@@ -27,6 +27,9 @@ export interface GraphTask {
   round: number;
   stages: Stage[];
   costUsd: number;
+  /** The model chosen for it ("auto" or an id), and the one it really ran on (null before it has run). */
+  model: string;
+  modelUsed: string | null;
 }
 
 export interface GraphRequest {
@@ -153,6 +156,8 @@ export function graphView(store: Store): Graph {
       ended: events.some((e) => TASK_ENDS.includes(e.kind)),
       ...stagesFor(events),
       costUsd: store.spent({ taskId: id }),
+      model: String(r.model ?? "auto"),
+      modelUsed: store.modelUsed(id),
     };
   };
   const tasks = (where: string, ...args: (string | number)[]) =>

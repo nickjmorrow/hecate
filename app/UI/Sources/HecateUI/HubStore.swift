@@ -13,6 +13,7 @@ public final class HubStore {
     public private(set) var chat: [ChatMessage] = []
     public private(set) var setup: Setup?
     public private(set) var graph: Graph?
+    public private(set) var models: ModelsInfo?
     /// How many screens showing the graph are open: while any is, it is refreshed with everything else.
     var graphWatchers = 0
     public private(set) var live = false
@@ -105,8 +106,23 @@ public final class HubStore {
     }
 
     /// Sends text to a project's agent; false if the hub refused it (the text stays for him to send again).
-    public func message(project: String, text: String) async -> Bool {
-        await send("message-\(project)") { try await $0.message(project: project, text: text) }
+    public func message(project: String, text: String, model: String? = nil) async -> Bool {
+        await send("message-\(project)") { try await $0.message(project: project, text: text, model: model) }
+    }
+
+    /// The models to pick from and the orchestrator's choice, read when a picker or the orchestrator shows.
+    public func loadModels() async {
+        guard let client else { return }
+        if let m = try? await client.models(), m != models { models = m }
+    }
+
+    public func setOrchestratorModel(_ model: String) async {
+        await send("model-orchestrator") { try await $0.setOrchestratorModel(model) }
+        await loadModels()
+    }
+
+    public func setProjectModel(_ project: String, _ model: String) async {
+        await send("model-\(project)") { try await $0.setProjectModel(project, model) }
     }
 
     /// Sends text to the orchestrator; false if the hub refused it (the text stays for him to send again).
@@ -137,8 +153,8 @@ public final class HubStore {
         await send("stop-\(task)") { try await $0.stop(task: task) }
     }
 
-    public func retry(task: String) async {
-        await send("retry-\(task)") { try await $0.retry(task: task) }
+    public func retry(task: String, model: String? = nil) async {
+        await send("retry-\(task)") { try await $0.retry(task: task, model: model) }
     }
 
     public func useAllDefaults() async {

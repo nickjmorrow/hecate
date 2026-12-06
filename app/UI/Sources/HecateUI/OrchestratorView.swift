@@ -173,6 +173,20 @@ struct HowItWorksContent: View {
                     }
                     .cardSurface(.compact)
                 }
+                if let rules = setup.automatic, !rules.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        SectionLabel("Models")
+                        Text("Automatic is the default for the orchestrator and every task. It picks like this:")
+                            .textRole(.fine).foregroundStyle(ThemeColor.dim)
+                        VStack(alignment: .leading, spacing: Space.s) {
+                            ForEach(rules, id: \.self) { rule in
+                                Label { Text(rule).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "cpu") }
+                                    .textRole(.callout).foregroundStyle(ThemeColor.text)
+                            }
+                        }
+                        .cardSurface(.compact)
+                    }
+                }
                 VStack(alignment: .leading, spacing: Space.s) {
                     SectionLabel("The harness")
                     Text("The rules around every agent. Enforced ones are held by code the agent can't get round; guidance is what agents are told and asked to follow.")

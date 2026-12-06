@@ -18,6 +18,7 @@ import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type Task, t
 import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
+import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
 
 /** How long a stopped session gets to end its turn before it is aborted. */
 const STOP_GRACE_MS = 15_000;
@@ -35,8 +36,10 @@ const INTERRUPTED =
 
 export interface RunnerSettings {
   hub: HubClient;
-  model: string;
+  /** The reviewer's model choice: "auto" (the worker's model, Sonnet at the least) or a model id. */
   verifierModel: string;
+  /** What Automatic asks, in order, to pick a task's model: the rules, then a classifier model. */
+  classifiers: Classifier[];
   /** The whole environment a session gets; built in main.ts from a short allow-list, never the shell's. */
   env: Record<string, string>;
   settingSources: SettingSource[];
@@ -217,6 +220,8 @@ interface SessionResult {
   structured: unknown;
   inputTokens: number;
   outputTokens: number;
+  /** The model the session really ran on, as it reported at its start; null if it never started. */
+  model: string | null;
   /** Set when the session ended to wait for his answer. */
   parked: Park | null;
 }
@@ -227,6 +232,8 @@ interface Turn {
   totalCostUsd: number;
   inputTokens: number;
   outputTokens: number;
+  /** The model the session really ran on, or null if it has not said. */
+  model: string | null;
 }
 
 const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: reason } });
@@ -312,7 +319,7 @@ function oneLine(text: string, max = 160): string {
 /** Runs one SDK session and turns its messages into hub events. */
 async function runSession(
   s: RunnerSettings,
-  ctx: { project: Project; task: Task; hubSessionId: string; role: "worker" | "verifier" },
+  ctx: { project: Project; task: Task; hubSessionId: string; role: "worker" | "verifier"; model: ModelPick },
   prompt: string,
   opts: {
     resume: string | null;
@@ -478,7 +485,7 @@ async function runSession(
     prompt: opts.conversation ?? prompt,
     options: {
       cwd: project.path,
-      model: role === "worker" ? s.model : s.verifierModel,
+      model: ctx.model.model,
       resume: opts.resume ?? undefined,
       env: s.env,
       settingSources: s.settingSources,
@@ -512,6 +519,7 @@ async function runSession(
   let result: SessionResult | null = null;
   let sdkSessionId: string | null = opts.resume;
   let lastText = "";
+  let usedModel: string | null = null;
   let inputTokens = 0;
   let outputTokens = 0;
   try {
@@ -521,7 +529,11 @@ async function runSession(
       if (x.type === "system" && x.subtype === "init") {
         sdkSessionId = x.session_id;
         await opts.onInit?.(x.session_id);
-        if (role === "worker") await hub.event({ ...ids, kind: "session_started", data: { sdkSessionId: x.session_id, model: x.model, resumed: !!opts.resume } });
+        if (typeof x.model === "string" && x.model) usedModel = x.model;
+        if (role === "worker") {
+          const data = { sdkSessionId: x.session_id, model: x.model, chosen: ctx.model.model, why: ctx.model.why, engine: ctx.model.engine, resumed: !!opts.resume };
+          await hub.event({ ...ids, kind: "session_started", data });
+        }
       } else if (x.type === "assistant" && !x.parent_tool_use_id) {
         for (const b of x.message?.content ?? []) {
           if (b.type === "text" && b.text?.trim()) {
@@ -544,6 +556,7 @@ async function runSession(
           totalCostUsd: Number(x.total_cost_usd ?? 0),
           inputTokens: Number(x.usage?.input_tokens ?? 0),
           outputTokens: Number(x.usage?.output_tokens ?? 0),
+          model: usedModel,
         });
         opts.conversation?.finish();
         result = {
@@ -555,6 +568,7 @@ async function runSession(
           structured: x.structured_output,
           inputTokens,
           outputTokens,
+          model: usedModel,
           parked: null,
         };
         if (x.permission_denials?.length) {
@@ -565,7 +579,7 @@ async function runSession(
   } catch (e) {
     // The SDK throws after an error result; keep the result if one arrived.
     if (!result) {
-      result = { sdkSessionId, totalCostUsd: null, subtype: "error_during_execution", isError: true, text: String(e instanceof Error ? e.message : e).slice(0, 500), structured: null, inputTokens: 0, outputTokens: 0, parked: null };
+      result = { sdkSessionId, totalCostUsd: null, subtype: "error_during_execution", isError: true, text: String(e instanceof Error ? e.message : e).slice(0, 500), structured: null, inputTokens: 0, outputTokens: 0, model: usedModel, parked: null };
     }
   }
   opts.conversation?.close();
@@ -587,6 +601,18 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Not started: ${budget.reason} is used up.` } });
     return;
   }
+
+  // The models: his pick for the task, or Automatic's (kept from the task's first run, so every run uses the same
+  // one); the reviewer follows the worker's.
+  const kept = !task.model || task.model === AUTO ? task.state?.pick : undefined;
+  let workerModel: ModelPick;
+  if (kept) workerModel = kept;
+  else {
+    const { decision, ...pick } = await pickModel(task.model, { text: task.brief, kind: "task", owns: task.spec?.owns.length, signal: abort.signal }, s.classifiers);
+    workerModel = pick;
+    if (decision?.costUsd) await hub.cost({ ...base, sessionId: null, role: "worker", usd: decision.costUsd, model: decision.model ?? "haiku", final: false });
+  }
+  const verifierModel = pickForVerifier(workerModel, s.verifierModel);
 
   // His stop and his messages, checked while the task runs. Messages go to the worker session that is open; any
   // that arrive while none is (during the check) stay in the hub and start the next task.
@@ -647,6 +673,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     // A run that picks the task up again (after his answer, or after the runner stopped in the middle of it) resumes
     // the task's own session. A new task starts a fresh one, told about the last task by Hecate's own note.
     const state: TaskState = task.state?.start ? { ...task.state } : await firstState();
+    state.pick ??= workerModel;
     const picksUp = !!task.state?.start && (!!state.park || state.interrupted);
     const resumeFrom = picksUp ? await hub.resume(task.id) : { sdkSessionId: null, costTotal: 0 };
     let sdkSessionId = resumeFrom.sdkSessionId;
@@ -690,7 +717,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // Cost is recorded turn by turn as the running total grows, so a crash loses at most the turn in progress.
       let last: number | null = null;
       let spent = 0;
-      const r = await runSession(s, { project, task, hubSessionId: worker.id, role: "worker" }, prompt, {
+      const r = await runSession(s, { project, task, hubSessionId: worker.id, role: "worker", model: workerModel }, prompt, {
         resume: sdkSessionId,
         budgetUsd: budget.remainingUsd,
         abort,
@@ -717,7 +744,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           last = runningTotal = t.totalCostUsd;
           spent += usd;
           await hub.setSdkSession(worker.id, t.sdkSessionId, t.totalCostUsd);
-          await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: t.inputTokens, outputTokens: t.outputTokens, model: s.model, final: false });
+          await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: t.inputTokens, outputTokens: t.outputTokens, model: t.model ?? workerModel.model, final: false });
         },
       });
       // The session is over: no limit applies from here, and its work time is counted now.
@@ -727,7 +754,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       stopSession = null;
       const unread = conversation.unread();
       if (unread.length) await giveBack(unread);
-      await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd: 0, model: s.model });
+      await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd: 0, model: r.model ?? workerModel.model });
       await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: spent, isError: r.isError } });
 
       // A limit stops the session the way his Stop does, so it is checked first.
@@ -810,8 +837,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           "",
           await gitSummary(s, project.path),
         ].join("\n");
-        const v = await runSession(s, { project, task, hubSessionId: reviewer.id, role: "verifier" }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
-        await hub.cost({ ...base, sessionId: reviewer.id, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: s.verifierModel });
+        const v = await runSession(s, { project, task, hubSessionId: reviewer.id, role: "verifier", model: verifierModel }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
+        await hub.cost({ ...base, sessionId: reviewer.id, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: v.model ?? verifierModel.model });
         await hub.event({ ...base, sessionId: reviewer.id, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd ?? 0, isError: v.isError } });
         if (stoppedByOwner || abort.signal.aborted) {
           await stopped(state);

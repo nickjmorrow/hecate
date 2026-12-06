@@ -88,7 +88,11 @@ public enum EventText {
         switch e.kind {
         case "task_queued": return ("Task queued", d["brief"]?.string)
         case "task_claimed": return ("Task started", nil)
-        case "session_started": return ((d["resumed"] == .bool(true)) ? "Session resumed" : "Session started", d["model"]?.string.map { ModelName.display($0) })
+        case "session_started":
+            // The model it ran on, and for Automatic why and what decided it: "Haiku 5.5 · Haiku: a small edit (rules)".
+            let why = d["why"]?.string.map { w in d["engine"]?.string.map { "\(w) (\($0))" } ?? w }
+            let model = [d["model"]?.string.map { ModelName.display($0) }, why].compactMap { $0 }.joined(separator: " · ")
+            return ((d["resumed"] == .bool(true)) ? "Session resumed" : "Session started", model.isEmpty ? nil : model)
         case "assistant_text": return ("\(role) said", d["text"]?.string)
         case "tool_use": return ("\(role) used \(d["name"]?.string ?? "a tool")", d["summary"]?.string)
         case "inbox_opened": return (d["kind"]?.string == "approval" ? "Asked for approval" : "Asked you", d["title"]?.string)
@@ -121,6 +125,14 @@ public enum EventText {
 public enum ModelName {
     public static func display(_ id: String?) -> String {
         guard let id, !id.isEmpty else { return "Unknown model" }
+        if id == "auto" { return "Automatic" }
+        // A long-context variant, as Claude Code lists it: "opus[1m]" -> "Opus (1M context)".
+        if let open = id.firstIndex(of: "["), id.hasSuffix("]") {
+            let size = id[id.index(after: open)..<id.index(before: id.endIndex)].uppercased()
+            return "\(display(String(id[..<open]))) (\(size) context)"
+        }
+        // An alias Claude Code resolves, as Automatic passes it: "sonnet" -> "Sonnet".
+        if id.allSatisfy(\.isLetter) { return id.prefix(1).uppercased() + id.dropFirst() }
         let parts = id.split(separator: "-").map(String.init)
         guard parts.first == "claude", parts.count >= 2 else { return id }
         let family = parts[1].prefix(1).uppercased() + parts[1].dropFirst()

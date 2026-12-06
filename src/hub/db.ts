@@ -1,6 +1,7 @@
 // The hub's store: one SQLite file. The schema refuses impossible rows (an unknown event kind,
 // an answered item with no answer, a default that is not one of the options) so the board
 // cannot be built from bad data.
+import type { ModelEntry } from "../shared/models.ts";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import {
@@ -35,7 +36,9 @@ CREATE TABLE IF NOT EXISTS projects (
   check_command TEXT,
   budget_usd REAL CHECK (budget_usd IS NULL OR budget_usd >= 0),
   sort REAL NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  -- The model its new tasks start on: 'auto' (Hecate picks per task) or a model id.
+  model TEXT NOT NULL DEFAULT 'auto'
 );
 
 CREATE TABLE IF NOT EXISTS goals (
@@ -64,7 +67,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- Who started it: he did, or the orchestrator agent (whose tasks wake it when they end).
   origin TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner','orchestrator')),
   -- For the orchestrator's tasks: his chat message it was working on when it started the task (the graph's rows).
-  request_id TEXT
+  request_id TEXT,
+  -- The model chosen for it: 'auto' (picked from the work when it runs) or a model id.
+  model TEXT NOT NULL DEFAULT 'auto'
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -247,6 +252,7 @@ function toProject(r: Row): Project {
     checkCommand: s(r.check_command),
     budgetUsd: r.budget_usd === null ? null : Number(r.budget_usd),
     sort: Number(r.sort),
+    model: String(r.model ?? "auto"),
   };
 }
 
@@ -260,6 +266,7 @@ function toTask(r: Row): Task {
     createdAt: String(r.created_at),
     claimedAt: s(r.claimed_at),
     state: r.state == null ? null : JSON.parse(String(r.state)),
+    model: String(r.model ?? "auto"),
   };
 }
 
@@ -314,6 +321,13 @@ export class Store {
     }
     if (tasks.length && !tasks.some((c) => c.name === "request_id")) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN request_id TEXT");
+    }
+    if (tasks.length && !tasks.some((c) => c.name === "model")) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");
+    }
+    const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];
+    if (projects.length && !projects.some((c) => c.name === "model")) {
+      this.db.exec("ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");
     }
     if (inbox.length && !inbox.some((c) => c.name === "image")) {
       this.db.exec("ALTER TABLE inbox ADD COLUMN image TEXT");
@@ -396,6 +410,34 @@ export class Store {
     return r ? toProject(r) : null;
   }
 
+  /** A small setting the hub keeps (the orchestrator's model, the list of models), or null. */
+  setting(key: string): string | null {
+    const r = this.db.prepare("SELECT value FROM orchestrator WHERE key = ?").get(key) as Row | undefined;
+    return r ? String(r.value) : null;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.db.prepare("INSERT INTO orchestrator (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
+  /** The models the Agent SDK offers, as the runner last reported them (empty until it has). */
+  modelCatalog(): ModelEntry[] {
+    const v = this.setting("models");
+    return v ? JSON.parse(v) : [];
+  }
+
+  /** The model a task's worker really ran on, from its latest session, or null before it has run. */
+  modelUsed(taskId: string): string | null {
+    const r = this.db.prepare("SELECT data FROM events WHERE task_id = ? AND kind = 'session_started' ORDER BY seq DESC LIMIT 1").get(taskId) as Row | undefined;
+    const m = r ? JSON.parse(String(r.data)).model : null;
+    return typeof m === "string" && m ? m : null;
+  }
+
+  /** The model a project's new tasks start on ('auto' or a model id). */
+  setProjectModel(id: string, model: string): void {
+    this.db.prepare("UPDATE projects SET model = ? WHERE id = ?").run(model, id);
+  }
+
   projects(): Project[] {
     return (this.db.prepare("SELECT * FROM projects ORDER BY sort, name").all() as Row[]).map(toProject);
   }
@@ -472,12 +514,14 @@ export class Store {
   // Tasks and sessions
 
   /** `fromMessages`: the brief is messages he already typed, which the conversation shows once already. */
-  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean }): Task {
+  /** `model`: the choice for this task; left out, it takes the project's default. */
+  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean; model?: string }): Task {
     return this.tx(() => {
       const id = randomUUID();
+      const model = t.model ?? this.project(t.projectId)?.model ?? "auto";
       this.db
-        .prepare("INSERT INTO tasks (id, project_id, goal_id, brief, spec) VALUES (?, ?, ?, ?, ?)")
-        .run(id, t.projectId, t.goalId ?? null, t.brief, t.spec ? JSON.stringify(t.spec) : null);
+        .prepare("INSERT INTO tasks (id, project_id, goal_id, brief, spec, model) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(id, t.projectId, t.goalId ?? null, t.brief, t.spec ? JSON.stringify(t.spec) : null, model);
       const data = { brief: t.brief, goalId: t.goalId ?? null, ...(t.spec ? { spec: true } : {}), ...(t.fromMessages ? { fromMessages: true } : {}) };
       this.addEvent({ projectId: t.projectId, taskId: id, kind: "task_queued", data });
       return this.task(id)!;

@@ -13,6 +13,7 @@ import { board } from "./board.ts";
 import { expand, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
+import { AUTO, checkChoice } from "../shared/models.ts";
 import { TASK_ENDS, type Budget, type BriefSpec, type Option, type Task } from "../shared/types.ts";
 
 /** Tasks it started that may be open at once. */
@@ -208,7 +209,8 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       answer: String(r.answer),
       usedDefault: Number(r.used_default) === 1,
     }));
-    return { messages, finished, answers, cursor: rows.reduce((a, r) => Math.max(a, Number(r.seq)), cursor), sdkSessionId: get("sdk_session_id") };
+    const model = get("orchestratorModel") ?? config.orchestratorModel;
+    return { messages, finished, answers, cursor: rows.reduce((a, r) => Math.max(a, Number(r.seq)), cursor), sdkSessionId: get("sdk_session_id"), model };
   });
   route("POST", "/v1/orchestrator/turn", ["runner"], (_r, b) => {
     const ids = (v: unknown): string[] => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v : fail(400, "ids must be a list of strings"));
@@ -285,7 +287,13 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     canStart(projectId);
     checkBudget(projectId, spec.budgetUsd);
     if (folder) store.upsertProject({ id: folder.id, name: given, path: folder.path, checkCommand: detectCheck(folder.path) });
-    const task = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec });
+    let model: string = AUTO;
+    try {
+      model = checkChoice(b.model, store.modelCatalog());
+    } catch (e) {
+      fail(400, (e as Error).message);
+    }
+    const task = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec, model: model === AUTO ? undefined : model });
     markStarted(task.id, requestFrom(b.requestId));
     step(`Started agent in ${nameOf(projectId)}`, `${spec.objective}\ndone when: ${spec.acceptance}`);
     return { taskId: task.id, projectId };
@@ -312,7 +320,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
     canStart(task.projectId);
     checkBudget(task.projectId, task.spec?.budgetUsd ?? null);
-    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec });
+    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: task.model });
     // A retry belongs to the same request as the task it repeats.
     const was = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
     markStarted(again.id, typeof was === "string" ? was : null);

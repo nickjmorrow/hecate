@@ -325,7 +325,8 @@
         @Binding var draft: String
         let placeholder: String
         let fieldName: String
-        let model: String?
+        /// The model picker in the toolbar.
+        let model: ModelPickerA?
         /// Shown in place of Send while the box is empty and there is something running to stop, and beside it while
         /// he types, so stopping is always one click.
         var stop: (() -> Void)?
@@ -358,7 +359,7 @@
                     Rectangle().fill(LookA.toolbarRule).frame(height: 1)
                     HStack(spacing: 6) {
                         DictationButton(dictation: dictation, draft: $draft)
-                        if let model { Text(model).font(LookA.text(12)).foregroundStyle(LookA.secondary).padding(.horizontal, 8).padding(.vertical, 4) }
+                        if let model { model }
                         Spacer(minLength: 10)
                         if let stop {
                             Button(action: stop) {

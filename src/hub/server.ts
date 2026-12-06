@@ -3,6 +3,7 @@
 //   runner  - the runner: posts events, inbox items and costs, claims tasks, waits for answers.
 // Only an app token can answer an inbox item, so no agent session (which runs under the runner)
 // can approve anything through the hub.
+import { AUTO, checkChoice, type ModelEntry } from "../shared/models.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Store, HttpError } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
@@ -193,6 +194,15 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (!Number.isInteger(n) || n < 1 || n > 1000) fail(400, "latest must be 1 to 1000");
     return store.latestEvents(p.id, n);
   });
+  /** A model he picked for a task, checked; undefined when he picked none (the project's default applies). */
+  const given = (v: unknown): string | undefined => {
+    if (v === undefined || v === null) return undefined;
+    try {
+      return checkChoice(v, store.modelCatalog());
+    } catch (e) {
+      return fail(400, (e as Error).message);
+    }
+  };
   route("POST", "/v1/projects/:id/tasks", ["app"], (_r, b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
     if (b.spec !== undefined) {
@@ -202,10 +212,10 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
         if (config.perTaskCapUsd < left.remainingUsd) Object.assign(left, { remainingUsd: config.perTaskCapUsd, reason: "the per-task cap" });
         if (spec.budgetUsd > left.remainingUsd) fail(400, `the brief asks for $${spec.budgetUsd} but ${left.reason} leaves $${left.remainingUsd}`);
       }
-      return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: briefText(spec), spec });
+      return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: briefText(spec), spec, model: given(b.model) });
     }
     if (typeof b.brief !== "string" || !b.brief.trim()) fail(400, "brief is required");
-    return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: b.brief.trim() });
+    return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: b.brief.trim(), model: given(b.model) });
   });
 
   /**
@@ -222,7 +232,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       store.addMessage(open, text);
       return { taskId: open.id, started: false };
     }
-    return { taskId: store.addTask({ projectId: p.id, goalId: null, brief: text }).id, started: true };
+    // A new task runs on the model he picked in the box, else the project's default.
+    return { taskId: store.addTask({ projectId: p.id, goalId: null, brief: text, model: given(b.model) }).id, started: true };
   });
 
   route("POST", "/v1/tasks/:id/stop", ["app"], (_r, _b, p) => {
@@ -254,11 +265,12 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     }
   }
 
-  route("POST", "/v1/tasks/:id/retry", ["app"], (_r, _b, p) => {
+  route("POST", "/v1/tasks/:id/retry", ["app"], (_r, b, p) => {
     const task = store.task(p.id) ?? fail(404, "no such task");
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
     if (store.openTask(task.projectId)) fail(409, "another task is open for this project: stop it first");
-    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec });
+    // A retry keeps the task's model unless he picks another.
+    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: given(b.model) ?? task.model });
     // A retry of the orchestrator's task stays its own (it is told when it ends) and stays with the same request.
     store.db.prepare("UPDATE tasks SET origin = (SELECT origin FROM tasks WHERE id = ?), request_id = (SELECT request_id FROM tasks WHERE id = ?) WHERE id = ?").run(task.id, task.id, again.id);
     return again;
@@ -460,8 +472,50 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("POST", "/v1/runner/heartbeat", ["runner"], () => (store.runnerSeen(), { ok: true }));
 
+  // Models: the list the Agent SDK offers (the runner reports it), and his choices, each "auto" or a model id.
+  const choice = (v: unknown) => given(v) ?? AUTO;
+  route("PUT", "/v1/runner/models", ["runner"], (_r, b) => {
+    if (!Array.isArray(b.models)) fail(400, "models must be a list");
+    const cut = (v: unknown, n: number) => String(v ?? "").slice(0, n);
+    const models: ModelEntry[] = b.models
+      // "default" is Claude Code's own default, which Automatic stands in for here.
+      .filter((m: any) => typeof m?.value === "string" && m.value && m.value !== "default" && typeof m?.displayName === "string")
+      .slice(0, 40)
+      .map((m: any) => ({
+        value: cut(m.value, 80),
+        displayName: cut(m.displayName, 80),
+        description: cut(m.description, 300),
+        ...(typeof m.resolvedModel === "string" ? { resolvedModel: cut(m.resolvedModel, 80) } : {}),
+      }));
+    store.setSetting("models", JSON.stringify(models));
+    return { ok: true, models: models.length };
+  });
+  route("GET", "/v1/models", ["app"], () => ({
+    models: store.modelCatalog(),
+    orchestrator: store.setting("orchestratorModel") ?? config.orchestratorModel,
+    /** Its latest wake-up's pick, with why and which engine decided it. */
+    orchestratorPicked: JSON.parse(store.setting("orchestratorPicked") ?? "null"),
+    orchestratorUsed: (store.db.prepare("SELECT model FROM costs WHERE role = 'orchestrator' AND model IS NOT NULL ORDER BY id DESC LIMIT 1").get() as { model?: string } | undefined)?.model ?? null,
+  }));
+  route("PUT", "/v1/orchestrator/picked", ["runner"], (_r, b) => {
+    const s = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : null);
+    store.setSetting("orchestratorPicked", JSON.stringify({ model: s(b.model, 80), why: s(b.why, 160), engine: s(b.engine, 40) }));
+    return { ok: true };
+  });
+  route("PUT", "/v1/orchestrator/model", ["app"], (_r, b) => {
+    const model = choice(b.model);
+    store.setSetting("orchestratorModel", model);
+    return { model };
+  });
+  route("PUT", "/v1/projects/:id/model", ["app"], (_r, b, p) => {
+    if (!store.project(p.id)) fail(404, "no such project");
+    const model = choice(b.model);
+    store.setProjectModel(p.id, model);
+    return { model };
+  });
+
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
-  route("GET", "/v1/setup", ["app"], () => setupView(config));
+  route("GET", "/v1/setup", ["app"], () => setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel));
   route("GET", "/v1/graph", ["app"], () => graphView(store));
 
   const server = createServer(async (req, res) => {

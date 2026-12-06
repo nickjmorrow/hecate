@@ -23,12 +23,17 @@
                         dot: thinking || open > 0 ? LookA.working : LookA.stopped, live: thinking || open > 0) {
                     HStack(spacing: 14) {
                         SpeakerToggle()
-                        if let model = store.setup?.models?.orchestrator { Text(ModelName.display(model)) }
+                        Text(ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed))
+                            .help(store.models?.orchestratorPicked.flatMap { p in p.why.map { "\($0), decided by \(p.engine ?? "the rules")" } } ?? "The model of its last turn")
                     }
                 }
                 transcript
                 ComposerA(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
-                          model: store.setup?.models?.orchestrator.map(ModelName.display),
+                          model: ModelPickerA(label: ModelText.label(choice: store.models?.orchestrator, used: nil), title: "Model for the orchestrator",
+                                              choice: store.models?.orchestrator ?? "auto",
+                                              note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
+                              Task { await store.setOrchestratorModel(m) }
+                          },
                           busy: store.sending.contains("chat"), hints: "Hold right ⌥ to talk · ⇧↩ new line", send: send,
                           onEscape: { Speaker.shared.stop() })
             }
@@ -37,7 +42,10 @@
                 store.graphWatchers += 1
                 await store.loadGraph()
                 await store.loadSetup()
+                await store.loadModels()
             }
+            // Its last turn's model shows once the turn has ended.
+            .onChange(of: store.chat.count) { Task { await store.loadModels() } }
             .onDisappear { store.graphWatchers -= 1 }
         }
 
@@ -179,6 +187,7 @@
             }
             var meta = [word]
             if t.round > 1 { meta.append("round \(t.round)") }
+            meta.append(ModelName.display(t.modelUsed ?? t.model ?? "auto"))
             meta.append(Money.usd(t.costUsd))
             return .init(id: t.id, dot: color, live: live, project: t.project, what: t.objective,
                          meta: meta.joined(separator: " · "), quiet: word == "queued")

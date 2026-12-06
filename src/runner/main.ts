@@ -10,12 +10,25 @@ import { startFakeModel } from "../stub/fake-model.ts";
 import { HubClient } from "./hub-client.ts";
 import { runTask, type RunnerSettings } from "./session.ts";
 import { orchestratorHome, orchestratorTick } from "./orchestrator.ts";
+import { listModels } from "./models.ts";
+import { haikuClassifier } from "./classify.ts";
+import { RULES, type Classifier } from "../shared/models.ts";
+
+const MODEL_LIST_TRIES = 5;
+const MODEL_LIST_RETRY_MS = 60_000;
+
+/** An empty folder the model list and the classifier run in (they read and write nothing there). */
+function modelsDir(): string {
+  const dir = join(home(), "models");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
 
 export interface StartRunner {
   hubUrl: string;
   token: string;
   env: Record<string, string>;
-  model: string;
+  /** The reviewer's model choice ("auto" or an id); the workers' and the orchestrator's are chosen in the app. */
   verifierModel: string;
   hubPort: number;
   /** Hosts sessions' shell commands may reach (default: the npm registry only). */
@@ -31,8 +44,10 @@ export interface StartRunner {
   maxRounds?: number;
   /** Commit passed tasks as this identity instead of the repo's own (default: the repo's own). */
   agentCommitIdentity?: { name: string; email: string } | null;
-  /** The orchestrator agent: its token (for its tools only) and model. Left out, it does not run. */
-  orchestrator?: { token: string; model: string };
+  /** What Automatic asks, in order (default: the rules, then Haiku). The stand-in model uses the rules only. */
+  classifiers?: Classifier[];
+  /** The orchestrator agent: its token (for its tools only). Left out, it does not run. */
+  orchestrator?: { token: string };
   log?: (s: string) => void;
 }
 
@@ -55,9 +70,10 @@ export function sessionEnv(x: { apiKey: string; baseUrl?: string; configDir: str
 export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   const log = o.log ?? ((s: string) => console.log(s));
   const hub = new HubClient(o.hubUrl, o.token);
+  const classifiers = o.classifiers ?? [RULES, haikuClassifier({ env: o.env, cwd: modelsDir() })];
   const settings: RunnerSettings = {
     hub,
-    model: o.model,
+    classifiers,
     verifierModel: o.verifierModel,
     env: o.env,
     settingSources: ["project"],
@@ -88,6 +104,8 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
         const { released } = await hub.started();
         if (released) log(`released ${released} task(s) left half-done by the last run`);
         ready = true;
+        // The pickers' list, from Claude Code itself; without it his choices are not checked against a list.
+        void reportModels();
       } catch {
         return; // hub not up yet
       }
@@ -111,6 +129,16 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   };
   const poll = setInterval(tick, o.pollMs ?? 1000);
 
+  /** Tells the hub the models Claude Code offers; tried again a few times if Claude Code or the hub isn't ready. */
+  const reportModels = async (tries = MODEL_LIST_TRIES) => {
+    try {
+      await hub.putModels(await listModels(o.env, modelsDir()));
+    } catch (e) {
+      log(`could not list the models: ${e instanceof Error ? e.message : e}`);
+      if (tries > 1 && !stopped) setTimeout(() => void reportModels(tries - 1), MODEL_LIST_RETRY_MS).unref();
+    }
+  };
+
   // The orchestrator: one turn at a time, when he writes or something it started ends.
   const orchestrator = o.orchestrator;
   const orchAbort = new AbortController();
@@ -118,7 +146,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   const orchPoll = orchestrator
     ? setInterval(() => {
         if (stopped || orchBusy || !ready) return;
-        orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), model: orchestrator.model, env: o.env, home: orchestratorHome(home()), log }, orchAbort)
+        orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), classifiers, env: o.env, home: orchestratorHome(home()), log }, orchAbort)
           .catch((e) => log(`orchestrator: ${e instanceof Error ? e.message : e}`))
           .finally(() => (orchBusy = null));
       }, o.pollMs ?? 1000)
@@ -164,7 +192,6 @@ if (import.meta.main) {
     hubUrl: `http://127.0.0.1:${config.port}`,
     token: runnerToken(),
     env,
-    model: config.model,
     verifierModel: config.verifierModel,
     hubPort: config.port,
     allowedDomains: config.allowedDomains,
@@ -173,9 +200,11 @@ if (import.meta.main) {
     idleLimitMs: config.taskIdleLimitMin * 60_000,
     maxRounds: config.maxRounds,
     agentCommitIdentity: config.agentCommitIdentity,
-    orchestrator: { token: orchestratorToken(), model: config.orchestratorModel },
+    orchestrator: { token: orchestratorToken() },
+    // The stand-in model plays scripted sessions: a classifier call would take one of their turns.
+    classifiers: stub ? [RULES] : undefined,
   });
-  console.log(`runner up (${stub ? "stand-in model" : config.model}), hub http://127.0.0.1:${config.port}`);
+  console.log(`runner up (${stub ? "stand-in model" : "models picked per task"}), hub http://127.0.0.1:${config.port}`);
   const stop = async () => {
     await r.stop();
     process.exit(0);

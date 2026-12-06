@@ -97,6 +97,19 @@ let inboxJSON = """
     #expect(AppTab(url: URL(string: "hecate://open?tab=nope")!) == nil)
 }
 
+@Test func modelChoices() throws {
+    #expect(ModelName.display("auto") == "Automatic")
+    #expect(ModelName.display("sonnet") == "Sonnet", "an alias Automatic passes")
+    #expect(ModelText.label(choice: "auto", used: nil) == "Automatic")
+    #expect(ModelText.label(choice: "auto", used: "claude-opus-5-5") == "Automatic · Opus 5.5")
+    #expect(ModelText.label(choice: "claude-opus-5-5", used: "claude-opus-5-5") == "Opus 5.5")
+    #expect(ModelText.label(choice: "opus", used: "claude-opus-5-5") == "Opus · ran on Opus 5.5")
+    let json = #"{"models":[{"value":"opus","displayName":"Opus","description":"Opus 5.5 · most capable","resolvedModel":"claude-opus-5-5"}],"orchestrator":"auto","orchestratorUsed":null}"#
+    let m = try HubJSON.decoder.decode(ModelsInfo.self, from: Data(json.utf8))
+    #expect(m.models.map(\.id) == ["opus"])
+    #expect(m.orchestrator == "auto")
+}
+
 @Test func modelNamesAndTokens() throws {
     #expect(ModelName.display("claude-sonnet-5-5") == "Sonnet 5.5")
     #expect(ModelName.display("claude-haiku-5-5-20261001") == "Haiku 5.5")

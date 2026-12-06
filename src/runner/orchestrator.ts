@@ -5,6 +5,7 @@
 //
 // It runs one turn at a time: when he writes, when a task it started ends, or when he answers a question it asked.
 // Its SDK session is kept in the hub and resumed, so it remembers the conversation across turns and restarts.
+import { pickModel, type Classifier } from "../shared/models.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createSdkMcpServer, query, tool, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -43,13 +44,16 @@ export interface Pending {
   answers: { id: string; projectId: string; title: string; answer: string; usedDefault: boolean }[];
   cursor: number;
   sdkSessionId: string | null;
+  /** His choice for the orchestrator: "auto" or a model id. */
+  model: string;
 }
 
 export interface OrchestratorSettings {
   hub: HubClient;
   /** The orchestrator token's client: the only way its tools reach the hub. */
   tools: HubClient;
-  model: string;
+  /** What Automatic asks, in order, to pick the model for a wake-up. */
+  classifiers: Classifier[];
   env: Record<string, string>;
   /** An empty folder it runs in (it reads and writes nothing there). */
   home: string;
@@ -104,6 +108,7 @@ export function orchestratorTools(hub: HubClient, requestId: string | null = nul
           owns: z.array(z.string()).describe("Files or folders the agent may change, relative to the project."),
           outOfScope: z.array(z.string()).default([]),
           budgetUsd: z.number().optional().describe("Dollars asked for; the hub grants it or refuses."),
+          model: z.string().optional().describe("Leave out: the project's default (normally Automatic, which picks from the brief). Set only if he asked for a model."),
         },
         (a) => call(() => hub.orchestratorStart({ ...a, requestId })),
       ),
@@ -152,11 +157,20 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
     return true;
   }
   mkdirSync(o.home, { recursive: true, mode: 0o700 });
+  // Its model for this wake-up: his pick, or Automatic's from his messages (a wake-up with none, for a task that
+  // ended or an answer, is routing: the rules decide it).
+  const said = p.messages.map((m) => m.text).join("\n");
+  const { decision, ...pick } = await pickModel(p.model, { text: said || "(a task ended or a question was answered)", kind: "orchestrator", signal: abort.signal }, o.classifiers);
+  if (decision?.costUsd) {
+    await o.hub.cost({ projectId: null, taskId: null, sessionId: null, role: "orchestrator", usd: decision.costUsd, model: decision.model ?? "haiku" }).catch(() => {});
+  }
+  await o.hub.orchestratorPicked({ model: pick.model, why: pick.why, engine: pick.engine }).catch(() => {});
+  let usedModel: string | null = null;
   const q = query({
     prompt: wakePrompt(p),
     options: {
       cwd: o.home,
-      model: o.model,
+      model: pick.model,
       resume: p.sdkSessionId ?? undefined,
       env: o.env,
       settingSources: [],
@@ -179,7 +193,10 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
   try {
     for await (const m of q as AsyncIterable<SDKMessage>) {
       const x = m as any;
-      if (x.type === "system" && x.subtype === "init") sdkSessionId = x.session_id;
+      if (x.type === "system" && x.subtype === "init") {
+        sdkSessionId = x.session_id;
+        if (typeof x.model === "string" && x.model) usedModel = x.model;
+      }
       if (x.type === "assistant") {
         const t = (x.message?.content ?? []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
         if (t) reply = t;
@@ -198,7 +215,7 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
   }
   // Its spend is counted whatever happened; failing to record it must not lose the turn.
   await o.hub
-    .cost({ projectId: null, taskId: null, sessionId: null, role: "orchestrator", usd: cost, inputTokens, outputTokens, model: o.model })
+    .cost({ projectId: null, taskId: null, sessionId: null, role: "orchestrator", usd: cost, inputTokens, outputTokens, model: usedModel ?? pick.model })
     .catch((e) => o.log(`orchestrator cost not recorded: ${e}`));
   if (abort.signal.aborted) {
     // The runner is stopping: keep the session (so it remembers what it did); the same messages wake it next time.

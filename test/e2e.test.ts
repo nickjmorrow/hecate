@@ -2,6 +2,7 @@
 // hub + runner + session, a question and an approval through the inbox, the verifier, the caps.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { RULES } from "../src/shared/models.ts";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { exec, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
@@ -35,11 +36,11 @@ async function setup(name: string, config: Record<string, number> = {}, limits: 
       hubUrl: h.url,
       token: RUNNER,
       env: sessionEnv({ apiKey: "stub-no-key", baseUrl: fake.url, configDir }),
-      model: "claude-sonnet-5-5",
       verifierModel: "claude-sonnet-5-5",
       hubPort: Number(new URL(h.url).port),
       pollMs: 200,
-      orchestrator: { token: ORCH, model: "claude-sonnet-5-5" },
+      orchestrator: { token: ORCH },
+      classifiers: [RULES],
       log: () => {},
       ...limits,
     });
