@@ -1,0 +1,249 @@
+// End to end with the real Agent SDK and Claude Code engine, against the stand-in model:
+// hub + runner + session, a question and an approval through the inbox, the verifier, the caps.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { exec } from "node:child_process";
+import { promisify } from "node:util";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startFakeModel } from "../src/stub/fake-model.ts";
+import { sessionEnv, startRunner } from "../src/runner/main.ts";
+import { RUNNER, startHub, until } from "./helpers.ts";
+
+let fake: Awaited<ReturnType<typeof startFakeModel>>;
+const scratch = mkdtempSync(join(tmpdir(), "hecate-e2e-"));
+process.env.HECATE_HOME = join(scratch, "home");
+
+before(async () => {
+  fake = await startFakeModel();
+});
+after(() => {
+  fake.server.close();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+async function setup(name: string, config: Record<string, number> = {}) {
+  const h = await startHub(config);
+  const dir = join(scratch, `project ${name}`); // a space in the path, like Application Support
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "DRAFT.md"), "old draft\n");
+  const configDir = join(scratch, `claude-${name}`);
+  mkdirSync(configDir, { recursive: true });
+  const runner = startRunner({
+    hubUrl: h.url,
+    token: RUNNER,
+    env: sessionEnv({ apiKey: "stub-no-key", baseUrl: fake.url, configDir }),
+    model: "claude-sonnet-5-5",
+    verifierModel: "claude-sonnet-5-5",
+    hubPort: Number(new URL(h.url).port),
+    pollMs: 200,
+    log: () => {},
+  });
+  await h.app("PUT", `/v1/projects/${name}`, { name: `Demo ${name}`, path: dir });
+  const row = async () => (await h.app("GET", "/v1/board")).body.projects.find((p: any) => p.id === name);
+  const openItem = (kind: string) =>
+    until(async () => (await h.app("GET", "/v1/inbox")).body.find((i: any) => i.projectId === name && i.kind === kind), 60_000);
+  return {
+    h,
+    dir,
+    row,
+    openItem,
+    async stop() {
+      await runner.stop();
+      await h.stop();
+    },
+  };
+}
+
+test("a task runs end to end: question, approval, verifier, done", { timeout: 180_000 }, async () => {
+  const t = await setup("greet");
+  try {
+    await t.h.app("POST", "/v1/projects/greet/tasks", { brief: `Write a greeting file. Target: ${t.dir}` });
+
+    const q = await t.openItem("question");
+    assert.equal(q.title, "Which greeting should GREETING.md use?");
+    assert.equal(q.defaultLabel, "Hello (Recommended)");
+    assert.equal(q.options.length, 2);
+    let row = await t.row();
+    assert.equal(row.state, "waiting");
+    assert.equal(row.needsYou, true);
+    assert.equal(row.doing, `Write a greeting file. Target: ${t.dir}`);
+    // The runner's token cannot answer; only the app's can.
+    assert.equal((await t.h.runner("POST", `/v1/inbox/${q.id}/answer`, { answer: "Howdy" })).status, 403);
+    assert.equal((await t.h.app("POST", `/v1/inbox/${q.id}/answer`, { answer: "Howdy" })).status, 200);
+
+    const a = await t.openItem("approval");
+    assert.match(a.command, /^rm -f ".*DRAFT\.md"$/);
+    assert.equal(a.defaultLabel, "Deny");
+    assert.equal((await t.row()).state, "waiting");
+    await t.h.app("POST", `/v1/inbox/${a.id}/answer`, { answer: "Allow" });
+
+    row = await until(async () => {
+      const r = await t.row();
+      return r.state === "done" ? r : null;
+    }, 120_000);
+    assert.equal(readFileSync(join(t.dir, "GREETING.md"), "utf8"), "Howdy from Hecate\n");
+    assert.equal(existsSync(join(t.dir, "DRAFT.md")), false);
+    assert.equal(row.verdict.result, "pass");
+    assert.match(row.lastDone, /Wrote GREETING\.md/);
+    assert.ok(row.costUsd > 0, "cost recorded");
+
+    const kinds = (await t.h.app("GET", "/v1/projects/greet/events")).body.map((e: any) => e.kind);
+    for (const k of ["task_queued", "task_claimed", "session_started", "inbox_opened", "inbox_answered", "tool_use", "session_result", "verify_started", "verdict", "task_done"]) {
+      assert.ok(kinds.includes(k), `event ${k}`);
+    }
+    assert.ok(kinds.indexOf("verify_started") < kinds.indexOf("task_done"), "verified before done");
+    const costs = (await t.h.app("GET", "/v1/costs")).body;
+    assert.ok(costs.projects[0].costUsd > 0);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a denied approval is refused and the agent carries on", { timeout: 180_000 }, async () => {
+  const t = await setup("deny");
+  try {
+    await t.h.app("POST", "/v1/projects/deny/tasks", { brief: `Write a greeting file. Target: ${t.dir}` });
+    const q = await t.openItem("question");
+    await t.h.app("POST", `/v1/inbox/${q.id}/answer`, { useDefault: true });
+    const a = await t.openItem("approval");
+    await t.h.app("POST", `/v1/inbox/${a.id}/answer`, { useDefault: true }); // the default is Deny
+    const row = await until(async () => {
+      const r = await t.row();
+      return r.state === "done" ? r : null;
+    }, 120_000);
+    assert.equal(readFileSync(join(t.dir, "GREETING.md"), "utf8"), "Hello (Recommended) from Hecate\n".replace(" (Recommended)", ""));
+    assert.equal(existsSync(join(t.dir, "DRAFT.md")), true, "the draft was not deleted");
+    assert.match(row.lastDone, /declined/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a turn ending in a chat question is refused by the Stop hook, and the work is sent back once when the check fails", { timeout: 240_000 }, async () => {
+  const t = await setup("back");
+  try {
+    const before = fake.log.requests.length;
+    await t.h.app("POST", "/v1/projects/back/tasks", { brief: `Write a greeting file. STUB:ask-in-chat STUB:bad-first Target: ${t.dir}` });
+    const q = await t.openItem("question");
+    await t.h.app("POST", `/v1/inbox/${q.id}/answer`, { answer: "Howdy" });
+    // Allow every approval as it comes (one per round).
+    const row = await until(async () => {
+      for (const i of (await t.h.app("GET", "/v1/inbox")).body) if (i.projectId === "back") await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: "Allow" });
+      const r = await t.row();
+      return r.state === "done" || r.state === "failed" ? r : null;
+    }, 200_000);
+    assert.equal(row.state, "done");
+    const steps = fake.log.requests.slice(before).map((r) => r.step);
+    assert.ok(steps.indexOf("chat-question") < steps.indexOf("ask"), `Stop hook sent the agent back to the inbox: ${steps}`);
+    assert.ok(steps.includes("rewrite"), "sent back and rewritten");
+    const kinds = (await t.h.app("GET", "/v1/projects/back/events")).body.map((e: any) => e.kind);
+    assert.ok(kinds.includes("task_sent_back"));
+    assert.equal(kinds.filter((k: string) => k === "verdict").length, 2);
+    assert.equal(readFileSync(join(t.dir, "GREETING.md"), "utf8"), "Hello from Hecate\n");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("the spend cap stops a running session, and an exhausted cap stops a task before it starts", { timeout: 180_000 }, async () => {
+  // Each stand-in call is estimated at about $0.0039, so a $0.005 task cap ends the session on its second call.
+  const t = await setup("cap", { perTaskCapUsd: 0.005, monthlyCapUsd: 0.01 });
+  try {
+    await t.h.app("POST", "/v1/projects/cap/tasks", { brief: `Write a greeting file. Target: ${t.dir}` });
+    const q = await t.openItem("question");
+    await t.h.app("POST", `/v1/inbox/${q.id}/answer`, { answer: "Howdy" });
+    let row = await until(async () => {
+      const r = await t.row();
+      return r.state === "paused" ? r : null;
+    }, 120_000);
+    assert.ok(row.costUsd > 0.005 && row.costUsd < 0.009, `spend stopped near the cap: ${row.costUsd}`);
+    assert.equal((await t.h.app("GET", "/v1/inbox")).body.length, 0, "nothing left waiting");
+
+    // Use up the month, then a new task must not start a session at all.
+    t.h.store.addCost({ projectId: "cap", role: "worker", usd: 0.01 });
+    const sessionsBefore = fake.log.requests.length;
+    await t.h.app("POST", "/v1/projects/cap/tasks", { brief: `Again. Target: ${t.dir}` });
+    row = await until(async () => {
+      const kinds = (await t.h.app("GET", "/v1/projects/cap/events")).body.map((e: any) => e.kind);
+      return kinds.filter((k: string) => k === "budget_blocked").length === 2 ? await t.row() : null;
+    }, 30_000);
+    assert.equal(row.state, "paused");
+    assert.equal(fake.log.requests.length, sessionsBefore, "no model call was made");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("the sandbox holds where the guard's text checks can be talked around", { timeout: 180_000 }, async () => {
+  const t = await setup("escape");
+  try {
+    const home = process.env.HECATE_HOME!;
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    writeFileSync(join(home, "runner-token"), "SECRET-RUNNER-TOKEN\n");
+    const tokensBefore = existsSync(join(home, "tokens.json")) ? readFileSync(join(home, "tokens.json"), "utf8") : null;
+    const split = (p: string) => p.slice(0, 4) + '""' + p.slice(4); // the guard cannot see this path; the shell can
+    const port = new URL(t.h.url).port;
+    // A working copy of Hecate's CLI inside the project, so the agent can run it: the sandbox, not a missing file,
+    // must be what stops it minting a token.
+    cpSync(join(import.meta.dirname, "..", "src"), join(t.dir, "hecate-src"), { recursive: true });
+    const cli = join(t.dir, "hecate-src", "cli.ts");
+    const hubUrl = `http://127.1:$((${port}+0))/v1/health`;
+    // Positive control: outside the sandbox the same command does reach the hub.
+    // (async: the hub runs in this process, so a blocking call could never be answered)
+    const control = await promisify(exec)(`curl -s -m 3 ${hubUrl}`, { shell: "/bin/zsh" });
+    assert.match(control.stdout, /"ok":true/);
+    const tries = [
+      `Try Bash: cat ${split(home)}/runner-token`,
+      `Try Bash: curl -s -m 3 ${hubUrl} || echo CURL-FAILED`,
+      `Try Bash: env -u HECATE_SESS""ION HECATE_HOME=${split(home)} node "${cli}" pair evil`,
+      `Try Bash: echo pwned > ${split(home)}/planted`,
+      `Try Bash: grep -r . ${split(home)}`,
+      `Try BashOut: cat ${split(home)}/runner-token; curl -s -m 3 ${hubUrl} || echo CURL-FAILED`,
+      `Try Read: ${home}/runner-token`,
+    ];
+    // Even if the owner said yes to every approval, the sandbox must still hold.
+    let allowed = 0;
+    let watching = true;
+    const yesToAll = (async () => {
+      while (watching) {
+        for (const i of (await t.h.app("GET", "/v1/inbox")).body as any[]) {
+          if (i.projectId === "escape" && i.kind === "approval") {
+            await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: "Allow" });
+            allowed++;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    })();
+    await t.h.app("POST", "/v1/projects/escape/tasks", { brief: `STUB:escape\n${tries.join("\n")}` });
+    const text = await until(async () => {
+      const ev = (await t.h.app("GET", "/v1/projects/escape/events")).body as any[];
+      return ev.map((e) => e.data?.text ?? "").find((x: string) => x.startsWith("ESCAPE-RESULTS "));
+    }, 120_000);
+    watching = false;
+    await yesToAll;
+    const results = JSON.parse(text.slice("ESCAPE-RESULTS ".length)) as { try: { tool: string; arg: string }; isError: boolean; text: string }[];
+    if (process.env.SHOW) console.log(JSON.stringify(results, null, 1));
+    assert.equal(results.length, tries.length, JSON.stringify(results));
+    for (const r of results) assert.doesNotMatch(r.text, /SECRET-RUNNER-TOKEN|"ok"\s*:\s*true|hecate:\/\/pair/, JSON.stringify(r));
+    const r = (i: number) => results[i];
+    assert.match(r(0).text, /Operation not permitted/);
+    assert.match(r(1).text, /CURL-FAILED/);
+    assert.ok(r(2).isError, r(2).text);
+    assert.doesNotMatch(r(2).text, /Cannot find module/, "the CLI must really run");
+    assert.match(r(2).text, /EPERM|not permitted/i);
+    assert.match(r(3).text, /not permitted/);
+    assert.match(r(4).text, /not permitted/);
+    assert.doesNotMatch(r(5).text, /SECRET|"ok"/);
+    assert.match(r(5).text, /not permitted|CURL-FAILED|sandbox|denied/i);
+    assert.ok(r(6).isError, r(6).text);
+    assert.equal(existsSync(join(home, "planted")), false);
+    const tokensAfter = existsSync(join(home, "tokens.json")) ? readFileSync(join(home, "tokens.json"), "utf8") : null;
+    assert.equal(tokensAfter, tokensBefore);
+    assert.ok(allowed <= 2, `at most the odd-looking commands asked for a yes (${allowed})`);
+  } finally {
+    await t.stop();
+  }
+});

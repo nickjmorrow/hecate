@@ -1,0 +1,16 @@
+#!/bin/sh
+# Everything an app change must pass: formatting, lint (with SharedUI's rules) and the UI test suite.
+# Usage: scripts/check [--fast]   (--fast: format and lint only)
+set -eu
+cd "$(dirname "$0")/.."
+step() { printf '\n==> %s\n' "$1"; }
+step "Format (SwiftFormat; run 'swiftformat .' in app/ to fix)"
+swiftformat --lint .
+step "Lint (SwiftLint)"
+swiftlint lint --quiet
+step "SharedUI lint rules and suppressions"
+lint/shared-ui/shared-ui-lint UI/Sources App
+[ "${1:-}" = "--fast" ] && { printf '\nFormat and lint passed.\n'; exit 0; }
+step "UI tests"
+swift test --package-path UI
+printf '\nAll checks passed.\n'

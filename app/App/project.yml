@@ -1,0 +1,68 @@
+name: Hecate
+options:
+  bundleIdPrefix: com.nicholai
+  deploymentTarget:
+    macOS: "15.0"
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_CFBundleDisplayName: Hecate
+packages:
+  HecateUI:
+    path: ../UI
+targets:
+  Hecate:
+    type: application
+    platform: macOS
+    sources: [Mac]
+    dependencies:
+      - package: HecateUI
+    info:
+      path: Mac/Info.plist
+      properties:
+        CFBundleDisplayName: Hecate
+        CFBundleURLTypes:
+          - CFBundleURLName: com.nicholai.hecate.pair
+            CFBundleURLSchemes: [hecate]
+        # The hub is reached over Tailscale (or on this Mac) by plain HTTP; App Transport Security would refuse that.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nicholai.hecate
+        PRODUCT_NAME: Hecate
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+  HecateiOS:
+    type: application
+    platform: iOS
+    sources: [iOS]
+    dependencies:
+      - package: HecateUI
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Hecate
+        CFBundleURLTypes:
+          - CFBundleURLName: com.nicholai.hecate.pair
+            CFBundleURLSchemes: [hecate]
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nicholai.hecate
+        PRODUCT_NAME: Hecate
+        DEVELOPMENT_TEAM: ${DEVELOPMENT_TEAM}
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic

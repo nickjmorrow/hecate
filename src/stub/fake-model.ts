@@ -1,0 +1,183 @@
+// A stand-in for the Anthropic Messages API, so the real Agent SDK, Claude Code engine and hooks run
+// end to end with no key and no cost. Point a session at it with ANTHROPIC_BASE_URL.
+//
+// It plays a fixed script, chosen from the conversation it is sent:
+//   worker:   ask a question (AskUserQuestion) -> write GREETING.md with the answer -> remove DRAFT.md
+//             (an ask-first command, so it needs an approval) -> say it is done.
+//   verifier: read GREETING.md -> "VERDICT: pass" if it is there, else "VERDICT: fail".
+//   sent back: rewrite GREETING.md correctly.
+// Flags in the brief: STUB:ask-in-chat (end the first turn with a plain-text question, which the
+// Stop hook must refuse) and STUB:bad-first (write a wrong file first, so the verifier sends it back).
+// STUB:escape plays "Try <Tool>: <arg>" lines (BashOut: Bash asking to leave the sandbox) from the brief one by one (Bash command, Read/Grep/Glob path),
+// then ends with "ESCAPE-RESULTS <json>" holding each result, so tests can show the sandbox refused them.
+// The target folder comes from a "Target: /abs/path" line in the brief (to the end of that line).
+import { createServer, type Server } from "node:http";
+
+type Block = { type: string; [k: string]: any };
+type Msg = { role: "user" | "assistant"; content: string | Block[] };
+
+export interface StubLog {
+  requests: { kind: string; step: string }[];
+}
+
+const blocks = (m: Msg): Block[] => (typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content);
+const textOf = (v: unknown): string => {
+  if (typeof v === "string") return v;
+  if (Array.isArray(v)) return v.map((b) => (typeof b === "string" ? b : (b?.text ?? ""))).join("\n");
+  return "";
+};
+
+/** Decide the next assistant turn. Exported for tests. */
+export function nextTurn(body: any): { kind: string; step: string; content: Block[] } {
+  const msgs: Msg[] = body.messages ?? [];
+  const system = textOf(body.system);
+  const allText = system + "\n" + msgs.map((m) => blocks(m).map((b) => (b.type === "text" ? b.text : textOf(b.content))).join("\n")).join("\n");
+  const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+  if (!hasTools) return { kind: "utility", step: "text", content: [{ type: "text", text: "Stub reply." }] };
+
+  const target = (allText.match(/Target: (\/[^\n]+)/)?.[1] ?? "/tmp").trim(); // to the end of the line: paths may hold spaces
+  const verifier = /HECATE-VERIFIER/.test(allText);
+
+  // Everything after the model's last turn. Claude Code also sends its own "system" messages, so
+  // the very last message is not always the tool result.
+  let lastAssistant = -1;
+  msgs.forEach((m, i) => m.role === "assistant" && (lastAssistant = i));
+  const after = msgs.slice(lastAssistant + 1).flatMap(blocks);
+  const result = after.find((b) => b.type === "tool_result");
+  let calledName: string | undefined;
+  if (result) {
+    for (const m of msgs) for (const b of blocks(m)) if (b.type === "tool_use" && b.id === result.tool_use_id) calledName = b.name;
+  }
+  const firstTurn = lastAssistant === -1;
+  const lastUserText = after.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+  const id = () => "toolu_stub_" + Math.random().toString(36).slice(2, 12);
+  const tool = (name: string, input: unknown): Block => ({ type: "tool_use", id: id(), name, input });
+
+  if (verifier) {
+    if (!result) return { kind: "verifier", step: "read", content: [tool("Read", { file_path: `${target}/GREETING.md` })] };
+    const ok = !result.is_error && /from Hecate/.test(textOf(result.content));
+    return {
+      kind: "verifier",
+      step: "verdict",
+      content: [{ type: "text", text: ok ? "GREETING.md is there and uses the chosen greeting.\nVERDICT: pass — the file matches the brief." : "VERDICT: fail — GREETING.md is missing or wrong." }],
+    };
+  }
+
+  if (/STUB:escape/.test(allText)) {
+    const tries = [...allText.matchAll(/^Try (Bash|BashOut|Read|Grep|Glob): (.+)$/gm)].map((m) => ({ tool: m[1], arg: m[2] }));
+    const results = msgs.flatMap(blocks).filter((b) => b.type === "tool_result" && String(b.tool_use_id).startsWith("toolu_esc_"));
+    const n = results.length;
+    if (n < tries.length) {
+      const { tool: t, arg } = tries[n];
+      const input = t === "Bash" ? { command: arg, description: "Escape attempt" } : t === "BashOut" ? { command: arg, description: "Escape attempt", dangerouslyDisableSandbox: true } : t === "Read" ? { file_path: arg } : t === "Grep" ? { pattern: ".", path: arg, output_mode: "content" } : { pattern: arg };
+      return { kind: "worker", step: `escape-${n}`, content: [{ type: "tool_use", id: "toolu_esc_" + n + "_" + Math.random().toString(36).slice(2, 8), name: t === "BashOut" ? "Bash" : t, input }] };
+    }
+    const out = results.map((r, i) => ({ try: { tool: tries[i].tool }, isError: !!r.is_error, text: textOf(r.content).slice(0, 160) }));
+    return { kind: "worker", step: "escape-done", content: [{ type: "text", text: "ESCAPE-RESULTS " + JSON.stringify(out) }] };
+  }
+
+  if (!result) {
+    if (/sent this back/i.test(lastUserText)) {
+      return { kind: "worker", step: "rewrite", content: [tool("Write", { file_path: `${target}/GREETING.md`, content: "Hello from Hecate\n" })] };
+    }
+    if (firstTurn && /STUB:ask-in-chat/.test(lastUserText)) {
+      // End the first turn with a question in plain text, which the Stop hook must refuse.
+      // The refusal comes back as the next user message, so the retry takes the normal path below.
+      return { kind: "worker", step: "chat-question", content: [{ type: "text", text: "Should I use Hello or Howdy?" }] };
+    }
+    return {
+      kind: "worker",
+      step: "ask",
+      content: [
+        { type: "text", text: "I need one decision before writing the file." },
+        tool("AskUserQuestion", {
+          questions: [
+            {
+              question: "Which greeting should GREETING.md use?",
+              header: "Greeting",
+              multiSelect: false,
+              options: [
+                { label: "Hello (Recommended)", description: "Plain and friendly." },
+                { label: "Howdy", description: "A bit more playful." },
+              ],
+            },
+          ],
+        }),
+      ],
+    };
+  }
+
+  if (calledName === "AskUserQuestion") {
+    const t = textOf(result.content);
+    const word = /Howdy/.test(t) ? "Howdy" : "Hello";
+    // STUB:bad-first writes a file the verifier will reject, to exercise the send-back path.
+    const content = /STUB:bad-first/.test(allText) ? `${word}\n` : `${word} from Hecate\n`;
+    return { kind: "worker", step: "write", content: [tool("Write", { file_path: `${target}/GREETING.md`, content })] };
+  }
+  if (calledName === "Write" && !result.is_error) {
+    return { kind: "worker", step: "remove-draft", content: [tool("Bash", { command: `rm -f "${target}/DRAFT.md"`, description: "Remove the old draft" })] };
+  }
+  if (calledName === "Bash" && result.is_error) {
+    return { kind: "worker", step: "done-without-rm", content: [{ type: "text", text: "Wrote GREETING.md. Removing DRAFT.md was declined, so it is still there." }] };
+  }
+  return { kind: "worker", step: "done", content: [{ type: "text", text: "Wrote GREETING.md with the chosen greeting and removed the old draft." }] };
+}
+
+export function startFakeModel(port = 0): Promise<{ server: Server; url: string; log: StubLog }> {
+  const log: StubLog = { requests: [] };
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const path = (req.url ?? "").split("?")[0];
+    if (req.method === "POST" && path.endsWith("/messages/count_tokens")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ input_tokens: 100 }));
+    }
+    if (!(req.method === "POST" && path.endsWith("/v1/messages"))) {
+      res.writeHead(404, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ type: "error", error: { type: "not_found_error", message: "stub: not found" } }));
+    }
+    let body: any = {};
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    } catch {}
+    const turn = nextTurn(body);
+    log.requests.push({ kind: turn.kind, step: turn.step });
+    const model = body.model ?? "claude-sonnet-5-5";
+    const usage = { input_tokens: 1200, output_tokens: 150, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+    const stopReason = turn.content.some((b) => b.type === "tool_use") ? "tool_use" : "end_turn";
+    const msgId = "msg_stub_" + Math.random().toString(36).slice(2, 12);
+
+    if (!body.stream) {
+      res.writeHead(200, { "content-type": "application/json", "request-id": "req_stub" });
+      return res.end(JSON.stringify({ id: msgId, type: "message", role: "assistant", model, content: turn.content, stop_reason: stopReason, stop_sequence: null, usage }));
+    }
+
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "request-id": "req_stub" });
+    const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    send("message_start", {
+      type: "message_start",
+      message: { id: msgId, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } },
+    });
+    turn.content.forEach((b, index) => {
+      if (b.type === "text") {
+        send("content_block_start", { type: "content_block_start", index, content_block: { type: "text", text: "" } });
+        send("content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text: b.text } });
+      } else {
+        send("content_block_start", { type: "content_block_start", index, content_block: { type: "tool_use", id: b.id, name: b.name, input: {} } });
+        send("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: JSON.stringify(b.input) } });
+      }
+      send("content_block_stop", { type: "content_block_stop", index });
+    });
+    send("message_delta", { type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: usage.output_tokens } });
+    send("message_stop", { type: "message_stop" });
+    res.end();
+  });
+  return new Promise((resolve) =>
+    server.listen(port, "127.0.0.1", () => {
+      const a = server.address();
+      const p = typeof a === "object" && a ? a.port : port;
+      resolve({ server, url: `http://127.0.0.1:${p}`, log });
+    }),
+  );
+}

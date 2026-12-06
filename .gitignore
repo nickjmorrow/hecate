@@ -1,0 +1,27 @@
+node_modules/
+.DS_Store
+*.noindex/
+*.xcodeproj/
+.hecate-test/
+app/.env
+app/UI/.build/
+app/UI/.swiftpm/
+
+# Local state, keys and tokens: never in the repo
+.hecate/
+.env
+.env.*
+!.env.example
+app/.env.*
+!app/.env.example
+*.key
+*-api-key
+*token*.json
+runner-token
+mac-app-token
+*.sqlite
+*.sqlite-*
+
+# Working notes and build output
+docs/PLAN.md
+app/App/build*.noindex/

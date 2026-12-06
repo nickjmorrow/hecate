@@ -1,0 +1,13 @@
+# Formatting that matches how this code is already written: compact one-line bodies, aligned trailing comments,
+# no indentation inside #if. Rules that would rewrite that style are off; the rest keep files consistent.
+--swiftversion 6
+--indent 4
+--indentstrings false
+--ifdef no-indent
+--maxwidth none
+--exclude **/.build,**/*.noindex,App/Hecate.xcodeproj,lint/shared-ui
+--disable wrapIfStatementBodies,wrapFunctionBodies,wrapPropertyBodies,wrapLoopBodies,wrapIfExpressionBodies,wrapMultilineStatementBraces,wrapArguments
+--disable consecutiveSpaces,blankLinesBetweenScopes,hoistTry,hoistAwait,hoistPatternLet,extensionAccessControl,redundantSwiftTestingSuite
+--disable indent,numberFormatting,noForceUnwrapInTests,preferKeyPath,opaqueGenericParameters,andOperator,conditionalAssignment,redundantReturn
+--ranges no-space
+--importgrouping testable-last

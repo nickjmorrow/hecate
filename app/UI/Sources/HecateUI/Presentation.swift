@@ -1,0 +1,89 @@
+import Foundation
+import SharedUI
+
+/// Words, symbols and tones for what the hub reports. Color never carries meaning alone: every chip has a word and a symbol.
+public extension ProjectState {
+    var label: String {
+        switch self {
+        case .idle: "Idle"
+        case .queued: "Queued"
+        case .working: "Working"
+        case .waiting: "Waiting on you"
+        case .checking: "Checking"
+        case .done: "Done"
+        case .failed: "Failed"
+        case .paused: "Paused"
+        case .stuck: "Stuck"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .idle: "moon.zzz"
+        case .queued: "clock"
+        case .working: "hammer"
+        case .waiting: "exclamationmark.bubble"
+        case .checking: "checklist"
+        case .done: "checkmark.circle"
+        case .failed: "xmark.octagon"
+        case .paused: "pause.circle"
+        case .stuck: "exclamationmark.triangle"
+        }
+    }
+
+    var tone: Chip.Tone {
+        switch self {
+        case .idle, .queued: .neutral
+        case .working: .accent
+        case .checking: .info
+        case .waiting, .stuck, .paused: .warning
+        case .done: .done
+        case .failed: .danger
+        }
+    }
+
+    /// Whether a session is running for it right now.
+    var isLive: Bool { self == .working || self == .waiting || self == .checking }
+}
+
+public enum Money {
+    /// "$0.42", "$12.00"; anything above zero but under half a cent reads "<$0.01" so it never looks free.
+    public static func usd(_ value: Double) -> String {
+        if value > 0, value < 0.005 { return "<$0.01" }
+        return String(format: "$%.2f", value)
+    }
+
+    /// "$0.42 of $25.00".
+    public static func of(_ spent: Double, cap: Double?) -> String {
+        guard let cap else { return usd(spent) }
+        return "\(usd(spent)) of \(usd(cap))"
+    }
+}
+
+/// One line for an event in a project's activity list.
+public enum EventText {
+    public static func line(_ e: HubEvent) -> (title: String, detail: String?) {
+        let d = e.data
+        let role = d["role"]?.string == "verifier" ? "Verifier" : "Agent"
+        switch e.kind {
+        case "task_queued": return ("Task queued", d["brief"]?.string)
+        case "task_claimed": return ("Task started", nil)
+        case "session_started": return ((d["resumed"] == .bool(true)) ? "Session resumed" : "Session started", d["model"]?.string)
+        case "assistant_text": return ("\(role) said", d["text"]?.string)
+        case "tool_use": return ("\(role) used \(d["name"]?.string ?? "a tool")", d["summary"]?.string)
+        case "inbox_opened": return (d["kind"]?.string == "approval" ? "Asked for approval" : "Asked you", d["title"]?.string)
+        case "inbox_answered": return ((d["usedDefault"] == .bool(true)) ? "Answered with the suggestion" : "You answered", d["answer"]?.string)
+        case "tool_denied": return ("Refused \(d["name"]?.string ?? "a tool")", nil)
+        case "session_result":
+            let cost = d["costUsd"]?.number.map { Money.usd($0) }
+            return ("\(role) session ended", [d["subtype"]?.string, cost].compactMap { $0 }.joined(separator: " · "))
+        case "verify_started": return ("Independent check started", nil)
+        case "verdict": return (d["result"]?.string == "pass" ? "Check passed" : "Check failed", d["text"]?.string)
+        case "task_sent_back": return ("Sent back", d["reason"]?.string)
+        case "task_done": return ("Done", d["summary"]?.string)
+        case "task_failed": return ("Failed", d["reason"]?.string)
+        case "budget_blocked": return ("Stopped by the spend cap", d["reason"]?.string)
+        default: return (e.kind, nil)
+        }
+    }
+}

@@ -1,0 +1,104 @@
+import Foundation
+import Observation
+
+/// The app's live copy of the hub: refreshed whenever the hub's stream says something changed,
+/// and every few seconds when the stream is down.
+@MainActor @Observable
+public final class HubStore {
+    public private(set) var client: HubClient?
+    public private(set) var board: Board?
+    public private(set) var inbox: [InboxItem] = []
+    public private(set) var answered: [InboxItem] = []
+    public private(set) var live = false
+    public private(set) var lastError: String?
+    public private(set) var sending: Set<String> = []
+    private var streamTask: Task<Void, Never>?
+
+    public init() {
+        if let (url, token) = Credentials.load() { client = HubClient(baseURL: url, token: token) }
+    }
+
+    /// For previews and tests.
+    public init(board: Board?, inbox: [InboxItem]) {
+        self.board = board
+        self.inbox = inbox
+    }
+
+    public var isPaired: Bool { client != nil }
+
+    public func pair(_ p: Pairing) {
+        Credentials.save(p)
+        client = HubClient(baseURL: p.hub, token: p.token)
+        start()
+    }
+
+    public func project(_ id: String) -> ProjectRow? { board?.projects.first { $0.id == id } }
+
+    public func start() {
+        streamTask?.cancel()
+        guard let client else { return }
+        streamTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refresh()
+                do {
+                    try await client.stream { [weak self] in
+                        await self?.setLive(true)
+                        await self?.refresh()
+                    }
+                } catch {}
+                await self?.setLive(false)
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    public func stop() {
+        streamTask?.cancel()
+        streamTask = nil
+        live = false
+    }
+
+    private func setLive(_ value: Bool) { live = value }
+
+    public func refresh() async {
+        guard let client else { return }
+        do {
+            async let b = client.board()
+            async let open = client.inbox(status: "open")
+            async let done = client.inbox(status: "answered")
+            let (board, inbox, answered) = try await (b, open, done)
+            if board != self.board { self.board = board }
+            if inbox != self.inbox { self.inbox = inbox }
+            let recent = Array(answered.prefix(20))
+            if recent != self.answered { self.answered = recent }
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func answer(_ item: InboxItem, with label: String) async {
+        await send(item.id) { try await $0.answer(item.id, with: label) }
+    }
+
+    public func useDefault(_ item: InboxItem) async {
+        await send(item.id) { try await $0.useDefault(item.id) }
+    }
+
+    public func useAllDefaults() async {
+        await send("all") { try await $0.useAllDefaults() }
+    }
+
+    private func send(_ key: String, _ call: @escaping (HubClient) async throws -> some Any) async {
+        guard let client else { return }
+        sending.insert(key)
+        defer { sending.remove(key) }
+        do {
+            _ = try await call(client)
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
+        await refresh()
+    }
+}

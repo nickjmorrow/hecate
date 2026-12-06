@@ -1,0 +1,105 @@
+# Hecate
+
+A personal orchestration app for Claude agents: a hub and a runner on one Mac start one Claude Agent SDK session per project, and a SwiftUI app for Mac and iPhone shows them on one board, with one inbox for every question and approval and a hard spend cap. Built for one owner watching several agent projects from a phone.
+
+## What it does
+
+- **One board**: every project with its state (working, waiting on you, checking, done, failed, stuck), what it is doing now or last did, how long ago, the independent check's verdict and its cost. The state is worked out by the hub from events, never typed by an agent. Goals that span projects show one progress ring each.
+- **One inbox**: an agent's question (`AskUserQuestion`) or a tool call that needs a yes becomes an inbox item with 2 to 4 options and a suggested answer. The session waits until the answer comes from the app; no agent can answer one. Approvals show the exact command and suggest Deny. "Use all suggestions" answers questions only, never approvals.
+- **An independent check**: when a session ends, a separate read-only verifier session compares the work with the brief. Only a pass marks the project done; a fail sends it back once with the reason.
+- **Hard spend caps**: per month (default $25), per task ($2), per project and per goal. The runner checks them before each session and passes what is left as the session's budget; running tasks hold their share so two tasks cannot both spend the last dollars.
+- **Sandboxed sessions**: shell commands run inside the macOS sandbox (Seatbelt) with no opt-out. They cannot read Hecate's tokens or the API key, cannot reach the hub, and reach only the hosts on an allowlist (default: the npm registry).
+- **Live apps**: the Mac and iPhone apps refresh whenever the hub's event stream says something changed. Each install has its own token.
+- **A stand-in model**: a local fake of the Anthropic Messages API runs the whole path (the real SDK, real hooks) with no key and no cost.
+
+## How it works
+
+```
+  iPhone app ─┐                         ┌─ Mac app
+              └──── HTTP + event stream ┘    (SwiftUI on SharedUI)
+                          │  app tokens
+                    hub (127.0.0.1:8803, SQLite)
+                          │  runner token
+                       runner ── Agent SDK sessions (sandboxed), one per project
+                                 └─ verifier session (read-only)
+```
+
+- **Hub** (`src/hub`): one SQLite file of projects, tasks, events, inbox items, goals and costs, behind a small HTTP API. Listens on `127.0.0.1` only and checks a bearer token on every call; tokens are stored as SHA-256 hashes. App tokens can read the board and answer the inbox; only the runner token can post events and costs.
+- **Runner** (`src/runner`): claims tasks, starts or resumes the project's session, turns each SDK message into a hub event, and holds questions and approvals in the PreToolUse hook until the inbox answers. `guard.ts` decides which calls need the owner's yes (deletes, pushes, `sudo`, system settings); it reads command text, so it is not the boundary. The sandbox is.
+- **Stand-in model** (`src/stub`): plays scripted sessions, including one that tries the known ways out of the sandbox, so the tests prove the boundary holds.
+- **App** (`app/`): a Swift package of screens (`app/UI`) and an XcodeGen project for the Mac and iPhone apps (`app/App`). It holds no state of its own. See [app/README.md](app/README.md).
+
+## Tech stack
+
+Node 26 running TypeScript directly (no build step), `node:sqlite`, `node:test` and `@anthropic-ai/claude-agent-sdk` for the hub and runner. Swift 6 and SwiftUI on [SharedUI](https://github.com/nickjmorrow/shared-ui) for the apps (macOS 15, iOS 18), with XcodeGen, SwiftFormat and SwiftLint.
+
+## Getting started
+
+Requirements: macOS, [Node 26](https://nodejs.org), Xcode 16 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) for the apps.
+
+### Run the hub and runner
+
+```sh
+npm install
+bin/hecate start --stub                 # hub + runner + stand-in model, no key needed
+bin/hecate demo                         # a demo project and a task the stand-in can run
+bin/hecate start                        # hub + runner on the real model (needs an API key)
+```
+
+Other commands: `bin/hecate project <id> <name> <path>`, `bin/hecate goal <id> <title> --projects a,b`, `bin/hecate task <project> <brief>`, and `bin/hecate pair <device>`, which prints a `hecate://pair?…` link that gives one app install its own token.
+
+Hub data lives in `~/.hecate/` (database, token hashes). Settings go in `~/.hecate/config.json`:
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `port` | Hub port on `127.0.0.1` | `8803` |
+| `monthlyCapUsd`, `perTaskCapUsd` | Hard spend caps | `25`, `2` |
+| `apiKeyFile` | File holding the Anthropic API key (mode 600) | `~/.hecate/anthropic-api-key` |
+| `model`, `verifierModel` | Models for the work and the check | `claude-sonnet-5-5` |
+| `allowedDomains` | Hosts sandboxed shell commands may reach | `["registry.npmjs.org"]` |
+
+`HECATE_HOME` moves `~/.hecate`. The hub has no accounts and no TLS of its own: keep it on localhost, or put it behind a private network (for example `tailscale serve`, never a public tunnel) so only your devices reach it.
+
+### Build the apps
+
+```sh
+cp app/.env.example app/.env            # set DEVELOPMENT_TEAM for iPhone device builds
+app/scripts/build-mac.sh                # builds and installs /Applications/Hecate.app
+app/scripts/build-ios.sh sim            # simulator build
+```
+
+To build it yourself, change `bundleIdPrefix` in `app/App/project.yml` and set your own signing team.
+
+## Tests
+
+```sh
+npm test                                # node:test: 20 tests in 3 files
+npm run typecheck
+app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 7 Swift tests
+```
+
+The Node tests cover the hub API and token roles, caps and spend holds, releasing half-done tasks when the runner restarts, the guard's decisions, and end-to-end runs on the stand-in model: a question answered from the inbox, an approval, the verifier's verdict, the cap stopping a session, and a session trying seven ways out of the sandbox (reading the runner token, calling the hub, writing outside the project, asking to run unsandboxed) while the same call from outside the sandbox succeeds. The Swift tests decode the hub's JSON and check pairing links, money formatting and event text.
+
+## Status
+
+First version, run on one Mac with the stand-in model. Not yet checked: a real model run, the iPhone app against a live hub, and clicks on the app's buttons by a test. Known limits: sandboxed commands can still read files outside Hecate's own folder that the user can read; spend holds live in the hub's memory; one runner at a time.
+
+## Design
+
+Every screen's look comes from [Juice](https://tryjuice.ai), not from scratch: a short brief with real content, two to four directions, the owner picks one, and the SwiftUI screens are built 1:1 from it on SharedUI. The directions and the pick are in `design/`.
+
+## Project layout
+
+```
+src/hub/       HTTP API, SQLite store, event-derived board, tokens and config
+src/runner/    Agent SDK sessions, inbox hooks, guard, sandbox settings, verifier
+src/stub/      stand-in Anthropic Messages API for tests and demos
+src/cli.ts     bin/hecate
+test/          node:test suites (hub, guard, end to end)
+app/           SwiftUI app: UI package, XcodeGen project, scripts, lint rules
+design/        Juice directions, the pick, screenshots of the built app
+```
+
+## License
+
+See [LICENSE](LICENSE).

@@ -1,0 +1,493 @@
+// The hub's store: one SQLite file. The schema refuses impossible rows (an unknown event kind,
+// an answered item with no answer, a default that is not one of the options) so the board
+// cannot be built from bad data.
+import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
+import {
+  EVENT_KINDS,
+  type EventKind,
+  type HubEvent,
+  type InboxItem,
+  type InboxKind,
+  type Option,
+  type Project,
+  type Task,
+} from "../shared/types.ts";
+
+const kinds = EVENT_KINDS.map((k) => `'${k}'`).join(",");
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY CHECK (id GLOB '[a-z0-9]*' AND id NOT GLOB '*[^a-z0-9-]*'),
+  name TEXT NOT NULL CHECK (length(name) > 0),
+  path TEXT NOT NULL CHECK (path GLOB '/*'),
+  check_command TEXT,
+  budget_usd REAL CHECK (budget_usd IS NULL OR budget_usd >= 0),
+  sort REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS goals (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL CHECK (length(title) > 0),
+  budget_usd REAL CHECK (budget_usd IS NULL OR budget_usd >= 0),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS goal_projects (
+  goal_id TEXT NOT NULL REFERENCES goals(id),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  PRIMARY KEY (goal_id, project_id)
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  goal_id TEXT REFERENCES goals(id),
+  brief TEXT NOT NULL CHECK (length(brief) > 0),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  claimed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  task_id TEXT REFERENCES tasks(id),
+  role TEXT NOT NULL CHECK (role IN ('worker','verifier')),
+  sdk_session_id TEXT,
+  cost_total REAL NOT NULL DEFAULT 0 CHECK (cost_total >= 0),
+  started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE TABLE IF NOT EXISTS events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  task_id TEXT REFERENCES tasks(id),
+  session_id TEXT,
+  kind TEXT NOT NULL CHECK (kind IN (${kinds})),
+  data TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(data))
+);
+CREATE INDEX IF NOT EXISTS events_project ON events(project_id, seq);
+
+CREATE TABLE IF NOT EXISTS inbox (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  task_id TEXT REFERENCES tasks(id),
+  session_id TEXT,
+  grp TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('question','approval')),
+  title TEXT NOT NULL CHECK (length(title) > 0),
+  detail TEXT,
+  command TEXT,
+  options TEXT NOT NULL CHECK (json_valid(options) AND json_array_length(options) BETWEEN 2 AND 4),
+  default_label TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','answered','cancelled')),
+  answer TEXT,
+  used_default INTEGER NOT NULL DEFAULT 0 CHECK (used_default IN (0,1)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  answered_at TEXT,
+  CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
+  CHECK (kind = 'question' OR command IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS inbox_open ON inbox(status, created_at);
+
+CREATE TRIGGER IF NOT EXISTS inbox_default_is_an_option
+BEFORE INSERT ON inbox
+WHEN NOT EXISTS (SELECT 1 FROM json_each(NEW.options) WHERE json_extract(value, '$.label') = NEW.default_label)
+BEGIN SELECT RAISE(ABORT, 'default must be one of the options'); END;
+
+CREATE TABLE IF NOT EXISTS costs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  task_id TEXT REFERENCES tasks(id),
+  goal_id TEXT REFERENCES goals(id),
+  session_id TEXT,
+  role TEXT NOT NULL CHECK (role IN ('worker','verifier')),
+  usd REAL NOT NULL CHECK (usd >= 0),
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  model TEXT
+);
+
+CREATE TABLE IF NOT EXISTS runner (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  last_seen TEXT NOT NULL
+);
+`;
+
+type Row = Record<string, unknown>;
+
+const s = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+
+function toEvent(r: Row): HubEvent {
+  return {
+    seq: Number(r.seq),
+    at: String(r.at),
+    projectId: String(r.project_id),
+    taskId: s(r.task_id),
+    sessionId: s(r.session_id),
+    kind: r.kind as EventKind,
+    data: JSON.parse(String(r.data)),
+  };
+}
+
+function toItem(r: Row): InboxItem {
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    taskId: s(r.task_id),
+    sessionId: s(r.session_id),
+    group: s(r.grp),
+    kind: r.kind as InboxKind,
+    title: String(r.title),
+    detail: s(r.detail),
+    command: s(r.command),
+    options: JSON.parse(String(r.options)),
+    defaultLabel: String(r.default_label),
+    status: r.status as InboxItem["status"],
+    answer: s(r.answer),
+    usedDefault: r.used_default === 1,
+    createdAt: String(r.created_at),
+    answeredAt: s(r.answered_at),
+  };
+}
+
+function toProject(r: Row): Project {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    path: String(r.path),
+    checkCommand: s(r.check_command),
+    budgetUsd: r.budget_usd === null ? null : Number(r.budget_usd),
+    sort: Number(r.sort),
+  };
+}
+
+function toTask(r: Row): Task {
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    goalId: s(r.goal_id),
+    brief: String(r.brief),
+    createdAt: String(r.created_at),
+    claimedAt: s(r.claimed_at),
+  };
+}
+
+export class Store {
+  readonly db: DatabaseSync;
+
+  constructor(file: string) {
+    this.db = new DatabaseSync(file);
+    this.db.exec(SCHEMA);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private tx<T>(fn: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const out = fn();
+      this.db.exec("COMMIT");
+      return out;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  // Projects and goals
+
+  upsertProject(p: { id: string; name: string; path: string; checkCommand?: string | null; budgetUsd?: number | null; sort?: number }): Project {
+    this.db
+      .prepare(
+        `INSERT INTO projects (id, name, path, check_command, budget_usd, sort) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, path = excluded.path,
+           check_command = excluded.check_command, budget_usd = excluded.budget_usd, sort = excluded.sort`,
+      )
+      .run(p.id, p.name, p.path, p.checkCommand ?? null, p.budgetUsd ?? null, p.sort ?? 0);
+    return this.project(p.id)!;
+  }
+
+  project(id: string): Project | null {
+    const r = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as Row | undefined;
+    return r ? toProject(r) : null;
+  }
+
+  projects(): Project[] {
+    return (this.db.prepare("SELECT * FROM projects ORDER BY sort, name").all() as Row[]).map(toProject);
+  }
+
+  upsertGoal(g: { id: string; title: string; budgetUsd?: number | null; projectIds: string[] }): void {
+    this.tx(() => {
+      this.db
+        .prepare(
+          `INSERT INTO goals (id, title, budget_usd) VALUES (?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET title = excluded.title, budget_usd = excluded.budget_usd`,
+        )
+        .run(g.id, g.title, g.budgetUsd ?? null);
+      this.db.prepare("DELETE FROM goal_projects WHERE goal_id = ?").run(g.id);
+      const ins = this.db.prepare("INSERT INTO goal_projects (goal_id, project_id) VALUES (?, ?)");
+      for (const p of g.projectIds) ins.run(g.id, p);
+    });
+  }
+
+  goals(): { id: string; title: string; budgetUsd: number | null; projectIds: string[] }[] {
+    const rows = this.db.prepare("SELECT * FROM goals ORDER BY created_at").all() as Row[];
+    const links = this.db.prepare("SELECT project_id FROM goal_projects WHERE goal_id = ? ORDER BY project_id");
+    return rows.map((r) => ({
+      id: String(r.id),
+      title: String(r.title),
+      budgetUsd: r.budget_usd === null ? null : Number(r.budget_usd),
+      projectIds: (links.all(String(r.id)) as Row[]).map((l) => String(l.project_id)),
+    }));
+  }
+
+  goal(id: string): { id: string; title: string; budgetUsd: number | null } | null {
+    const r = this.db.prepare("SELECT * FROM goals WHERE id = ?").get(id) as Row | undefined;
+    return r ? { id: String(r.id), title: String(r.title), budgetUsd: r.budget_usd === null ? null : Number(r.budget_usd) } : null;
+  }
+
+  // Events
+
+  addEvent(e: { projectId: string; taskId?: string | null; sessionId?: string | null; kind: EventKind; data?: Record<string, unknown> }): HubEvent {
+    const r = this.db
+      .prepare("INSERT INTO events (project_id, task_id, session_id, kind, data) VALUES (?, ?, ?, ?, ?) RETURNING *")
+      .get(e.projectId, e.taskId ?? null, e.sessionId ?? null, e.kind, JSON.stringify(e.data ?? {})) as Row;
+    return toEvent(r);
+  }
+
+  events(projectId: string, afterSeq = 0, limit = 500): HubEvent[] {
+    return (
+      this.db.prepare("SELECT * FROM events WHERE project_id = ? AND seq > ? ORDER BY seq LIMIT ?").all(projectId, afterSeq, limit) as Row[]
+    ).map(toEvent);
+  }
+
+  /** Events that can change a board row, newest last. Text and tool chatter are left out. */
+  stateEvents(projectId: string, limit = 50): HubEvent[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM (SELECT * FROM events WHERE project_id = ? AND kind NOT IN ('assistant_text','tool_use')
+           ORDER BY seq DESC LIMIT ?) ORDER BY seq`,
+        )
+        .all(projectId, limit) as Row[]
+    ).map(toEvent);
+  }
+
+  lastSeq(): number {
+    const r = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS n FROM events").get() as Row;
+    return Number(r.n);
+  }
+
+  // Tasks and sessions
+
+  addTask(t: { projectId: string; goalId?: string | null; brief: string }): Task {
+    return this.tx(() => {
+      const id = randomUUID();
+      this.db.prepare("INSERT INTO tasks (id, project_id, goal_id, brief) VALUES (?, ?, ?, ?)").run(id, t.projectId, t.goalId ?? null, t.brief);
+      this.addEvent({ projectId: t.projectId, taskId: id, kind: "task_queued", data: { brief: t.brief, goalId: t.goalId ?? null } });
+      return this.task(id)!;
+    });
+  }
+
+  task(id: string): Task | null {
+    const r = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as Row | undefined;
+    return r ? toTask(r) : null;
+  }
+
+  /** Hands the oldest unclaimed task to the runner, one per project at a time. */
+  claimTask(): Task | null {
+    return this.tx(() => {
+      const r = this.db
+        .prepare(
+          `SELECT * FROM tasks t WHERE claimed_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND o.claimed_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN ('task_done','task_failed','budget_blocked')))
+           ORDER BY created_at LIMIT 1`,
+        )
+        .get() as Row | undefined;
+      if (!r) return null;
+      this.db.prepare("UPDATE tasks SET claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(String(r.id));
+      this.addEvent({ projectId: String(r.project_id), taskId: String(r.id), kind: "task_claimed" });
+      return this.task(String(r.id));
+    });
+  }
+
+  /** After a runner restart: tasks it had claimed but never finished are marked failed, so their projects are free again. */
+  releaseOrphans(): number {
+    return this.tx(() => {
+      const rows = this.db
+        .prepare(
+          `SELECT id, project_id FROM tasks o WHERE claimed_at IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN ('task_done','task_failed','budget_blocked'))`,
+        )
+        .all() as Row[];
+      for (const r of rows) {
+        this.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE task_id = ? AND status = 'open'").run(String(r.id));
+        this.addEvent({ projectId: String(r.project_id), taskId: String(r.id), kind: "task_failed", data: { reason: "The runner stopped in the middle of this task. Queue it again to retry." } });
+      }
+      return rows.length;
+    });
+  }
+
+  addSession(x: { projectId: string; taskId: string | null; role: "worker" | "verifier" }): string {
+    const id = randomUUID();
+    this.db.prepare("INSERT INTO sessions (id, project_id, task_id, role) VALUES (?, ?, ?, ?)").run(id, x.projectId, x.taskId, x.role);
+    return id;
+  }
+
+  /** The SDK reports a resumed session's cost as a running total; the runner stores it here to work out each run's share. */
+  setSdkSession(id: string, sdkSessionId: string, costTotal?: number): void {
+    this.db.prepare("UPDATE sessions SET sdk_session_id = ?, cost_total = COALESCE(?, cost_total) WHERE id = ?").run(sdkSessionId, costTotal ?? null, id);
+  }
+
+  /** The SDK session of the project's last worker, so the next task can resume it, and its running cost total. */
+  lastWorkerSdkSession(projectId: string): { sdkSessionId: string | null; costTotal: number } {
+    const r = this.db
+      .prepare("SELECT sdk_session_id FROM sessions WHERE project_id = ? AND role = 'worker' AND sdk_session_id IS NOT NULL ORDER BY rowid DESC LIMIT 1")
+      .get(projectId) as Row | undefined;
+    if (!r) return { sdkSessionId: null, costTotal: 0 };
+    const t = this.db.prepare("SELECT MAX(cost_total) AS n FROM sessions WHERE sdk_session_id = ?").get(String(r.sdk_session_id)) as Row;
+    return { sdkSessionId: String(r.sdk_session_id), costTotal: Number(t.n ?? 0) };
+  }
+
+  // Inbox
+
+  addInbox(x: {
+    projectId: string;
+    taskId?: string | null;
+    sessionId?: string | null;
+    group?: string | null;
+    kind: InboxKind;
+    title: string;
+    detail?: string | null;
+    command?: string | null;
+    options: Option[];
+    defaultLabel: string;
+  }): InboxItem {
+    return this.tx(() => {
+      const id = randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO inbox (id, project_id, task_id, session_id, grp, kind, title, detail, command, options, default_label)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          x.projectId,
+          x.taskId ?? null,
+          x.sessionId ?? null,
+          x.group ?? null,
+          x.kind,
+          x.title,
+          x.detail ?? null,
+          x.command ?? null,
+          JSON.stringify(x.options),
+          x.defaultLabel,
+        );
+      this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
+      return this.item(id)!;
+    });
+  }
+
+  item(id: string): InboxItem | null {
+    const r = this.db.prepare("SELECT * FROM inbox WHERE id = ?").get(id) as Row | undefined;
+    return r ? toItem(r) : null;
+  }
+
+  inbox(status: "open" | "answered" | "all" = "open", limit = 200): InboxItem[] {
+    const sql =
+      status === "all"
+        ? "SELECT * FROM inbox ORDER BY created_at DESC LIMIT ?"
+        : `SELECT * FROM inbox WHERE status = '${status}' ORDER BY created_at ${status === "open" ? "ASC" : "DESC"} LIMIT ?`;
+    return (this.db.prepare(sql).all(limit) as Row[]).map(toItem);
+  }
+
+  openCount(projectId: string): number {
+    const r = this.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE project_id = ? AND status = 'open'").get(projectId) as Row;
+    return Number(r.n);
+  }
+
+  /** Records his answer. Only the hub's app-facing route calls this; the runner has no way to. */
+  answer(id: string, answer: string, usedDefault: boolean): InboxItem {
+    return this.tx(() => {
+      const item = this.item(id);
+      if (!item) throw new HttpError(404, "no such item");
+      if (item.status !== "open") throw new HttpError(409, `item is ${item.status}`);
+      if (!item.options.some((o) => o.label === answer)) throw new HttpError(400, "answer must be one of the options");
+      this.db
+        .prepare("UPDATE inbox SET status = 'answered', answer = ?, used_default = ?, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+        .run(answer, usedDefault ? 1 : 0, id);
+      this.addEvent({
+        projectId: item.projectId,
+        taskId: item.taskId,
+        sessionId: item.sessionId,
+        kind: "inbox_answered",
+        data: { itemId: id, answer, usedDefault, kind: item.kind },
+      });
+      return this.item(id)!;
+    });
+  }
+
+  cancelOpenForSession(sessionId: string): void {
+    this.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE session_id = ? AND status = 'open'").run(sessionId);
+  }
+
+  // Costs
+
+  addCost(c: {
+    projectId: string;
+    taskId?: string | null;
+    sessionId?: string | null;
+    role: "worker" | "verifier";
+    usd: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    model?: string | null;
+  }): void {
+    const goalId = c.taskId ? (this.task(c.taskId)?.goalId ?? null) : null;
+    this.db
+      .prepare("INSERT INTO costs (project_id, task_id, goal_id, session_id, role, usd, input_tokens, output_tokens, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(c.projectId, c.taskId ?? null, goalId, c.sessionId ?? null, c.role, c.usd, c.inputTokens ?? 0, c.outputTokens ?? 0, c.model ?? null);
+  }
+
+  spent(where: { projectId?: string; goalId?: string; taskId?: string; since?: string }): number {
+    const clauses: string[] = [];
+    const args: string[] = [];
+    if (where.projectId) (clauses.push("project_id = ?"), args.push(where.projectId));
+    if (where.goalId) (clauses.push("goal_id = ?"), args.push(where.goalId));
+    if (where.taskId) (clauses.push("task_id = ?"), args.push(where.taskId));
+    if (where.since) (clauses.push("at >= ?"), args.push(where.since));
+    const sql = `SELECT COALESCE(SUM(usd), 0) AS n FROM costs${clauses.length ? " WHERE " + clauses.join(" AND ") : ""}`;
+    return Number((this.db.prepare(sql).get(...args) as Row).n);
+  }
+
+  // Runner liveness
+
+  runnerSeen(): void {
+    this.db
+      .prepare("INSERT INTO runner (id, last_seen) VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(id) DO UPDATE SET last_seen = excluded.last_seen")
+      .run();
+  }
+
+  runnerLastSeen(): string | null {
+    const r = this.db.prepare("SELECT last_seen FROM runner WHERE id = 1").get() as Row | undefined;
+    return r ? String(r.last_seen) : null;
+  }
+}
+
+export class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}

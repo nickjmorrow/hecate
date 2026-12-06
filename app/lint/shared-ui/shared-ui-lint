@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""SharedUI's checks for an app: the consumer lint rules, and no unlisted lint or format suppressions.
+
+Usage, from the app's root:  lint/shared-ui/shared-ui-lint [--allow FILE] [--root DIR] PATH...
+
+  PATH...   files or folders the SharedUI lint rules apply to (the migrated screens, or the whole app).
+            Test code is skipped. With no PATH only the suppression check runs.
+  --allow   the app's list of permitted suppressions (default: lint/suppressions.allow under the root).
+  --root    the app's root (default: the current folder). The suppression check covers every non-test Swift
+            file under it.
+
+A file the rules can't apply to (one that wraps or shadows the font API itself) is left out of them with a line in
+the allow-list, `file | exclude | reason`. That needs no comment in the code, so the app's own SwiftLint run has
+nothing to call a superfluous or blanket disable. A folder is `folder/ | exclude | reason`.
+
+This file and consumer.swiftlint.yml are copies from the shared-ui repo, put here by its `lint/sync`. Don't edit
+them: the copy is checked against the hash in VERSION. Change them in shared-ui and sync again.
+"""
+import argparse, hashlib, os, re, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG = os.path.join(HERE, "consumer.swiftlint.yml")
+SUPPRESSION = re.compile(r"(swiftlint|swiftformat):disable\S*.*")
+
+
+def content_hash():
+    digest = hashlib.sha256()
+    for path in (CONFIG, os.path.abspath(__file__)):
+        with open(path, "rb") as f:
+            digest.update(f.read())
+    return digest.hexdigest()
+
+
+def verify_copy():
+    """In an app, the vendored files must match the hash `lint/sync` recorded. (shared-ui itself has no VERSION.)"""
+    version = os.path.join(HERE, "VERSION")
+    if not os.path.exists(version):
+        return True
+    recorded = dict(line.strip().split(": ", 1) for line in open(version) if ": " in line).get("sha256")
+    if recorded == content_hash():
+        return True
+    print("lint/shared-ui was edited by hand: its files no longer match the hash in VERSION.\n"
+          "Restore them (git checkout lint/shared-ui) or copy them again with shared-ui's lint/sync.\n"
+          "To change a rule, change it in the shared-ui repo.")
+    return False
+
+
+def is_test(path):
+    return "/Tests/" in "/" + path or path.endswith("Tests.swift") or "/lint/shared-ui/" in "/" + path
+
+
+def swift_files(root):
+    """Tracked and new Swift files under root, relative to it, without tests, build output or ignored files."""
+    try:
+        out = subprocess.run(["git", "-C", root, "ls-files", "-co", "--exclude-standard", "--", "*.swift"],
+                             capture_output=True, text=True, check=True).stdout
+        files = [f for f in out.splitlines() if os.path.exists(os.path.join(root, f))]
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        files = [os.path.relpath(os.path.join(d, f), root) for d, _, names in os.walk(root)
+                 if ".build" not in d for f in names if f.endswith(".swift")]
+    return sorted(f for f in files if not is_test(f))
+
+
+def is_excluded(path, excluded):
+    return any(path == e or (e.endswith("/") and path.startswith(e)) for e in excluded)
+
+
+def run_rules(root, paths, files, excluded):
+    wanted = [os.path.normpath(p) for p in paths]
+    covered = [f for f in files if any(f == w or f.startswith(w.rstrip("/") + "/") or w == "." for w in wanted)]
+    if not covered:
+        print("SharedUI lint rules: no Swift files under " + ", ".join(paths) + ".")
+        return False
+    chosen = [f for f in covered if not is_excluded(f, excluded)]
+    if not chosen:
+        print(f"SharedUI lint rules: all {len(covered)} file(s) are excluded in the allow-list.")
+        return True
+    result = subprocess.run(["swiftlint", "lint", "--quiet", "--strict", "--no-cache", "--config", CONFIG] + chosen,
+                            cwd=root, capture_output=True, text=True)
+    findings = [line for line in result.stdout.splitlines() if "shared_ui_" in line]
+    for line in findings:
+        print(line)
+    if result.returncode != 0 and not findings:
+        print(result.stdout + result.stderr)
+        return False
+    if findings:
+        print(f"\n{len(findings)} SharedUI lint finding(s). Each message names the replacement; fix the code, don't disable the rule.")
+        return False
+    print(f"SharedUI lint rules: {len(chosen)} file(s) clean.")
+    return True
+
+
+def read_allow(path):
+    """Lines of `file | directive | reason`. Blank lines and # comments are skipped."""
+    entries, problems = set(), []
+    if not os.path.exists(path):
+        return entries, problems
+    for number, raw in enumerate(open(path), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) != 3 or not all(parts):
+            problems.append(f"{path}:{number}: expected `file | directive | reason`, each part filled in.")
+            continue
+        entries.add((parts[0], parts[1]))
+    return entries, problems
+
+
+def split_excludes(root, files, allowed, allow_path):
+    """Takes the `file | exclude | reason` lines out of the allow-list. One that matches no file is a problem."""
+    excluded = {f for f, directive in allowed if directive == "exclude"}
+    shown = os.path.relpath(allow_path, root)
+    problems = [f"{shown}: `{e} | exclude` matches no Swift file. Remove the line."
+                for e in sorted(excluded) if not any(is_excluded(f, {e}) for f in files)]
+    return excluded, {entry for entry in allowed if entry[1] != "exclude"}, problems
+
+
+def check_suppressions(root, files, allow_path, allowed, problems):
+    found = set()
+    where = {}
+    for f in files:
+        with open(os.path.join(root, f), encoding="utf-8", errors="replace") as source:
+            for number, line in enumerate(source, 1):
+                match = SUPPRESSION.search(line)
+                if match:
+                    key = (f, " ".join(match.group(0).split()))
+                    found.add(key)
+                    where.setdefault(key, number)
+    problems = list(problems)
+    shown = os.path.relpath(allow_path, root)
+    for f, directive in sorted(found - allowed):
+        hint = (f"\n    For a SharedUI rule a whole file can't follow, remove the comment and list the file instead:\n"
+                f"    {f} | exclude | <why the rules can't apply to this file>") if "shared_ui_" in directive else ""
+        problems.append(f"{f}:{where[(f, directive)]}: `{directive}` turns a check off.\n"
+                        f"    Fix the code so the check passes. If the check is truly wrong here, add this line to {shown}:\n"
+                        f"    {f} | {directive} | <why the check is wrong here>{hint}")
+    for f, directive in sorted(allowed - found):
+        problems.append(f"{shown}: `{f} | {directive}` is listed but no longer in the code. Remove the line.")
+    for problem in problems:
+        print(problem)
+    if problems:
+        print(f"\n{len(problems)} suppression problem(s).")
+        return False
+    print(f"Suppressions: {len(found)} in the code, all listed in {shown}." if found else "Suppressions: none.")
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("paths", nargs="*")
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--allow")
+    args = parser.parse_args()
+    root = os.path.abspath(args.root)
+    allow = os.path.abspath(args.allow) if args.allow else os.path.join(root, "lint", "suppressions.allow")
+    ok = verify_copy()
+    files = swift_files(root)
+    allowed, problems = read_allow(allow)
+    excluded, allowed, stale = split_excludes(root, files, allowed, allow)
+    if args.paths:
+        ok = run_rules(root, args.paths, files, excluded) and ok
+    ok = check_suppressions(root, files, allow, allowed, problems + stale) and ok
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

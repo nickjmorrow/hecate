@@ -1,0 +1,170 @@
+import SharedUI
+import SwiftUI
+
+/// One inbox for every question and approval from every project. Each has a suggested answer;
+/// "Use all suggestions" answers the questions only, never an approval. Design B (see Look.swift).
+public struct InboxView: View {
+    @Environment(HubStore.self) private var store
+
+    public init() {}
+
+    private var openQuestions: Int { store.inbox.filter { $0.kind == .question }.count }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Look.sectionGap) {
+                VStack(spacing: Look.cardGap) {
+                    ForEach(store.inbox) { InboxCard(item: $0) }
+                }
+                if !store.answered.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        SectionLabel("Answered")
+                        VStack(spacing: 0) {
+                            ForEach(Array(store.answered.prefix(8).enumerated()), id: \.element.id) { index, item in
+                                if index > 0 { Divider().overlay(ThemeColor.line) }
+                                AnsweredRow(item: item)
+                            }
+                        }
+                        .cardSurface(.rows)
+                    }
+                }
+            }
+            .lookScreen()
+        }
+        .screenSurface()
+        .overlay {
+            if store.inbox.isEmpty, store.answered.isEmpty, store.board != nil {
+                EmptyState("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
+            }
+        }
+        .navigationTitle("Inbox")
+        .toolbar {
+            if openQuestions > 0 {
+                ToolbarItem {
+                    Button("Use all suggestions") { Task { await store.useAllDefaults() } }
+                        .buttonStyle(.secondary(fills: false))
+                        .controlSize(.small)
+                        .disabled(store.sending.contains("all"))
+                        .accessibilityHint("Answers every open question with its suggested answer. Approvals are left for you.")
+                }
+            }
+        }
+        .refreshable { await store.refresh() }
+    }
+}
+
+struct AnsweredRow: View {
+    @Environment(HubStore.self) private var store
+    let item: InboxItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(item.title).textRole(.callout).foregroundStyle(ThemeColor.text).lineLimit(2)
+            Text("\(store.project(item.projectId)?.name ?? item.projectId) · \(item.usedDefault ? "suggestion" : "you"): \(item.answer ?? "")\(item.answeredAt.map { " · \(DisplayFormat.ago($0))" } ?? "")")
+                .textRole(.fine).foregroundStyle(ThemeColor.dim)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.m)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A question or approval, as in B: project and kind, the title, the exact command for an approval, the options
+/// with the suggested one picked, then Answer and Use suggestion side by side.
+struct InboxCard: View {
+    @Environment(HubStore.self) private var store
+    let item: InboxItem
+    @State private var choice: String?
+
+    private var selected: String { choice ?? item.defaultLabel }
+    private var busy: Bool { store.sending.contains(item.id) }
+    private var isApproval: Bool { item.kind == .approval }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s + Space.xxs) {
+            HStack(spacing: Space.s) {
+                Text(store.project(item.projectId)?.name ?? item.projectId).textRole(.fine, weight: .medium).foregroundStyle(ThemeColor.dim)
+                Spacer(minLength: 0)
+                Chip(isApproval ? "Approval" : "Question", tone: isApproval ? .danger : .neutral)
+            }
+            .accessibilityElement(children: .combine)
+
+            Text(item.title).textRole(.headline, weight: .semibold).foregroundStyle(ThemeColor.text)
+            if let detail = item.detail, !detail.isEmpty {
+                Text(detail).textRole(.secondary).foregroundStyle(ThemeColor.dim)
+            }
+            if let command = item.command {
+                Text(command)
+                    .mono(.caption)
+                    .foregroundStyle(ThemeColor.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .insetSurface(compact: true)
+                    .accessibilityLabel("Exact command: \(command)")
+            }
+
+            VStack(spacing: Space.xs + Space.xxs) {
+                ForEach(item.options, id: \.label) { option in
+                    OptionRow(option: option, isSelected: selected == option.label, isSuggested: option.label == item.defaultLabel,
+                              isRefusal: isApproval && option.label == "Deny") {
+                        choice = option.label
+                    }
+                }
+            }
+
+            HStack(spacing: Space.s) {
+                Button { Task { await store.answer(item, with: selected) } } label: { Text("Answer").frame(maxWidth: .infinity) }
+                    .buttonStyle(.primary(compact: true))
+                    .disabled(busy)
+                    .accessibilityHint("Sends \(selected)")
+                Button { Task { await store.useDefault(item) } } label: { Text("Use suggestion").frame(maxWidth: .infinity) }
+                    .buttonStyle(.secondary(fills: false))
+                    .disabled(busy)
+                    .accessibilityHint("Sends \(item.defaultLabel)")
+            }
+        }
+        .cardSurface(.compact)
+    }
+}
+
+/// One answer as in B: a radio mark and its label, "Suggested" in green on the default (in red when the default is
+/// to refuse), and an outline in the accent on the picked one (red when it refuses).
+struct OptionRow: View {
+    let option: Option
+    let isSelected: Bool
+    let isSuggested: Bool
+    var isRefusal = false
+    let pick: () -> Void
+
+    private var mark: ThemeColor { isRefusal ? ThemeColor.danger : ThemeColor.accent }
+
+    var body: some View {
+        Button(action: pick) {
+            HStack(alignment: .top, spacing: Space.s) {
+                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(isSelected ? mark : ThemeColor.faint)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(option.label).textRole(.callout).foregroundStyle(ThemeColor.text)
+                    if !option.text.isEmpty { Text(option.text).textRole(.fine).foregroundStyle(ThemeColor.dim) }
+                }
+                Spacer(minLength: 0)
+                if isSuggested {
+                    Text("Suggested").textRole(.fine, weight: .medium).foregroundStyle(isRefusal ? ThemeColor.danger : ThemeColor.done)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: Target.minimum - Space.s, alignment: .leading)
+            .padding(.horizontal, Space.s + Space.xxs)
+            .padding(.vertical, Space.s)
+            .background(isSelected ? AnyShapeStyle(ThemeColor.field) : AnyShapeStyle(Color.clear),
+                        in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                .strokeBorder(isSelected ? mark : ThemeColor.line))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.pressable)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint(isSuggested ? "Suggested answer" : "")
+    }
+}

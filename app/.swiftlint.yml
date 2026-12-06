@@ -1,0 +1,24 @@
+# Lint for mistakes, not style: SwiftFormat owns layout. Short names (db, op, w) and long lines are this codebase's style.
+included: [UI, App]
+excluded: ["**/.build", "**/*.noindex", App/Hecate.xcodeproj, lint/shared-ui]
+disabled_rules:
+  - identifier_name
+  - line_length
+  - trailing_comma
+  - vertical_whitespace
+  - statement_position
+  - opening_brace
+  - large_tuple
+  - nesting
+  - multiple_closures_with_trailing_closure
+  - todo
+  - switch_case_alignment
+  - implicit_optional_initialization
+  - optional_data_string_conversion
+# Size limits warn and never fail the check: they mark files worth splitting.
+file_length: { warning: 800, error: 100000 }
+type_body_length: { warning: 600, error: 100000 }
+function_body_length: { warning: 120, error: 100000 }
+cyclomatic_complexity: { warning: 25, error: 100000 }
+function_parameter_count: { warning: 8, error: 100000 }
+type_name: { min_length: 2, max_length: 60 }

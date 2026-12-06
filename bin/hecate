@@ -1,0 +1,3 @@
+#!/bin/sh
+# Hecate: hub, runner and admin commands. See src/cli.ts.
+exec node "$(dirname "$0")/../src/cli.ts" "$@"

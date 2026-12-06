@@ -1,0 +1,139 @@
+import Foundation
+
+/// The hub's JSON, as the app reads it. The hub works out every state; the app only shows it.
+public struct Board: Codable, Equatable, Sendable {
+    public var at: Date
+    public var seq: Int
+    public var runner: Runner
+    public var spend: Spend
+    public var projects: [ProjectRow]
+    public var goals: [GoalRow]
+
+    public struct Runner: Codable, Equatable, Sendable {
+        public var online: Bool
+        public var lastSeen: Date?
+    }
+
+    public struct Spend: Codable, Equatable, Sendable {
+        public var monthUsd: Double
+        public var monthCapUsd: Double
+        public var totalUsd: Double
+    }
+}
+
+public enum ProjectState: String, Codable, Sendable, CaseIterable {
+    case idle, queued, working, waiting, checking, done, failed, paused, stuck
+}
+
+public struct Verdict: Codable, Equatable, Sendable {
+    public var result: String
+    public var text: String
+    public var at: Date
+    public var passed: Bool { result == "pass" }
+}
+
+public struct ProjectRow: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var state: ProjectState
+    public var stateAt: Date?
+    public var doing: String?
+    public var lastDone: String?
+    public var lastDoneAt: Date?
+    public var verdict: Verdict?
+    public var needsYou: Bool
+    public var openItems: Int
+    public var costUsd: Double
+    public var monthCostUsd: Double
+    public var budgetUsd: Double?
+}
+
+public struct GoalRow: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var title: String
+    public var budgetUsd: Double?
+    public var costUsd: Double
+    public var projects: [Member]
+    /// Set only for a goal that spans projects: the one progress bar the board allows.
+    public var progress: Double?
+
+    public struct Member: Codable, Equatable, Sendable {
+        public var projectId: String
+        public var done: Bool
+    }
+}
+
+public struct Option: Codable, Equatable, Hashable, Sendable {
+    public var label: String
+    public var text: String
+}
+
+public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
+    public enum Kind: String, Codable, Sendable { case question, approval }
+    public enum Status: String, Codable, Sendable { case open, answered, cancelled }
+
+    public var id: String
+    public var projectId: String
+    public var kind: Kind
+    public var title: String
+    public var detail: String?
+    public var command: String?
+    public var options: [Option]
+    public var defaultLabel: String
+    public var status: Status
+    public var answer: String?
+    public var usedDefault: Bool
+    public var createdAt: Date
+    public var answeredAt: Date?
+}
+
+public struct HubEvent: Codable, Equatable, Identifiable, Sendable {
+    public var seq: Int
+    public var at: Date
+    public var kind: String
+    public var data: [String: JSONValue]
+    public var id: Int { seq }
+}
+
+/// Just enough of JSON to read an event's data.
+public enum JSONValue: Codable, Equatable, Sendable {
+    case string(String), number(Double), bool(Bool), null, other
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null } else if let b = try? c.decode(Bool.self) { self = .bool(b) } else if let n = try? c.decode(Double.self) { self = .number(n) } else if let s = try? c.decode(String.self) { self = .string(s) } else { self = .other }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case let .string(s): try c.encode(s)
+        case let .number(n): try c.encode(n)
+        case let .bool(b): try c.encode(b)
+        case .null, .other: try c.encodeNil()
+        }
+    }
+
+    public var string: String? { if case let .string(s) = self { s } else { nil } }
+    public var number: Double? { if case let .number(n) = self { n } else { nil } }
+}
+
+public enum HubJSON {
+    /// The hub writes ISO 8601 times with milliseconds.
+    public static let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .custom { decoder in
+            let s = try decoder.singleValueContainer().decode(String.self)
+            if let date = parse(s) { return date }
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad date \(s)"))
+        }
+        return d
+    }()
+
+    static func parse(_ s: String) -> Date? {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFraction.date(from: s) { return d }
+        return ISO8601DateFormatter().date(from: s)
+    }
+}

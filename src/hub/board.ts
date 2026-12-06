@@ -1,0 +1,141 @@
+// The board: each project's state worked out from its events, stamped with the hub's clock.
+// Nothing here is typed by an agent; an agent's words only ever appear as "doing" and "last done".
+import type { HubEvent, ProjectState } from "../shared/types.ts";
+import type { Store } from "./db.ts";
+
+/** How long the runner may stay silent before live rows are shown as stuck. */
+export const RUNNER_STALE_MS = 45_000;
+
+export interface Derived {
+  state: ProjectState;
+  stateAt: string | null;
+  doing: string | null;
+  lastDone: string | null;
+  lastDoneAt: string | null;
+  verdict: { result: "pass" | "fail"; text: string; at: string } | null;
+}
+
+const LIVE: ProjectState[] = ["working", "waiting", "checking"];
+
+/** Pure: replay a project's state events (oldest first). */
+export function derive(events: HubEvent[], openItems: number, runnerOnline: boolean): Derived {
+  let state = "idle" as ProjectState;
+  let stateAt: string | null = null;
+  let doing: string | null = null;
+  let lastDone: string | null = null;
+  let lastDoneAt: string | null = null;
+  let verdict: Derived["verdict"] = null;
+  const briefs = new Map<string, string>();
+
+  const set = (next: ProjectState, at: string) => {
+    if (next !== state) {
+      state = next;
+      stateAt = at;
+    }
+  };
+
+  for (const e of events) {
+    switch (e.kind) {
+      case "task_queued":
+        if (e.taskId) briefs.set(e.taskId, String(e.data.brief ?? ""));
+        if (!LIVE.includes(state)) set("queued", e.at);
+        break;
+      case "task_claimed":
+        doing = (e.taskId && briefs.get(e.taskId)) || doing;
+        set("working", e.at);
+        break;
+      case "session_started":
+      case "inbox_answered":
+      case "task_sent_back":
+        set("working", e.at);
+        break;
+      case "inbox_opened":
+        set("waiting", e.at);
+        break;
+      case "verify_started":
+        set("checking", e.at);
+        break;
+      case "verdict":
+        verdict = { result: e.data.result === "pass" ? "pass" : "fail", text: String(e.data.text ?? ""), at: e.at };
+        break;
+      case "task_done":
+        lastDone = String(e.data.summary ?? doing ?? "");
+        lastDoneAt = e.at;
+        doing = null;
+        set("done", e.at);
+        break;
+      case "task_failed":
+        doing = null;
+        set("failed", e.at);
+        break;
+      case "budget_blocked":
+        doing = null;
+        set("paused", e.at);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // Open items decide "waiting" whatever order the events came in.
+  if (openItems > 0 && state === "working") state = "waiting";
+  if (openItems === 0 && state === "waiting") state = "working";
+  if (LIVE.includes(state) && !runnerOnline) state = "stuck";
+
+  return { state, stateAt, doing, lastDone, lastDoneAt, verdict };
+}
+
+export function runnerOnline(store: Store, now = Date.now()): boolean {
+  const seen = store.runnerLastSeen();
+  return seen !== null && now - Date.parse(seen) < RUNNER_STALE_MS;
+}
+
+export function monthStart(now = new Date()): string {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+}
+
+export function board(store: Store, monthlyCapUsd: number, now = Date.now()) {
+  const online = runnerOnline(store, now);
+  const since = monthStart(new Date(now));
+  const projects = store.projects().map((p) => {
+    const open = store.openCount(p.id);
+    const d = derive(store.stateEvents(p.id), open, online);
+    return {
+      id: p.id,
+      name: p.name,
+      ...d,
+      needsYou: open > 0,
+      openItems: open,
+      costUsd: store.spent({ projectId: p.id }),
+      monthCostUsd: store.spent({ projectId: p.id, since }),
+      budgetUsd: p.budgetUsd,
+    };
+  });
+
+  const doneIn = store.db.prepare(
+    `SELECT 1 FROM events e JOIN tasks t ON t.id = e.task_id
+     WHERE t.goal_id = ? AND t.project_id = ? AND e.kind = 'task_done' LIMIT 1`,
+  );
+  const goals = store.goals().map((g) => {
+    const members = g.projectIds.map((pid) => ({ projectId: pid, done: doneIn.get(g.id, pid) !== undefined }));
+    const doneCount = members.filter((m) => m.done).length;
+    return {
+      id: g.id,
+      title: g.title,
+      budgetUsd: g.budgetUsd,
+      costUsd: store.spent({ goalId: g.id }),
+      projects: members,
+      // One progress bar, and only for a goal that spans projects.
+      progress: members.length > 1 ? doneCount / members.length : null,
+    };
+  });
+
+  return {
+    at: new Date(now).toISOString(),
+    seq: store.lastSeq(),
+    runner: { online, lastSeen: store.runnerLastSeen() },
+    spend: { monthUsd: store.spent({ since }), monthCapUsd: monthlyCapUsd, totalUsd: store.spent({}) },
+    projects,
+    goals,
+  };
+}

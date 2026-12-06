@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hecate — Board, Inbox, Costs</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ground: #f6f4f7;
+    --stage-glow: #d7d4e1;
+    --ink: #1c2420;
+    --ink-sub: #525955;
+    --ink-body: #565b57;
+    --ink-nav: #454b47;
+    --rule: #dedde0;
+
+    --bezel: #0c0e14;
+    --bezel-ring: #bfc2c6;
+    --side-btn: #23262d;
+    --screen: #101118;
+    --island: #020204;
+    --home-bar: #333333;
+
+    --surface-header: #20212a;
+    --surface-card: #202129;
+    --surface-approval: #242630;
+    --surface-input: #2c2d36;
+    --border-app: #282a33;
+    --tab-rule: #25262d;
+    --tab-glyph: #62656d;
+
+    --text-primary: #ffffff;
+    --text-secondary: #8b8d92;
+    --text-meta: #8d9095;
+
+    --state-done: #43a780;
+    --state-working: #a6a8ae;
+    --state-waiting: #a6a6ae;
+    --state-checking: #d4a72a;
+    --state-failed: #d76b6b;
+    --state-stuck: #d99b2a;
+    --state-paid: #5287c6;
+
+    --bar-track: #2c2d36;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    background: var(--ground);
+    color: var(--ink);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+  }
+
+  .canvas {
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 36px 28px 56px;
+  }
+
+  .top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 24px;
+    margin-bottom: 28px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .brand-wordmark {
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: -0.65px;
+    color: var(--ink);
+  }
+
+  .brand-note {
+    font-size: 14px;
+    color: var(--ink-sub);
+    letter-spacing: -0.1px;
+  }
+
+  .stage {
+    background: radial-gradient(ellipse 75% 58% at 50% 0%, var(--stage-glow) 0%, var(--ground) 70%);
+    border-radius: 28px;
+    padding: 40px 28px 44px;
+  }
+
+  .phones-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 372px));
+    justify-content: center;
+    gap: 32px;
+    align-items: start;
+  }
+
+  .phone-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    opacity: 0;
+    transform: translateY(18px);
+    animation: settle-in 750ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .phone-col:nth-child(1) { animation-delay: 80ms; }
+  .phone-col:nth-child(2) { animation-delay: 180ms; }
+  .phone-col:nth-child(3) { animation-delay: 280ms; }
+
+  @keyframes settle-in {
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .screen-caption {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-nav);
+    letter-spacing: -0.1px;
+  }
+
+  /* iPhone Hardware Frame */
+  .iphone {
+    position: relative;
+    width: 100%;
+    max-width: 372px;
+    aspect-ratio: 390 / 844;
+    background: var(--bezel);
+    border-radius: 56px;
+    padding: 10px;
+    border: 2px solid var(--bezel-ring);
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Side hardware buttons */
+  .iphone::before,
+  .iphone::after {
+    content: "";
+    position: absolute;
+    background: var(--side-btn);
+    border-radius: 2px;
+  }
+
+  .iphone::before {
+    left: -5px;
+    top: 132px;
+    width: 3px;
+    height: 46px;
+    box-shadow: 0 58px 0 var(--side-btn);
+  }
+
+  .iphone::after {
+    right: -5px;
+    top: 170px;
+    width: 3px;
+    height: 74px;
+  }
+
+  .screen {
+    position: relative;
+    flex: 1;
+    background: var(--screen);
+    border-radius: 46px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    color: var(--text-primary);
+  }
+
+  /* Status Bar & Dynamic Island */
+  .status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 13px 24px 8px;
+    flex-shrink: 0;
+  }
+
+  .status-time {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    width: 44px;
+  }
+
+  .island {
+    width: 104px;
+    height: 28px;
+    background: var(--island);
+    border-radius: 20px;
+  }
+
+  .status-icons {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    width: 44px;
+    color: var(--text-primary);
+  }
+
+  /* App Header */
+  .app-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 18px 12px;
+    flex-shrink: 0;
+  }
+
+  .app-title {
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--text-primary);
+    letter-spacing: 0;
+  }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--surface-header);
+    border: 1px solid var(--border-app);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--state-done);
+    animation: live-pulse 2.4s ease-in-out infinite;
+  }
+
+  @keyframes live-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+  }
+
+  .toolbar-btn {
+    appearance: none;
+    background: var(--surface-header);
+    border: 1px solid var(--border-app);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 6px 10px;
+    border-radius: 9px;
+    cursor: pointer;
+    transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+
+  .toolbar-btn:hover {
+    background: var(--surface-input);
+    border-color: #3a3d49;
+  }
+
+  .toolbar-btn.applied {
+    color: var(--state-done);
+    border-color: rgba(67, 167, 128, 0.4);
+  }
+
+  /* Scrollable Screen Body */
+  .screen-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    scrollbar-width: none;
+  }
+
+  .screen-body::-webkit-scrollbar {
+    display: none;
+  }
+
+  .section-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
+    letter-spacing: 0.01em;
+  }
+
+  .card-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .card {
+    background: var(--surface-card);
+    border-radius: 16px;
+    padding: 13px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.03);
+  }
+
+  /* Board: Goal Card with Progress Ring */
+  .goal-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .goal-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .goal-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .goal-meta {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .ring-wrap {
+    position: relative;
+    width: 38px;
+    height: 38px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+  }
+
+  .ring-wrap svg {
+    transform: rotate(-90deg);
+  }
+
+  .ring-label {
+    position: absolute;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--state-done);
+  }
+
+  /* Board: Project Cards */
+  .proj-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .proj-name-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .state-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .dot-done { background: var(--state-done); }
+  .dot-waiting { background: var(--state-waiting); }
+  .dot-working { background: var(--state-working); }
+  .dot-checking { background: var(--state-checking); }
+  .dot-failed { background: var(--state-failed); }
+  .dot-stuck { background: var(--state-stuck); }
+
+  .proj-name {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .state-text {
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+
+  .text-done { color: var(--state-done); }
+  .text-waiting { color: var(--state-waiting); }
+  .text-working { color: var(--state-working); }
+
+  .proj-line {
+    font-size: 12.5px;
+    line-height: 1.42;
+    color: var(--text-primary);
+    margin-bottom: 5px;
+  }
+
+  .proj-line .muted {
+    color: var(--text-secondary);
+  }
+
+  .proj-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--text-meta);
+  }
+
+  .verdict {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .verdict-passed {
+    color: var(--state-done);
+  }
+
+  .verdict-waiting {
+    color: var(--state-stuck);
+  }
+
+  .cost-val {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-meta);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Inbox Cards */
+  .inbox-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+  }
+
+  .inbox-project {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .kind-tag {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--surface-approval);
+  }
+
+  .kind-tag.approval {
+    color: var(--state-failed);
+  }
+
+  .inbox-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.32;
+    margin-bottom: 9px;
+  }
+
+  .cmd-box {
+    background: var(--surface-approval);
+    border: 1px solid var(--border-app);
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin-bottom: 9px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    color: var(--text-primary);
+    overflow-x: auto;
+  }
+
+  .options-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .option-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: transparent;
+    border: 1px solid var(--border-app);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 150ms ease, background 150ms ease;
+  }
+
+  .option-row:hover {
+    border-color: #3d404d;
+  }
+
+  .option-row.selected {
+    background: var(--surface-approval);
+    border-color: var(--state-paid);
+  }
+
+  .option-row.selected.deny-opt {
+    border-color: var(--state-failed);
+  }
+
+  .option-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .radio-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1.5px solid var(--tab-glyph);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .option-row.selected .radio-dot {
+    border-color: var(--state-paid);
+  }
+
+  .option-row.selected.deny-opt .radio-dot {
+    border-color: var(--state-failed);
+  }
+
+  .radio-dot::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: transparent;
+  }
+
+  .option-row.selected .radio-dot::after {
+    background: var(--state-paid);
+  }
+
+  .option-row.selected.deny-opt .radio-dot::after {
+    background: var(--state-failed);
+  }
+
+  .suggested-tag {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--state-done);
+    flex-shrink: 0;
+  }
+
+  .suggested-tag.deny-tag {
+    color: var(--state-failed);
+  }
+
+  .card-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .btn-primary {
+    flex: 1;
+    appearance: none;
+    background: var(--text-primary);
+    color: var(--screen);
+    border: 1px solid var(--text-primary);
+    border-radius: 9px;
+    padding: 7px 10px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 150ms ease;
+  }
+
+  .btn-primary:hover {
+    opacity: 0.9;
+  }
+
+  .btn-secondary {
+    flex: 1;
+    appearance: none;
+    background: transparent;
+    color: var(--text-primary);
+    border: 1px solid var(--border-app);
+    border-radius: 9px;
+    padding: 7px 10px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 150ms ease, border-color 150ms ease;
+  }
+
+  .btn-secondary:hover {
+    background: var(--surface-approval);
+    border-color: #3a3d49;
+  }
+
+  .card-answered-note {
+    display: none;
+    font-size: 11.5px;
+    color: var(--state-done);
+    margin-top: 8px;
+  }
+
+  .card.answered .card-answered-note {
+    display: block;
+  }
+
+  /* Costs Screen */
+  .cap-amount {
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--text-primary);
+    letter-spacing: -0.5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cap-of {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--text-secondary);
+  }
+
+  .cap-sub {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+    margin-bottom: 10px;
+  }
+
+  .cost-bar-track {
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--bar-track);
+    overflow: hidden;
+  }
+
+  .cost-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--state-paid);
+    transition: width 700ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .cap-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 8px;
+    font-size: 11.5px;
+    color: var(--text-meta);
+  }
+
+  .all-time-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .all-time-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .all-time-val {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cost-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 11px 14px;
+  }
+
+  .cost-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+  }
+
+  .cost-row-name {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .cost-row-amt {
+    font-weight: 600;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cost-row-meta {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  /* Tab Bar */
+  .tab-bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    border-top: 1px solid var(--tab-rule);
+    background: var(--screen);
+    padding: 9px 10px 6px;
+    flex-shrink: 0;
+  }
+
+  .tab-item {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    color: var(--tab-glyph);
+    font-size: 10.5px;
+    font-weight: 500;
+    text-decoration: none;
+  }
+
+  .tab-item.active {
+    color: var(--text-primary);
+  }
+
+  .tab-icon-wrap {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 18px;
+  }
+
+  .tab-badge {
+    position: absolute;
+    top: -4px;
+    right: -7px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--state-failed);
+    color: #ffffff;
+    font-size: 9.5px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    line-height: 1;
+  }
+
+  .home-indicator {
+    width: 100px;
+    height: 4px;
+    border-radius: 5px;
+    background: var(--home-bar);
+    margin: 6px auto 8px;
+    flex-shrink: 0;
+  }
+
+  @media (max-width: 1120px) {
+    .phones-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+    }
+    .stage {
+      padding: 28px 18px 32px;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .phones-grid {
+      grid-template-columns: minmax(0, 372px);
+      gap: 36px;
+    }
+    .top-bar {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .phone-col {
+      opacity: 1;
+      transform: none;
+      animation: none;
+    }
+    .live-dot {
+      animation: none;
+    }
+  }
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <header class="top-bar">
+      <div class="brand">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M16.5 3.5C11.2 4.4 7.2 8.9 7.2 14.3C7.2 17.7 8.9 20.6 11.5 22.3C6.8 21.8 3.2 17.8 3.2 13C3.2 7.8 7.4 3.5 12.7 3.5H16.5Z" fill="#1c2420"/>
+          <path d="M17.8 4.8L12.6 11.4L19.6 14.2C18.8 18.2 15.6 21.3 11.6 22C16.8 21.6 20.8 17.3 20.8 12C20.8 9.2 19.7 6.7 17.8 4.8Z" fill="#525955"/>
+        </svg>
+        <span class="brand-wordmark">Hecate</span>
+      </div>
+      <div class="brand-note">iPhone — Board, Inbox, and Costs</div>
+    </header>
+
+    <main class="stage">
+      <div class="phones-grid">
+
+        <!-- SCREEN 1: BOARD -->
+        <section class="phone-col" aria-label="Board screen">
+          <div class="iphone">
+            <div class="screen">
+              <div class="status-bar">
+                <span class="status-time">9:41</span>
+                <div class="island" aria-hidden="true"></div>
+                <div class="status-icons" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="18" x2="4" y2="14"/><line x1="9" y1="18" x2="9" y2="11"/><line x1="14" y1="18" x2="14" y2="8"/><line x1="19" y1="18" x2="19" y2="5"/></svg>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="17" height="10" rx="2"/><line x1="22" y1="10" x2="22" y2="14"/></svg>
+                </div>
+              </div>
+
+              <div class="app-header">
+                <h1 class="app-title">Board</h1>
+                <div class="live-pill" title="Connected to Mac hub">
+                  <span class="live-dot" aria-hidden="true"></span>
+                  <span>Live</span>
+                </div>
+              </div>
+
+              <div class="screen-body">
+                <div>
+                  <div class="section-label">Goals</div>
+                  <div class="card goal-card">
+                    <div class="goal-info">
+                      <div class="goal-title">Demo greeting</div>
+                      <div class="goal-meta">1 of 1 projects done · $0.05 of $1.00</div>
+                    </div>
+                    <div class="ring-wrap" role="img" aria-label="1 of 1 projects done">
+                      <svg width="38" height="38" viewBox="0 0 38 38">
+                        <circle cx="19" cy="19" r="15" fill="none" stroke="#2c2d36" stroke-width="3.5"/>
+                        <circle cx="19" cy="19" r="15" fill="none" stroke="#43a780" stroke-width="3.5" stroke-dasharray="94.25" stroke-dashoffset="0" stroke-linecap="round"/>
+                      </svg>
+                      <span class="ring-label">1/1</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="section-label">Projects</div>
+                  <div class="card-stack">
+
+                    <article class="card">
+                      <div class="proj-top">
+                        <div class="proj-name-wrap">
+                          <span class="state-dot dot-done" aria-hidden="true"></span>
+                          <span class="proj-name">Demo</span>
+                        </div>
+                        <span class="state-text text-done">Done</span>
+                      </div>
+                      <div class="proj-line">
+                        <span class="muted">Last:</span> Wrote GREETING.md with “Hello from Hecate” · <span class="muted">2 min ago</span>
+                      </div>
+                      <div class="proj-footer">
+                        <span class="verdict verdict-passed">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>
+                          check passed
+                        </span>
+                        <span class="cost-val">$0.05</span>
+                      </div>
+                    </article>
+
+                    <article class="card">
+                      <div class="proj-top">
+                        <div class="proj-name-wrap">
+                          <span class="state-dot dot-waiting" aria-hidden="true"></span>
+                          <span class="proj-name">Tend</span>
+                        </div>
+                        <span class="state-text text-waiting">Waiting on you</span>
+                      </div>
+                      <div class="proj-line">
+                        <span class="muted">Now:</span> Asking which greeting GREETING.md should use
+                      </div>
+                      <div class="proj-footer">
+                        <span class="verdict verdict-waiting">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                          1 item for you
+                        </span>
+                        <span class="cost-val">$0.02</span>
+                      </div>
+                    </article>
+
+                    <article class="card">
+                      <div class="proj-top">
+                        <div class="proj-name-wrap">
+                          <span class="state-dot dot-working" aria-hidden="true"></span>
+                          <span class="proj-name">Forge</span>
+                        </div>
+                        <span class="state-text text-working">Working</span>
+                      </div>
+                      <div class="proj-line">
+                        <span class="muted">Now:</span> Running the tests · <span class="muted">since 4 min</span>
+                      </div>
+                      <div class="proj-footer">
+                        <span class="verdict">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                          Running
+                        </span>
+                        <span class="cost-val">$0.31</span>
+                      </div>
+                    </article>
+
+                  </div>
+                </div>
+              </div>
+
+              <nav class="tab-bar" aria-label="Board tabs">
+                <span class="tab-item active">
+                  <span class="tab-icon-wrap">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  </span>
+                  <span>Board</span>
+                </span>
+                <span class="tab-item">
+                  <span class="tab-icon-wrap">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h5l2 3h2l2-3h5"/><path d="M5 5h14l2 8v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6l2-8z"/></svg>
+                    <span class="tab-badge" data-inbox-badge>2</span>
+                  </span>
+                  <span>Inbox</span>
+                </span>
+                <span class="tab-item">
+                  <span class="tab-icon-wrap">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="3" x2="12" y2="21"/><path d="M16.5 7.5c0-2-2-3.5-4.5-3.5s-4.5 1.5-4.5 3.5c0 4 9 2.5 9 7 0 2-2 3.5-4.5 3.5s-4.5-1.5-4.5-3.5"/></svg>
+                  </span>
+                  <span>Costs</span>
+                </span>
+              </nav>
+              <div class="home-indicator" aria-hidden="true"></div>
+            </div>
+          </div>
+          <div class="screen-caption">1. Board</div>
+        </section>
+
+        <!-- SCREEN 2: INBOX -->
+        <section class="phone-col" aria-label="Inbox screen">
+          <div class="iphone">
+            <div class="screen">
+              <div class="status-bar">
+                <span class="status-time">9:41</span>
+                <div class="island" aria-hidden="true"></div>
+                <div class="status-icons" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="18" x2="4" y2="14"/><line x1="9" y1="18" x2="9" y2="11"/><line x1="14" y1="18" x2="14" y2="8"/><line x1="19" y1="18" x2="19" y2="5"/></svg>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="17" height="10" rx="2"/><line x1="22" y1="10" x2="22" y2="14"/></svg>
+                </div>
+              </div>
+
+              <div class="app-header">
+                <h1 class="app-title">Inbox</h1>
+                <button type="button" class="toolbar-btn" id="useAllSuggestionsBtn">Use all suggestions</button>
+              </div>
+
+              <div class="screen-body">
+                <div class="card-stack">
+
+                  <!-- Question Card: Tend -->
+                  <article class="card inbox-card" data-kind="question" data-suggested="Hello (Recommended)">
+                    <div class="inbox-meta">
+                      <span class="inbox-project">Tend</span>
+                      <span class="kind-tag">Question</span>
+                    </div>
+                    <div class="inbox-title">Which greeting should GREETING.md use?</div>
+                    <div class="options-list" role="radiogroup" aria-label="Greeting options">
+                      <button type="button" class="option-row selected" data-value="Hello (Recommended)">
+                        <span class="option-left">
+                          <span class="radio-dot" aria-hidden="true"></span>
+                          <span>Hello (Recommended)</span>
+                        </span>
+                        <span class="suggested-tag">Suggested</span>
+                      </button>
+                      <button type="button" class="option-row" data-value="Howdy">
+                        <span class="option-left">
+                          <span class="radio-dot" aria-hidden="true"></span>
+                          <span>Howdy</span>
+                        </span>
+                      </button>
+                    </div>
+                    <div class="card-actions">
+                      <button type="button" class="btn-primary js-answer">Answer</button>
+                      <button type="button" class="btn-secondary js-use-suggestion">Use suggestion</button>
+                    </div>
+                    <div class="card-answered-note">Sent to Tend.</div>
+                  </article>
+
+                  <!-- Approval Card: Demo -->
+                  <article class="card inbox-card" data-kind="approval" data-suggested="Deny">
+                    <div class="inbox-meta">
+                      <span class="inbox-project">Demo</span>
+                      <span class="kind-tag approval">Approval</span>
+                    </div>
+                    <div class="inbox-title">Remove the old draft</div>
+                    <div class="cmd-box">rm -f DRAFT.md</div>
+                    <div class="options-list" role="radiogroup" aria-label="Approval options">
+                      <button type="button" class="option-row" data-value="Allow">
+                        <span class="option-left">
+                          <span class="radio-dot" aria-hidden="true"></span>
+                          <span>Allow</span>
+                        </span>
+                      </button>
+                      <button type="button" class="option-row selected deny-opt" data-value="Deny">
+                        <span class="option-left">
+                          <span class="radio-dot" aria-hidden="true"></span>
+                          <span>Deny</span>
+                        </span>
+                        <span class="suggested-tag deny-tag">Suggested</span>
+                      </button>
+                    </div>
+                    <div class="card-actions">
+                      <button type="button" class="btn-primary js-answer">Answer</button>
+                      <button type="button" class="btn-secondary js-use-suggestion">Use suggestion</button>
+                    </div>
+                    <div class="card-answered-note">Sent to Demo.</div>
+                  </article>
+
+                </div>
+              </div>
+
+              <nav class="tab-bar" aria-label="Inbox tabs">
+                <span class="tab-item">
+                  <span class="tab-icon-wrap">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  </span>
+                  <span>Board</span>
+                </span>
+                <span class="tab-item active">
+                  <span class="tab-icon-wrap">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h5l2 3h2l2-3h5"/><path d="M5 5h14l2 8v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6l2-8z"/></svg>
+                    <span class="tab-badge" data-inbox-badge>2</span>
+                  </span>
+                  <span>Inbox</span>
+                </span>
+                <span class="tab-item">
+                  <span class="tab-icon-wrap">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="3" x2="12" y2="21"/><path d="M16.5 7.5c0-2-2-3.5-4.5-3.5s-4.5 1.5-4.5 3.5c0 4 9 2.5 9 7 0 2-2 3.5-4.5 3.5s-4.5-1.5-4.5-3.5"/></svg>
+                  </span>
+                  <span>Costs</span>
+                </span>
+              </nav>
+              <div class="home-indicator" aria-hidden="true"></div>
+            </div>
+          </div>
+          <div class="screen-caption">2. Inbox</div>
+        </section>
+
+        <!-- SCREEN 3: COSTS -->
+        <section class="phone-col" aria-label="Costs screen">
+          <div class="iphone">
+            <div class="screen">
+              <div class="status-bar">
+                <span class="status-time">9:41</span>
+                <div class="island" aria-hidden="true"></div>
+                <div class="status-icons" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="18" x2="4" y2="14"/><line x1="9" y1="18" x2="9" y2="11"/><line x1="14" y1="18" x2="14" y2="8"/><line x1="19" y1="18" x2="19" y2="5"/></svg>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="17" height="10" rx="2"/><line x1="22" y1="10" x2="22" y2="14"/></svg>
+                </div>
+              </div>
+
+              <div class="app-header">
+                <h1 class="app-title">Costs</h1>
+              </div>
+
+              <div class="screen-body">
+                <div>
+                  <div class="section-label">This month</div>
+                  <div class="card">
+                    <div class="cap-amount">$0.05 <span class="cap-of">of $25.00</span></div>
+                    <div class="cap-sub">Estimated spend against hard monthly cap</div>
+                    <div class="cost-bar-track">
+                      <div class="cost-bar-fill" style="width: 2%;"></div>
+                    </div>
+                    <div class="cap-footer">
+                      <span>0.2% used</span>
+                      <span>$24.95 left</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="card all-time-row">
+                  <span class="all-time-label">All time</span>
+                  <span class="all-time-val">$0.38</span>
+                </div>
+
+                <div>
+                  <div class="section-label">Projects</div>
+                  <div class="card-stack">
+                    <div class="card cost-row">
+                      <div class="cost-row-top">
+                        <span class="cost-row-name"><span class="state-dot dot-working"></span>Forge</span>
+                        <span class="cost-row-amt">$0.31</span>
+                      </div>
+                      <div class="cost-bar-track">
+                        <div class="cost-bar-fill" style="width: 82%;"></div>
+                      </div>
+                    </div>
+
+                    <div class="card cost-row">
+                      <div class="cost-row-top">
+                        <span class="cost-row-name"><span class="state-dot dot-done"></span>Demo</span>
+                        <span class="cost-row-amt">$0.05</span>
+                      </div>
+                      <div class="cost-bar-track">
+                        <div class="cost-bar-fill" style="width: 13%;"></div>
+                      </div>
+                    </div>
+
+                    <div class="card cost-row">
+                      <div class="cost-row-top">
+                        <span class="cost-row-name"><span class="state-dot dot-waiting"></span>Tend</span>
+                        <span class="cost-row-amt">$0.02</span>
+                      </div>
+                      <div class="cost-bar-track">
+                        <div class="cost-bar-fill" style="width: 5%;"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="section-label">Goals</div>
+                  <div class="card cost-row">
+                    <div class="cost-row-top">
+                      <span class="cost-row-name">Demo greeting</span>
+                      <span class="cost-row-amt">$0.05</span>
+                    </div>
+                    <div class="cost-row-meta">$0.05 of $1.00</div>
+                  </div>
+                </div>
+              </div>
+
+              <nav class="tab-bar" aria-label="Costs tabs">
+                <span class="tab-item">
+                  <span class="tab-icon-wrap">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  </span>
+                  <span>Board</span>
+                </span>
+                <span class="tab-item">
+                  <span class="tab-icon-wrap">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h5l2 3h2l2-3h5"/><path d="M5 5h14l2 8v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6l2-8z"/></svg>
+                    <span class="tab-badge" data-inbox-badge>2</span>
+                  </span>
+                  <span>Inbox</span>
+                </span>
+                <span class="tab-item active">
+                  <span class="tab-icon-wrap">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="3" x2="12" y2="21"/><path d="M16.5 7.5c0-2-2-3.5-4.5-3.5s-4.5 1.5-4.5 3.5c0 4 9 2.5 9 7 0 2-2 3.5-4.5 3.5s-4.5-1.5-4.5-3.5"/></svg>
+                  </span>
+                  <span>Costs</span>
+                </span>
+              </nav>
+              <div class="home-indicator" aria-hidden="true"></div>
+            </div>
+          </div>
+          <div class="screen-caption">3. Costs</div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const cards = document.querySelectorAll('.inbox-card');
+      const badges = document.querySelectorAll('[data-inbox-badge]');
+      const useAllBtn = document.getElementById('useAllSuggestionsBtn');
+
+      function updateBadges() {
+        const remaining = document.querySelectorAll('.inbox-card:not(.answered)').length;
+        badges.forEach(b => {
+          b.textContent = remaining;
+          b.style.display = remaining > 0 ? 'grid' : 'none';
+        });
+      }
+
+      cards.forEach(card => {
+        const options = card.querySelectorAll('.option-row');
+        const answerBtn = card.querySelector('.js-answer');
+        const useSugBtn = card.querySelector('.js-use-suggestion');
+        const note = card.querySelector('.card-answered-note');
+        const suggestedVal = card.dataset.suggested;
+
+        options.forEach(opt => {
+          opt.addEventListener('click', () => {
+            options.forEach(o => o.classList.remove('selected'));
+            opt.classList.add('selected');
+            card.classList.remove('answered');
+            updateBadges();
+          });
+        });
+
+        answerBtn.addEventListener('click', () => {
+          const selected = card.querySelector('.option-row.selected');
+          const val = selected ? selected.dataset.value : suggestedVal;
+          note.textContent = 'Sent “' + val + '”.';
+          card.classList.add('answered');
+          updateBadges();
+        });
+
+        useSugBtn.addEventListener('click', () => {
+          options.forEach(o => {
+            o.classList.toggle('selected', o.dataset.value === suggestedVal);
+          });
+          note.textContent = 'Sent suggested: “' + suggestedVal + '”.';
+          card.classList.add('answered');
+          updateBadges();
+        });
+      });
+
+      if (useAllBtn) {
+        useAllBtn.addEventListener('click', () => {
+          cards.forEach(card => {
+            if (card.dataset.kind === 'question') {
+              const suggestedVal = card.dataset.suggested;
+              card.querySelectorAll('.option-row').forEach(o => {
+                o.classList.toggle('selected', o.dataset.value === suggestedVal);
+              });
+              card.querySelector('.card-answered-note').textContent = 'Sent suggested: “' + suggestedVal + '”.';
+              card.classList.add('answered');
+            }
+          });
+          useAllBtn.classList.add('applied');
+          useAllBtn.textContent = 'Suggestions sent';
+          updateBadges();
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

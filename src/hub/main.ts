@@ -1,0 +1,20 @@
+// Starts the hub on 127.0.0.1 only. Tailnet access, when wanted, is a separate `tailscale serve` step.
+import { join } from "node:path";
+import { Store } from "./db.ts";
+import { createHub } from "./server.ts";
+import { ensureHome, loadConfig } from "./config.ts";
+
+const dir = ensureHome();
+const config = loadConfig();
+const store = new Store(join(dir, "hub.sqlite"));
+const hub = createHub({ store, config });
+hub.server.listen(config.port, "127.0.0.1", () => {
+  console.log(`hub listening on http://127.0.0.1:${config.port} (data in ${dir})`);
+});
+const stop = async () => {
+  await hub.close();
+  store.close();
+  process.exit(0);
+};
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);

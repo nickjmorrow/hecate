@@ -1,0 +1,135 @@
+import Foundation
+import Security
+
+/// Talks to the hub with this install's app token. The token can read the board and answer the inbox.
+public struct HubClient: Sendable {
+    public let baseURL: URL
+    let token: String
+    let session: URLSession
+
+    public init(baseURL: URL, token: String, session: URLSession = .shared) {
+        self.baseURL = baseURL
+        self.token = token
+        self.session = session
+    }
+
+    public enum Failure: Error, Equatable, LocalizedError {
+        case http(Int, String)
+        public var errorDescription: String? {
+            switch self { case let .http(code, message): "The hub said \(code): \(message)" }
+        }
+    }
+
+    func request(_ method: String, _ path: String, body: [String: Any]? = nil) -> URLRequest {
+        var r = URLRequest(url: baseURL.appending(path: path))
+        r.httpMethod = method
+        r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        r.timeoutInterval = 15
+        if let body {
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            r.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        return r
+    }
+
+    func send<T: Decodable>(_ r: URLRequest, as _: T.Type) async throws -> T {
+        let (data, response) = try await session.data(for: r)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else {
+            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? ""
+            throw Failure.http(code, message)
+        }
+        return try HubJSON.decoder.decode(T.self, from: data)
+    }
+
+    public func board() async throws -> Board { try await send(request("GET", "/v1/board"), as: Board.self) }
+    public func inbox(status: String = "open") async throws -> [InboxItem] {
+        var r = request("GET", "/v1/inbox")
+        r.url = r.url?.appending(queryItems: [URLQueryItem(name: "status", value: status)])
+        return try await send(r, as: [InboxItem].self)
+    }
+    public func events(project: String) async throws -> [HubEvent] {
+        try await send(request("GET", "/v1/projects/\(project)/events"), as: [HubEvent].self)
+    }
+    public func answer(_ id: String, with label: String) async throws -> InboxItem {
+        try await send(request("POST", "/v1/inbox/\(id)/answer", body: ["answer": label]), as: InboxItem.self)
+    }
+    public func useDefault(_ id: String) async throws -> InboxItem {
+        try await send(request("POST", "/v1/inbox/\(id)/answer", body: ["useDefault": true]), as: InboxItem.self)
+    }
+    /// Questions only: the hub never grants an approval by default.
+    public func useAllDefaults(project: String? = nil) async throws {
+        struct Count: Decodable { let answered: Int }
+        _ = try await send(request("POST", "/v1/inbox/defaults", body: project.map { ["projectId": $0] } ?? [:]), as: Count.self)
+    }
+
+    /// Calls `onChange` each time the hub says something changed, until the task is cancelled or the stream drops.
+    public func stream(onChange: @Sendable () async -> Void) async throws {
+        var r = request("GET", "/v1/stream")
+        r.timeoutInterval = 60 * 60
+        let (bytes, response) = try await session.bytes(for: r)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.http((response as? HTTPURLResponse)?.statusCode ?? 0, "stream") }
+        for try await line in bytes.lines where line.hasPrefix("data:") {
+            await onChange()
+        }
+    }
+}
+
+/// A `hecate://pair?hub=…&token=…` link, made by `bin/hecate pair <device>` on the hub's Mac.
+public struct Pairing: Equatable, Sendable {
+    public var hub: URL
+    public var token: String
+    public var device: String?
+
+    public init?(url: URL) {
+        guard url.scheme == "hecate", url.host() == "pair",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let hubText = items.first(where: { $0.name == "hub" })?.value, let hub = URL(string: hubText),
+              hub.scheme == "http" || hub.scheme == "https",
+              let token = items.first(where: { $0.name == "token" })?.value, !token.isEmpty
+        else { return nil }
+        self.hub = hub
+        self.token = token
+        device = items.first(where: { $0.name == "device" })?.value
+    }
+}
+
+/// Where this install keeps its hub address and app token.
+/// iPhone: the token in the Keychain. Mac: a mode-600 file in ~/.hecate, the folder the runner keeps agents out of;
+/// the Mac app is rebuilt and re-signed often, and a Keychain item would then prompt on every new build.
+public enum Credentials {
+    static let service = "com.nicholai.hecate.hub"
+    static let hubKey = "hecate.hubURL"
+
+    public static func save(_ p: Pairing) {
+        UserDefaults.standard.set(p.hub.absoluteString, forKey: hubKey)
+        #if os(macOS)
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".hecate")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let file = dir.appending(path: "mac-app-token")
+        FileManager.default.createFile(atPath: file.path, contents: Data(p.token.utf8), attributes: [.posixPermissions: 0o600])
+        #else
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "app"]
+        SecItemDelete(base as CFDictionary)
+        var add = base
+        add[kSecValueData as String] = Data(p.token.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
+        #endif
+    }
+
+    public static func load() -> (URL, String)? {
+        guard let s = UserDefaults.standard.string(forKey: hubKey), let url = URL(string: s) else { return nil }
+        #if os(macOS)
+        let file = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".hecate/mac-app-token")
+        guard let data = FileManager.default.contents(atPath: file.path), let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else { return nil }
+        return (url, token)
+        #else
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "app",
+                                    kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data, let token = String(data: data, encoding: .utf8) else { return nil }
+        return (url, token)
+        #endif
+    }
+}

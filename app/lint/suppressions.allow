@@ -1,0 +1,5 @@
+# Lint and format suppressions this app permits, one per line:
+#   file | directive | reason
+# A file the SharedUI rules cannot apply to: file | exclude | reason   (no comment in the code)
+# lint/shared-ui/shared-ui-lint fails on any swiftlint:disable or swiftformat:disable in app code that is not listed here,
+# and on any line here that is no longer in the code.
