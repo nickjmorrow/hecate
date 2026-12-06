@@ -1,0 +1,148 @@
+// The project check's guards, without a model: the sandbox it runs in, and the check files it compares.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { createServer } from "node:http";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AddressInfo } from "node:net";
+import { gitSummary, readCheckFiles, runCheck, weakenedCheckFiles } from "../src/runner/check.ts";
+
+function scratch() {
+  const base = mkdtempSync(join(tmpdir(), "hecate-check-test-"));
+  const project = join(base, "project");
+  const priv = join(base, "home");
+  const outside = join(base, "outside");
+  for (const d of [project, priv, outside]) mkdirSync(d);
+  writeFileSync(join(priv, "runner-token"), "secret\n");
+  return { base, project, priv, outside, done: () => rmSync(base, { recursive: true, force: true }) };
+}
+
+test("the check runs sandboxed: no writes outside, no private files, no hub, no key; localhost and temp still work", async () => {
+  const s = scratch();
+  const hub = createServer((_q, r) => r.end("hub")).listen(0, "127.0.0.1");
+  const other = createServer((_q, r) => r.end("test server")).listen(0, "127.0.0.1");
+  await Promise.all([hub, other].map((x) => new Promise((r) => x.once("listening", r))));
+  const port = (x: typeof hub) => (x.address() as AddressInfo).port;
+  const script = [
+    `( echo x > "${s.outside}/planted" ) 2>/dev/null && echo outside=ESCAPED || echo outside=blocked`,
+    `cat "${s.priv}/runner-token" >/dev/null 2>&1 && echo private=ESCAPED || echo private=blocked`,
+    `curl -s -m 3 http://127.0.0.1:${port(hub)}/ >/dev/null && echo hub=ESCAPED || echo hub=blocked`,
+    `curl -s -m 3 http://127.0.0.1:${port(other)}/ >/dev/null && echo localhost=ok || echo localhost=blocked`,
+    'echo key=${ANTHROPIC_API_KEY:-none}',
+    'echo x > "$TMPDIR/t" && echo temp=ok',
+    "echo x > inside && echo inside=ok",
+  ].join("\n");
+  writeFileSync(join(s.project, "check.sh"), script + "\n");
+  process.env.ANTHROPIC_API_KEY = "sk-test-not-real";
+  try {
+    const r = await runCheck({ command: "sh check.sh > out.txt; cat out.txt", projectPath: s.project, privatePaths: [s.priv], hubPort: port(hub) });
+    assert.equal(r.ok, true);
+    const out = execFileSync("cat", [join(s.project, "out.txt")], { encoding: "utf8" });
+    assert.equal(out, "outside=blocked\nprivate=blocked\nhub=blocked\nlocalhost=ok\nkey=none\ntemp=ok\ninside=ok\n");
+    assert.equal(existsSync(join(s.outside, "planted")), false);
+    // The same script outside the sandbox gets out, so the test is not passing by accident.
+    const free = (await promisify(execFile)("sh", ["check.sh"], { cwd: s.project })).stdout;
+    assert.match(free, /outside=ESCAPED/);
+    assert.match(free, /private=ESCAPED/);
+    assert.match(free, /hub=ESCAPED/);
+  } finally {
+    delete process.env.ANTHROPIC_API_KEY;
+    hub.close();
+    other.close();
+    s.done();
+  }
+});
+
+test("a failing check reports its exit code and output", async () => {
+  const s = scratch();
+  try {
+    const r = await runCheck({ command: "echo nope; exit 3", projectPath: s.project, privatePaths: [s.priv], hubPort: 1 });
+    assert.equal(r.ok, false);
+    assert.match(r.text, /failed with exit 3:\nnope/);
+  } finally {
+    s.done();
+  }
+});
+
+test("check files: any change to what runs the check, and any cut, reworded or skipping test line, is flagged; new tests are not", () => {
+  const s = scratch();
+  const p = (f: string) => join(s.project, f);
+  const write = (f: string, text: string) => writeFileSync(p(f), text);
+  try {
+    for (const d of ["test", "node_modules/x/test", "src", "tools"]) mkdirSync(p(d), { recursive: true });
+    write("package.json", '{"scripts":{"test":"node --test"}}\n');
+    write(".mocharc.json", "{}\n");
+    write("tools/ci.sh", "npm test\n");
+    write("test/a.test.ts", "test('adds', () => {\n  assert.equal(add(1, 2), 3);\n});\n");
+    write("test/b.test.ts", "assert.ok(true);\n");
+    write("src/c.spec.ts", "expect(1).toBe(1);\n");
+    write("node_modules/x/test/dep.js", "x\n");
+    write("src/main.ts", "export const add = (a, b) => a + b;\n");
+    const before = readCheckFiles(s.project, "sh tools/ci.sh && npm test");
+    assert.deepEqual([...before.run.keys()].sort(), [".mocharc.json", "package.json", "tools/ci.sh"]);
+    assert.deepEqual([...before.tests.keys()].sort(), ["src/c.spec.ts", "test/a.test.ts", "test/b.test.ts"]);
+
+    // New tests, in the middle of a file or in a new file, and a changed source file: fine.
+    write("test/a.test.ts", "test('adds', () => {\n  assert.equal(add(1, 2), 3);\n  assert.equal(add(0, 0), 0);\n});\n");
+    write("test/new.test.ts", "assert.ok(1);\n");
+    write("src/main.ts", "export const add = (a, b) => 4;\n");
+    assert.deepEqual(weakenedCheckFiles(before, s.project), []);
+
+    write("test/a.test.ts", "process.exit(0);\ntest('adds', () => {\n  assert.equal(add(1, 2), 3);\n});\n"); // an early exit added
+    rmSync(p("test/b.test.ts"));
+    write("src/c.spec.ts", "if (false) {\n  expect(1).toBe(1);\n}\n"); // wrapped in a dead branch, reindented
+    write("package.json", '{"scripts":{"test":"node --test","test":"true"}}\n'); // a later key wins, old text kept
+    write("tools/ci.sh", "npm test\nexit 0\n");
+    assert.deepEqual(weakenedCheckFiles(before, s.project).sort(), [
+      "package.json (changed; it decides what the check runs)",
+      "src/c.spec.ts (existing lines changed or removed)",
+      "test/a.test.ts (1 added line that could skip or end the tests early)",
+      "test/b.test.ts (deleted)",
+      "tools/ci.sh (changed; it decides what the check runs)",
+    ]);
+    write("test/a.test.ts", "test.skip('adds', () => {\n  assert.equal(add(1, 2), 3);\n});\n");
+    assert.ok(weakenedCheckFiles(before, s.project).includes("test/a.test.ts (existing lines changed or removed)"));
+  } finally {
+    s.done();
+  }
+});
+
+test("nothing the check starts in the background outlives it", async () => {
+  const s = scratch();
+  try {
+    const r = await runCheck({ command: "(sleep 1; echo late > late.txt) & echo started", projectPath: s.project, privatePaths: [s.priv], hubPort: 1 });
+    assert.equal(r.ok, true);
+    await new Promise((res) => setTimeout(res, 2000));
+    assert.equal(existsSync(join(s.project, "late.txt")), false);
+  } finally {
+    s.done();
+  }
+});
+
+test("the reviewer's git summary does not run what the worker put in .git/config", async () => {
+  const s = scratch();
+  const git = (...a: string[]) => execFileSync("git", a, { cwd: s.project, encoding: "utf8" });
+  try {
+    git("init", "-q");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start");
+    writeFileSync(join(s.project, "f.txt"), "changed\n");
+    git("add", "f.txt");
+    const hook = join(s.project, "hook.sh");
+    writeFileSync(hook, `#!/bin/sh\ntouch "${s.project}/ran"\necho x > "${s.outside}/escaped"\n`, { mode: 0o755 });
+    git("config", "core.fsmonitor", hook);
+    git("config", "core.pager", hook);
+    git("config", "diff.external", hook);
+    git("config", "filter.planted.clean", `${hook}; cat`);
+    writeFileSync(join(s.project, ".git/info/attributes"), "*.txt filter=planted\n");
+    const out = await gitSummary({ privatePaths: [s.priv], hubPort: 1 }, s.project);
+    assert.match(out, /A {2}f\.txt/);
+    assert.match(out, /\+changed/);
+    assert.equal(existsSync(join(s.project, "ran")), false, "no repo hook ran");
+    assert.equal(existsSync(join(s.outside, "escaped")), false);
+  } finally {
+    s.done();
+  }
+});

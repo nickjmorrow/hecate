@@ -1,7 +1,5 @@
 // Runs one task: the worker session (started or resumed per project), every question and approval
 // through the hub's inbox, then the independent verifier, with the spend cap applied throughout.
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import {
   query,
   type CanUseTool,
@@ -12,11 +10,11 @@ import {
   type SettingSource,
   type StopHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { Project, Task } from "../shared/types.ts";
+import type { InboxItem, Project, Task } from "../shared/types.ts";
+import { gitSummary, readCheckFiles, runCheck, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, classify, describeCall, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 
-const run = promisify(execFile);
 /** How long a stopped session gets to end its turn before it is aborted. */
 const STOP_GRACE_MS = 15_000;
 /** How often to retry handing unread messages back to the hub (a restart takes a few seconds). */
@@ -156,6 +154,8 @@ const WORKER_ALLOWED = [
   "Bash(scripts/check:*)",
 ];
 const VERIFIER_TOOLS = ["Read", "Glob", "Grep"];
+const CHECK_SEND_BACK = "Send it back";
+const CHECK_ACCEPT = "Run the check";
 
 /**
  * The real boundary. The guard in guard.ts only decides what to ask the owner about; it reads command text and
@@ -382,28 +382,6 @@ async function runSession(
   return result!;
 }
 
-async function gitSummary(path: string): Promise<string> {
-  try {
-    const status = (await run("git", ["-C", path, "status", "--short"], { maxBuffer: 1 << 20 })).stdout;
-    const diff = (await run("git", ["-C", path, "diff", "HEAD"], { maxBuffer: 8 << 20 }).catch(() => ({ stdout: "" }))).stdout;
-    const log = (await run("git", ["-C", path, "log", "--oneline", "-5"]).catch(() => ({ stdout: "" }))).stdout;
-    return `git status --short:\n${status || "(clean)"}\n\nrecent commits:\n${log}\n\ngit diff HEAD (cut at 20,000 characters):\n${diff.slice(0, 20_000)}`;
-  } catch {
-    return "(not a git repository: read the files the brief names)";
-  }
-}
-
-async function deterministicCheck(project: Project): Promise<{ ok: boolean; text: string } | null> {
-  if (!project.checkCommand) return null;
-  try {
-    const out = await run("/bin/sh", ["-c", project.checkCommand], { cwd: project.path, timeout: 15 * 60_000, maxBuffer: 16 << 20 });
-    return { ok: true, text: (out.stdout + out.stderr).trim().split("\n").slice(-5).join("\n") };
-  } catch (e: any) {
-    const tail = String((e.stdout ?? "") + (e.stderr ?? "")).trim().split("\n").slice(-15).join("\n");
-    return { ok: false, text: `The project's check (${project.checkCommand}) failed${e.code !== undefined ? ` with exit ${e.code}` : ""}:\n${tail}` };
-  }
-}
-
 export async function runTask(task: Task, s: RunnerSettings, abort: AbortController): Promise<void> {
   const { hub } = s;
   const project = await hub.project(task.projectId);
@@ -454,6 +432,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     let sdkSessionId = resumeFrom.sdkSessionId;
     let runningTotal = resumeFrom.costTotal;
     let prompt = `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)`;
+    // Read before the worker can touch them, so a check it weakened is caught.
+    const baseline = { files: project.checkCommand ? readCheckFiles(project.path, project.checkCommand) : null };
 
     for (let round = 0; ; round++) {
       const worker = await hub.newSession(project.id, task.id, "worker");
@@ -503,7 +483,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // Independent check: the project's own check first, then a read-only reviewer.
       await hub.event({ ...base, kind: "verify_started" });
       let verdict: { pass: boolean; text: string };
-      const det = await deterministicCheck(project);
+      const det = await projectCheck(worker.id, baseline);
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped();
         return;
@@ -526,7 +506,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           "",
           det ? `The project's own check passed:\n${det.text}\n` : "This project has no check command.",
           "",
-          await gitSummary(project.path),
+          await gitSummary(s, project.path),
         ].join("\n");
         const v = await runSession(s, { project, task, hubSessionId: reviewer.id, role: "verifier" }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
         await hub.cost({ ...base, sessionId: reviewer.id, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: s.verifierModel });
@@ -559,6 +539,56 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         return;
       }
     }
+  }
+
+  /**
+   * The project's own check, in the sandbox. If the worker deleted or cut lines from the files that define it, he
+   * decides first whether it still counts; by default it does not, and the work is sent back.
+   */
+  async function projectCheck(sessionId: string, baseline: { files: CheckFiles | null }): Promise<{ ok: boolean; text: string } | null> {
+    if (!project.checkCommand || !baseline.files) return null;
+    const changed = weakenedCheckFiles(baseline.files, project.path);
+    if (changed.length) {
+      await hub.event({ ...base, sessionId, kind: "check_files_changed", data: { files: changed, text: changed.join("\n") } });
+      const item = await hub.openItem({
+        ...base,
+        sessionId,
+        group: `check-${task.id}-${sessionId}`,
+        kind: "approval",
+        title: "The agent changed the files that check its work",
+        detail: `${changed.join("\n")}\n\nRun the check on them as they are now, or send the work back?`,
+        command: project.checkCommand,
+        options: [
+          { label: CHECK_SEND_BACK, text: "Treat the check as failed and ask the agent to put them back" },
+          { label: CHECK_ACCEPT, text: "Run the check on the changed files" },
+        ],
+        defaultLabel: CHECK_SEND_BACK,
+      });
+      const waiting = new AbortController();
+      const onAbort = () => waiting.abort();
+      abort.signal.addEventListener("abort", onAbort);
+      if (abort.signal.aborted || stoppedByOwner) waiting.abort();
+      stopSession = async () => waiting.abort();
+      let answer: InboxItem | null = null;
+      try {
+        answer = await hub.waitFor(item.id, waiting.signal);
+      } catch (e) {
+        if (!waiting.signal.aborted) throw e;
+      } finally {
+        stopSession = null;
+        abort.signal.removeEventListener("abort", onAbort);
+      }
+      if (!answer || stoppedByOwner || abort.signal.aborted) {
+        await hub.cancelOpen(sessionId).catch(() => {});
+        return { ok: false, text: "Stopped before the check ran." };
+      }
+      if (!(answer.status === "answered" && answer.answer === CHECK_ACCEPT)) {
+        return { ok: false, text: `You changed the files that define the project's check: ${changed.join("; ")}. Put them back; the check must judge the work, not the other way round.` };
+      }
+      // He accepted these changes: later rounds compare against them.
+      baseline.files = readCheckFiles(project.path, project.checkCommand);
+    }
+    return runCheck({ command: project.checkCommand, projectPath: project.path, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
   }
 
   /** Hands messages the session never read back to the hub, which has them marked delivered; retried through a hub

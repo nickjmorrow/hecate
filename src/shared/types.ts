@@ -33,6 +33,7 @@ export const EVENT_KINDS = [
   "tool_result",
   "task_stopped",
   "message_unsent",
+  "check_files_changed",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 

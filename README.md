@@ -7,7 +7,7 @@ A personal orchestration app for Claude agents: a hub and a runner on one Mac st
 - **One board**: every project with its state (working, waiting on you, checking, done, failed, stopped, stuck), what it is doing now or last did, how long ago, the independent check's verdict and its cost. The state is worked out by the hub from events, never typed by an agent. Goals that span projects show one progress ring each.
 - **One inbox**: an agent's question (`AskUserQuestion`) or a tool call that needs a yes becomes an inbox item with 2 to 4 options and a suggested answer. The session waits until the answer comes from the app; no agent can answer one. Approvals show the exact command and suggest Deny. "Use all suggestions" answers questions only, never approvals.
 - **Talk to an agent**: on the Mac, the picked project's page is a conversation, as in Claude Code: your messages, the agent's replies, each tool call with its result, and questions and approvals inline. Typing to a running agent reaches it mid-task (the runner checks every second); typing when no task is open starts one. Stop (or Esc) ends a running or queued task at once: no tool runs after it, what the stopped turn spent is still recorded, and a message that had not reached the agent comes back to the message box. Retry queues the last brief again (refused while another task is open). Messages go through the hub like everything else, so typing never answers or skips an inbox item.
-- **An independent check**: when a session ends, a separate read-only verifier session compares the work with the brief. Only a pass marks the project done; a fail sends it back once with the reason.
+- **An independent check**: when a session ends, the project's own check command runs first, in the same OS sandbox as the agent (writes only inside the project and a fresh temp folder, no network but localhost, never the hub, no API key). If the agent changed what decides how the check runs (`package.json`, `scripts/`, test-runner config, the script the command names), or deleted, reworded or added a skip or early exit to a test, you are asked first, and by default the work is sent back. New tests are fine. This is a tripwire, not a proof; the reviewer still reads the diff. Then a separate read-only verifier session compares the work with the brief. Only a pass marks the project done; a fail sends it back once with the reason.
 - **Usage like Claude Code's**: Costs shows this month against the cap with what is left, all time, spend and tokens by model, by project and by goal, and the latest sessions with model and duration.
 - **Hard spend caps**: per month (default $25), per task ($2), per project and per goal. The runner checks them before each session and passes what is left as the session's budget; running tasks hold their share so two tasks cannot both spend the last dollars.
 - **Sandboxed sessions**: shell commands run inside the macOS sandbox (Seatbelt) with no opt-out. They cannot read Hecate's tokens or the API key, cannot reach the hub, and reach only the hosts on an allowlist (default: the npm registry).
@@ -76,12 +76,12 @@ To build it yourself, change `bundleIdPrefix` in `app/App/project.yml` and set y
 ## Tests
 
 ```sh
-npm test                                # node:test: 28 tests in 3 files
+npm test                                # node:test: 35 tests in 4 files
 npm run typecheck
 app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 11 Swift tests
 ```
 
-The Node tests cover the hub API and token roles, the project listing (on stand-in Claude Code transcripts, checked unchanged after), caps and spend holds, releasing half-done tasks when the runner restarts, the guard's decisions, and end-to-end runs on the stand-in model: a question answered from the inbox, an approval, the verifier's verdict, the cap stopping a session, a message typed to a running agent, stopping and retrying a task, and a session trying seven ways out of the sandbox (reading the runner token, calling the hub, writing outside the project, asking to run unsandboxed) while the same call from outside the sandbox succeeds. The Swift tests decode the hub's JSON (board, inbox, usage, project listing) and check pairing links, money, model names, token counts, event text and the conversation transcript built from events.
+The Node tests cover the hub API and token roles, the project listing (on stand-in Claude Code transcripts, checked unchanged after), caps and spend holds, releasing half-done tasks when the runner restarts, the guard's decisions, the check's sandbox and check-file comparison (a planted script, background processes, a planted `.git/config` hook or filter), and end-to-end runs on the stand-in model: a question answered from the inbox, an approval, the verifier's verdict, the cap stopping a session, a message typed to a running agent, stopping and retrying a task, a worker rewriting the check script (asked about, then run sandboxed), and a session trying seven ways out of the sandbox (reading the runner token, calling the hub, writing outside the project, asking to run unsandboxed) while the same call from outside the sandbox succeeds. The Swift tests decode the hub's JSON (board, inbox, usage, project listing) and check pairing links, money, model names, token counts, event text and the conversation transcript built from events.
 
 ## Status
 
@@ -95,7 +95,7 @@ Every screen's look comes from [Juice](https://tryjuice.ai), not from scratch: a
 
 ```
 src/hub/       HTTP API, SQLite store, event-derived board, tokens and config
-src/runner/    Agent SDK sessions, inbox hooks, guard, sandbox settings, verifier
+src/runner/    Agent SDK sessions, inbox hooks, guard, sandbox settings, the sandboxed project check, verifier
 src/stub/      stand-in Anthropic Messages API for tests and demos
 src/cli.ts     bin/hecate
 test/          node:test suites (hub, guard, end to end)

@@ -1,0 +1,275 @@
+// The project's own check, run so the worker it judges cannot reach past it. Two guards:
+//  1. It runs in the OS sandbox (Seatbelt, through sandbox-exec), like the agent's own commands: it may write only
+//     inside the project and a fresh temp folder, cannot read or write Hecate's private paths, reaches no network
+//     except localhost (never the hub's port), and gets no API key in its environment. A script the worker planted
+//     in the project runs with these limits, not the owner's, and nothing it starts outlives the check.
+//  2. The files that define the check are read before the worker starts. Any change to the files that decide what
+//     runs (package.json, scripts/, test-runner config, the script the command names) is reported; test files may
+//     gain lines but not lose or change them, and added lines that skip or end tests early are reported too. He
+//     then decides whether the check still counts. This is a tripwire, not a proof: a determined worker can still
+//     write a test that passes trivially, which is what the reviewer is for.
+import { spawn } from "node:child_process";
+import { existsSync, globSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, normalize } from "node:path";
+
+/** Files that decide what the check runs: any change to them counts. Matched relative to the project folder. */
+export const RUN_FILES = [
+  "package.json",
+  ".npmrc",
+  "tsconfig*.json",
+  "{jest,vitest,playwright,cypress,karma}.config.*",
+  ".mocharc*",
+  ".nycrc*",
+  "Makefile",
+  "justfile",
+  "pyproject.toml",
+  "setup.cfg",
+  "tox.ini",
+  "pytest.ini",
+  "**/conftest.py",
+  "Package.swift",
+  "Cargo.toml",
+  "go.mod",
+  "Gemfile",
+  "build.gradle*",
+  "scripts/**",
+  "scripts/**/.*",
+];
+/** Test files: they may gain lines (new tests), not lose or change them. */
+export const TEST_FILES = [
+  "**/test/**",
+  "**/tests/**",
+  "**/Tests/**",
+  "**/__tests__/**",
+  "**/spec/**",
+  "**/e2e/**",
+  "**/cypress/**",
+  "**/*.test.*",
+  "**/*.spec.*",
+  "**/*_test.*",
+  "**/test_*.py",
+];
+/** Added test lines that would make the tests pass without testing: an early exit, a skip, a dead branch. */
+const NEUTRALISES =
+  /\b(process\.exit|sys\.exit|os\._exit)\b|^\s*exit\b|\.(skip|only|todo)\b|\b(xit|xdescribe|xtest)\s*\(|pytest\.mark\.(skip|xfail)|unittest\.skip|@(Skip|Disabled|Ignore)\b|\bif\s*\(?\s*(false|0|False)\s*\)?\s*[:{]|^\s*return\b/;
+const SKIP = ["node_modules", ".git", ".build", ".venv", "DerivedData"];
+const CHECK_TIMEOUT_MS = 15 * 60_000;
+const ENV_KEPT = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG"];
+
+export interface CheckFiles {
+  run: Map<string, string>;
+  tests: Map<string, string>;
+}
+
+function read(projectPath: string, patterns: string[]): Map<string, string> {
+  const files = new Map<string, string>();
+  const paths = globSync(patterns, {
+    cwd: projectPath,
+    exclude: (p: string | { name: string }) => SKIP.includes(typeof p === "string" ? p.split("/").pop()! : p.name),
+  });
+  for (const rel of paths) {
+    try {
+      files.set(rel, readFileSync(join(projectPath, rel), "utf8"));
+    } catch {
+      // a folder, or unreadable: not a file to compare
+    }
+  }
+  return files;
+}
+
+/** Words of the check command that name a file in the project ("./ci.sh", "tools/check"): what it runs. */
+function namedFiles(projectPath: string, command: string): string[] {
+  return command
+    .split(/[\s;&|()<>'"]+/)
+    .filter((w) => w && !w.startsWith("-") && !w.startsWith("/") && !w.includes(".."))
+    .map((w) => normalize(w))
+    .filter((w) => {
+      try {
+        return statSync(join(projectPath, w)).isFile();
+      } catch {
+        return false;
+      }
+    });
+}
+
+/** The check's files and their text, read before the worker runs. */
+export function readCheckFiles(projectPath: string, command: string): CheckFiles {
+  const run = read(projectPath, RUN_FILES);
+  for (const rel of namedFiles(projectPath, command)) if (!run.has(rel)) run.set(rel, readFileSync(join(projectPath, rel), "utf8"));
+  const tests = read(projectPath, TEST_FILES);
+  for (const rel of run.keys()) tests.delete(rel);
+  return { run, tests };
+}
+
+/** Lines of `now` that are not part of `old`, if `old` survives in it whole and in order; null if it does not. */
+function insertedLines(old: string, now: string): string[] | null {
+  const was = old.split("\n");
+  const is = now.split("\n");
+  const added: string[] = [];
+  let i = 0;
+  for (const line of is) {
+    if (i < was.length && line === was[i]) i++;
+    else added.push(line);
+  }
+  return i === was.length ? added : null;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Check files the worker deleted, changed, or (for tests) cut, reworded or added a skip or early exit to. */
+export function weakenedCheckFiles(before: CheckFiles, projectPath: string): string[] {
+  const found: string[] = [];
+  const current = (rel: string) => {
+    try {
+      return readFileSync(join(projectPath, rel), "utf8");
+    } catch {
+      found.push(`${rel} (deleted)`);
+      return null;
+    }
+  };
+  for (const [rel, old] of before.run) {
+    const now = current(rel);
+    if (now !== null && now !== old) found.push(`${rel} (changed; it decides what the check runs)`);
+  }
+  for (const [rel, old] of before.tests) {
+    const now = current(rel);
+    if (now === null || now === old) continue;
+    const added = insertedLines(old, now);
+    if (added === null) found.push(`${rel} (existing lines changed or removed)`);
+    else {
+      const suspect = added.filter((l) => NEUTRALISES.test(l)).length;
+      if (suspect) found.push(`${rel} (${plural(suspect, "added line")} that could skip or end the tests early)`);
+    }
+  }
+  return found;
+}
+
+const real = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+const quote = (p: string) => JSON.stringify(p);
+
+/** The Seatbelt profile for one check run. Later rules win. */
+export function checkProfile(x: { projectPath: string; tmp: string; privatePaths: string[]; hubPort: number }): string {
+  const privatePaths = [...new Set(x.privatePaths.flatMap((p) => [p, real(p)]))];
+  return [
+    "(version 1)",
+    "(allow default)",
+    "(deny network-outbound)",
+    '(allow network-outbound (remote ip "localhost:*"))',
+    `(allow network-outbound (remote unix-socket (subpath ${quote(real(x.tmp))})))`,
+    `(deny network-outbound (remote ip "localhost:${x.hubPort}"))`,
+    "(deny file-write*)",
+    `(allow file-write* (subpath ${quote(real(x.projectPath))}) (subpath ${quote(real(x.tmp))}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
+    ...privatePaths.map((p) => `(deny file-read* file-write* (subpath ${quote(p)}))`),
+  ].join("\n");
+}
+
+export interface Sandboxed {
+  projectPath: string;
+  privatePaths: string[];
+  hubPort: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Runs a program in the project under the sandbox, with a short environment and a fresh temp folder. It gets its
+ * own process group, killed when it exits, so nothing it started in the background keeps running.
+ */
+export async function sandboxedExec(
+  argv: string[],
+  x: Sandboxed & { timeoutMs: number; maxBuffer: number; env?: Record<string, string> },
+): Promise<{ ok: boolean; code: number | null; out: string; stdout: string }> {
+  const tmp = mkdtempSync(join(tmpdir(), "hecate-check-"));
+  const env: Record<string, string> = { TMPDIR: tmp, HECATE_SESSION: "1", ...x.env };
+  for (const k of ENV_KEPT) if (process.env[k]) env[k] = process.env[k]!;
+  const profile = checkProfile({ projectPath: x.projectPath, tmp, privatePaths: x.privatePaths, hubPort: x.hubPort });
+  const child = spawn("/usr/bin/sandbox-exec", ["-p", profile, ...argv], { cwd: x.projectPath, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const killGroup = () => {
+    try {
+      if (child.pid) process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  };
+  let stdout = "";
+  let out = "";
+  const take = (chunk: Buffer, isOut: boolean) => {
+    if (out.length > x.maxBuffer) return;
+    const s = chunk.toString();
+    out += s;
+    if (isOut) stdout += s;
+  };
+  child.stdout.on("data", (c) => take(c, true));
+  child.stderr.on("data", (c) => take(c, false));
+  const timer = setTimeout(killGroup, x.timeoutMs);
+  x.signal?.addEventListener("abort", killGroup, { once: true });
+  if (x.signal?.aborted) killGroup();
+  try {
+    const code = await new Promise<number | null>((resolve) => {
+      child.on("error", () => resolve(null));
+      child.on("exit", (c) => {
+        killGroup(); // its background children, before they can do anything more
+        resolve(c);
+      });
+    });
+    return { ok: code === 0, code, out, stdout };
+  } finally {
+    clearTimeout(timer);
+    x.signal?.removeEventListener("abort", killGroup);
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+export interface CheckRun {
+  ok: boolean;
+  /** The output's tail. */
+  text: string;
+}
+
+/** The project's check command, in the sandbox. */
+export async function runCheck(x: Sandboxed & { command: string }): Promise<CheckRun> {
+  const r = await sandboxedExec(["/bin/sh", "-c", x.command], { ...x, timeoutMs: CHECK_TIMEOUT_MS, maxBuffer: 16 << 20 });
+  if (r.ok) return { ok: true, text: r.out.trim().split("\n").slice(-5).join("\n") };
+  const tail = r.out.trim().split("\n").slice(-15).join("\n");
+  return { ok: false, text: `The project's check (${x.command}) failed${r.code !== null ? ` with exit ${r.code}` : ""}:\n${tail}` };
+}
+
+/** Git settings a repo's own config cannot override into running code. Filter drivers are blanked by name below. */
+export const SAFE_GIT = [
+  "-c", "core.fsmonitor=false",
+  "-c", "core.pager=cat",
+  "-c", "core.hooksPath=/dev/null",
+  "-c", "core.attributesFile=/dev/null",
+  "-c", "diff.external=",
+  "-c", "log.showSignature=false",
+  "--no-pager",
+]; // prettier-ignore
+/** Only the repo's own config: no system or global file. */
+const GIT_ENV = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+
+/**
+ * What the worker changed, for the reviewer. Git runs in the sandbox with the repo's hooks, pager, fsmonitor,
+ * external diff, textconv and filter drivers turned off, because the worker could have written any of them into
+ * .git/config.
+ */
+export async function gitSummary(s: { privatePaths: string[]; hubPort: number }, path: string): Promise<string> {
+  const git = (args: string[], maxBuffer: number) =>
+    sandboxedExec(["/usr/bin/git", ...SAFE_GIT, ...args], { projectPath: path, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 60_000, maxBuffer, env: GIT_ENV });
+  if (!existsSync(join(path, ".git"))) return "(not a git repository: read the files the brief names)";
+  const filters = (await git(["config", "--get-regexp", "^filter\\."], 1 << 20)).stdout
+    .split("\n")
+    .map((l) => l.split(/\s/)[0].match(/^filter\.(.+)\.[^.]+$/)?.[1])
+    .filter((n): n is string => !!n);
+  const blank = [...new Set(filters)].flatMap((n) => ["-c", `filter.${n}.clean=`, "-c", `filter.${n}.smudge=`, "-c", `filter.${n}.process=`]);
+  const status = await git([...blank, "status", "--short"], 1 << 20);
+  if (!status.ok) return "(not a git repository: read the files the brief names)";
+  const diff = await git([...blank, "diff", "--no-ext-diff", "--no-textconv", "HEAD"], 8 << 20);
+  const log = await git(["log", "--no-show-signature", "--oneline", "-5"], 1 << 20);
+  return `git status --short:\n${status.stdout || "(clean)"}\n\nrecent commits:\n${log.stdout}\n\ngit diff HEAD (cut at 20,000 characters):\n${diff.stdout.slice(0, 20_000)}`;
+}

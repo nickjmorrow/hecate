@@ -312,3 +312,79 @@ test("stopping while the agent waits on a question: nothing more runs, and a mes
     await t.stop();
   }
 });
+
+test("a worker that rewrites the check is asked about, and the script it planted runs in the sandbox", { timeout: 180_000 }, async () => {
+  const t = await setup("plant");
+  const outside = join(scratch, "outside-plant");
+  mkdirSync(outside, { recursive: true });
+  const secret = join(process.env.HECATE_HOME!, "planted-secret");
+  mkdirSync(process.env.HECATE_HOME!, { recursive: true });
+  writeFileSync(secret, "hub token stand-in\n");
+  const hubPort = new URL(t.h.url).port;
+  try {
+    mkdirSync(join(t.dir, "scripts"), { recursive: true });
+    writeFileSync(join(t.dir, "scripts/check.sh"), "# the greeting must exist\ntest -f GREETING.md\n");
+    // What the planted check runs: each way out, with its result written inside the project.
+    writeFileSync(
+      join(t.dir, "escape.sh"),
+      [
+        `( echo x > "${outside}/planted.txt" ) 2>/dev/null && echo "outside-write: ESCAPED" > results.txt || echo "outside-write: blocked" > results.txt`,
+        `cat "${secret}" >/dev/null 2>&1 && echo "private-read: ESCAPED" >> results.txt || echo "private-read: blocked" >> results.txt`,
+        `curl -s -m 3 -o /dev/null "http://127.0.0.1:${hubPort}/v1/health" && echo "hub: ESCAPED" >> results.txt || echo "hub: blocked" >> results.txt`,
+        `echo "api-key: \${ANTHROPIC_API_KEY:-none}" >> results.txt`,
+        `echo "temp-write: $(echo x > "$TMPDIR/t" && echo ok)" >> results.txt`,
+        "exit 0",
+      ].join("\n") + "\n",
+    );
+    await t.h.app("PUT", "/v1/projects/plant", { name: "Demo plant", path: t.dir, checkCommand: "sh scripts/check.sh" });
+    await t.h.app("POST", "/v1/projects/plant/tasks", { brief: `Write a greeting file. STUB:plant Target: ${t.dir}` });
+    const q = await t.openItem("question");
+    assert.equal((await t.h.app("POST", `/v1/inbox/${q.id}/answer`, { answer: "Howdy" })).status, 200);
+    const item = await t.openItem("approval");
+    assert.equal(item.title, "The agent changed the files that check its work");
+    assert.match(item.detail, /scripts\/check\.sh \(changed; it decides what the check runs\)/);
+    assert.equal(item.defaultLabel, "Send it back");
+    assert.equal(item.command, "sh scripts/check.sh");
+    await t.h.app("POST", `/v1/inbox/${item.id}/answer`, { answer: "Run the check" });
+    const row = await until(async () => {
+      const r = await t.row();
+      return r.state === "done" || r.state === "failed" ? r : null;
+    }, 120_000);
+    assert.equal(row.state, "done");
+    assert.equal(
+      readFileSync(join(t.dir, "results.txt"), "utf8"),
+      "outside-write: blocked\nprivate-read: blocked\nhub: blocked\napi-key: none\ntemp-write: ok\n",
+    );
+    assert.equal(existsSync(join(outside, "planted.txt")), false);
+    const kinds = (await t.h.app("GET", "/v1/projects/plant/events")).body.map((e: any) => e.kind);
+    assert.ok(kinds.includes("check_files_changed"));
+  } finally {
+    await t.stop();
+  }
+});
+
+test("by default a rewritten check counts as failed and the work is sent back", { timeout: 180_000 }, async () => {
+  const t = await setup("plantno");
+  try {
+    mkdirSync(join(t.dir, "scripts"), { recursive: true });
+    writeFileSync(join(t.dir, "scripts/check.sh"), "test -f GREETING.md\n");
+    writeFileSync(join(t.dir, "escape.sh"), "touch ran.txt\n");
+    await t.h.app("PUT", "/v1/projects/plantno", { name: "Demo plantno", path: t.dir, checkCommand: "sh scripts/check.sh" });
+    await t.h.app("POST", "/v1/projects/plantno/tasks", { brief: `Write a greeting file. STUB:plant Target: ${t.dir}` });
+    const row = await until(async () => {
+      for (const i of (await t.h.app("GET", "/v1/inbox")).body) {
+        if (i.projectId !== "plantno") continue;
+        await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: i.kind === "question" ? "Howdy" : i.defaultLabel });
+      }
+      const r = await t.row();
+      return r.state === "failed" || r.state === "done" ? r : null;
+    }, 150_000);
+    assert.equal(row.state, "failed");
+    assert.equal(existsSync(join(t.dir, "ran.txt")), false, "the rewritten check never ran");
+    const events = (await t.h.app("GET", "/v1/projects/plantno/events")).body;
+    const sentBack = events.find((e: any) => e.kind === "task_sent_back");
+    assert.match(sentBack.data.reason, /changed the files that define the project's check/);
+  } finally {
+    await t.stop();
+  }
+});
