@@ -127,6 +127,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (reason) {
       holds.delete(task.id);
       store.addEvent({ projectId: task.projectId, taskId: task.id, kind: "task_stopped", data: { reason } });
+      store.settleMessages(task.id);
     }
     return { ok: true };
   });
@@ -134,7 +135,16 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("POST", "/v1/tasks/:id/retry", ["app"], (_r, _b, p) => {
     const task = store.task(p.id) ?? fail(404, "no such task");
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
+    if (store.openTask(task.projectId)) fail(409, "another task is open for this project: stop it first");
     return store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief });
+  });
+
+  route("POST", "/v1/tasks/:id/messages/return", ["runner"], (_r, b, p) => {
+    if (!store.task(p.id)) fail(404, "no such task");
+    if (!Array.isArray(b.ids) || !b.ids.every((x: unknown) => typeof x === "string")) fail(400, "ids must be a list of message ids");
+    store.returnMessages(p.id, b.ids);
+    store.settleMessages(p.id); // already ended: settle them now, as the end event would have
+    return { ok: true };
   });
 
   route("GET", "/v1/tasks/:id/control", ["runner"], (_r, _b, p, url) => store.control(p.id, url.searchParams.get("messages") === "1"));
@@ -204,11 +214,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const ends = TASK_ENDS.includes(b.kind) && typeof b.taskId === "string";
     if (ends) holds.delete(b.taskId);
     const event = store.addEvent({ projectId: b.projectId, taskId: b.taskId, sessionId: b.sessionId, kind: b.kind as EventKind, data: b.data ?? {} });
-    // Messages that came in too late for the session become the next task, so nothing he typed is lost.
-    if (ends && b.kind !== "task_stopped") {
-      const late = store.takeUndelivered(b.taskId);
-      if (late.length) store.addTask({ projectId: b.projectId, goalId: null, brief: late.join("\n\n") });
-    }
+    // Messages that never reached the session: the next task, or back to him after a stop. Never dropped.
+    if (ends) store.settleMessages(b.taskId);
     return event;
   });
 

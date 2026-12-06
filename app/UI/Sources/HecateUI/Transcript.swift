@@ -29,7 +29,8 @@ public enum Transcript {
             let verifier = d["role"]?.string == "verifier"
             switch e.kind {
             case "task_queued":
-                if let brief = d["brief"]?.string { out.append(.owner(id: e.seq, text: brief)) }
+                // A task made of messages he typed after the last one ended: those already show, once.
+                if d["fromMessages"] != .bool(true), let brief = d["brief"]?.string { out.append(.owner(id: e.seq, text: brief)) }
             case "user_message":
                 if let text = d["text"]?.string { out.append(.owner(id: e.seq, text: text)) }
             case "assistant_text" where !verifier:
@@ -53,7 +54,7 @@ public enum Transcript {
                 }
             case "verdict":
                 out.append(.verdict(id: e.seq, passed: d["result"]?.string == "pass", text: d["text"]?.string ?? "", at: e.at))
-            case "task_failed", "task_stopped", "task_sent_back", "budget_blocked", "tool_denied":
+            case "task_failed", "task_stopped", "task_sent_back", "budget_blocked", "tool_denied", "message_unsent":
                 let line = EventText.line(e)
                 out.append(.note(id: e.seq, title: line.title, detail: line.detail, kind: e.kind))
             default:
@@ -61,5 +62,22 @@ public enum Transcript {
             }
         }
         return out
+    }
+
+    /// What he typed that the agent never read because the task stopped first, if he has typed nothing since: the
+    /// app puts it back in the message box. A stop can hand back more than once; all of it comes back, oldest first.
+    public static func unsent(_ events: [HubEvent]) -> (seqs: [Int], text: String)? {
+        var found: [HubEvent] = []
+        for e in events.reversed() {
+            if e.kind == "task_queued" || e.kind == "user_message" { break }
+            if e.kind == "message_unsent" { found.insert(e, at: 0) }
+        }
+        let texts = found.compactMap { $0.data["text"]?.string }
+        return texts.isEmpty ? nil : (found.map(\.seq), texts.joined(separator: "\n\n"))
+    }
+
+    /// An agent's words with their inline Markdown (`code`, **bold**, links) as styled text; plain if it does not parse.
+    public static func styled(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
     }
 }

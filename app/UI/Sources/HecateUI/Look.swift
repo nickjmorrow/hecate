@@ -150,15 +150,17 @@ struct CheckNote: View {
 /// the accent, the secondary is an outline. SharedUI's buttons are 44 pt with a gradient, which Juice did not draw here.
 struct CompactButtonStyle: ButtonStyle {
     var primary: Bool
+    /// The header's size in B1 Mac talk (Stop, Retry): caption text, tighter padding.
+    var small = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: small ? Space.s : Radius.control, style: .continuous)
         configuration.label
-            .textRole(.callout, weight: primary ? .semibold : .medium)
+            .textRole(small ? .caption : .callout, weight: primary ? .semibold : .medium)
             .foregroundStyle(primary ? ThemeColor.onAccent : ThemeColor.text)
-            .padding(.horizontal, Space.l)
-            .padding(.vertical, Space.s)
+            .padding(.horizontal, small ? Space.m - Space.xxs / 2 : Space.l)
+            .padding(.vertical, small ? Space.xs + Space.xxs / 2 : Space.s)
             .background(primary ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(configuration.isPressed ? ThemeColor.raised : ThemeColor.card), in: shape)
             .overlay { if !primary { shape.strokeBorder(ThemeColor.line) } }
             .opacity(isEnabled ? (configuration.isPressed && primary ? Look.pressedOpacity : 1) : Look.disabledOpacity)

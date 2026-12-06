@@ -57,8 +57,12 @@ export class HubClient {
     return this.call("POST", "/v1/costs", c);
   }
   /** Whether he asked to stop the task and, with `messages`, what he typed to it since the last call. */
-  control(taskId: string, messages: boolean): Promise<{ stop: boolean; messages: string[] }> {
+  control(taskId: string, messages: boolean): Promise<{ stop: boolean; messages: { id: string; text: string }[] }> {
     return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/control${messages ? "?messages=1" : ""}`);
+  }
+  /** Messages taken for a session that had ended before they reached it: the hub keeps them. */
+  returnMessages(taskId: string, ids: string[]) {
+    return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/messages/return`, { ids });
   }
   cancelOpen(sessionId: string) {
     return this.call("POST", `/v1/sessions/${sessionId}/cancel-open`);

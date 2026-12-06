@@ -238,18 +238,52 @@ test("typing with no open task starts one; a running task gets the message; late
     const second = (await h.app("POST", "/v1/projects/chat/messages", { text: "also the footer" })).body;
     assert.deepEqual(second, { taskId: first.taskId, started: false });
     assert.deepEqual((await h.runner("GET", `/v1/tasks/${first.taskId}/control`)).body, { stop: false, messages: [] }, "messages only when asked for");
-    assert.deepEqual((await h.runner("GET", `/v1/tasks/${first.taskId}/control?messages=1`)).body, { stop: false, messages: ["also the footer"] });
+    const handed = (await h.runner("GET", `/v1/tasks/${first.taskId}/control?messages=1`)).body;
+    assert.deepEqual([handed.stop, handed.messages.map((m: any) => m.text)], [false, ["also the footer"]]);
     assert.deepEqual((await h.runner("GET", `/v1/tasks/${first.taskId}/control?messages=1`)).body.messages, [], "each message is handed over once");
 
     await h.app("POST", "/v1/projects/chat/messages", { text: "and the logo" });
+    // One the runner took but the session never read (it had ended) comes back, and is not lost either.
+    const taken = (await h.runner("GET", `/v1/tasks/${first.taskId}/control?messages=1`)).body.messages;
+    assert.equal((await h.app("POST", `/v1/tasks/${first.taskId}/messages/return`, { ids: [] })).status, 403);
+    assert.equal((await h.runner("POST", `/v1/tasks/${first.taskId}/messages/return`, { ids: "x" })).status, 400);
+    await h.runner("POST", `/v1/tasks/${first.taskId}/messages/return`, { ids: taken.map((m: any) => m.id) });
     await h.runner("POST", "/v1/events", { projectId: "chat", taskId: first.taskId, kind: "task_done", data: { summary: "Header fixed" } });
     const next = (await h.runner("POST", "/v1/tasks/claim")).body.task;
     assert.equal(next.brief, "and the logo", "a message that missed the session starts the next task");
+    const queued = (await h.app("GET", "/v1/projects/chat/events")).body.filter((e: any) => e.kind === "task_queued").at(-1);
+    assert.equal(queued.data.fromMessages, true, "marked, so the conversation shows his words once");
     const kinds = (await h.app("GET", "/v1/projects/chat/events")).body.map((e: any) => e.kind);
     assert.equal(kinds.filter((k: string) => k === "user_message").length, 2);
     const latest = (await h.app("GET", "/v1/projects/chat/events?latest=2")).body.map((e: any) => e.kind);
     assert.deepEqual(latest, kinds.slice(-2), "the newest events, oldest first");
     assert.equal((await h.app("GET", "/v1/projects/chat/events?latest=0")).status, 400);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a message that misses a stopped task comes back to him, never a new task; retry refuses a second open task", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/back", { name: "Back", path: "/tmp/back" });
+    const t = (await h.app("POST", "/v1/projects/back/messages", { text: "Start" })).body;
+    await h.runner("POST", "/v1/tasks/claim");
+    await h.runner("POST", "/v1/runner/heartbeat");
+    await h.app("POST", `/v1/tasks/${t.taskId}/stop`);
+    await h.app("POST", "/v1/projects/back/messages", { text: "wait, one more thing" });
+    await h.runner("POST", "/v1/events", { projectId: "back", taskId: t.taskId, kind: "task_stopped", data: { reason: "Stopped by you." } });
+    const events = (await h.app("GET", "/v1/projects/back/events")).body;
+    assert.deepEqual(events.filter((e: any) => e.kind === "message_unsent").map((e: any) => e.data.text), ["wait, one more thing"]);
+    assert.equal(events.filter((e: any) => e.kind === "task_queued").length, 1, "no task started from it");
+    assert.equal((await h.app("GET", "/v1/board")).body.projects[0].state, "stopped");
+
+    // Retrying the stopped task while a newer one is open would queue a second: refused.
+    const newer = (await h.app("POST", "/v1/projects/back/messages", { text: "Something else" })).body;
+    assert.equal(newer.started, true);
+    const r = await h.app("POST", `/v1/tasks/${t.taskId}/retry`);
+    assert.equal(r.status, 409);
+    assert.match(r.body.error, /another task is open/);
   } finally {
     await h.stop();
   }

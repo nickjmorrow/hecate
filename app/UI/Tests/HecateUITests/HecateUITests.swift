@@ -111,3 +111,32 @@ let inboxJSON = """
     if case let .verdict(_, passed, _, _) = items[5] { #expect(passed) } else { Issue.record("verdict") }
     if case let .note(_, title, _, kind) = items[6] { #expect(title == "Stopped" && kind == "task_stopped") } else { Issue.record("note") }
 }
+
+@Test func lateAndUnsentMessages() throws {
+    let json = """
+    [{"seq":1,"at":"2026-12-06T10:00:00Z","taskId":"t","kind":"user_message","data":{"text":"and the logo"}},
+     {"seq":2,"at":"2026-12-06T10:00:01Z","taskId":"t","kind":"task_done","data":{"summary":"Done"}},
+     {"seq":3,"at":"2026-12-06T10:00:02Z","taskId":"u","kind":"task_queued","data":{"brief":"and the logo","fromMessages":true}},
+     {"seq":4,"at":"2026-12-06T10:00:03Z","taskId":"u","kind":"user_message","data":{"text":"wait"}},
+     {"seq":5,"at":"2026-12-06T10:00:04Z","taskId":"u","kind":"task_stopped","data":{"reason":"Stopped by you."}},
+     {"seq":6,"at":"2026-12-06T10:00:05Z","taskId":"u","kind":"message_unsent","data":{"text":"wait"}}]
+    """
+    let events = try HubJSON.decoder.decode([HubEvent].self, from: Data(json.utf8))
+    let owners = Transcript.items(events).filter { if case .owner = $0 { true } else { false } }
+    #expect(owners.count == 2, "a late message shows once, not again as the next task's brief")
+    #expect(Transcript.unsent(events)?.text == "wait")
+    let twice = try HubJSON.decoder.decode([HubEvent].self, from: Data("""
+    [{"seq":8,"at":"2026-12-06T10:00:07Z","taskId":"u","kind":"message_unsent","data":{"text":"and this"}}]
+    """.utf8))
+    #expect(Transcript.unsent(events + twice)?.text == "wait\n\nand this", "every hand-back comes back, oldest first")
+    #expect(Transcript.unsent(events + twice)?.seqs == [6, 8])
+    #expect(Transcript.unsent(Array(events.dropLast())) == nil)
+    let later = try HubJSON.decoder.decode([HubEvent].self, from: Data("""
+    [{"seq":7,"at":"2026-12-06T10:00:06Z","taskId":"v","kind":"task_queued","data":{"brief":"new"}}]
+    """.utf8))
+    #expect(Transcript.unsent(events + later) == nil, "once he has moved on, it stays out of the box")
+
+    let styled = Transcript.styled("Fixing `src/parse.ts` now")
+    #expect(String(styled.characters) == "Fixing src/parse.ts now")
+    #expect(styled.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+}

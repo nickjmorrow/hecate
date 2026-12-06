@@ -32,6 +32,7 @@ export const EVENT_KINDS = [
   "user_message",
   "tool_result",
   "task_stopped",
+  "message_unsent",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 

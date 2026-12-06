@@ -119,7 +119,10 @@ struct InboxCard: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .insetSurface(compact: true)
-                    .accessibilityLabel("Exact command: \(command)")
+                    // Named on a plain container element, not on the selectable text itself (see ConversationPane).
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Exact command")
+                    .accessibilityValue(command)
             }
 
             VStack(spacing: Space.xs + Space.xxs) {

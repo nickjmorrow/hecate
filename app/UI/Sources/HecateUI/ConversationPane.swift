@@ -11,6 +11,8 @@
         let projectID: String
         @State private var events: [HubEvent] = []
         @State private var draft = ""
+        /// Set when the draft holds a message the agent never read (the task stopped first).
+        @State private var returned = false
         @FocusState private var typing: Bool
 
         private static let shown = 300
@@ -25,7 +27,10 @@
                 }
             }
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)") {
-                if let client = store.client, let e = try? await client.latestEvents(project: projectID, count: Self.shown) { events = e }
+                if let client = store.client, let e = try? await client.latestEvents(project: projectID, count: Self.shown) {
+                    events = e
+                    putBackUnsent()
+                }
             }
             .onAppear { typing = true }
         }
@@ -43,13 +48,19 @@
                     Text([Money.usd(p.costUsd), model].compactMap { $0 }.joined(separator: " · "))
                         .textRole(.caption).monospacedDigit().foregroundStyle(ThemeColor.dim)
                     if let task = p.taskId, p.state.isLive || p.state == .queued || p.state == .stuck {
-                        Button { Task { await store.stop(task: task) } } label: { Label("Stop", systemImage: "stop.fill") }
-                            .buttonStyle(CompactButtonStyle(primary: false))
+                        Button { Task { await store.stop(task: task) } } label: {
+                            HStack(spacing: Space.xs + Space.xxs) {
+                                RoundedRectangle(cornerRadius: Space.xxs, style: .continuous).fill(ThemeColor.danger)
+                                    .frame(width: Look.dot, height: Look.dot).accessibilityHidden(true)
+                                Text("Stop")
+                            }
+                        }
+                        .buttonStyle(CompactButtonStyle(primary: false, small: true))
                             .disabled(store.sending.contains("stop-\(task)"))
                             .help("Stop this task (Esc)")
                     } else if let task = p.taskId, p.state.canRetry {
                         Button { Task { await store.retry(task: task) } } label: { Label("Retry", systemImage: "arrow.clockwise") }
-                            .buttonStyle(CompactButtonStyle(primary: false))
+                            .buttonStyle(CompactButtonStyle(primary: false, small: true))
                             .disabled(store.sending.contains("retry-\(task)"))
                     }
                 }
@@ -98,7 +109,10 @@
             let busy = store.sending.contains("message-\(projectID)")
             return VStack(alignment: .leading, spacing: Space.xs) {
                 HStack(alignment: .bottom, spacing: Space.s) {
-                    TextField(taskOpen ? "Message \(p.name)…" : "New task for \(p.name)…", text: $draft, axis: .vertical)
+                    // The title names the field for VoiceOver; the prompt is what shows. (An accessibilityLabel on this
+                    // field crashed the app in AppKit's accessibility code, so the name comes from the field itself.)
+                    TextField(taskOpen ? "Message to \(p.name)" : "New task for \(p.name)", text: $draft,
+                              prompt: Text(taskOpen ? "Message \(p.name)…" : "New task for \(p.name)…"), axis: .vertical)
                         .textFieldStyle(.plain)
                         .textRole(.callout)
                         .lineLimit(1...8)
@@ -126,6 +140,11 @@
                 .padding(.vertical, Space.s)
                 .background(ThemeColor.field, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(ThemeColor.line))
+                if returned {
+                    Label("Not sent: the task stopped before the agent read it. Send it again, or edit it first.", systemImage: "arrow.uturn.backward.circle")
+                        .textRole(.fine).foregroundStyle(ThemeColor.warning)
+                        .padding(.leading, Space.xs)
+                }
                 Text(taskOpen ? "↩ to send · ⇧↩ new line · Esc to stop" : "↩ to start a task · ⇧↩ new line")
                     .textRole(.fine).foregroundStyle(ThemeColor.dim)
                     .padding(.leading, Space.xs)
@@ -134,10 +153,21 @@
             .padding(.vertical, Space.m)
         }
 
+        /// A message the agent never read comes back into the box, once, ahead of anything he has typed since.
+        private func putBackUnsent() {
+            guard let unsent = Transcript.unsent(events) else { return }
+            let fresh = unsent.seqs.filter { !store.returnedUnsent.contains($0) }
+            guard !fresh.isEmpty else { return }
+            store.returnedUnsent.formUnion(fresh)
+            draft = draft.isEmpty ? unsent.text : unsent.text + "\n\n" + draft
+            returned = true
+        }
+
         private func send() {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
             draft = ""
+            returned = false
             Task {
                 // Refused (the hub is down, or the text is too long): give the text back so nothing is lost.
                 if await !store.message(project: projectID, text: text) { draft = text }
@@ -153,6 +183,8 @@
         var body: some View {
             switch item {
             case let .owner(_, text):
+                // Named on a plain container element: a label set on selectable text is what AppKit's accessibility
+                // code is suspected of looping on.
                 HStack {
                     Spacer(minLength: Space.xxl * 2)
                     Text(text).textRole(.callout).foregroundStyle(ThemeColor.text).textSelection(.enabled)
@@ -161,8 +193,10 @@
                         .background(ThemeColor.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(ThemeColor.line))
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("You: \(text)")
             case let .agent(_, text):
-                Text(text).textRole(.callout).foregroundStyle(ThemeColor.text).textSelection(.enabled)
+                Text(codeSpans(Transcript.styled(text))).textRole(.callout).foregroundStyle(ThemeColor.text).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             case let .tool(_, title, result, failed):
                 StepRow(symbol: result == nil ? "circle.dotted" : failed ? "xmark.circle" : Self.symbol(title),
@@ -182,6 +216,18 @@
                 let tint: ThemeColor = kind == "task_stopped" ? ThemeColor.dim : kind == "task_failed" || kind == "tool_denied" ? ThemeColor.danger : ThemeColor.warning
                 StepRow(symbol: kind == "task_stopped" ? "stop.circle" : "exclamationmark.circle", tint: tint, title: title, detail: detail)
             }
+        }
+
+        @Environment(\.self) private var environment
+
+        /// Inline code as Juice drew it: monospaced, a size down, on the card color.
+        private func codeSpans(_ text: AttributedString) -> AttributedString {
+            var out = text
+            for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
+                out[run.range].font = .system(.caption, design: .monospaced)
+                out[run.range].backgroundColor = ThemeColor.card.resolve(in: environment)
+            }
+            return out
         }
 
         private static func symbol(_ title: String) -> String {
@@ -230,6 +276,9 @@
                     Text(command).mono(.caption).foregroundStyle(ThemeColor.text).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .insetSurface(compact: true)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Exact command")
+                        .accessibilityValue(command)
                 }
                 HStack(spacing: Space.s) {
                     ForEach(item.options, id: \.label) { option in

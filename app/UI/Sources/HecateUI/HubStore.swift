@@ -12,6 +12,8 @@ public final class HubStore {
     public private(set) var live = false
     public private(set) var lastError: String?
     public private(set) var sending: Set<String> = []
+    /// Unsent messages already put back in a message box, so each comes back once.
+    var returnedUnsent: Set<Int> = []
     private var streamTask: Task<Void, Never>?
 
     public init() {

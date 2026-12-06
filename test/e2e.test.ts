@@ -282,11 +282,32 @@ test("he stops a running task, then retries it", { timeout: 180_000 }, async () 
       return r.state === "stopped" ? r : null;
     }, 60_000);
     assert.equal(row.taskId, task.id);
+    // Stopped cleanly: the turn ended with a result, so what it spent up to the stop is recorded, not lost.
+    const results = (await t.h.app("GET", "/v1/projects/halt/events")).body.filter((e: any) => e.kind === "session_result" && e.taskId === task.id);
+    assert.ok(results.length && results.at(-1).data.costUsd > 0, `the stopped session's cost is recorded: ${JSON.stringify(results.map((e: any) => e.data))}`);
     assert.equal((await t.h.app("POST", `/v1/tasks/${task.id}/stop`)).status, 409, "an ended task cannot be stopped again");
     const again = await t.h.app("POST", `/v1/tasks/${task.id}/retry`);
     assert.equal(again.status, 200);
     assert.equal(again.body.brief, task.brief);
     await until(async () => (await t.row()).taskId === again.body.id, 30_000);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("stopping while the agent waits on a question: nothing more runs, and a message typed after Stop comes back", { timeout: 180_000 }, async () => {
+  const t = await setup("hush");
+  try {
+    const task = (await t.h.app("POST", "/v1/projects/hush/tasks", { brief: `Write a greeting file. Target: ${t.dir}` })).body;
+    await t.openItem("question");
+    assert.equal((await t.h.app("POST", `/v1/tasks/${task.id}/stop`)).status, 200);
+    await t.h.app("POST", "/v1/projects/hush/messages", { text: "keep the old draft" });
+    await until(async () => ((await t.row()).state === "stopped" ? true : null), 60_000);
+    const events = (await t.h.app("GET", "/v1/projects/hush/events")).body;
+    assert.equal(events.filter((e: any) => e.kind === "inbox_opened").length, 1, "no new question or approval after Stop");
+    assert.ok(!existsSync(join(t.dir, "GREETING.md")), "the agent wrote nothing after Stop");
+    assert.deepEqual(events.filter((e: any) => e.kind === "message_unsent").map((e: any) => e.data.text), ["keep the old draft"]);
+    assert.equal(events.filter((e: any) => e.kind === "task_queued").length, 1, "the late message did not start a task");
   } finally {
     await t.stop();
   }

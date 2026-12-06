@@ -17,6 +17,11 @@ import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, classify, describeCall, type GuardC
 import type { HubClient } from "./hub-client.ts";
 
 const run = promisify(execFile);
+/** How long a stopped session gets to end its turn before it is aborted. */
+const STOP_GRACE_MS = 15_000;
+/** How often to retry handing unread messages back to the hub (a restart takes a few seconds). */
+const GIVE_BACK_TRIES = 30;
+const STOPPED = "The owner stopped this task. Do nothing more: end your turn now.";
 
 export interface RunnerSettings {
   hub: HubClient;
@@ -44,7 +49,8 @@ export interface RunnerSettings {
  * the agent has answered everything sent, which ends the session.
  */
 class Conversation implements AsyncIterable<SDKUserMessage> {
-  private queue: string[] = [];
+  /** What the session has yet to read; `id` is the hub's message id (none for the brief). */
+  private queue: { text: string; id?: string }[] = [];
   private wake: (() => void) | null = null;
   private closed = false;
   private closeWanted = false;
@@ -52,7 +58,7 @@ class Conversation implements AsyncIterable<SDKUserMessage> {
   private fetching = 0;
 
   constructor(first: string) {
-    this.queue.push(first);
+    this.queue.push({ text: first });
   }
 
   get isOpen(): boolean {
@@ -69,10 +75,12 @@ class Conversation implements AsyncIterable<SDKUserMessage> {
     if (this.closeWanted) this.finish();
   }
 
-  push(text: string): void {
-    if (this.closed) return;
-    this.queue.push(text);
+  /** False when the input has already ended: the text did not reach the session. */
+  push(text: string, id?: string): boolean {
+    if (this.closed) return false;
+    this.queue.push({ text, id });
     this.wake?.();
+    return true;
   }
 
   /** The agent answered a turn: end the input unless more is waiting or on its way. */
@@ -87,12 +95,19 @@ class Conversation implements AsyncIterable<SDKUserMessage> {
     this.wake?.();
   }
 
+  /** His messages the session never read (it ended first), to hand back to the hub. */
+  unread(): string[] {
+    return this.queue.flatMap((m) => (m.id ? [m.id] : []));
+  }
+
   async *[Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
     for (;;) {
-      const text = this.queue.shift();
-      if (text !== undefined) {
+      // Closed: nothing more goes in, even if queued (after a stop, a queued message must not start a new turn).
+      if (this.closed) return;
+      const next = this.queue.shift();
+      if (next !== undefined) {
         this.closeWanted = false;
-        yield { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
+        yield { type: "user", message: { role: "user", content: next.text }, parent_tool_use_id: null };
         continue;
       }
       if (this.closed) return;
@@ -204,7 +219,16 @@ async function runSession(
   s: RunnerSettings,
   ctx: { project: Project; task: Task; hubSessionId: string; role: "worker" | "verifier" },
   prompt: string,
-  opts: { resume: string | null; budgetUsd: number; abort: AbortController; conversation?: Conversation },
+  opts: {
+    resume: string | null;
+    budgetUsd: number;
+    abort: AbortController;
+    conversation?: Conversation;
+    /** Given a function that stops this session cleanly: its turn ends with a result, so its cost is known. */
+    onStoppable?: (stop: () => Promise<void>) => void;
+    /** True once he pressed Stop: from then on no tool runs, whatever the session tries before it ends. */
+    isStopped?: () => boolean;
+  },
 ): Promise<SessionResult> {
   const { hub } = s;
   const { project, task, hubSessionId, role } = ctx;
@@ -218,6 +242,7 @@ async function runSession(
   };
 
   const preToolUse: HookCallback = async (input, toolUseID, { signal }) => {
+    if (opts.isStopped?.()) return deny(STOPPED);
     const i = input as PreToolUseHookInput;
     const toolInput = (i.tool_input ?? {}) as Record<string, unknown>;
 
@@ -264,6 +289,7 @@ async function runSession(
 
   // Anything the normal permission flow would have asked about goes to the inbox as well.
   const canUseTool: CanUseTool = async (toolName, input, { signal, toolUseID, decisionReason }) => {
+    if (opts.isStopped?.()) return { behavior: "deny", message: STOPPED };
     if (role === "verifier") return { behavior: "deny", message: "The verifier is read-only." };
     const { title, command } = describeCall(toolName, input);
     const yes = await ask(title, command, decisionReason ?? "This tool needs a yes.", toolUseID, signal);
@@ -292,6 +318,14 @@ async function runSession(
       ...confinement(s),
       abortController: opts.abort,
     },
+  });
+
+  // A clean stop: withdraw its inbox items (the hook's wait then returns), end the input and interrupt the turn. The
+  // SDK still sends the turn's result, whose running total includes the call that was cut short.
+  opts.onStoppable?.(async () => {
+    await hub.cancelOpen(hubSessionId).catch(() => {});
+    opts.conversation?.close();
+    await q.interrupt().catch(() => {});
   });
 
   let result: SessionResult | null = null;
@@ -384,17 +418,24 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   // His stop and his messages, checked while the task runs. Messages go to the worker session that is open; any
   // that arrive while none is (during the check) stay in the hub and start the next task.
   let conversation: Conversation | null = null;
+  let stopSession: (() => Promise<void>) | null = null;
   let stoppedByOwner = false;
   const poll = setInterval(async () => {
     const open = conversation?.isOpen ? conversation : null;
     open?.hold();
     try {
       const c = await hub.control(task.id, !!open);
-      for (const m of c.messages) open?.push(m);
       if (c.stop && !stoppedByOwner) {
         stoppedByOwner = true;
-        abort.abort();
+        // A session that can stop cleanly gets STOP_GRACE_MS to do so; anything else (the check) is aborted.
+        if (stopSession) {
+          void stopSession();
+          setTimeout(() => abort.abort(), STOP_GRACE_MS).unref();
+        } else abort.abort();
       }
+      // Stop wins: messages that came with it go back to the hub (and so to him), never into the session.
+      const missed = c.messages.filter((m) => stoppedByOwner || !open?.push(m.text, m.id)).map((m) => m.id);
+      if (missed.length) void giveBack(missed);
     } catch {
       // hub restarting: try again on the next tick
     } finally {
@@ -418,13 +459,25 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       const worker = await hub.newSession(project.id, task.id, "worker");
       s.log(`[${project.id}] worker round ${round + 1}, budget $${budget.remainingUsd}`);
       conversation = new Conversation(prompt);
-      const r = await runSession(s, { project, task, hubSessionId: worker.id, role: "worker" }, prompt, { resume: sdkSessionId, budgetUsd: budget.remainingUsd, abort, conversation });
+      const r = await runSession(s, { project, task, hubSessionId: worker.id, role: "worker" }, prompt, {
+        resume: sdkSessionId,
+        budgetUsd: budget.remainingUsd,
+        abort,
+        conversation,
+        onStoppable: (stop) => (stopSession = stop),
+        isStopped: () => stoppedByOwner,
+      });
+      stopSession = null;
+      const unread = conversation.unread();
+      if (unread.length) await giveBack(unread);
 
       // A resumed session reports a running total; record only this run's share.
       const resumed = !!sdkSessionId && r.sdkSessionId === sdkSessionId;
-      // No total (stopped or failed before a turn ended): record nothing and keep the last total, so the next resume
-      // reports this run's spend and it is charged then rather than lost.
-      const total = r.totalCostUsd;
+      // No total (failed before a turn ended): record nothing and keep the last total. The SDK saves the running
+      // total in the transcript and a resume continues from it, so this run's spend is charged on the next resume.
+      // A resumed session's total continues from the one its transcript saved; one lower than ours (a crash result
+      // with zeroed values) is unknown, not a refund.
+      const total = r.totalCostUsd !== null && resumed && r.totalCostUsd < runningTotal ? null : r.totalCostUsd;
       const usd = total === null ? 0 : Math.max(0, resumed ? total - runningTotal : total);
       if (r.sdkSessionId && total !== null) {
         sdkSessionId = r.sdkSessionId;
@@ -434,7 +487,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: r.inputTokens, outputTokens: r.outputTokens, model: s.model });
       await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: usd, isError: r.isError } });
 
-      if (abort.signal.aborted) {
+      if (stoppedByOwner || abort.signal.aborted) {
         await stopped();
         return;
       }
@@ -451,6 +504,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       await hub.event({ ...base, kind: "verify_started" });
       let verdict: { pass: boolean; text: string };
       const det = await deterministicCheck(project);
+      if (stoppedByOwner || abort.signal.aborted) {
+        await stopped();
+        return;
+      }
       if (det && !det.ok) {
         verdict = { pass: false, text: det.text };
       } else {
@@ -471,10 +528,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           "",
           await gitSummary(project.path),
         ].join("\n");
-        const v = await runSession(s, { project, task, hubSessionId: reviewer.id, role: "verifier" }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort });
+        const v = await runSession(s, { project, task, hubSessionId: reviewer.id, role: "verifier" }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
         await hub.cost({ ...base, sessionId: reviewer.id, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: s.verifierModel });
         await hub.event({ ...base, sessionId: reviewer.id, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd ?? 0, isError: v.isError } });
-        if (abort.signal.aborted) {
+        if (stoppedByOwner || abort.signal.aborted) {
           await stopped();
           return;
         }
@@ -502,6 +559,20 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         return;
       }
     }
+  }
+
+  /** Hands messages the session never read back to the hub, which has them marked delivered; retried through a hub
+   *  restart, because a message he typed must never be dropped. */
+  async function giveBack(ids: string[]): Promise<void> {
+    for (let attempt = 0; attempt < GIVE_BACK_TRIES; attempt++) {
+      try {
+        await hub.returnMessages(task.id, ids);
+        return;
+      } catch {
+        await new Promise((r) => setTimeout(r, s.controlMs * 2));
+      }
+    }
+    s.log(`[${project.id}] could not hand ${ids.length} message(s) back to the hub`);
   }
 
   async function stopped(): Promise<void> {

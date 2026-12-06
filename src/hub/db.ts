@@ -231,8 +231,20 @@ export class Store {
     this.db.close();
   }
 
+  private txDepth = 0;
+
+  /** One transaction; a call inside another joins it. */
   private tx<T>(fn: () => T): T {
+    if (this.txDepth) {
+      this.txDepth++;
+      try {
+        return fn();
+      } finally {
+        this.txDepth--;
+      }
+    }
     this.db.exec("BEGIN IMMEDIATE");
+    this.txDepth = 1;
     try {
       const out = fn();
       this.db.exec("COMMIT");
@@ -240,6 +252,8 @@ export class Store {
     } catch (e) {
       this.db.exec("ROLLBACK");
       throw e;
+    } finally {
+      this.txDepth = 0;
     }
   }
 
@@ -322,7 +336,7 @@ export class Store {
     return (
       this.db
         .prepare(
-          `SELECT * FROM (SELECT * FROM events WHERE project_id = ? AND kind NOT IN ('assistant_text','tool_use','tool_result','user_message')
+          `SELECT * FROM (SELECT * FROM events WHERE project_id = ? AND kind NOT IN ('assistant_text','tool_use','tool_result','user_message','message_unsent')
            ORDER BY seq DESC LIMIT ?) ORDER BY seq`,
         )
         .all(projectId, limit) as Row[]
@@ -336,11 +350,13 @@ export class Store {
 
   // Tasks and sessions
 
-  addTask(t: { projectId: string; goalId?: string | null; brief: string }): Task {
+  /** `fromMessages`: the brief is messages he already typed, which the conversation shows once already. */
+  addTask(t: { projectId: string; goalId?: string | null; brief: string; fromMessages?: boolean }): Task {
     return this.tx(() => {
       const id = randomUUID();
       this.db.prepare("INSERT INTO tasks (id, project_id, goal_id, brief) VALUES (?, ?, ?, ?)").run(id, t.projectId, t.goalId ?? null, t.brief);
-      this.addEvent({ projectId: t.projectId, taskId: id, kind: "task_queued", data: { brief: t.brief, goalId: t.goalId ?? null } });
+      const data = { brief: t.brief, goalId: t.goalId ?? null, ...(t.fromMessages ? { fromMessages: true } : {}) };
+      this.addEvent({ projectId: t.projectId, taskId: id, kind: "task_queued", data });
       return this.task(id)!;
     });
   }
@@ -394,14 +410,14 @@ export class Store {
   }
 
   /** For the runner: whether he asked to stop the task, and (when wanted) his undelivered messages, now marked delivered. */
-  control(taskId: string, takeMessages: boolean): { stop: boolean; messages: string[] } {
+  control(taskId: string, takeMessages: boolean): { stop: boolean; messages: { id: string; text: string }[] } {
     return this.tx(() => {
       const t = this.db.prepare("SELECT stop_requested FROM tasks WHERE id = ?").get(taskId) as Row | undefined;
       if (!t) throw new HttpError(404, "no such task");
       if (!takeMessages) return { stop: t.stop_requested === 1, messages: [] };
       const rows = this.db.prepare("SELECT id, text FROM messages WHERE task_id = ? AND delivered_at IS NULL ORDER BY created_at").all(taskId) as Row[];
       this.db.prepare("UPDATE messages SET delivered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE task_id = ? AND delivered_at IS NULL").run(taskId);
-      return { stop: t.stop_requested === 1, messages: rows.map((r) => String(r.text)) };
+      return { stop: t.stop_requested === 1, messages: rows.map((r) => ({ id: String(r.id), text: String(r.text) })) };
     });
   }
 
@@ -410,8 +426,26 @@ export class Store {
   }
 
   /** Messages that reached no session before the task ended, taken (marked delivered) so they can start the next task. */
-  takeUndelivered(taskId: string): string[] {
-    return this.control(taskId, true).messages;
+  /** The runner could not hand these to the session (it had ended): they count as undelivered again. */
+  returnMessages(taskId: string, ids: string[]): void {
+    const unmark = this.db.prepare("UPDATE messages SET delivered_at = NULL WHERE task_id = ? AND id = ?");
+    for (const id of ids) unmark.run(taskId, id);
+  }
+
+  /**
+   * Once a task has ended, the messages that never reached it are not dropped: after a stop they come back to him
+   * (`message_unsent`, which the app puts back in the box); otherwise they become the next task.
+   */
+  settleMessages(taskId: string): void {
+    this.tx(() => {
+      const task = this.task(taskId);
+      if (!task || !this.taskEnded(taskId)) return;
+      const late = this.control(taskId, true).messages.map((m) => m.text);
+      if (!late.length) return;
+      const ended = this.db.prepare(`SELECT kind FROM events WHERE task_id = ? AND kind IN (${ends}) ORDER BY seq DESC LIMIT 1`).get(taskId) as Row;
+      if (ended.kind === "task_stopped") this.addEvent({ projectId: task.projectId, taskId, kind: "message_unsent", data: { text: late.join("\n\n") } });
+      else this.addTask({ projectId: task.projectId, goalId: null, brief: late.join("\n\n"), fromMessages: true });
+    });
   }
 
   /** After a runner restart: tasks it had claimed but never finished are marked failed, so their projects are free again. */
@@ -426,6 +460,7 @@ export class Store {
       for (const r of rows) {
         this.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE task_id = ? AND status = 'open'").run(String(r.id));
         this.addEvent({ projectId: String(r.project_id), taskId: String(r.id), kind: "task_failed", data: { reason: "The runner stopped in the middle of this task. Queue it again to retry." } });
+        this.settleMessages(String(r.id));
       }
       return rows.length;
     });
