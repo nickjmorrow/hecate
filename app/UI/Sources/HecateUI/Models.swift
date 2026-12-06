@@ -165,11 +165,18 @@ public enum JSONValue: Codable, Equatable, Sendable {
 public struct ChatMessage: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var at: Date
-    /// "owner" (him) or "orchestrator".
+    /// "owner" (him), "orchestrator", or "step": something it did with a tool, with what came of it in `detail`.
     public var from: String
     public var text: String
+    public var detail: String?
 
     public var isOwner: Bool { from == "owner" }
+    public var isStep: Bool { from == "step" }
+}
+
+public extension [ChatMessage] {
+    /// He wrote last and the orchestrator hasn't replied yet (its steps so far aren't a reply).
+    var awaitsReply: Bool { last { !$0.isStep }?.isOwner ?? false }
 }
 
 /// The loop a task goes through and the harness around it, with the hub's live settings.

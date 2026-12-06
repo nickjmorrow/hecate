@@ -89,7 +89,7 @@
         }
 
         private var orchestratorRow: some View {
-            let thinking = store.chat.last?.isOwner ?? false
+            let thinking = store.chat.awaitsReply
             return NavRowA(picked: pick == .tab(.orchestrator), action: { pick = .tab(.orchestrator) }) {
                 DotA(color: thinking ? LookA.working : LookA.stopped, live: thinking)
             } name: {

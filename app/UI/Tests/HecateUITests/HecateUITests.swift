@@ -201,6 +201,17 @@ let inboxJSON = """
         #expect(Speaker.toRead(chat, after: "gone").isEmpty)
     }
 
+    @Test func stepsAreNeitherReadAloudNorAReply() throws {
+        let json = #"[{"id":"m1","at":"2026-12-06T10:00:00Z","from":"owner","text":"Fix Kiln"},{"id":"step-1","at":"2026-12-06T10:00:02Z","from":"step","text":"Started agent in Kiln","detail":"Fix failing parser tests\ndone when: npm test"}]"#
+        let chat = try HubJSON.decoder.decode([ChatMessage].self, from: Data(json.utf8))
+        #expect(chat[1].isStep && chat[1].detail?.hasPrefix("Fix failing") == true)
+        #expect(chat.awaitsReply, "a step taken isn't the reply he is waiting for")
+        #expect(Speaker.toRead(chat, after: "m1").isEmpty, "steps are never read aloud")
+        let answered = chat + [ChatMessage(id: "m2", at: chat[1].at, from: "orchestrator", text: "Started it.")]
+        #expect(!answered.awaitsReply)
+        #expect(Speaker.toRead(answered, after: "m1").map(\.id) == ["m2"])
+    }
+
     @Test func repliesAreReadWithoutMarkdown() {
         #expect(Speaker.plain("- **Demo** is `done`.\n## Next\nSee [the PR](https://example.com/1).") == "Demo is done.\nNext\nSee the PR.")
         #expect(Speaker.plain("Run:\n```sh\nnpm test\n```") == "Run:\nnpm test")

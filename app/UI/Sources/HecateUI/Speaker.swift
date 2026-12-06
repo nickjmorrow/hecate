@@ -58,11 +58,11 @@
             Task { @MainActor in self.isSpeaking = self.synthesizer.isSpeaking }
         }
 
-        /// The orchestrator's replies after `last` (his own messages are never read). With no `last` (the app just
+        /// The orchestrator's replies after `last` (his own messages and its steps are never read). With no `last` (the app just
         /// opened), nothing: what was already there is history.
         nonisolated static func toRead(_ chat: [ChatMessage], after last: String?) -> [ChatMessage] {
             guard let last, let i = chat.lastIndex(where: { $0.id == last }) else { return [] }
-            return chat[(i + 1)...].filter { !$0.isOwner }
+            return chat[(i + 1)...].filter { !$0.isOwner && !$0.isStep }
         }
 
         /// A reply as it should sound: markdown's marks, code fences and link targets left out.

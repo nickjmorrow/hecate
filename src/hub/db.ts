@@ -179,6 +179,16 @@ CREATE TABLE IF NOT EXISTS chat (
   handled INTEGER NOT NULL DEFAULT 0 CHECK (handled IN (0,1))
 );
 
+-- What the orchestrator did with its tools, shown folded in his conversation after the message it came after.
+CREATE TABLE IF NOT EXISTS steps (
+  n INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  after INTEGER NOT NULL,
+  text TEXT NOT NULL CHECK (length(text) > 0),
+  detail TEXT
+);
+CREATE INDEX IF NOT EXISTS steps_after ON steps(after);
+
 -- The orchestrator's own state: its SDK session, and the last event it has been told about.
 CREATE TABLE IF NOT EXISTS orchestrator (
   key TEXT PRIMARY KEY,

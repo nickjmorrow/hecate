@@ -25,14 +25,16 @@ struct OrchestratorChat: View {
     #endif
 
     /// He wrote last and it hasn't answered yet.
-    private var thinking: Bool { store.chat.last?.isOwner ?? false }
+    private var thinking: Bool { store.chat.awaitsReply }
+    /// The conversation without the orchestrator's steps, which only the Mac shows.
+    private var messages: [ChatMessage] { store.chat.filter { !$0.isStep } }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Space.l) {
-                        ForEach(store.chat) { ChatRow(message: $0) }
+                        ForEach(messages) { ChatRow(message: $0) }
                         if thinking {
                             Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
                                   systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis.circle")
@@ -44,12 +46,12 @@ struct OrchestratorChat: View {
                     .padding(.vertical, Space.xl)
                 }
                 .overlay {
-                    if store.chat.isEmpty {
+                    if messages.isEmpty {
                         EmptyState("Ask for anything", systemImage: "sparkles",
                                    message: "Say what you want done. The orchestrator picks the projects, writes the briefs, starts the agents and tells you how it went.") {}
                     }
                 }
-                .onChange(of: store.chat.count) { proxy.scrollTo(Self.end, anchor: .bottom) }
+                .onChange(of: messages.count) { proxy.scrollTo(Self.end, anchor: .bottom) }
                 .onAppear { proxy.scrollTo(Self.end, anchor: .bottom) }
             }
             Divider().overlay(ThemeColor.line)

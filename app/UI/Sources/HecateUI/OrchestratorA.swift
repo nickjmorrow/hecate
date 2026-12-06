@@ -10,7 +10,7 @@
         @Binding var pick: MacPick
         @Binding var draft: String
 
-        private var thinking: Bool { store.chat.last?.isOwner ?? false }
+        private var thinking: Bool { store.chat.awaitsReply }
 
         private var open: Int {
             let all = (store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])
@@ -49,7 +49,7 @@
                             switch turn {
                             case let .owner(m): UserBubbleA(text: m.text, time: m.at)
                             case let .reply(m): AgentTextA(text: Transcript.styled(m.text))
-                            case let .tasks(_, tasks): TasksForRequest(tasks: tasks, pick: $pick)
+                            case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: $pick)
                             }
                         }
                         if thinking {
@@ -80,19 +80,25 @@
             }
         }
 
-        /// The conversation with each request's tasks placed after its replies, before his next message.
+        /// The conversation with each request's tasks and the orchestrator's steps for it placed after its replies,
+        /// before his next message.
         private var turns: [Turn] {
             let byRequest = Dictionary((store.graph?.requests ?? []).map { ($0.id, $0.tasks) }, uniquingKeysWith: { a, _ in a })
             var out: [Turn] = []
             var request: String?
+            var steps: [ChatMessage] = []
             func close() {
-                if let request, let tasks = byRequest[request], !tasks.isEmpty { out.append(.tasks(request, tasks)) }
+                let tasks = request.flatMap { byRequest[$0] } ?? []
+                if !tasks.isEmpty || !steps.isEmpty { out.append(.work(request ?? steps[0].id, tasks, steps)) }
+                steps = []
             }
             for m in store.chat {
                 if m.isOwner {
                     close()
                     request = m.id
                     out.append(.owner(m))
+                } else if m.isStep {
+                    steps.append(m)
                 } else {
                     out.append(.reply(m))
                 }
@@ -104,12 +110,13 @@
         private enum Turn: Identifiable {
             case owner(ChatMessage)
             case reply(ChatMessage)
-            case tasks(String, [GraphTask])
+            /// One request's tasks and the steps the orchestrator took for it.
+            case work(String, [GraphTask], [ChatMessage])
 
             var id: String {
                 switch self {
                 case let .owner(m), let .reply(m): m.id
-                case let .tasks(r, _): "tasks-\(r)"
+                case let .work(r, _, _): "work-\(r)"
                 }
             }
         }
@@ -127,18 +134,36 @@
     private struct TasksForRequest: View {
         @Environment(HubStore.self) private var store
         let tasks: [GraphTask]
+        var steps: [ChatMessage] = []
         @Binding var pick: MacPick
 
         var body: some View {
             VStack(alignment: .leading, spacing: 14) {
-                TaskListA(rows: tasks.map(row), open: { id in
-                    if let t = tasks.first(where: { $0.id == id }) { pick = .project(t.projectId) }
-                })
+                if !tasks.isEmpty {
+                    TaskListA(rows: tasks.map(row), open: { id in
+                        if let t = tasks.first(where: { $0.id == id }) { pick = .project(t.projectId) }
+                    })
+                }
+                // What the orchestrator did for this request, folded as A draws tool rows.
+                if !steps.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(steps) { ToolRowA(symbol: Self.symbol($0.text), title: $0.text, detail: $0.detail) }
+                    }
+                }
                 // A project has one open task at a time, so an open item of a project whose task here is open is that task's.
                 ForEach(store.inbox.filter { item in tasks.contains { !$0.ended && $0.projectId == item.projectId } }) { item in
                     InboxCardA(item: item, source: tasks.first { $0.projectId == item.projectId }?.project)
                 }
             }
+        }
+
+        /// The drawing's marks: a prompt for an agent started, a tick for progress read.
+        static func symbol(_ step: String) -> String {
+            if step.hasPrefix("Started") { return "chevron.forward" }
+            if step.hasPrefix("Read") || step.hasPrefix("Looked") { return "checkmark" }
+            if step.hasPrefix("Stopped") { return "stop" }
+            if step.hasPrefix("Asked") { return "questionmark" }
+            return "text.bubble"
         }
 
         private func row(_ t: GraphTask) -> TaskListA.Row {
@@ -183,7 +208,8 @@
                     }
                 }
             } actions: {
-                ForEach(ordered, id: \.label) { option in
+                // When every answer has a picture, the pictures are the answers: no buttons repeating them.
+                ForEach(item.options.allSatisfy { $0.image != nil } ? [] : ordered, id: \.label) { option in
                     let suggested = option.label == item.defaultLabel
                     Button(suggested ? "\(option.label) (suggested)" : option.label) {
                         Task { await store.answer(item, with: option.label) }

@@ -704,10 +704,16 @@ test("the orchestrator is woken by his messages, by the end of a task it started
     assert.deepEqual(p.messages.map((x: any) => x.text), ["Add a footer to a."]);
     const t = (await h.orch("POST", "/v1/orchestrator/tasks", { projectId: "a", objective: "Add a footer.", acceptance: "true", owns: ["x"] })).body;
     await h.runner("POST", "/v1/orchestrator/turn", { messages: [m.id], answers: [], cursor: p.cursor, reply: "Started a task in Demo a.", sdkSessionId: "sdk-1" });
-    assert.deepEqual((await h.app("GET", "/v1/chat")).body.map((x: any) => [x.from, x.text]), [
+    // Its tool calls show as steps after the message they came after, before its reply.
+    const said = (await h.app("GET", "/v1/chat")).body;
+    assert.deepEqual(said.map((x: any) => [x.from, x.text]), [
       ["owner", "Add a footer to a."],
+      ["step", "Started agent in Demo a"],
       ["orchestrator", "Started a task in Demo a."],
     ]);
+    assert.equal(said[1].detail, "Add a footer.\ndone when: true");
+    assert.equal((await h.orch("POST", "/v1/orchestrator/tasks", { projectId: "a", objective: "", acceptance: "true", owns: ["x"] })).status, 400);
+    assert.equal((await h.app("GET", "/v1/chat")).body.length, 3, "a refused call is no step");
     p = (await h.runner("GET", "/v1/orchestrator/pending")).body;
     assert.deepEqual([p.messages.length, p.finished.length, p.sdkSessionId], [0, 0, "sdk-1"]);
 
@@ -731,7 +737,12 @@ test("the orchestrator is woken by his messages, by the end of a task it started
     assert.deepEqual(p.answers.map((a: any) => [a.title, a.answer, a.usedDefault]), [["Blue or green?", "Blue", true]]);
     await h.runner("POST", "/v1/orchestrator/turn", { messages: [], answers: [ask.itemId], cursor: p.cursor, reply: "", sdkSessionId: null });
     assert.equal((await h.runner("GET", "/v1/orchestrator/pending")).body.answers.length, 0);
-    assert.equal((await h.app("GET", "/v1/chat")).body.length, 3, "an empty reply adds nothing");
+    const now = (await h.app("GET", "/v1/chat")).body;
+    assert.equal(now.filter((x: any) => x.from !== "step").length, 3, "an empty reply adds nothing");
+    assert.deepEqual(now.filter((x: any) => x.from === "step").map((x: any) => x.text), ["Started agent in Demo a", "Asked you about Demo a"]);
+    assert.equal(now.at(-1).detail, "Blue or green?\nBlue (suggested) · Green");
+    // A short window of the conversation keeps only the steps after its first message.
+    assert.deepEqual((await h.app("GET", "/v1/chat?limit=1")).body.map((x: any) => x.from), ["orchestrator", "step"]);
 
     // Its spend: per turn, no project, counted against the month.
     assert.deepEqual((await h.runner("GET", "/v1/budget?for=orchestrator")).body, { allowed: true, remainingUsd: 0.5, reason: "the orchestrator's limit per request" });
@@ -825,6 +836,26 @@ test("the graph: his requests with the tasks the orchestrator started for each, 
     assert.equal(asked.tasks[3].id, mine.id);
     assert.deepEqual(g.unprompted.map((t: any) => t.id), [own.taskId]);
     assert.deepEqual(g.yours.map((t: any) => [t.id, t.objective, t.origin]), [[his.id, "his own", "owner"]]);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the orchestrator's steps stay with the turn they were taken in, even when he writes mid-turn", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/a", { name: "Demo a", path: "/tmp/a" });
+    const first = (await h.app("POST", "/v1/chat", { text: "How is a doing?" })).body;
+    const p = (await h.runner("GET", "/v1/orchestrator/pending")).body; // the turn begins
+    await h.app("POST", "/v1/chat", { text: "And then b." }); // he writes while it works
+    assert.equal((await h.orch("GET", "/v1/orchestrator/projects/a")).status, 200);
+    await h.runner("POST", "/v1/orchestrator/turn", { messages: [first.id], answers: [], cursor: p.cursor, reply: "a has no tasks yet.", sdkSessionId: null });
+    assert.deepEqual((await h.app("GET", "/v1/chat")).body.map((x: any) => [x.from, x.text]), [
+      ["owner", "How is a doing?"],
+      ["step", "Read Demo a's progress"],
+      ["owner", "And then b."],
+      ["orchestrator", "a has no tasks yet."],
+    ]);
   } finally {
     await h.stop();
   }

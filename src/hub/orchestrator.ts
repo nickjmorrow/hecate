@@ -27,9 +27,17 @@ const MAX_CHAT = 20_000;
 export interface ChatMessage {
   id: string;
   at: string;
-  from: "owner" | "orchestrator";
+  /** "step": something the orchestrator did with a tool (started an agent, read a project), with its detail. */
+  from: "owner" | "orchestrator" | "step";
   text: string;
+  detail?: string | null;
 }
+
+/** How long a step's line and its detail may be. */
+const STEP_TEXT = 160;
+const STEP_DETAIL = 600;
+/** The most steps one read of the conversation returns (the newest), whatever its window of messages. */
+const MAX_STEPS_SHOWN = 2000;
 
 type Row = Record<string, unknown>;
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
@@ -91,6 +99,34 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       from: r.sender === "owner" ? "owner" : "orchestrator",
       text: String(r.text),
     }));
+  /** The conversation with the orchestrator's steps, each placed after the message it came after. */
+  const chatWithSteps = (limit: number): ChatMessage[] => {
+    const rows = db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(limit) as Row[];
+    const first = rows.length ? Number(rows[0].n) : 0;
+    const steps = db.prepare("SELECT * FROM (SELECT * FROM steps WHERE after >= ? ORDER BY n DESC LIMIT ?) ORDER BY n").all(first, MAX_STEPS_SHOWN) as Row[];
+    const out: ChatMessage[] = [];
+    const stepsAfter = (n: number) => {
+      for (const s of steps) if (Number(s.after) === n)
+        out.push({ id: `step-${s.n}`, at: String(s.at), from: "step", text: String(s.text), detail: s.detail == null ? null : String(s.detail) });
+    };
+    if (!rows.length) stepsAfter(0);
+    for (const r of rows) {
+      out.push({ id: String(r.id), at: String(r.at), from: r.sender === "owner" ? "owner" : "orchestrator", text: String(r.text) });
+      stepsAfter(Number(r.n));
+    }
+    return out;
+  };
+  const latestChat = () => Number((db.prepare("SELECT COALESCE(MAX(rowid), 0) AS n FROM chat").get() as Row).n);
+  /**
+   * Notes a tool call that worked, after the last message the current turn had when it began (kept when the runner
+   * reads what is pending), so a message he sends mid-turn doesn't pull the turn's steps under it.
+   */
+  const step = (text: string, detail: string | null = null) => {
+    const after = Number(get("turnAnchor") ?? latestChat());
+    const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+    db.prepare("INSERT INTO steps (after, text, detail) VALUES (?, ?, ?)").run(after, cut(text.replace(/\s+/g, " ").trim(), STEP_TEXT), detail ? cut(detail.trim(), STEP_DETAIL) : null);
+  };
+  const nameOf = (projectId: string) => store.project(projectId)?.name ?? projectId;
   const say = (from: "owner" | "orchestrator", text: string): ChatMessage => {
     db.prepare("INSERT INTO chat (id, sender, text, handled) VALUES (?, ?, ?, ?)").run(randomUUID(), from, text, from === "owner" ? 0 : 1);
     return chat(1)[0];
@@ -126,7 +162,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   // His side: the conversation.
   route("GET", "/v1/chat", ["app"], (_r, _b, _p, url) => {
     const n = Number(url.searchParams.get("limit") ?? 100);
-    return chat(Number.isInteger(n) && n > 0 && n <= 500 ? n : 100);
+    return chatWithSteps(Number.isInteger(n) && n > 0 && n <= 500 ? n : 100);
   });
   route("POST", "/v1/chat", ["app"], (_r, b) => {
     const text = typeof b.text === "string" ? b.text.trim() : "";
@@ -137,6 +173,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
 
   // The runner's side: what wakes it, and its reply.
   route("GET", "/v1/orchestrator/pending", ["runner"], () => {
+    set("turnAnchor", String(latestChat()));
     const cursor = Number(get("cursor") ?? 0);
     const messages = (db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' AND handled = 0 ORDER BY rowid").all() as Row[]).map((r) => ({
       id: String(r.id),
@@ -197,6 +234,8 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   route("GET", "/v1/orchestrator/board", ["orchestrator"], async () => {
     const b = board(store, config.monthlyCapUsd, Date.now(), config.staleAfterHours);
     const ws = await workspace(expand(config.projectsDir), store.projects());
+    const busy = b.projects.filter((p) => ["queued", "working", "waiting", "checking"].includes(p.state)).length;
+    step("Looked over your projects", `${b.projects.length} projects, ${busy} busy, ${store.inbox("open").length} waiting for you`);
     return {
       spend: { monthUsd: b.spend.monthUsd, monthCapUsd: b.spend.monthCapUsd, perTaskCapUsd: config.perTaskCapUsd },
       waitingForOwner: store.inbox("open").length,
@@ -221,6 +260,10 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const open = store.openTask(project.id);
     const last = db.prepare("SELECT id FROM tasks WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(project.id) as Row | undefined;
     const lastId = open?.id ?? (last ? String(last.id) : null);
+    const ended = lastId ? store.taskEnded(lastId) : false;
+    step(`Read ${project.name}'s progress`,
+      open ? `${open.state?.park ? "waiting for you" : open.claimedAt ? "working" : "queued"}: ${open.brief.split("\n")[0]}`
+        : lastId ? (ended ? "its last task has ended" : "no open task") : "no tasks yet");
     return {
       id: project.id,
       name: project.name,
@@ -244,6 +287,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (folder) store.upsertProject({ id: folder.id, name: given, path: folder.path, checkCommand: detectCheck(folder.path) });
     const task = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec });
     markStarted(task.id, requestFrom(b.requestId));
+    step(`Started agent in ${nameOf(projectId)}`, `${spec.objective}\ndone when: ${spec.acceptance}`);
     return { taskId: task.id, projectId };
   });
   route("POST", "/v1/orchestrator/projects/:id/messages", ["orchestrator"], (_r, b, p) => {
@@ -253,12 +297,14 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const text = typeof b.text === "string" ? b.text.trim() : "";
     if (!text || text.length > MAX_CHAT) fail(400, `text is required, up to ${MAX_CHAT} characters`);
     store.addMessage(open, `(From the orchestrator) ${text}`);
+    step(`Wrote to the agent in ${nameOf(p.id)}`, text);
     return { taskId: open.id };
   });
   route("POST", "/v1/orchestrator/tasks/:id/stop", ["orchestrator"], (_r, _b, p) => {
     const task = ownTask(p.id);
     if (store.taskEnded(task.id)) fail(409, "the task has already ended");
     stopTask(task);
+    step(`Stopped the task in ${nameOf(task.projectId)}`, task.brief.split("\n")[0]);
     return { ok: true };
   });
   route("POST", "/v1/orchestrator/tasks/:id/retry", ["orchestrator"], (_r, _b, p) => {
@@ -270,6 +316,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     // A retry belongs to the same request as the task it repeats.
     const was = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
     markStarted(again.id, typeof was === "string" ? was : null);
+    step(`Started ${nameOf(task.projectId)}'s task again`, task.brief.split("\n")[0]);
     return { taskId: again.id };
   });
   route("POST", "/v1/orchestrator/ask", ["orchestrator"], (_r, b) => {
@@ -290,6 +337,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       const image = b.picture == null ? null : storePicture(store, path, b.picture);
       const item = store.addInbox({ projectId: String(b.projectId), kind: "question", title, options, defaultLabel: def, group: "orchestrator", image });
       db.prepare("UPDATE inbox SET asked_by = 'orchestrator' WHERE id = ?").run(item.id);
+      step(`Asked you about ${nameOf(String(b.projectId))}`, `${title}\n${options.map((o) => (o.label === def ? `${o.label} (suggested)` : o.label)).join(" · ")}`);
       return { itemId: item.id };
     });
   });
