@@ -75,9 +75,11 @@
 
         public nonisolated func userNotificationCenter(_: UNUserNotificationCenter, didReceive _: UNNotificationResponse) async {
             await MainActor.run {
-                NSApp.activate()
-                if let open = Notifier.shared.openInbox { open() } else if let url = URL(string: "hecate://open?tab=inbox") {
-                    NSWorkspace.shared.open(url)
+                if let open = Notifier.shared.openInbox {
+                    NSApp.activate()
+                    open()
+                } else {
+                    MenuBarText.openHere(.inbox)
                 }
             }
         }

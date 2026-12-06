@@ -26,5 +26,11 @@ struct HecateApp: App {
         .windowBackgroundDragBehavior(.enabled)
         .defaultSize(width: 1280, height: 800)
         .commands { HecateCommands() }
+
+        MenuBarExtra {
+            MenuBarMenu().environment(store)
+        } label: {
+            MenuBarLabel().environment(store)
+        }
     }
 }

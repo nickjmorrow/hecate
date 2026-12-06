@@ -42,12 +42,9 @@
                 if pick != .tab(tab) { pick = .tab(tab) }
             }
             .onChange(of: store.chat, initial: true) { Speaker.shared.heard(store.chat) }
-            // Only once the hub has answered (the board and the inbox come together), so what was already waiting
-            // at launch is history, not news.
-            .onChange(of: store.board == nil ? nil : store.inbox, initial: true) {
-                if store.board != nil { Notifier.shared.heard(store.inbox) { store.project($0)?.name } }
-            }
             .onAppear { Notifier.shared.openInbox = { pick = .tab(.inbox) } }
+            // Closed: a click on a notification opens a window through the hecate:// link instead.
+            .onDisappear { Notifier.shared.openInbox = nil }
             .focusedSceneValue(\.hecateShell, actions)
             .onChange(of: pick) {
                 switch pick {

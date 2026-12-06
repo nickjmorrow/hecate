@@ -44,6 +44,11 @@ public final class HubStore {
 
     public func project(_ id: String) -> ProjectRow? { board?.projects.first { $0.id == id } }
 
+    /// Starts the stream unless it is running (the menu bar item and the window share one).
+    public func startIfNeeded() {
+        if streamTask == nil { start() }
+    }
+
     public func start() {
         streamTask?.cancel()
         guard let client else { return }

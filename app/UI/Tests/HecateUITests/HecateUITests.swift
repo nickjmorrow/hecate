@@ -230,6 +230,16 @@ let inboxJSON = """
         #expect(title == "Demo needs your OK" && body == "Remove the old draft")
     }
 
+    @Test func menuBarWords() throws {
+        #expect(MenuBarText.summary(waiting: 0, live: true) == "Nothing waiting on you")
+        #expect(MenuBarText.summary(waiting: 1, live: true) == "1 thing waiting on you")
+        #expect(MenuBarText.summary(waiting: 3, live: false) == "3 things waiting on you (reconnecting to the hub)")
+        var item = try HubJSON.decoder.decode([InboxItem].self, from: Data(inboxJSON.utf8))[0]
+        #expect(MenuBarText.line(item, project: "Demo") == "Demo (approval): Remove the old draft")
+        item.title = String(repeating: "a", count: 80)
+        #expect(MenuBarText.line(item, project: nil).count == "demo (approval): ".count + 60, "long titles are cut to 60")
+    }
+
     @Test func repliesAreReadWithoutMarkdown() {
         #expect(Speaker.plain("- **Demo** is `done`.\n## Next\nSee [the PR](https://example.com/1).") == "Demo is done.\nNext\nSee the PR.")
         #expect(Speaker.plain("Run:\n```sh\nnpm test\n```") == "Run:\nnpm test")

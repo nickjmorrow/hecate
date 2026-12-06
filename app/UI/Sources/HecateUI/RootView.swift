@@ -12,7 +12,7 @@ public struct RootView: View {
         Group {
             if store.isPaired {
                 #if os(macOS)
-                    MacShell(tab: $tab).task { store.start() }
+                    MacShell(tab: $tab).task { store.startIfNeeded() }
                 #else
                     tabs.task { store.start() }
                 #endif
