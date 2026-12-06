@@ -1,0 +1,1280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hecate — Orchestrator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg-page: #101112;
+    --bg-window: #191a1c;
+    --bg-sidebar: #1e1f21;
+    --bg-composer: #1e1f22;
+    --bg-task: #1e2022;
+    --bg-approval: #101113;
+    --bg-hover: #252629;
+    --bg-active: #27282b;
+    --bg-send: #292a2c;
+
+    --border-window: #242527;
+    --border-sidebar: #252628;
+    --border-task: #252729;
+    --border-approval: #2a2b2d;
+    --border-chip: #333333;
+
+    --ink-heading: #f5f5f6;
+    --ink-reply: #f4f4f5;
+    --ink-nav: #eeeeee;
+    --ink-chat: #dddddd;
+    --ink-muted: #aaaaaa;
+    --ink-meta: #999999;
+    --ink-label: #888888;
+    --ink-tool: #777777;
+    --ink-task: #666666;
+    --ink-dim: #555555;
+
+    --state-done: #2f9e55;
+    --state-warn: #a07244;
+    --state-allow: #5b8def;
+    --state-fail: #c9544d;
+
+    --dot-red: #ff5f57;
+    --dot-amber: #febc2e;
+    --dot-green: #28c840;
+
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    height: 100%;
+    background: var(--bg-page);
+    color: var(--ink-reply);
+    font-family: var(--font-sans);
+    font-weight: 400;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    overflow: hidden;
+  }
+
+  /* Mac App Window */
+  .window {
+    width: min(1248px, 100%);
+    height: min(824px, calc(100vh - 40px));
+    min-height: 560px;
+    background: var(--bg-window);
+    border: 1px solid var(--border-window);
+    border-radius: 16px;
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+    display: flex;
+    overflow: hidden;
+    animation: windowIn 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  @keyframes windowIn {
+    from { opacity: 0; transform: translateY(14px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Sidebar */
+  .sidebar {
+    width: 256px;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border-sidebar);
+    display: flex;
+    flex-direction: column;
+    padding: 18px 12px 16px;
+    user-select: none;
+  }
+
+  .window-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+    margin-bottom: 18px;
+  }
+
+  .traffic-lights {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .traffic-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+  }
+  .traffic-dot.red { background: var(--dot-red); }
+  .traffic-dot.amber { background: var(--dot-amber); }
+  .traffic-dot.green { background: var(--dot-green); }
+
+  .brand-mark {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink-muted);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+  }
+
+  .new-btn {
+    width: 100%;
+    height: 34px;
+    background: transparent;
+    border: 1px solid var(--border-approval);
+    border-radius: 8px;
+    color: var(--ink-nav);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 400;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+    cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease;
+    margin-bottom: 16px;
+  }
+
+  .new-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-chip);
+  }
+
+  .new-btn svg {
+    width: 14px;
+    height: 14px;
+    color: var(--ink-muted);
+  }
+
+  .new-btn .shortcut {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--ink-task);
+  }
+
+  .sidebar-nav {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .nav-label {
+    font-size: 11px;
+    color: var(--ink-label);
+    padding: 0 10px 6px;
+    letter-spacing: 0.01em;
+  }
+
+  .nav-item {
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-radius: 7px;
+    padding: 7px 10px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--ink-muted);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 18px;
+    text-align: left;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .nav-item:hover {
+    background: var(--bg-hover);
+    color: var(--ink-nav);
+  }
+
+  .nav-item.active {
+    background: var(--bg-active);
+    color: var(--ink-heading);
+  }
+
+  .nav-item svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: var(--ink-muted);
+  }
+
+  .nav-item.active svg {
+    color: var(--ink-heading);
+  }
+
+  .nav-item .item-name {
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .state-mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--ink-tool);
+    flex-shrink: 0;
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .dot.working {
+    background: var(--state-done);
+    box-shadow: 0 0 0 0 rgba(47, 158, 85, 0.5);
+    animation: pulseDot 2s infinite;
+  }
+
+  .dot.queued {
+    background: transparent;
+    border: 1.5px solid var(--ink-tool);
+  }
+
+  .dot.waiting {
+    background: var(--state-warn);
+  }
+
+  .dot.done {
+    background: var(--state-done);
+  }
+
+  .dot.failed {
+    background: var(--state-fail);
+  }
+
+  @keyframes pulseDot {
+    0% { box-shadow: 0 0 0 0 rgba(47, 158, 85, 0.45); }
+    70% { box-shadow: 0 0 0 5px rgba(47, 158, 85, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(47, 158, 85, 0); }
+  }
+
+  /* Sidebar Footer */
+  .sidebar-footer {
+    border-top: 1px solid var(--border-sidebar);
+    padding-top: 10px;
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .inbox-count {
+    font-size: 11px;
+    color: var(--state-warn);
+    background: rgba(160, 114, 68, 0.14);
+    padding: 1px 6px;
+    border-radius: 10px;
+    line-height: 16px;
+  }
+
+  .costs-row {
+    padding: 7px 10px 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .costs-top {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 12px;
+    color: var(--ink-nav);
+  }
+
+  .costs-top svg {
+    width: 14px;
+    height: 14px;
+    color: var(--ink-muted);
+  }
+
+  .costs-meta {
+    font-size: 11px;
+    color: var(--ink-muted);
+    padding-left: 23px;
+  }
+
+  /* Main Chat Column */
+  .main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-window);
+    position: relative;
+  }
+
+  .chat-header {
+    height: 56px;
+    flex-shrink: 0;
+    padding: 0 28px;
+    border-bottom: 1px solid var(--border-sidebar);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .chat-title {
+    font-size: 18px;
+    line-height: 24px;
+    font-weight: 400;
+    color: var(--ink-heading);
+    letter-spacing: -0.015em;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 9px;
+    border: 1px solid var(--border-chip);
+    border-radius: 20px;
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .header-right {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .icon-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .icon-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink-heading);
+  }
+
+  .icon-btn svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  /* Transcript */
+  .transcript-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 28px 28px 20px;
+  }
+
+  .transcript {
+    max-width: 680px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .block {
+    animation: blockIn 280ms ease both;
+  }
+
+  @keyframes blockIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* User Bubble */
+  .user-row {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .user-bubble {
+    max-width: 82%;
+    background: #ffffff;
+    color: #191a1c;
+    border-radius: 12px;
+    padding: 11px 14px;
+    font-size: 14px;
+    line-height: 19px;
+  }
+
+  /* Agent Flat Reply */
+  .agent-block {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .msg-meta {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--ink-meta);
+  }
+
+  .agent-text {
+    font-size: 15px;
+    line-height: 22px;
+    color: var(--ink-reply);
+  }
+
+  /* Collapsible Tool Rows */
+  .tool-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-left: 2px;
+  }
+
+  .tool-row {
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+  .tool-trigger {
+    width: 100%;
+    background: transparent;
+    border: none;
+    padding: 4px 6px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--ink-tool);
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 16px;
+    text-align: left;
+    cursor: pointer;
+    border-radius: 6px;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .tool-trigger:hover {
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--ink-muted);
+  }
+
+  .tool-trigger svg {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    transition: transform 140ms ease;
+  }
+
+  .tool-row.open .tool-trigger svg {
+    transform: rotate(90deg);
+  }
+
+  .tool-detail {
+    display: none;
+    margin: 2px 0 6px 24px;
+    padding: 8px 10px;
+    background: #141517;
+    border: 1px solid var(--border-sidebar);
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 17px;
+    color: var(--ink-muted);
+  }
+
+  .tool-row.open .tool-detail {
+    display: block;
+  }
+
+  /* Task List Card */
+  .tasks-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .section-micro {
+    font-size: 12px;
+    color: var(--ink-task);
+  }
+
+  .task-card {
+    background: var(--bg-task);
+    border: 1px solid var(--border-task);
+    border-radius: 8px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .task-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    line-height: 18px;
+  }
+
+  .task-project {
+    color: var(--ink-heading);
+    font-weight: 500;
+    min-width: 48px;
+  }
+
+  .task-desc {
+    color: var(--ink-muted);
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .task-meta {
+    font-size: 12px;
+    color: var(--ink-task);
+    flex-shrink: 0;
+  }
+
+  /* Inline Approval Card */
+  .approval-card {
+    background: var(--bg-approval);
+    border: 1px solid var(--border-approval);
+    border-radius: 8px;
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .approval-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--ink-heading);
+  }
+
+  .approval-source {
+    font-size: 11px;
+    color: var(--ink-meta);
+    margin-left: auto;
+  }
+
+  .approval-cmd {
+    padding-left: 15px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--ink-muted);
+  }
+
+  .approval-actions {
+    padding-left: 15px;
+    padding-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .btn-approval {
+    background: transparent;
+    border: 1px solid var(--border-approval);
+    border-radius: 6px;
+    padding: 5px 11px;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 16px;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+
+  .btn-allow {
+    color: var(--state-allow);
+  }
+  .btn-allow:hover {
+    background: rgba(91, 141, 239, 0.1);
+    border-color: rgba(91, 141, 239, 0.35);
+  }
+
+  .btn-deny {
+    color: var(--state-warn);
+    border-color: rgba(160, 114, 68, 0.38);
+    background: rgba(160, 114, 68, 0.08);
+  }
+  .btn-deny:hover {
+    background: rgba(160, 114, 68, 0.16);
+  }
+
+  .approval-resolved {
+    padding-left: 15px;
+    font-size: 12px;
+    color: var(--ink-meta);
+  }
+
+  /* Composer */
+  .composer-area {
+    flex-shrink: 0;
+    padding: 12px 28px 20px;
+  }
+
+  .composer {
+    max-width: 680px;
+    margin: 0 auto;
+    background: var(--bg-composer);
+    border: 1px solid var(--border-approval);
+    border-radius: 14px;
+    padding: 12px 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: border-color 150ms ease;
+  }
+
+  .composer:focus-within {
+    border-color: #3a3b3f;
+  }
+
+  .composer-input {
+    width: 100%;
+    min-height: 44px;
+    max-height: 140px;
+    background: transparent;
+    border: none;
+    outline: none;
+    resize: none;
+    color: var(--ink-heading);
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .composer-input::placeholder {
+    color: var(--ink-task);
+  }
+
+  .composer-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .chip-btn {
+    height: 26px;
+    background: transparent;
+    border: 1px solid var(--border-chip);
+    border-radius: 20px;
+    padding: 0 10px;
+    color: var(--ink-muted);
+    font-family: inherit;
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .chip-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink-heading);
+  }
+
+  .chip-btn.plain {
+    border-color: transparent;
+    padding: 0 7px;
+  }
+
+  .chip-btn svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  .composer-hint {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--ink-dim);
+    margin-right: 4px;
+  }
+
+  .send-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    border: none;
+    background: var(--bg-send);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 120ms ease, transform 100ms ease;
+    flex-shrink: 0;
+  }
+
+  .send-btn:hover {
+    background: #35373a;
+  }
+
+  .send-btn:active {
+    transform: translateY(1px);
+  }
+
+  .send-btn.is-stop {
+    background: #2f2323;
+    border: 1px solid rgba(201, 84, 77, 0.35);
+    color: #f5f5f6;
+  }
+
+  /* Secondary view notice */
+  .secondary-note {
+    font-size: 12px;
+    color: var(--ink-meta);
+    padding: 10px 12px;
+    background: #141517;
+    border: 1px solid var(--border-sidebar);
+    border-radius: 8px;
+  }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #2a2b2e; border-radius: 3px; }
+
+  /* Responsive */
+  @media (max-width: 820px) {
+    body { padding: 0; }
+    .window {
+      width: 100%;
+      height: 100vh;
+      border-radius: 0;
+      border: none;
+    }
+    .sidebar { width: 210px; }
+    .composer-hint { display: none; }
+  }
+
+  @media (max-width: 620px) {
+    .window { flex-direction: column; }
+    .sidebar {
+      width: 100%;
+      border-right: none;
+      border-bottom: 1px solid var(--border-sidebar);
+      padding: 12px;
+    }
+    .sidebar-nav {
+      flex-direction: row;
+      overflow-x: auto;
+      gap: 6px;
+    }
+    .nav-group { flex-direction: row; }
+    .nav-label, .sidebar-footer, .new-btn { display: none; }
+    .chat-header, .transcript-scroll, .composer-area { padding-left: 16px; padding-right: 16px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .window, .block, .dot.working { animation: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<div class="window" role="application" aria-label="Hecate desktop app">
+  <!-- Sidebar -->
+  <aside class="sidebar" aria-label="Projects and navigation">
+    <div class="window-controls">
+      <div class="traffic-lights" aria-hidden="true">
+        <span class="traffic-dot red"></span>
+        <span class="traffic-dot amber"></span>
+        <span class="traffic-dot green"></span>
+      </div>
+      <div class="brand-mark">
+        <svg width="14" height="13" viewBox="0 0 22 20" fill="currentColor" aria-hidden="true">
+          <path d="M2 2h4.2l5.8 7.5L15.8 2H20l-6.4 8.2L20 18h-4.2l-5.8-7.5L6.2 18H2l6.4-8.2L2 2z"/>
+        </svg>
+        <span>hecate</span>
+      </div>
+    </div>
+
+    <button class="new-btn" id="newChatBtn" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="12" y1="5" x2="12" y2="19"></line>
+        <line x1="5" y1="12" x2="19" y2="12"></line>
+      </svg>
+      <span>New</span>
+      <span class="shortcut">⌘N</span>
+    </button>
+
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <button class="nav-item active" data-view="orchestrator" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z"/>
+          </svg>
+          <span class="item-name">Orchestrator</span>
+          <span class="dot working" title="Working"></span>
+        </button>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">Projects</div>
+
+        <button class="nav-item" data-view="forge" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="16" height="16" rx="3"></rect>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>
+          </svg>
+          <span class="item-name">Forge</span>
+          <span class="state-mark"><span class="dot working"></span>working</span>
+        </button>
+
+        <button class="nav-item" data-view="atlas" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="16" height="16" rx="3"></rect>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>
+          </svg>
+          <span class="item-name">Atlas</span>
+          <span class="state-mark"><span class="dot queued"></span>queued</span>
+        </button>
+
+        <button class="nav-item" data-view="tend" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="16" height="16" rx="3"></rect>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>
+          </svg>
+          <span class="item-name">Tend</span>
+          <span class="state-mark"><span class="dot waiting"></span>waiting</span>
+        </button>
+
+        <button class="nav-item" data-view="demo" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="16" height="16" rx="3"></rect>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>
+          </svg>
+          <span class="item-name">Demo</span>
+          <span class="state-mark"><span class="dot done"></span>done</span>
+        </button>
+
+        <button class="nav-item" data-view="abacus" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="16" height="16" rx="3"></rect>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>
+          </svg>
+          <span class="item-name">Abacus</span>
+          <span class="state-mark"><span class="dot failed"></span>failed</span>
+        </button>
+      </div>
+    </nav>
+
+    <div class="sidebar-footer">
+      <button class="nav-item" data-view="inbox" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline>
+          <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
+        </svg>
+        <span class="item-name">Inbox</span>
+        <span class="inbox-count" id="inboxBadge">2</span>
+      </button>
+
+      <div class="costs-row">
+        <div class="costs-top">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 7v10"></path>
+            <path d="M14.5 9.5a2.5 2.5 0 0 0-5 0c0 1.5 5 1.5 5 3.5a2.5 2.5 0 0 1-5 0"></path>
+          </svg>
+          <span>Costs</span>
+        </div>
+        <div class="costs-meta">$4.12 of $25 this month</div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Chat Column -->
+  <main class="main">
+    <header class="chat-header">
+      <h1 class="chat-title" id="chatTitle">Orchestrator</h1>
+      <div class="status-pill" id="statusPill">
+        <span class="dot working" id="statusDot"></span>
+        <span id="statusText">Working · 2 tasks</span>
+      </div>
+      <div class="header-right">
+        <button class="icon-btn" id="headerPlusBtn" type="button" title="New thread" aria-label="New thread">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="transcript-scroll" id="transcriptScroll">
+      <div class="transcript" id="transcript">
+        <!-- Populated by Orchestrator default view -->
+        <div class="block user-row">
+          <div class="user-bubble">
+            Get the parser tests green in Forge, then update Atlas's README with the new test count.
+          </div>
+        </div>
+
+        <div class="block agent-block">
+          <div class="msg-meta">Today, 9:41 AM</div>
+          <div class="agent-text">
+            I'll start two agents: Forge fixes the parser tests, then Atlas updates its README once Forge's check passes.
+          </div>
+
+          <div class="tool-list">
+            <div class="tool-row">
+              <button class="tool-trigger" type="button" aria-expanded="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="9 18 15 12 9 6"></polyline>
+                </svg>
+                <span>Started agent in Forge</span>
+              </button>
+              <div class="tool-detail">agent: forge-parser · branch: main · goal: fix failing parser tests</div>
+            </div>
+
+            <div class="tool-row">
+              <button class="tool-trigger" type="button" aria-expanded="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="9 18 15 12 9 6"></polyline>
+                </svg>
+                <span>Read Forge's progress: 2 failing → 0 failing</span>
+              </button>
+              <div class="tool-detail">pytest tests/parser_test.py → 48 passed, 0 failed (1.42s)</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="block tasks-wrap">
+          <div class="section-micro">Tasks · 2</div>
+          <div class="task-card">
+            <div class="task-row">
+              <span class="dot working"></span>
+              <span class="task-project">Forge</span>
+              <span class="task-desc">Fix failing parser tests</span>
+              <span class="task-meta">working · 3 min · $0.31</span>
+            </div>
+            <div class="task-row">
+              <span class="dot queued"></span>
+              <span class="task-project">Atlas</span>
+              <span class="task-desc">Update README test count</span>
+              <span class="task-meta">queued · waits for Forge</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="block approval-card" id="approvalCard">
+          <div class="approval-head">
+            <span class="dot waiting"></span>
+            <span>Push to origin/main?</span>
+            <span class="approval-source">Forge</span>
+          </div>
+          <div class="approval-cmd">git push origin main</div>
+          <div class="approval-actions" id="approvalActions">
+            <button class="btn-approval btn-allow" id="allowBtn" type="button">Allow</button>
+            <button class="btn-approval btn-deny" id="denyBtn" type="button">Deny suggested</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Composer -->
+    <div class="composer-area">
+      <div class="composer">
+        <textarea
+          class="composer-input"
+          id="composerInput"
+          rows="2"
+          placeholder="Message the orchestrator"
+          aria-label="Message the orchestrator"
+        ></textarea>
+
+        <div class="composer-bar">
+          <button class="icon-btn" type="button" title="Attach file" aria-label="Attach file">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+            </svg>
+          </button>
+
+          <button class="chip-btn" id="modelPicker" type="button" title="Switch model">
+            <span id="modelLabel">Sonnet 5.5</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+
+          <button class="chip-btn plain" id="modePicker" type="button" title="Switch edit mode">
+            <span id="modeLabel">Ask before edits</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+
+          <span class="composer-hint">/ commands · @ files</span>
+
+          <button class="send-btn" id="sendBtn" type="button" title="Send message" aria-label="Send message">
+            <svg id="sendIcon" width="14" height="13" viewBox="0 0 22 20" fill="currentColor" aria-hidden="true">
+              <path d="M2 2h4.2l5.8 7.5L15.8 2H20l-6.4 8.2L20 18h-4.2l-5.8-7.5L6.2 18H2l6.4-8.2L2 2z"/>
+            </svg>
+            <svg id="stopIcon" width="10" height="10" viewBox="0 0 12 12" fill="currentColor" style="display:none" aria-hidden="true">
+              <rect x="2" y="2" width="8" height="8" rx="1.5"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+  (function () {
+    const transcript = document.getElementById('transcript');
+    const transcriptScroll = document.getElementById('transcriptScroll');
+    const chatTitle = document.getElementById('chatTitle');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const composerInput = document.getElementById('composerInput');
+    const sendBtn = document.getElementById('sendBtn');
+    const sendIcon = document.getElementById('sendIcon');
+    const stopIcon = document.getElementById('stopIcon');
+    const inboxBadge = document.getElementById('inboxBadge');
+
+    const initialOrchestratorHTML = transcript.innerHTML;
+    let isWorking = false;
+    let workTimer = null;
+    let inboxCount = 2;
+
+    // Collapsible tool rows
+    transcript.addEventListener('click', (e) => {
+      const trigger = e.target.closest('.tool-trigger');
+      if (trigger) {
+        const row = trigger.closest('.tool-row');
+        const open = row.classList.toggle('open');
+        trigger.setAttribute('aria-expanded', String(open));
+      }
+
+      if (e.target.id === 'allowBtn' || e.target.id === 'denyBtn') {
+        const actions = document.getElementById('approvalActions');
+        if (!actions) return;
+        const allowed = e.target.id === 'allowBtn';
+        actions.outerHTML = `<div class="approval-resolved">${allowed ? 'Allowed — pushing to origin/main' : 'Denied — Forge kept changes local'}</div>`;
+        if (inboxCount > 0) {
+          inboxCount -= 1;
+          inboxBadge.textContent = String(inboxCount);
+          if (inboxCount === 0) inboxBadge.style.display = 'none';
+        }
+      }
+    });
+
+    // Sidebar view switching
+    const views = {
+      orchestrator: {
+        title: 'Orchestrator',
+        dot: 'working',
+        status: 'Working · 2 tasks',
+        placeholder: 'Message the orchestrator',
+        html: () => initialOrchestratorHTML
+      },
+      forge: {
+        title: 'Forge',
+        dot: 'working',
+        status: 'Working · 3 min',
+        placeholder: 'Message Forge directly',
+        html: () => `
+          <div class="secondary-note">Secondary agent thread · Started by Orchestrator</div>
+          <div class="block agent-block">
+            <div class="msg-meta">Today, 9:41 AM</div>
+            <div class="agent-text">Fixed the two failing token-boundary assertions in <code>parser_test.py</code>. All 48 parser tests pass.</div>
+          </div>`
+      },
+      atlas: {
+        title: 'Atlas',
+        dot: 'queued',
+        status: 'Queued · waits for Forge',
+        placeholder: 'Message Atlas directly',
+        html: () => `
+          <div class="secondary-note">Secondary agent thread · Queued by Orchestrator</div>
+          <div class="block agent-block">
+            <div class="msg-meta">Queued</div>
+            <div class="agent-text">Waiting for Forge's parser check to finish before updating <code>README.md</code> with the new test count.</div>
+          </div>`
+      },
+      tend: {
+        title: 'Tend',
+        dot: 'waiting',
+        status: 'Waiting on you',
+        placeholder: 'Reply to Tend',
+        html: () => `
+          <div class="secondary-note">Secondary agent thread · Waiting on your input</div>
+          <div class="block agent-block">
+            <div class="msg-meta">Today, 9:18 AM</div>
+            <div class="agent-text">Ready to remove the legacy billing webhook. Should I archive the old migration file too?</div>
+          </div>`
+      },
+      demo: {
+        title: 'Demo',
+        dot: 'done',
+        status: 'Done',
+        placeholder: 'Message Demo directly',
+        html: () => `
+          <div class="secondary-note">Secondary agent thread · Completed</div>
+          <div class="block agent-block">
+            <div class="msg-meta">Yesterday</div>
+            <div class="agent-text">Seed script updated and verified against a clean SQLite database.</div>
+          </div>`
+      },
+      abacus: {
+        title: 'Abacus',
+        dot: 'failed',
+        status: 'Failed',
+        placeholder: 'Message Abacus directly',
+        html: () => `
+          <div class="secondary-note">Secondary agent thread · Exited with error</div>
+          <div class="block agent-block">
+            <div class="msg-meta">Yesterday</div>
+            <div class="agent-text">Typecheck failed in <code>reconcile.ts</code>: missing export <code>formatEntry</code>.</div>
+          </div>`
+      },
+      inbox: {
+        title: 'Inbox',
+        dot: 'waiting',
+        status: '2 waiting on you',
+        placeholder: 'Message the orchestrator',
+        html: () => `
+          <div class="block approval-card">
+            <div class="approval-head"><span class="dot waiting"></span><span>Push to origin/main?</span><span class="approval-source">Forge</span></div>
+            <div class="approval-cmd">git push origin main</div>
+          </div>
+          <div class="block approval-card">
+            <div class="approval-head"><span class="dot waiting"></span><span>Archive legacy billing migration?</span><span class="approval-source">Tend</span></div>
+            <div class="approval-cmd">git mv migrations/004_billing.sql archive/</div>
+          </div>`
+      }
+    };
+
+    document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.nav-item').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        const v = views[btn.dataset.view];
+        if (!v) return;
+        chatTitle.textContent = v.title;
+        statusDot.className = 'dot ' + v.dot;
+        statusText.textContent = v.status;
+        composerInput.placeholder = v.placeholder;
+        transcript.innerHTML = v.html();
+        transcriptScroll.scrollTop = 0;
+      });
+    });
+
+    // Model & Mode pickers
+    const models = ['Sonnet 5.5', 'Opus 4.5', 'Haiku 4.5'];
+    let modelIdx = 0;
+    document.getElementById('modelPicker').addEventListener('click', () => {
+      modelIdx = (modelIdx + 1) % models.length;
+      document.getElementById('modelLabel').textContent = models[modelIdx];
+    });
+
+    const modes = ['Ask before edits', 'Auto-accept edits', 'Plan only'];
+    let modeIdx = 0;
+    document.getElementById('modePicker').addEventListener('click', () => {
+      modeIdx = (modeIdx + 1) % modes.length;
+      document.getElementById('modeLabel').textContent = modes[modeIdx];
+    });
+
+    // Send / Stop toggle
+    function setWorking(state) {
+      isWorking = state;
+      sendBtn.classList.toggle('is-stop', state);
+      sendBtn.title = state ? 'Stop agent' : 'Send message';
+      sendBtn.setAttribute('aria-label', state ? 'Stop agent' : 'Send message');
+      sendIcon.style.display = state ? 'none' : 'block';
+      stopIcon.style.display = state ? 'block' : 'none';
+    }
+
+    function sendMessage() {
+      if (isWorking) {
+        clearTimeout(workTimer);
+        setWorking(false);
+        return;
+      }
+      const text = composerInput.value.trim();
+      if (!text) return;
+
+      const userEl = document.createElement('div');
+      userEl.className = 'block user-row';
+      userEl.innerHTML = `<div class="user-bubble"></div>`;
+      userEl.querySelector('.user-bubble').textContent = text;
+      transcript.appendChild(userEl);
+      composerInput.value = '';
+      transcriptScroll.scrollTop = transcriptScroll.scrollHeight;
+
+      setWorking(true);
+      workTimer = setTimeout(() => {
+        const replyEl = document.createElement('div');
+        replyEl.className = 'block agent-block';
+        replyEl.innerHTML = `<div class="msg-meta">Just now</div><div class="agent-text">Got it — I'll coordinate that across the active agents and report back here.</div>`;
+        transcript.appendChild(replyEl);
+        transcriptScroll.scrollTop = transcriptScroll.scrollHeight;
+        setWorking(false);
+      }, 1100);
+    }
+
+    sendBtn.addEventListener('click', sendMessage);
+    composerInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+
+    document.getElementById('newChatBtn').addEventListener('click', () => {
+      document.querySelector('.nav-item[data-view="orchestrator"]').click();
+      composerInput.focus();
+    });
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,1532 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hecate — Orchestrator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-page: #101212;
+      --bg-window: #0b0e0d;
+      --bg-sidebar: #1b1d1e;
+      --bg-new-btn: #191b1b;
+      --bg-bubble: #1c1d1e;
+      --bg-input: #1c1e1d;
+      --bg-tool: #1b1d1e;
+      --bg-active-row: #000000;
+      --bg-hover-row: rgba(255, 255, 255, 0.04);
+
+      --border-window: #242524;
+      --border-rule: #242424;
+      --border-input: #242625;
+
+      --ink-primary: #eeeeee;
+      --ink-white: #ffffff;
+      --ink-row: #c4c4c4;
+      --ink-secondary: #999999;
+      --ink-label: #929292;
+      --ink-header: #8e8e8e;
+      --ink-costs: #8a8a8a;
+      --ink-placeholder: #858585;
+      --ink-time: #7b7b7b;
+      --ink-muted: #777777;
+
+      --status-working: #0098d6;
+      --status-waiting: #d4a72c;
+      --status-done: #00875a;
+      --status-failed: #d63039;
+      --status-stopped: #777777;
+
+      --radius-window: 20px;
+      --radius-bubble: 14px;
+      --radius-input: 10px;
+      --radius-btn: 8px;
+      --radius-row: 5px;
+      --radius-tool: 4px;
+
+      --shadow-window: 0 30px 60px rgba(0, 0, 0, 0.65);
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg-page);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      overflow: hidden;
+    }
+
+    /* Mac App Window */
+    .app-window {
+      width: min(1216px, 100%);
+      height: min(800px, calc(100vh - 40px));
+      background: var(--bg-window);
+      border: 1px solid var(--border-window);
+      border-radius: var(--radius-window);
+      box-shadow: var(--shadow-window);
+      display: flex;
+      overflow: hidden;
+      position: relative;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: 240px;
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border-rule);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 14px 16px 14px;
+      user-select: none;
+    }
+
+    .window-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+      padding: 0 2px;
+    }
+
+    .traffic-lights {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .traffic-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #2c2e2f;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      transition: background 150ms ease;
+    }
+
+    .app-window:hover .traffic-dot.close { background: #5a3434; }
+    .app-window:hover .traffic-dot.min { background: #594e32; }
+    .app-window:hover .traffic-dot.max { background: #2d4c3b; }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-muted);
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: -0.2px;
+    }
+
+    .brand-mark svg {
+      width: 14px;
+      height: 16px;
+      color: var(--ink-secondary);
+    }
+
+    .btn-new {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-new-btn);
+      border: 1px solid var(--border-rule);
+      border-radius: var(--radius-btn);
+      padding: 7px 10px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 400;
+      line-height: 20px;
+      cursor: pointer;
+      transition: border-color 150ms ease, background 150ms ease;
+    }
+
+    .btn-new:hover {
+      border-color: #353736;
+      background: #202222;
+    }
+
+    .btn-new svg {
+      width: 15px;
+      height: 15px;
+      color: var(--ink-secondary);
+    }
+
+    .sidebar-nav {
+      flex: 1;
+      overflow-y: auto;
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .sidebar-nav::-webkit-scrollbar {
+      width: 4px;
+    }
+    .sidebar-nav::-webkit-scrollbar-thumb {
+      background: #2a2c2d;
+      border-radius: 2px;
+    }
+
+    .nav-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius-row);
+      border: none;
+      background: transparent;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .nav-row:hover {
+      background: var(--bg-hover-row);
+      color: var(--ink-primary);
+    }
+
+    .nav-row.active {
+      background: var(--bg-active-row);
+      color: var(--ink-primary);
+    }
+
+    .nav-row-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .nav-row-name {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-row-meta {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-time);
+      flex-shrink: 0;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .dot-working { background: var(--status-working); }
+    .dot-waiting { background: var(--status-waiting); }
+    .dot-done    { background: var(--status-done); }
+    .dot-failed  { background: var(--status-failed); }
+    .dot-queued  { background: var(--status-stopped); }
+    .dot-stopped { background: var(--status-stopped); }
+
+    @keyframes pulse-working {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    .dot-working.live {
+      animation: pulse-working 2.2s ease-in-out infinite;
+    }
+
+    .sidebar-section-label {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 400;
+      color: var(--ink-label);
+      padding: 14px 10px 6px 10px;
+    }
+
+    .inbox-row {
+      margin-top: 10px;
+      border-top: 1px solid var(--border-rule);
+      padding-top: 10px;
+    }
+
+    .inbox-icon {
+      width: 15px;
+      height: 15px;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+
+    .inbox-badge {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--status-waiting);
+      background: rgba(212, 167, 44, 0.12);
+      padding: 1px 7px;
+      border-radius: 10px;
+    }
+
+    .sidebar-footer {
+      padding: 14px 10px 2px 10px;
+      border-top: 1px solid var(--border-rule);
+      margin-top: 10px;
+    }
+
+    .costs-label {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-costs);
+      margin-bottom: 2px;
+    }
+
+    .costs-value {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .costs-bar {
+      height: 3px;
+      background: #242625;
+      border-radius: 2px;
+      margin-top: 8px;
+      overflow: hidden;
+    }
+
+    .costs-bar-fill {
+      width: 16.5%;
+      height: 100%;
+      background: var(--ink-secondary);
+      border-radius: 2px;
+    }
+
+    /* Main Chat Column */
+    .chat-column {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      background: var(--bg-window);
+      position: relative;
+    }
+
+    .chat-header {
+      height: 52px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 28px;
+      border-bottom: 1px solid #161817;
+    }
+
+    .chat-header-title {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .chat-header-sub {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-header);
+      font-weight: 400;
+    }
+
+    .chat-header-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-muted);
+    }
+
+    /* Transcript */
+    .transcript-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 28px 20px 28px;
+    }
+
+    .transcript-scroll::-webkit-scrollbar {
+      width: 6px;
+    }
+    .transcript-scroll::-webkit-scrollbar-thumb {
+      background: #1e201f;
+      border-radius: 3px;
+    }
+
+    .transcript {
+      max-width: 680px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* Entrance Signature Motion */
+    .msg-item {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .js-animate .msg-item {
+      opacity: 0;
+      transform: translateY(8px);
+      animation: msg-arrive 300ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes msg-arrive {
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    /* User Message Bubble */
+    .user-turn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+    }
+
+    .user-bubble {
+      max-width: 520px;
+      background: var(--bg-bubble);
+      border-radius: var(--radius-bubble);
+      padding: 13px 16px;
+      font-size: 15px;
+      line-height: 24px;
+      color: var(--ink-primary);
+    }
+
+    .msg-meta {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-time);
+      margin-top: 6px;
+    }
+
+    /* Agent Flat Text (No Bubble) */
+    .agent-turn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 14px;
+    }
+
+    .agent-text {
+      font-size: 15px;
+      line-height: 24px;
+      color: var(--ink-primary);
+    }
+
+    /* Task Progress List */
+    .task-list {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px 14px;
+      background: #111312;
+      border: 1px solid #1e201f;
+      border-radius: 8px;
+    }
+
+    .task-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 14px;
+      line-height: 20px;
+    }
+
+    .task-row.queued {
+      color: var(--ink-muted);
+    }
+
+    .task-row-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .task-project {
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .task-row.queued .task-project {
+      color: var(--ink-secondary);
+    }
+
+    .task-sep {
+      color: var(--ink-muted);
+    }
+
+    .task-desc {
+      color: var(--ink-row);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .task-row.queued .task-desc {
+      color: var(--ink-muted);
+    }
+
+    .task-meta {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-time);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    /* Collapsible Tool Rows */
+    .tool-stack {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .tool-row-wrap {
+      background: var(--bg-tool);
+      border-radius: var(--radius-tool);
+      overflow: hidden;
+    }
+
+    .tool-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      background: transparent;
+      border: none;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .tool-row:hover {
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--ink-primary);
+    }
+
+    .tool-row-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .tool-icon {
+      width: 14px;
+      height: 14px;
+      color: var(--ink-muted);
+      flex-shrink: 0;
+    }
+
+    .tool-chevron {
+      width: 14px;
+      height: 14px;
+      color: var(--ink-muted);
+      transition: transform 160ms ease;
+      flex-shrink: 0;
+    }
+
+    .tool-row-wrap.open .tool-chevron {
+      transform: rotate(90deg);
+    }
+
+    .tool-detail {
+      display: none;
+      padding: 0 12px 10px 34px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-muted);
+      border-top: 1px solid #242625;
+      padding-top: 8px;
+    }
+
+    .tool-row-wrap.open .tool-detail {
+      display: block;
+    }
+
+    /* Inline Approval Block */
+    .approval-card {
+      width: 100%;
+      background: #111312;
+      border: 1px solid var(--border-input);
+      border-left: 2px solid var(--status-waiting);
+      border-radius: 8px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .approval-card.resolved {
+      border-left-color: var(--border-rule);
+      opacity: 0.78;
+    }
+
+    .approval-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .approval-title {
+      font-size: 14px;
+      line-height: 20px;
+      color: var(--ink-primary);
+      font-weight: 500;
+    }
+
+    .approval-source {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--status-waiting);
+    }
+
+    .approval-cmd {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 20px;
+      color: var(--ink-primary);
+      background: #0b0e0d;
+      border: 1px solid var(--border-input);
+      border-radius: 6px;
+      padding: 9px 12px;
+    }
+
+    .approval-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 2px;
+    }
+
+    .btn-approval {
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      padding: 6px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .btn-deny {
+      background: #1c1e1d;
+      border: 1px solid #3a3d3c;
+      color: var(--ink-primary);
+    }
+
+    .btn-deny:hover {
+      background: #252827;
+      border-color: #555857;
+    }
+
+    .btn-allow {
+      background: transparent;
+      border: 1px solid var(--border-input);
+      color: var(--ink-secondary);
+    }
+
+    .btn-allow:hover {
+      border-color: #3a3d3c;
+      color: var(--ink-primary);
+    }
+
+    .approval-status-text {
+      font-size: 13px;
+      line-height: 18px;
+      color: var(--ink-secondary);
+    }
+
+    /* Chat Input Area */
+    .composer-wrap {
+      flex-shrink: 0;
+      padding: 0 28px 22px 28px;
+    }
+
+    .composer-inner {
+      max-width: 680px;
+      margin: 0 auto;
+    }
+
+    .composer-box {
+      background: var(--bg-input);
+      border: 1px solid var(--border-input);
+      border-radius: var(--radius-input);
+      padding: 12px 14px 10px 14px;
+      transition: border-color 150ms ease;
+    }
+
+    .composer-box:focus-within {
+      border-color: #383b3a;
+    }
+
+    .composer-textarea {
+      width: 100%;
+      background: transparent;
+      border: none;
+      outline: none;
+      resize: none;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      min-height: 40px;
+      max-height: 140px;
+    }
+
+    .composer-textarea::placeholder {
+      color: var(--ink-placeholder);
+    }
+
+    .composer-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .composer-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: var(--ink-muted);
+      cursor: pointer;
+      transition: color 140ms ease, background 140ms ease;
+    }
+
+    .icon-btn:hover {
+      color: var(--ink-primary);
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .icon-btn svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    .picker-wrap {
+      position: relative;
+    }
+
+    .picker-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 4px 8px;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .picker-btn:hover {
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--ink-primary);
+    }
+
+    .picker-btn svg {
+      width: 12px;
+      height: 12px;
+      color: var(--ink-muted);
+    }
+
+    .picker-menu {
+      display: none;
+      position: absolute;
+      bottom: calc(100% + 6px);
+      left: 0;
+      min-width: 168px;
+      background: #161817;
+      border: 1px solid var(--border-input);
+      border-radius: 8px;
+      padding: 4px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+      z-index: 20;
+    }
+
+    .picker-wrap.open .picker-menu {
+      display: block;
+    }
+
+    .picker-option {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 9px;
+      background: transparent;
+      border: none;
+      border-radius: 5px;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .picker-option:hover {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--ink-primary);
+    }
+
+    .picker-option.selected {
+      color: var(--ink-white);
+      font-weight: 500;
+    }
+
+    .btn-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 6px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .btn-action.stop {
+      background: #000000;
+      border: 1px solid #2e302f;
+      color: var(--ink-primary);
+    }
+
+    .btn-action.stop:hover {
+      border-color: #555857;
+    }
+
+    .btn-action.send {
+      background: var(--ink-primary);
+      border: 1px solid var(--ink-primary);
+      color: #0b0e0d;
+    }
+
+    .btn-action.send:hover {
+      background: var(--ink-white);
+    }
+
+    .btn-action svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    .composer-hints {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 8px;
+      padding: 0 2px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-muted);
+    }
+
+    .composer-hints-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .kbd-hint {
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    /* Secondary Views (Project / Inbox) */
+    .view-panel {
+      display: none;
+    }
+
+    .view-panel.active {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: transparent;
+      border: none;
+      color: var(--ink-muted);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .back-link:hover {
+      color: var(--ink-primary);
+    }
+
+    /* Responsive */
+    @media (max-width: 820px) {
+      body {
+        padding: 0;
+      }
+      .app-window {
+        width: 100%;
+        height: 100vh;
+        border-radius: 0;
+        border: none;
+      }
+      .sidebar {
+        width: 196px;
+        padding: 12px 10px;
+      }
+      .chat-header,
+      .transcript-scroll,
+      .composer-wrap {
+        padding-left: 18px;
+        padding-right: 18px;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .sidebar {
+        display: none;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .js-animate .msg-item {
+        animation: none;
+        opacity: 1;
+        transform: none;
+      }
+      .dot-working.live {
+        animation: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="app-window" role="application" aria-label="Hecate macOS App">
+    <!-- Sidebar -->
+    <aside class="sidebar" aria-label="Projects and navigation">
+      <div class="window-controls">
+        <div class="traffic-lights" aria-hidden="true">
+          <span class="traffic-dot close"></span>
+          <span class="traffic-dot min"></span>
+          <span class="traffic-dot max"></span>
+        </div>
+        <span class="brand-mark">
+          <svg viewBox="0 0 24 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 4v18" />
+            <path d="M7 15c0-3.2 2.4-5 5-5s4.5 1.8 4.5 5v5c0 2.2 1.2 3.5 3 3.5" />
+          </svg>
+          Hecate
+        </span>
+      </div>
+
+      <button class="btn-new" id="btn-new" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+        <span>New</span>
+      </button>
+
+      <nav class="sidebar-nav" aria-label="Agent conversations">
+        <!-- Pinned Orchestrator -->
+        <button class="nav-row active" data-view="orchestrator" type="button">
+          <span class="nav-row-left">
+            <span class="status-dot dot-working live" aria-label="Working"></span>
+            <span class="nav-row-name">Orchestrator</span>
+          </span>
+          <span class="nav-row-meta">now</span>
+        </button>
+
+        <div class="sidebar-section-label">Projects</div>
+
+        <button class="nav-row" data-view="forge" type="button">
+          <span class="nav-row-left">
+            <span class="status-dot dot-working live" aria-label="Working"></span>
+            <span class="nav-row-name">Forge</span>
+          </span>
+          <span class="nav-row-meta">working</span>
+        </button>
+
+        <button class="nav-row" data-view="atlas" type="button">
+          <span class="nav-row-left">
+            <span class="status-dot dot-queued" aria-label="Queued"></span>
+            <span class="nav-row-name">Atlas</span>
+          </span>
+          <span class="nav-row-meta">queued</span>
+        </button>
+
+        <button class="nav-row" data-view="tend" type="button">
+          <span class="nav-row-left">
+            <span class="status-dot dot-waiting" aria-label="Waiting on you"></span>
+            <span class="nav-row-name">Tend</span>
+          </span>
+          <span class="nav-row-meta">waiting</span>
+        </button>
+
+        <button class="nav-row" data-view="demo" type="button">
+          <span class="nav-row-left">
+            <span class="status-dot dot-done" aria-label="Done"></span>
+            <span class="nav-row-name">Demo</span>
+          </span>
+          <span class="nav-row-meta">done</span>
+        </button>
+
+        <button class="nav-row" data-view="abacus" type="button">
+          <span class="nav-row-left">
+            <span class="status-dot dot-failed" aria-label="Failed"></span>
+            <span class="nav-row-name">Abacus</span>
+          </span>
+          <span class="nav-row-meta">failed</span>
+        </button>
+
+        <div class="inbox-row">
+          <button class="nav-row" data-view="inbox" type="button">
+            <span class="nav-row-left">
+              <svg class="inbox-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+                <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+              </svg>
+              <span class="nav-row-name">Inbox</span>
+            </span>
+            <span class="inbox-badge" id="inbox-count">2</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="costs-label">Costs</div>
+        <div class="costs-value">$4.12 of $25 this month</div>
+        <div class="costs-bar" aria-hidden="true">
+          <div class="costs-bar-fill"></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Chat Column -->
+    <section class="chat-column" aria-label="Conversation">
+      <header class="chat-header">
+        <div class="chat-header-title">
+          <span class="status-dot dot-working live" id="header-dot"></span>
+          <span id="header-title">Orchestrator</span>
+          <span class="chat-header-sub" id="header-sub">2 active tasks</span>
+        </div>
+        <div class="chat-header-right" id="header-right">
+          <span>Sonnet 5.5</span>
+        </div>
+      </header>
+
+      <div class="transcript-scroll" id="transcript-scroll">
+        <div class="transcript">
+          <!-- ORCHESTRATOR VIEW (Default) -->
+          <div class="view-panel active" id="view-orchestrator">
+            <!-- User message bubble -->
+            <div class="user-turn msg-item" style="animation-delay: 0ms;">
+              <div class="user-bubble">
+                Get the parser tests green in Forge, then update Atlas's README with the new test count.
+              </div>
+              <div class="msg-meta">13:27</div>
+            </div>
+
+            <!-- Orchestrator flat response -->
+            <div class="agent-turn">
+              <div class="agent-text msg-item" style="animation-delay: 120ms;">
+                I'll start two agents: Forge fixes the parser tests, then Atlas updates its README once Forge's check passes.
+              </div>
+
+              <!-- Small task list / progress line -->
+              <div class="task-list msg-item" style="animation-delay: 240ms;" aria-label="Orchestrator tasks">
+                <div class="task-row">
+                  <div class="task-row-left">
+                    <span class="status-dot dot-working live"></span>
+                    <span class="task-project">Forge</span>
+                    <span class="task-sep">—</span>
+                    <span class="task-desc">Fix failing parser tests</span>
+                  </div>
+                  <span class="task-meta">working · 3 min · $0.31</span>
+                </div>
+                <div class="task-row queued">
+                  <div class="task-row-left">
+                    <span class="status-dot dot-queued"></span>
+                    <span class="task-project">Atlas</span>
+                    <span class="task-sep">—</span>
+                    <span class="task-desc">Update README test count</span>
+                  </div>
+                  <span class="task-meta">queued · waits for Forge</span>
+                </div>
+              </div>
+
+              <!-- Collapsible tool rows -->
+              <div class="tool-stack msg-item" style="animation-delay: 360ms;">
+                <div class="tool-row-wrap">
+                  <button class="tool-row" type="button" aria-expanded="false">
+                    <span class="tool-row-left">
+                      <svg class="tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="4 17 10 11 4 5" />
+                        <line x1="12" y1="19" x2="20" y2="19" />
+                      </svg>
+                      <span>Started agent in Forge</span>
+                    </span>
+                    <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="9 18 15 12 9 6" />
+                    </svg>
+                  </button>
+                  <div class="tool-detail">session: forge-04 · branch: fix/parser-edge-cases · model: sonnet-5.5</div>
+                </div>
+
+                <div class="tool-row-wrap">
+                  <button class="tool-row" type="button" aria-expanded="false">
+                    <span class="tool-row-left">
+                      <svg class="tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                      <span>Read Forge's progress: 2 failing → 0 failing</span>
+                    </span>
+                    <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="9 18 15 12 9 6" />
+                    </svg>
+                  </button>
+                  <div class="tool-detail">pytest tests/parser — 48 passed in 1.42s (patched tokenizer.py:118)</div>
+                </div>
+              </div>
+
+              <!-- Inline Approval from Forge -->
+              <div class="approval-card msg-item" id="forge-approval" style="animation-delay: 480ms;">
+                <div class="approval-header">
+                  <span class="approval-title">Push to origin/main?</span>
+                  <span class="approval-source">Forge</span>
+                </div>
+                <div class="approval-cmd">git push origin main</div>
+                <div class="approval-actions" id="forge-approval-actions">
+                  <button class="btn-approval btn-deny" data-decision="deny" type="button">Deny (suggested)</button>
+                  <button class="btn-approval btn-allow" data-decision="allow" type="button">Allow</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- FORGE SECONDARY VIEW -->
+          <div class="view-panel" id="view-forge">
+            <button class="back-link" data-view="orchestrator" type="button">← Back to Orchestrator</button>
+            <div class="agent-turn">
+              <div class="agent-text">
+                Patched the escaped quote handling in <code>tokenizer.py</code>. All 48 parser tests now pass. Ready to push to <code>origin/main</code> when approved.
+              </div>
+              <div class="tool-stack">
+                <div class="tool-row-wrap open">
+                  <button class="tool-row" type="button" aria-expanded="true">
+                    <span class="tool-row-left">
+                      <svg class="tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                      <span>Ran pytest tests/parser — 48 passed</span>
+                    </span>
+                    <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="9 18 15 12 9 6" />
+                    </svg>
+                  </button>
+                  <div class="tool-detail">0 failed, 48 passed · elapsed 1.42s · $0.31</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ATLAS SECONDARY VIEW -->
+          <div class="view-panel" id="view-atlas">
+            <button class="back-link" data-view="orchestrator" type="button">← Back to Orchestrator</button>
+            <div class="agent-turn">
+              <div class="agent-text">
+                Queued by Orchestrator. Waiting for Forge's check to finish before updating <code>README.md</code> with the new test count.
+              </div>
+            </div>
+          </div>
+
+          <!-- TEND SECONDARY VIEW -->
+          <div class="view-panel" id="view-tend">
+            <button class="back-link" data-view="orchestrator" type="button">← Back to Orchestrator</button>
+            <div class="agent-turn">
+              <div class="agent-text">
+                Migration script is ready. Waiting for your approval to run it against the local database.
+              </div>
+              <div class="approval-card" id="tend-approval">
+                <div class="approval-header">
+                  <span class="approval-title">Run database migration?</span>
+                  <span class="approval-source">Tend</span>
+                </div>
+                <div class="approval-cmd">npm run db:migrate -- --env=local</div>
+                <div class="approval-actions" id="tend-approval-actions">
+                  <button class="btn-approval btn-deny" data-decision="deny" type="button">Deny</button>
+                  <button class="btn-approval btn-allow" data-decision="allow" type="button">Allow</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- DEMO SECONDARY VIEW -->
+          <div class="view-panel" id="view-demo">
+            <button class="back-link" data-view="orchestrator" type="button">← Back to Orchestrator</button>
+            <div class="agent-turn">
+              <div class="agent-text">
+                Updated fixture screenshots and verified the build passes with zero warnings.
+              </div>
+            </div>
+          </div>
+
+          <!-- ABACUS SECONDARY VIEW -->
+          <div class="view-panel" id="view-abacus">
+            <button class="back-link" data-view="orchestrator" type="button">← Back to Orchestrator</button>
+            <div class="agent-turn">
+              <div class="agent-text">
+                Stopped with an error: <code>stripe_webhook_test.go</code> failed due to a missing local signing secret.
+              </div>
+            </div>
+          </div>
+
+          <!-- INBOX VIEW -->
+          <div class="view-panel" id="view-inbox">
+            <button class="back-link" data-view="orchestrator" type="button">← Back to Orchestrator</button>
+            <div class="agent-turn">
+              <div class="agent-text">2 approvals waiting on you.</div>
+              <div class="task-list">
+                <div class="task-row">
+                  <div class="task-row-left">
+                    <span class="status-dot dot-waiting"></span>
+                    <span class="task-project">Forge</span>
+                    <span class="task-sep">—</span>
+                    <span class="task-desc">Push to origin/main?</span>
+                  </div>
+                  <button class="back-link" data-view="orchestrator" type="button">Open →</button>
+                </div>
+                <div class="task-row">
+                  <div class="task-row-left">
+                    <span class="status-dot dot-waiting"></span>
+                    <span class="task-project">Tend</span>
+                    <span class="task-sep">—</span>
+                    <span class="task-desc">Run database migration?</span>
+                  </div>
+                  <button class="back-link" data-view="tend" type="button">Open →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Chat Input -->
+      <div class="composer-wrap">
+        <div class="composer-inner">
+          <div class="composer-box">
+            <textarea
+              class="composer-textarea"
+              id="composer-input"
+              rows="2"
+              placeholder="Ask the orchestrator…"
+              aria-label="Message the orchestrator"
+            ></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-left">
+                <button class="icon-btn" type="button" title="Attach file" aria-label="Attach file">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                  </svg>
+                </button>
+
+                <!-- Model picker -->
+                <div class="picker-wrap" id="model-picker">
+                  <button class="picker-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+                    <span id="model-label">Sonnet 5.5</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </button>
+                  <div class="picker-menu" role="listbox">
+                    <button class="picker-option selected" data-value="Sonnet 5.5" type="button">Sonnet 5.5</button>
+                    <button class="picker-option" data-value="Opus 5.1" type="button">Opus 5.1</button>
+                    <button class="picker-option" data-value="Haiku 5" type="button">Haiku 5</button>
+                  </div>
+                </div>
+
+                <!-- Mode picker -->
+                <div class="picker-wrap" id="mode-picker">
+                  <button class="picker-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+                    <span id="mode-label">Ask before edits</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </button>
+                  <div class="picker-menu" role="listbox">
+                    <button class="picker-option selected" data-value="Ask before edits" type="button">Ask before edits</button>
+                    <button class="picker-option" data-value="Auto-accept edits" type="button">Auto-accept edits</button>
+                    <button class="picker-option" data-value="Plan only" type="button">Plan only</button>
+                  </div>
+                </div>
+              </div>
+
+              <button class="btn-action stop" id="action-btn" type="button" aria-label="Stop running agents">
+                <svg id="action-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2" />
+                </svg>
+                <span id="action-label">Stop</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="composer-hints">
+            <div class="composer-hints-left">
+              <span><span class="kbd-hint">/</span> commands</span>
+              <span><span class="kbd-hint">@</span> file mentions</span>
+            </div>
+            <span>Enter to send</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      // Trigger subtle staggered entrance on load
+      document.documentElement.classList.add('js-animate');
+
+      const headerTitle = document.getElementById('header-title');
+      const headerSub = document.getElementById('header-sub');
+      const headerDot = document.getElementById('header-dot');
+      const headerRight = document.getElementById('header-right');
+      const navRows = document.querySelectorAll('.nav-row[data-view]');
+      const viewPanels = document.querySelectorAll('.view-panel');
+      const composerInput = document.getElementById('composer-input');
+      const actionBtn = document.getElementById('action-btn');
+      const actionLabel = document.getElementById('action-label');
+      const actionIcon = document.getElementById('action-icon');
+      const inboxCountEl = document.getElementById('inbox-count');
+
+      let isWorking = true;
+      let pendingInbox = 2;
+
+      const viewMeta = {
+        orchestrator: { title: 'Orchestrator', sub: '2 active tasks', dot: 'dot-working live', placeholder: 'Ask the orchestrator…' },
+        forge:        { title: 'Forge', sub: 'working · 3 min · $0.31', dot: 'dot-working live', placeholder: 'Message Forge…' },
+        atlas:        { title: 'Atlas', sub: 'queued · waits for Forge', dot: 'dot-queued', placeholder: 'Message Atlas…' },
+        tend:         { title: 'Tend', sub: 'waiting on you', dot: 'dot-waiting', placeholder: 'Message Tend…' },
+        demo:         { title: 'Demo', sub: 'done', dot: 'dot-done', placeholder: 'Message Demo…' },
+        abacus:       { title: 'Abacus', sub: 'failed', dot: 'dot-failed', placeholder: 'Message Abacus…' },
+        inbox:        { title: 'Inbox', sub: 'waiting on you', dot: 'dot-waiting', placeholder: 'Ask the orchestrator…' }
+      };
+
+      function switchView(viewId) {
+        if (!viewMeta[viewId]) return;
+        navRows.forEach(row => row.classList.toggle('active', row.dataset.view === viewId));
+        viewPanels.forEach(panel => panel.classList.toggle('active', panel.id === 'view-' + viewId));
+        const meta = viewMeta[viewId];
+        headerTitle.textContent = meta.title;
+        headerSub.textContent = meta.sub;
+        headerDot.className = 'status-dot ' + meta.dot;
+        composerInput.placeholder = meta.placeholder;
+      }
+
+      document.addEventListener('click', (e) => {
+        const viewTrigger = e.target.closest('[data-view]');
+        if (viewTrigger) {
+          switchView(viewTrigger.dataset.view);
+        }
+
+        // Collapsible tool rows
+        const toolBtn = e.target.closest('.tool-row');
+        if (toolBtn) {
+          const wrap = toolBtn.closest('.tool-row-wrap');
+          const isOpen = wrap.classList.toggle('open');
+          toolBtn.setAttribute('aria-expanded', String(isOpen));
+        }
+
+        // Inline approvals
+        const decisionBtn = e.target.closest('.btn-approval');
+        if (decisionBtn) {
+          const card = decisionBtn.closest('.approval-card');
+          const actions = decisionBtn.closest('.approval-actions');
+          const decision = decisionBtn.dataset.decision;
+          card.classList.add('resolved');
+          actions.innerHTML = decision === 'allow'
+            ? '<span class="approval-status-text">Allowed — running command…</span>'
+            : '<span class="approval-status-text">Denied — agent will stay on local branch.</span>';
+          if (pendingInbox > 0) {
+            pendingInbox -= 1;
+            inboxCountEl.textContent = String(pendingInbox);
+            if (pendingInbox === 0) inboxCountEl.style.display = 'none';
+          }
+        }
+
+        // Picker dropdowns
+        const pickerBtn = e.target.closest('.picker-btn');
+        if (pickerBtn) {
+          const wrap = pickerBtn.closest('.picker-wrap');
+          const wasOpen = wrap.classList.contains('open');
+          document.querySelectorAll('.picker-wrap.open').forEach(p => p.classList.remove('open'));
+          if (!wasOpen) wrap.classList.add('open');
+          return;
+        }
+
+        const pickerOpt = e.target.closest('.picker-option');
+        if (pickerOpt) {
+          const wrap = pickerOpt.closest('.picker-wrap');
+          wrap.querySelectorAll('.picker-option').forEach(o => o.classList.remove('selected'));
+          pickerOpt.classList.add('selected');
+          const val = pickerOpt.dataset.value;
+          if (wrap.id === 'model-picker') {
+            document.getElementById('model-label').textContent = val;
+            headerRight.textContent = val;
+          } else {
+            document.getElementById('mode-label').textContent = val;
+          }
+          wrap.classList.remove('open');
+          return;
+        }
+
+        if (!e.target.closest('.picker-wrap')) {
+          document.querySelectorAll('.picker-wrap.open').forEach(p => p.classList.remove('open'));
+        }
+      });
+
+      function updateActionButton() {
+        const hasText = composerInput.value.trim().length > 0;
+        if (hasText || !isWorking) {
+          actionBtn.className = 'btn-action send';
+          actionLabel.textContent = 'Send';
+          actionIcon.innerHTML = '<line x1="12" y1="19" x2="12" y2="5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><polyline points="5 12 12 5 19 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>';
+          actionBtn.setAttribute('aria-label', 'Send message');
+        } else {
+          actionBtn.className = 'btn-action stop';
+          actionLabel.textContent = 'Stop';
+          actionIcon.innerHTML = '<rect x="6" y="6" width="12" height="12" rx="2" />';
+          actionBtn.setAttribute('aria-label', 'Stop running agents');
+        }
+      }
+
+      composerInput.addEventListener('input', updateActionButton);
+
+      function sendMessage() {
+        const text = composerInput.value.trim();
+        if (!text) return;
+        const activePanel = document.querySelector('.view-panel.active');
+        const turn = document.createElement('div');
+        turn.className = 'user-turn';
+        const now = new Date();
+        const timeStr = now.toTimeString().slice(0, 5);
+        turn.innerHTML = '<div class="user-bubble"></div><div class="msg-meta">' + timeStr + '</div>';
+        turn.querySelector('.user-bubble').textContent = text;
+        activePanel.appendChild(turn);
+        composerInput.value = '';
+        isWorking = true;
+        updateActionButton();
+        const scroller = document.getElementById('transcript-scroll');
+        scroller.scrollTop = scroller.scrollHeight;
+      }
+
+      actionBtn.addEventListener('click', () => {
+        if (composerInput.value.trim().length > 0) {
+          sendMessage();
+        } else if (isWorking) {
+          isWorking = false;
+          headerDot.classList.remove('live');
+          headerSub.textContent = 'stopped';
+          updateActionButton();
+        }
+      });
+
+      composerInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendMessage();
+        }
+      });
+
+      document.getElementById('btn-new').addEventListener('click', () => {
+        switchView('orchestrator');
+        composerInput.focus();
+      });
+    })();
+  </script>
+</body>
+</html>
