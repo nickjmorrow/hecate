@@ -56,7 +56,7 @@ public struct Board: Codable, Equatable, Sendable {
 }
 
 public enum ProjectState: String, Codable, Sendable, CaseIterable {
-    case idle, queued, working, waiting, checking, done, failed, paused, stuck
+    case idle, queued, working, waiting, checking, done, failed, paused, stuck, stopped
 }
 
 public struct Verdict: Codable, Equatable, Sendable {
@@ -80,6 +80,10 @@ public struct ProjectRow: Codable, Equatable, Identifiable, Sendable {
     public var costUsd: Double
     public var monthCostUsd: Double
     public var budgetUsd: Double?
+    /// The newest task, to stop or retry it.
+    public var taskId: String?
+    /// Why the last task ended without finishing.
+    public var endReason: String?
 }
 
 public struct GoalRow: Codable, Equatable, Identifiable, Sendable {
@@ -124,6 +128,7 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
 public struct HubEvent: Codable, Equatable, Identifiable, Sendable {
     public var seq: Int
     public var at: Date
+    public var taskId: String?
     public var kind: String
     public var data: [String: JSONValue]
     public var id: Int { seq }

@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import {
   EVENT_KINDS,
+  TASK_ENDS,
   type EventKind,
   type HubEvent,
   type InboxItem,
@@ -15,6 +16,7 @@ import {
 } from "../shared/types.ts";
 
 const kinds = EVENT_KINDS.map((k) => `'${k}'`).join(",");
+const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -49,7 +51,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   goal_id TEXT REFERENCES goals(id),
   brief TEXT NOT NULL CHECK (length(brief) > 0),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  claimed_at TEXT
+  claimed_at TEXT,
+  stop_requested INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -113,6 +116,15 @@ CREATE TABLE IF NOT EXISTS costs (
   output_tokens INTEGER NOT NULL DEFAULT 0,
   model TEXT
 );
+
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  text TEXT NOT NULL CHECK (length(text) > 0),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id, delivered_at);
 
 CREATE TABLE IF NOT EXISTS runner (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -184,7 +196,35 @@ export class Store {
 
   constructor(file: string) {
     this.db = new DatabaseSync(file);
+    this.migrate();
     this.db.exec(SCHEMA);
+  }
+
+  /** Brings a database made by an earlier version up to this schema. */
+  private migrate(): void {
+    const events = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events'").get() as Row | undefined;
+    // The events table's CHECK lists the kinds it accepts; an older list is rebuilt with the new one.
+    if (events && !String(events.sql).includes(`'${EVENT_KINDS[EVENT_KINDS.length - 1]}'`)) {
+      this.db.exec(`BEGIN IMMEDIATE;
+        ALTER TABLE events RENAME TO events_old;
+        DROP INDEX IF EXISTS events_project;
+        CREATE TABLE events (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          project_id TEXT NOT NULL REFERENCES projects(id),
+          task_id TEXT REFERENCES tasks(id),
+          session_id TEXT,
+          kind TEXT NOT NULL CHECK (kind IN (${kinds})),
+          data TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(data))
+        );
+        INSERT INTO events SELECT * FROM events_old;
+        DROP TABLE events_old;
+        COMMIT;`);
+    }
+    const tasks = this.db.prepare("PRAGMA table_info(tasks)").all() as Row[];
+    if (tasks.length && !tasks.some((c) => c.name === "stop_requested")) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   close(): void {
@@ -270,12 +310,19 @@ export class Store {
     ).map(toEvent);
   }
 
+  /** The newest `limit` events of a project, oldest first: a conversation's latest stretch. */
+  latestEvents(projectId: string, limit: number): HubEvent[] {
+    return (
+      this.db.prepare("SELECT * FROM (SELECT * FROM events WHERE project_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq").all(projectId, limit) as Row[]
+    ).map(toEvent);
+  }
+
   /** Events that can change a board row, newest last. Text and tool chatter are left out. */
   stateEvents(projectId: string, limit = 50): HubEvent[] {
     return (
       this.db
         .prepare(
-          `SELECT * FROM (SELECT * FROM events WHERE project_id = ? AND kind NOT IN ('assistant_text','tool_use')
+          `SELECT * FROM (SELECT * FROM events WHERE project_id = ? AND kind NOT IN ('assistant_text','tool_use','tool_result','user_message')
            ORDER BY seq DESC LIMIT ?) ORDER BY seq`,
         )
         .all(projectId, limit) as Row[]
@@ -309,8 +356,9 @@ export class Store {
       const r = this.db
         .prepare(
           `SELECT * FROM tasks t WHERE claimed_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))
              AND NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND o.claimed_at IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN ('task_done','task_failed','budget_blocked')))
+               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN (${ends})))
            ORDER BY created_at LIMIT 1`,
         )
         .get() as Row | undefined;
@@ -321,13 +369,58 @@ export class Store {
     });
   }
 
+  /** The project's newest task that has not ended (queued or running), if any. */
+  openTask(projectId: string): Task | null {
+    const r = this.db
+      .prepare(
+        `SELECT * FROM tasks t WHERE project_id = ?
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(projectId) as Row | undefined;
+    return r ? toTask(r) : null;
+  }
+
+  taskEnded(taskId: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM events WHERE task_id = ? AND kind IN (${ends}) LIMIT 1`).get(taskId) !== undefined;
+  }
+
+  /** A message he typed to the agent on a task. The runner hands it to the session; the transcript shows it at once. */
+  addMessage(task: Task, text: string): void {
+    this.tx(() => {
+      this.db.prepare("INSERT INTO messages (id, task_id, text) VALUES (?, ?, ?)").run(randomUUID(), task.id, text);
+      this.addEvent({ projectId: task.projectId, taskId: task.id, kind: "user_message", data: { text } });
+    });
+  }
+
+  /** For the runner: whether he asked to stop the task, and (when wanted) his undelivered messages, now marked delivered. */
+  control(taskId: string, takeMessages: boolean): { stop: boolean; messages: string[] } {
+    return this.tx(() => {
+      const t = this.db.prepare("SELECT stop_requested FROM tasks WHERE id = ?").get(taskId) as Row | undefined;
+      if (!t) throw new HttpError(404, "no such task");
+      if (!takeMessages) return { stop: t.stop_requested === 1, messages: [] };
+      const rows = this.db.prepare("SELECT id, text FROM messages WHERE task_id = ? AND delivered_at IS NULL ORDER BY created_at").all(taskId) as Row[];
+      this.db.prepare("UPDATE messages SET delivered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE task_id = ? AND delivered_at IS NULL").run(taskId);
+      return { stop: t.stop_requested === 1, messages: rows.map((r) => String(r.text)) };
+    });
+  }
+
+  requestStop(taskId: string): void {
+    this.db.prepare("UPDATE tasks SET stop_requested = 1 WHERE id = ?").run(taskId);
+  }
+
+  /** Messages that reached no session before the task ended, taken (marked delivered) so they can start the next task. */
+  takeUndelivered(taskId: string): string[] {
+    return this.control(taskId, true).messages;
+  }
+
   /** After a runner restart: tasks it had claimed but never finished are marked failed, so their projects are free again. */
   releaseOrphans(): number {
     return this.tx(() => {
       const rows = this.db
         .prepare(
           `SELECT id, project_id FROM tasks o WHERE claimed_at IS NOT NULL
-             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN ('task_done','task_failed','budget_blocked'))`,
+             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN (${ends}))`,
         )
         .all() as Row[];
       for (const r of rows) {

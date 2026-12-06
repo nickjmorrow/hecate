@@ -56,6 +56,10 @@ export class HubClient {
   cost(c: { projectId: string; taskId: string; sessionId: string; role: "worker" | "verifier"; usd: number; inputTokens?: number; outputTokens?: number; model?: string | null }) {
     return this.call("POST", "/v1/costs", c);
   }
+  /** Whether he asked to stop the task and, with `messages`, what he typed to it since the last call. */
+  control(taskId: string, messages: boolean): Promise<{ stop: boolean; messages: string[] }> {
+    return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/control${messages ? "?messages=1" : ""}`);
+  }
   cancelOpen(sessionId: string) {
     return this.call("POST", `/v1/sessions/${sessionId}/cancel-open`);
   }

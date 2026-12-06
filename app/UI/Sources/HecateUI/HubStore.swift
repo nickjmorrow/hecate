@@ -85,20 +85,37 @@ public final class HubStore {
         await send(item.id) { try await $0.useDefault(item.id) }
     }
 
+    /// Sends text to a project's agent; false if the hub refused it (the text stays for him to send again).
+    public func message(project: String, text: String) async -> Bool {
+        await send("message-\(project)") { try await $0.message(project: project, text: text) }
+    }
+
+    public func stop(task: String) async {
+        await send("stop-\(task)") { try await $0.stop(task: task) }
+    }
+
+    public func retry(task: String) async {
+        await send("retry-\(task)") { try await $0.retry(task: task) }
+    }
+
     public func useAllDefaults() async {
         await send("all") { try await $0.useAllDefaults() }
     }
 
-    private func send(_ key: String, _ call: @escaping (HubClient) async throws -> some Any) async {
-        guard let client else { return }
+    @discardableResult
+    private func send(_ key: String, _ call: @escaping (HubClient) async throws -> some Any) async -> Bool {
+        guard let client else { return false }
         sending.insert(key)
         defer { sending.remove(key) }
+        var ok = true
         do {
             _ = try await call(client)
             lastError = nil
         } catch {
             lastError = error.localizedDescription
+            ok = false
         }
         await refresh()
+        return ok
     }
 }

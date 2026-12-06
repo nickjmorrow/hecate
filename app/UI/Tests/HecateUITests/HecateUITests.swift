@@ -87,3 +87,27 @@ let inboxJSON = """
     #expect(spend.byModel.first?.sessions == 1)
     #expect(CostsContent.sessionLine(spend.recent[0]).hasPrefix("Sonnet 5.5 · 4"))
 }
+
+@Test func transcriptFromEvents() throws {
+    let json = """
+    [{"seq":1,"at":"2026-12-06T10:00:00Z","taskId":"t","kind":"task_queued","data":{"brief":"Run the tests"}},
+     {"seq":2,"at":"2026-12-06T10:00:01Z","taskId":"t","kind":"assistant_text","data":{"role":"worker","text":"Running them."}},
+     {"seq":3,"at":"2026-12-06T10:00:02Z","taskId":"t","kind":"tool_use","data":{"role":"worker","name":"Bash","summary":"Run npm test"}},
+     {"seq":4,"at":"2026-12-06T10:00:03Z","taskId":"t","kind":"tool_result","data":{"role":"worker","text":"2 failing\\nmore","isError":true}},
+     {"seq":5,"at":"2026-12-06T10:00:04Z","taskId":"t","kind":"user_message","data":{"text":"also the README"}},
+     {"seq":6,"at":"2026-12-06T10:00:05Z","taskId":"t","kind":"inbox_opened","data":{"itemId":"i1","kind":"approval","title":"Push to origin/main?"}},
+     {"seq":7,"at":"2026-12-06T10:00:06Z","taskId":"t","kind":"inbox_answered","data":{"itemId":"i1","answer":"Deny"}},
+     {"seq":8,"at":"2026-12-06T10:00:07Z","taskId":"t","kind":"assistant_text","data":{"role":"verifier","text":"Reading."}},
+     {"seq":9,"at":"2026-12-06T10:00:08Z","taskId":"t","kind":"verdict","data":{"result":"pass","text":"ok"}},
+     {"seq":10,"at":"2026-12-06T10:00:09Z","taskId":"t","kind":"task_stopped","data":{"reason":"Stopped by you."}}]
+    """
+    let events = try HubJSON.decoder.decode([HubEvent].self, from: Data(json.utf8))
+    let items = Transcript.items(events)
+    #expect(items.count == 7)
+    #expect(items[0] == .owner(id: 1, text: "Run the tests"))
+    #expect(items[2] == .tool(id: 3, title: "Run npm test", result: "2 failing", failed: true))
+    #expect(items[3] == .owner(id: 5, text: "also the README"))
+    #expect(items[4] == .asked(id: 6, itemId: "i1", approval: true, title: "Push to origin/main?", answer: "Deny"))
+    if case let .verdict(_, passed, _, _) = items[5] { #expect(passed) } else { Issue.record("verdict") }
+    if case let .note(_, title, _, kind) = items[6] { #expect(title == "Stopped" && kind == "task_stopped") } else { Issue.record("note") }
+}

@@ -10,6 +10,7 @@ export type ProjectState =
   | "done" // the verifier passed the last task
   | "failed" // the last task ended in an error or was sent back too often
   | "paused" // a spend cap stopped the task
+  | "stopped" // he stopped the last task
   | "stuck"; // the board says a session is live but the runner has gone quiet
 
 export const EVENT_KINDS = [
@@ -28,8 +29,14 @@ export const EVENT_KINDS = [
   "task_done",
   "task_failed",
   "budget_blocked",
+  "user_message",
+  "tool_result",
+  "task_stopped",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
+
+/** Events that end a task. */
+export const TASK_ENDS: readonly EventKind[] = ["task_done", "task_failed", "budget_blocked", "task_stopped"];
 
 export interface HubEvent {
   seq: number;

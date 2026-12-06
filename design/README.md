@@ -10,6 +10,8 @@ The app's look comes from Juice (see the design rule in the top-level README).
 | `juice/b1.html`, `hecate-b1.jpg` | B taken further with the owner's note (polished, Apple-like, minimal, tasteful colour): tinted state pills, coloured activity dots, usage by model and session. The one built |
 | `juice/b2.html`, `hecate-b2.jpg` | The same round, plainer: coloured state words, a two-column summary on the project page |
 | `juice/b1-mac.html`, `hecate-b1-mac.png` | B1 laid out for the Mac: a sidebar, Board as a list beside the picked project's page, Inbox as a centred column. The Mac app is built from it |
+| `juice/b1-mac-talk.html`, `hecate-b1-mac-talk.png` | The conversation pane for B1 Mac: the picked project's transcript (your messages, the agent's replies and steps, questions and approvals inline) with a message box and Stop or Retry. Built 1:1 |
+| `built-mac-talk.png`, `built-mac-talk-done.png` | The conversation pane as built, on stand-in data: an agent waiting on an approval with a message typed mid-task, and a finished task |
 | `built-mac-board.png`, `built-mac-inbox.png`, `built-mac-costs.png` | The Mac app as built from B1 Mac, on stand-in data |
 | `built-iphone-*.png` | The iPhone app as built from B1, on the stand-in model |
 

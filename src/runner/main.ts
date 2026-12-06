@@ -57,6 +57,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
     allowedDomains: o.allowedDomains ?? ["registry.npmjs.org"],
     privatePaths: [home(), join(homedir(), ".hecate"), ...(o.privatePaths ?? [])],
     maxSendBacks: 1,
+    controlMs: o.pollMs ?? 1000,
     log,
   };
   const running = new Map<string, { abort: AbortController; done: Promise<void> }>();

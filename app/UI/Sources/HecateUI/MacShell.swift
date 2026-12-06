@@ -105,7 +105,7 @@
         }
     }
 
-    /// Board as two panes: goals and projects, and the picked project's page beside them.
+    /// Board as two panes: goals and projects, and the picked agent's conversation beside them.
     private struct MacBoard: View {
         @Environment(HubStore.self) private var store
         @State private var picked: String?
@@ -143,22 +143,14 @@
                 .frame(width: Look.listWidth)
                 .background(ThemeColor.bar)
                 Divider().overlay(ThemeColor.line)
-                VStack(spacing: 0) {
-                    if let id = current, let p = store.project(id) {
-                        PaneBar {
-                            Text("Board / \(p.name)").textRole(.caption).foregroundStyle(ThemeColor.dim)
-                        } trailing: {
-                            Chip(p.state.label, tone: p.state.tone)
-                        }
-                        ScrollView {
-                            ProjectPage(projectID: id, wide: true)
-                                .id(id)
-                                .padding(.horizontal, Space.xxl - Space.xxs)
-                                .padding(.vertical, Space.xl)
-                        }
+                Group {
+                    if let id = current {
+                        ConversationPane(projectID: id).id(id)
                     } else {
-                        PaneBar { PaneTitle("Board") } trailing: { EmptyView() }
-                        Spacer()
+                        VStack(spacing: 0) {
+                            PaneBar { PaneTitle("Board") } trailing: { EmptyView() }
+                            Spacer()
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

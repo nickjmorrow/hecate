@@ -14,6 +14,7 @@ public extension ProjectState {
         case .failed: "Failed"
         case .paused: "Paused"
         case .stuck: "Stuck"
+        case .stopped: "Stopped"
         }
     }
 
@@ -28,12 +29,13 @@ public extension ProjectState {
         case .failed: "xmark.octagon"
         case .paused: "pause.circle"
         case .stuck: "exclamationmark.triangle"
+        case .stopped: "stop.circle"
         }
     }
 
     var tone: Chip.Tone {
         switch self {
-        case .idle, .queued, .paused: .neutral
+        case .idle, .queued, .paused, .stopped: .neutral
         case .working: .info
         case .checking: .accent
         case .waiting, .stuck: .warning
@@ -44,6 +46,9 @@ public extension ProjectState {
 
     /// Whether a session is running for it right now.
     var isLive: Bool { self == .working || self == .waiting || self == .checking }
+
+    /// Whether its last task ended without finishing, so it can be run again.
+    var canRetry: Bool { self == .failed || self == .stopped || self == .paused }
 }
 
 public enum Money {
@@ -71,6 +76,7 @@ public enum EventText {
         case "verdict": e.data["result"]?.string == "pass" ? .done : .danger
         case "task_done": .done
         case "task_failed", "tool_denied": .danger
+        case "user_message": .info
         case "verify_started": .accent
         default: .neutral
         }
@@ -97,6 +103,9 @@ public enum EventText {
         case "task_done": return ("Done", d["summary"]?.string)
         case "task_failed": return ("Failed", d["reason"]?.string)
         case "budget_blocked": return ("Stopped by the spend cap", d["reason"]?.string)
+        case "user_message": return ("You said", d["text"]?.string)
+        case "tool_result": return ((d["isError"] == .bool(true)) ? "Tool failed" : "Tool result", d["text"]?.string)
+        case "task_stopped": return ("Stopped", d["reason"]?.string)
         default: return (e.kind, nil)
         }
     }

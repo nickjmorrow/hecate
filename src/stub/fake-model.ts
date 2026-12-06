@@ -10,6 +10,8 @@
 // Stop hook must refuse) and STUB:bad-first (write a wrong file first, so the verifier sends it back).
 // STUB:escape plays "Try <Tool>: <arg>" lines (BashOut: Bash asking to leave the sandbox) from the brief one by one (Bash command, Read/Grep/Glob path),
 // then ends with "ESCAPE-RESULTS <json>" holding each result, so tests can show the sandbox refused them.
+// STUB:listen runs `sleep 3` (time to type to it or stop it), then answers any message he typed with
+// "Got your message: <text>", or says it is done listening.
 // The target folder comes from a "Target: /abs/path" line in the brief (to the end of that line).
 import { createServer, type Server } from "node:http";
 
@@ -74,6 +76,14 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     }
     const out = results.map((r, i) => ({ try: { tool: tries[i].tool }, isError: !!r.is_error, text: textOf(r.content).slice(0, 160) }));
     return { kind: "worker", step: "escape-done", content: [{ type: "text", text: "ESCAPE-RESULTS " + JSON.stringify(out) }] };
+  }
+
+  if (/STUB:listen/.test(allText) && !/sent this back/i.test(allText)) {
+    const typed = [...allText.matchAll(/^MSG (.+)$/gm)].map((m) => m[1]);
+    const answered = msgs.flatMap(blocks).filter((b) => b.type === "text" && /^Got your message/.test(b.text ?? "")).length;
+    if (typed.length > answered) return { kind: "worker", step: "listen-reply", content: [{ type: "text", text: `Got your message: ${typed[typed.length - 1]}` }] };
+    if (!result && firstTurn) return { kind: "worker", step: "listen-wait", content: [tool("Bash", { command: "sleep 3", description: "Wait" })] };
+    if (result) return { kind: "worker", step: "listen-done", content: [{ type: "text", text: "Done listening." }] };
   }
 
   if (!result) {

@@ -8,6 +8,7 @@ import {
   type HookCallback,
   type PreToolUseHookInput,
   type SDKMessage,
+  type SDKUserMessage,
   type SettingSource,
   type StopHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -33,7 +34,78 @@ export interface RunnerSettings {
   privatePaths: string[];
   /** How many times a task may be sent back by the verifier before it is marked failed. */
   maxSendBacks: number;
+  /** How often a running task checks the hub for his messages and for a stop. */
+  controlMs: number;
   log: (line: string) => void;
+}
+
+/**
+ * A worker session's input, kept open so he can type to the agent while it works (streaming input). Closed once
+ * the agent has answered everything sent, which ends the session.
+ */
+class Conversation implements AsyncIterable<SDKUserMessage> {
+  private queue: string[] = [];
+  private wake: (() => void) | null = null;
+  private closed = false;
+  private closeWanted = false;
+  /** Fetches of his messages in flight: the input stays open until they are in, so none is lost. */
+  private fetching = 0;
+
+  constructor(first: string) {
+    this.queue.push(first);
+  }
+
+  get isOpen(): boolean {
+    return !this.closed;
+  }
+
+  /** Call before asking the hub for messages; `push` them, then `release`. */
+  hold(): void {
+    this.fetching++;
+  }
+
+  release(): void {
+    this.fetching--;
+    if (this.closeWanted) this.finish();
+  }
+
+  push(text: string): void {
+    if (this.closed) return;
+    this.queue.push(text);
+    this.wake?.();
+  }
+
+  /** The agent answered a turn: end the input unless more is waiting or on its way. */
+  finish(): void {
+    this.closeWanted = true;
+    if (this.queue.length || this.fetching) return;
+    this.close();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.wake?.();
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
+    for (;;) {
+      const text = this.queue.shift();
+      if (text !== undefined) {
+        this.closeWanted = false;
+        yield { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
+        continue;
+      }
+      if (this.closed) return;
+      await new Promise<void>((r) => (this.wake = r));
+      this.wake = null;
+    }
+  }
+}
+
+/** A tool result in a line or two for the transcript. */
+function resultText(content: unknown): string {
+  const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((b: any) => (b?.type === "text" ? b.text : "")).join("\n") : "";
+  return text.trim().slice(0, 300);
 }
 
 export const NO_CHAT_QUESTIONS =
@@ -94,7 +166,8 @@ export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDom
 
 interface SessionResult {
   sdkSessionId: string | null;
-  totalCostUsd: number;
+  /** The session's running total; null when it ended before any turn reported one (stopped or failed mid-turn). */
+  totalCostUsd: number | null;
   subtype: string;
   isError: boolean;
   text: string;
@@ -131,7 +204,7 @@ async function runSession(
   s: RunnerSettings,
   ctx: { project: Project; task: Task; hubSessionId: string; role: "worker" | "verifier" },
   prompt: string,
-  opts: { resume: string | null; budgetUsd: number; abort: AbortController },
+  opts: { resume: string | null; budgetUsd: number; abort: AbortController; conversation?: Conversation },
 ): Promise<SessionResult> {
   const { hub } = s;
   const { project, task, hubSessionId, role } = ctx;
@@ -198,7 +271,7 @@ async function runSession(
   };
 
   const q = query({
-    prompt,
+    prompt: opts.conversation ?? prompt,
     options: {
       cwd: project.path,
       model: role === "worker" ? s.model : s.verifierModel,
@@ -224,6 +297,8 @@ async function runSession(
   let result: SessionResult | null = null;
   let sdkSessionId: string | null = opts.resume;
   let lastText = "";
+  let inputTokens = 0;
+  let outputTokens = 0;
   try {
     for await (const m of q as AsyncIterable<SDKMessage>) {
       const x = m as any;
@@ -239,15 +314,23 @@ async function runSession(
             await hub.event({ ...ids, kind: "tool_use", data: { role, name: b.name, summary: describeCall(b.name, b.input ?? {}).title.slice(0, 200) } });
           }
         }
+      } else if (x.type === "user" && !x.parent_tool_use_id && Array.isArray(x.message?.content)) {
+        for (const b of x.message.content) {
+          if (b.type === "tool_result") await hub.event({ ...ids, kind: "tool_result", data: { role, text: resultText(b.content), isError: !!b.is_error } });
+        }
       } else if (x.type === "result") {
+        // Streaming input: one result per turn. Cost is a running total; tokens are per turn.
+        inputTokens += Number(x.usage?.input_tokens ?? 0);
+        outputTokens += Number(x.usage?.output_tokens ?? 0);
+        opts.conversation?.finish();
         result = {
           sdkSessionId: x.session_id ?? sdkSessionId,
           totalCostUsd: Number(x.total_cost_usd ?? 0),
           subtype: x.subtype,
           isError: !!x.is_error,
           text: typeof x.result === "string" && x.result ? x.result : lastText || (x.errors ?? []).join("; "),
-          inputTokens: Number(x.usage?.input_tokens ?? 0),
-          outputTokens: Number(x.usage?.output_tokens ?? 0),
+          inputTokens,
+          outputTokens,
         };
         if (x.permission_denials?.length) {
           for (const d of x.permission_denials) await hub.event({ ...ids, kind: "tool_denied", data: { role, name: d.tool_name } });
@@ -257,9 +340,10 @@ async function runSession(
   } catch (e) {
     // The SDK throws after an error result; keep the result if one arrived.
     if (!result) {
-      result = { sdkSessionId, totalCostUsd: 0, subtype: "error_during_execution", isError: true, text: String(e instanceof Error ? e.message : e).slice(0, 500), inputTokens: 0, outputTokens: 0 };
+      result = { sdkSessionId, totalCostUsd: null, subtype: "error_during_execution", isError: true, text: String(e instanceof Error ? e.message : e).slice(0, 500), inputTokens: 0, outputTokens: 0 };
     }
   }
+  opts.conversation?.close();
   await hub.cancelOpen(hubSessionId).catch(() => {});
   return result!;
 }
@@ -297,89 +381,131 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     return;
   }
 
-  const resumeFrom = await hub.resume(project.id);
-  let sdkSessionId = resumeFrom.sdkSessionId;
-  let runningTotal = resumeFrom.costTotal;
-  let prompt = `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)`;
-
-  for (let round = 0; ; round++) {
-    const worker = await hub.newSession(project.id, task.id, "worker");
-    s.log(`[${project.id}] worker round ${round + 1}, budget $${budget.remainingUsd}`);
-    const r = await runSession(s, { project, task, hubSessionId: worker.id, role: "worker" }, prompt, { resume: sdkSessionId, budgetUsd: budget.remainingUsd, abort });
-
-    // A resumed session reports a running total; record only this run's share.
-    const resumed = !!sdkSessionId && r.sdkSessionId === sdkSessionId;
-    const usd = Math.max(0, resumed ? r.totalCostUsd - runningTotal : r.totalCostUsd);
-    if (r.sdkSessionId) {
-      sdkSessionId = r.sdkSessionId;
-      runningTotal = r.totalCostUsd;
-      await hub.setSdkSession(worker.id, r.sdkSessionId, r.totalCostUsd);
+  // His stop and his messages, checked while the task runs. Messages go to the worker session that is open; any
+  // that arrive while none is (during the check) stay in the hub and start the next task.
+  let conversation: Conversation | null = null;
+  let stoppedByOwner = false;
+  const poll = setInterval(async () => {
+    const open = conversation?.isOpen ? conversation : null;
+    open?.hold();
+    try {
+      const c = await hub.control(task.id, !!open);
+      for (const m of c.messages) open?.push(m);
+      if (c.stop && !stoppedByOwner) {
+        stoppedByOwner = true;
+        abort.abort();
+      }
+    } catch {
+      // hub restarting: try again on the next tick
+    } finally {
+      open?.release();
     }
-    await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: r.inputTokens, outputTokens: r.outputTokens, model: s.model });
-    await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: usd, isError: r.isError } });
+  }, s.controlMs);
+  try {
+    await work();
+  } finally {
+    clearInterval(poll);
+    conversation = null;
+  }
 
-    if (abort.signal.aborted) {
-      await hub.event({ ...base, kind: "task_failed", data: { reason: "The runner was stopped mid-task." } });
-      return;
-    }
-    if (r.subtype === "error_max_budget_usd") {
-      await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Stopped at the spend cap (${budget.reason}).` } });
-      return;
-    }
-    if (r.isError) {
-      await hub.event({ ...base, kind: "task_failed", data: { reason: oneLine(r.text || r.subtype, 300) } });
-      return;
-    }
+  async function work(): Promise<void> {
+    const resumeFrom = await hub.resume(project.id);
+    let sdkSessionId = resumeFrom.sdkSessionId;
+    let runningTotal = resumeFrom.costTotal;
+    let prompt = `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)`;
 
-    // Independent check: the project's own check first, then a read-only reviewer.
-    await hub.event({ ...base, kind: "verify_started" });
-    let verdict: { pass: boolean; text: string };
-    const det = await deterministicCheck(project);
-    if (det && !det.ok) {
-      verdict = { pass: false, text: det.text };
-    } else {
+    for (let round = 0; ; round++) {
+      const worker = await hub.newSession(project.id, task.id, "worker");
+      s.log(`[${project.id}] worker round ${round + 1}, budget $${budget.remainingUsd}`);
+      conversation = new Conversation(prompt);
+      const r = await runSession(s, { project, task, hubSessionId: worker.id, role: "worker" }, prompt, { resume: sdkSessionId, budgetUsd: budget.remainingUsd, abort, conversation });
+
+      // A resumed session reports a running total; record only this run's share.
+      const resumed = !!sdkSessionId && r.sdkSessionId === sdkSessionId;
+      // No total (stopped or failed before a turn ended): record nothing and keep the last total, so the next resume
+      // reports this run's spend and it is charged then rather than lost.
+      const total = r.totalCostUsd;
+      const usd = total === null ? 0 : Math.max(0, resumed ? total - runningTotal : total);
+      if (r.sdkSessionId && total !== null) {
+        sdkSessionId = r.sdkSessionId;
+        runningTotal = total;
+        await hub.setSdkSession(worker.id, r.sdkSessionId, total);
+      }
+      await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: r.inputTokens, outputTokens: r.outputTokens, model: s.model });
+      await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: usd, isError: r.isError } });
+
+      if (abort.signal.aborted) {
+        await stopped();
+        return;
+      }
+      if (r.subtype === "error_max_budget_usd") {
+        await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Stopped at the spend cap (${budget.reason}).` } });
+        return;
+      }
+      if (r.isError) {
+        await hub.event({ ...base, kind: "task_failed", data: { reason: oneLine(r.text || r.subtype, 300) } });
+        return;
+      }
+
+      // Independent check: the project's own check first, then a read-only reviewer.
+      await hub.event({ ...base, kind: "verify_started" });
+      let verdict: { pass: boolean; text: string };
+      const det = await deterministicCheck(project);
+      if (det && !det.ok) {
+        verdict = { pass: false, text: det.text };
+      } else {
+        budget = await hub.budget(project.id, task.id, task.goalId);
+        if (!budget.allowed) {
+          await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Work finished but not checked: ${budget.reason} is used up.` } });
+          return;
+        }
+        const reviewer = await hub.newSession(project.id, task.id, "verifier");
+        const vPrompt = [
+          "The brief the worker was given:",
+          task.brief,
+          "",
+          "What the worker said at the end:",
+          r.text || "(nothing)",
+          "",
+          det ? `The project's own check passed:\n${det.text}\n` : "This project has no check command.",
+          "",
+          await gitSummary(project.path),
+        ].join("\n");
+        const v = await runSession(s, { project, task, hubSessionId: reviewer.id, role: "verifier" }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort });
+        await hub.cost({ ...base, sessionId: reviewer.id, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: s.verifierModel });
+        await hub.event({ ...base, sessionId: reviewer.id, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd ?? 0, isError: v.isError } });
+        if (abort.signal.aborted) {
+          await stopped();
+          return;
+        }
+        if (v.subtype === "error_max_budget_usd") {
+          await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Stopped at the spend cap while checking (${budget.reason}).` } });
+          return;
+        }
+        verdict = v.isError ? { pass: false, text: `The verifier could not finish: ${oneLine(v.text, 200)}` } : parseVerdict(v.text);
+      }
+      await hub.event({ ...base, kind: "verdict", data: { result: verdict.pass ? "pass" : "fail", text: verdict.text } });
+
+      if (verdict.pass) {
+        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done." } });
+        return;
+      }
+      if (round >= s.maxSendBacks) {
+        await hub.event({ ...base, kind: "task_failed", data: { reason: `Sent back ${round + 1} times; last: ${verdict.text}` } });
+        return;
+      }
+      await hub.event({ ...base, kind: "task_sent_back", data: { reason: verdict.text } });
+      prompt = `The independent check sent this back: ${verdict.text}\nFix it, then end with one short sentence saying what you did.`;
       budget = await hub.budget(project.id, task.id, task.goalId);
       if (!budget.allowed) {
-        await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Work finished but not checked: ${budget.reason} is used up.` } });
+        await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Sent back, but ${budget.reason} is used up.` } });
         return;
       }
-      const reviewer = await hub.newSession(project.id, task.id, "verifier");
-      const vPrompt = [
-        "The brief the worker was given:",
-        task.brief,
-        "",
-        "What the worker said at the end:",
-        r.text || "(nothing)",
-        "",
-        det ? `The project's own check passed:\n${det.text}\n` : "This project has no check command.",
-        "",
-        await gitSummary(project.path),
-      ].join("\n");
-      const v = await runSession(s, { project, task, hubSessionId: reviewer.id, role: "verifier" }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort });
-      await hub.cost({ ...base, sessionId: reviewer.id, role: "verifier", usd: v.totalCostUsd, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: s.verifierModel });
-      await hub.event({ ...base, sessionId: reviewer.id, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd, isError: v.isError } });
-      if (v.subtype === "error_max_budget_usd") {
-        await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Stopped at the spend cap while checking (${budget.reason}).` } });
-        return;
-      }
-      verdict = v.isError ? { pass: false, text: `The verifier could not finish: ${oneLine(v.text, 200)}` } : parseVerdict(v.text);
     }
-    await hub.event({ ...base, kind: "verdict", data: { result: verdict.pass ? "pass" : "fail", text: verdict.text } });
+  }
 
-    if (verdict.pass) {
-      await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done." } });
-      return;
-    }
-    if (round >= s.maxSendBacks) {
-      await hub.event({ ...base, kind: "task_failed", data: { reason: `Sent back ${round + 1} times; last: ${verdict.text}` } });
-      return;
-    }
-    await hub.event({ ...base, kind: "task_sent_back", data: { reason: verdict.text } });
-    prompt = `The independent check sent this back: ${verdict.text}\nFix it, then end with one short sentence saying what you did.`;
-    budget = await hub.budget(project.id, task.id, task.goalId);
-    if (!budget.allowed) {
-      await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Sent back, but ${budget.reason} is used up.` } });
-      return;
-    }
+  async function stopped(): Promise<void> {
+    if (stoppedByOwner) await hub.event({ ...base, kind: "task_stopped", data: { reason: "Stopped by you." } });
+    else await hub.event({ ...base, kind: "task_failed", data: { reason: "The runner was stopped mid-task." } });
   }
 }

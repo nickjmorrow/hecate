@@ -48,7 +48,7 @@ struct BoardSections: View {
                     ForEach(board.projects) { p in
                         if let selection {
                             let picked = selection.wrappedValue == p.id
-                            Button { selection.wrappedValue = p.id } label: { ProjectRowView(project: p, isSelected: picked) }
+                            Button { selection.wrappedValue = p.id } label: { ProjectRowView(project: p, isSelected: picked, canRetry: true) }
                                 .buttonStyle(.pressable)
                                 .accessibilityAddTraits(picked ? .isSelected : [])
                         } else {
@@ -68,6 +68,9 @@ struct ProjectRowView: View {
     let project: ProjectRow
     /// The Mac's picked card: outlined in the accent.
     var isSelected = false
+    /// The Mac's cards offer Retry on a task that ended without finishing.
+    var canRetry = false
+    @Environment(HubStore.self) private var store
 
     private var showsNow: Bool { project.doing != nil && (project.state.isLive || project.state == .queued) }
 
@@ -79,7 +82,9 @@ struct ProjectRowView: View {
                 Spacer(minLength: Space.s)
                 Chip(project.state.label, tone: project.state.tone)
             }
-            if showsNow, let doing = project.doing {
+            if project.state.canRetry, let reason = project.endReason {
+                ActivityLine(prefix: project.state == .failed ? "Error:" : "\(project.state.label):", text: reason, when: project.stateAt.map { DisplayFormat.ago($0) })
+            } else if showsNow, let doing = project.doing {
                 ActivityLine(prefix: "Now:", text: doing, when: project.stateAt.map { "since \(DisplayFormat.ago($0))" })
             } else if let last = project.lastDone {
                 ActivityLine(prefix: "Last:", text: last, when: (project.lastDoneAt ?? project.stateAt).map { DisplayFormat.ago($0) })
@@ -101,7 +106,12 @@ struct ProjectRowView: View {
     }
 
     @ViewBuilder private var footer: some View {
-        if project.needsYou {
+        if canRetry, project.state.canRetry, let task = project.taskId {
+            Button { Task { await store.retry(task: task) } } label: { Chip("Retry", systemImage: "arrow.clockwise", tone: .danger) }
+                .buttonStyle(.pressable)
+                .disabled(store.sending.contains("retry-\(task)"))
+                .accessibilityLabel("Retry \(project.name)'s last task")
+        } else if project.needsYou {
             Label(project.openItems == 1 ? "1 item for you" : "\(project.openItems) items for you", systemImage: "exclamationmark.circle")
                 .textRole(.fine).foregroundStyle(ThemeColor.warning)
         } else if project.state.isLive {
@@ -184,43 +194,30 @@ struct ProjectDetailView: View {
     }
 }
 
-/// One project's page, as in B1: its state since when and its goal (under a large name on the Mac); two tiles (cost
+/// One project's page on iPhone, as in B1: its state since when and its goal; two tiles (cost
 /// of its cap, this month); the independent check as a tinted note; then the session's activity as a dotted list.
 struct ProjectPage: View {
     @Environment(HubStore.self) private var store
     let projectID: String
-    /// The Mac draws the name in the page and the check's time beside it.
-    var wide = false
     @State private var events: [HubEvent] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: Look.sectionGap) {
             if let p = store.project(projectID) {
-                if wide {
-                    VStack(alignment: .leading, spacing: Space.xxs) {
-                        Text(p.name).textRole(.title, weight: .bold).foregroundStyle(ThemeColor.text)
-                        Text(subtitle(p)).textRole(.secondary).foregroundStyle(ThemeColor.dim)
-                    }
-                } else {
-                    Text(subtitle(p)).textRole(.secondary).foregroundStyle(ThemeColor.dim)
-                }
+                Text(subtitle(p)).textRole(.secondary).foregroundStyle(ThemeColor.dim)
 
                 HStack(alignment: .top, spacing: Look.cardGap) {
                     Tile(label: p.budgetUsd == nil ? "Cost" : "Cost of cap", value: Money.usd(p.costUsd),
-                         detail: p.budgetUsd.map { "of \(Money.usd($0)) cap" }, large: wide)
-                    Tile(label: "This month", value: Money.usd(p.monthCostUsd), detail: runs, large: wide)
+                         detail: p.budgetUsd.map { "of \(Money.usd($0)) cap" })
+                    Tile(label: "This month", value: Money.usd(p.monthCostUsd), detail: runs)
                 }
                 .fixedSize(horizontal: false, vertical: true)
 
                 if let v = p.verdict {
                     VStack(alignment: .leading, spacing: Space.s) {
                         SectionLabel("Independent check")
-                        if wide {
-                            CheckNote(verdict: v)
-                        } else {
-                            Notice(v.passed ? "Check passed" : "Check failed", message: "\u{201C}\(v.text)\u{201D}",
-                                   tone: v.passed ? .done : .danger, systemImage: v.passed ? "checkmark.circle" : "xmark.circle")
-                        }
+                        Notice(v.passed ? "Check passed" : "Check failed", message: "\u{201C}\(v.text)\u{201D}",
+                               tone: v.passed ? .done : .danger, systemImage: v.passed ? "checkmark.circle" : "xmark.circle")
                     }
                 }
             }
@@ -262,13 +259,11 @@ struct Tile: View {
     let label: String
     let value: String
     var detail: String?
-    /// The Mac's tiles: the figure at a header's size.
-    var large = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
             Text(label).textRole(.fine).foregroundStyle(ThemeColor.dim)
-            Text(value).textRole(large ? .figureMedium : .figureSmall).foregroundStyle(ThemeColor.text)
+            Text(value).textRole(.figureSmall).foregroundStyle(ThemeColor.text)
             if let detail { Text(detail).textRole(.fine).foregroundStyle(ThemeColor.dim) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

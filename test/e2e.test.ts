@@ -247,3 +247,47 @@ test("the sandbox holds where the guard's text checks can be talked around", { t
     await t.stop();
   }
 });
+
+test("he types to a running agent: the session gets the message and answers it", { timeout: 240_000 }, async () => {
+  const t = await setup("talk");
+  try {
+    await t.h.app("POST", "/v1/projects/talk/messages", { text: `Listen. STUB:listen Target: ${t.dir}` });
+    const events = async () => (await t.h.app("GET", "/v1/projects/talk/events")).body as any[];
+    await until(async () => (await events()).some((e) => e.kind === "tool_use"), 60_000);
+    const sent = await t.h.app("POST", "/v1/projects/talk/messages", { text: "MSG also update the README" });
+    assert.equal(sent.body.started, false, "a running task takes the message");
+    const reply = await until(async () => (await events()).find((e) => e.kind === "assistant_text" && /Got your message: also update the README/.test(e.data.text)), 60_000);
+    assert.ok(reply);
+    const kinds = (await events()).map((e) => e.kind);
+    assert.ok(kinds.includes("user_message") && kinds.includes("tool_result"), `transcript events: ${kinds}`);
+    // Approvals still go through the inbox: the rest of the task asks for the draft's removal as before.
+    await until(async () => {
+      for (const i of (await t.h.app("GET", "/v1/inbox")).body) if (i.projectId === "talk") await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: i.kind === "approval" ? "Deny" : i.defaultLabel });
+      const r = await t.row();
+      return r.state === "done" || r.state === "failed" ? r : null;
+    }, 200_000);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("he stops a running task, then retries it", { timeout: 180_000 }, async () => {
+  const t = await setup("halt");
+  try {
+    const task = (await t.h.app("POST", "/v1/projects/halt/tasks", { brief: `Listen. STUB:listen Target: ${t.dir}` })).body;
+    await until(async () => (await t.h.app("GET", "/v1/projects/halt/events")).body.some((e: any) => e.kind === "tool_use"), 60_000);
+    assert.equal((await t.h.app("POST", `/v1/tasks/${task.id}/stop`)).status, 200);
+    const row = await until(async () => {
+      const r = await t.row();
+      return r.state === "stopped" ? r : null;
+    }, 60_000);
+    assert.equal(row.taskId, task.id);
+    assert.equal((await t.h.app("POST", `/v1/tasks/${task.id}/stop`)).status, 409, "an ended task cannot be stopped again");
+    const again = await t.h.app("POST", `/v1/tasks/${task.id}/retry`);
+    assert.equal(again.status, 200);
+    assert.equal(again.body.brief, task.brief);
+    await until(async () => (await t.row()).taskId === again.body.id, 30_000);
+  } finally {
+    await t.stop();
+  }
+});

@@ -4,8 +4,9 @@ A personal orchestration app for Claude agents: a hub and a runner on one Mac st
 
 ## What it does
 
-- **One board**: every project with its state (working, waiting on you, checking, done, failed, stuck), what it is doing now or last did, how long ago, the independent check's verdict and its cost. The state is worked out by the hub from events, never typed by an agent. Goals that span projects show one progress ring each.
+- **One board**: every project with its state (working, waiting on you, checking, done, failed, stopped, stuck), what it is doing now or last did, how long ago, the independent check's verdict and its cost. The state is worked out by the hub from events, never typed by an agent. Goals that span projects show one progress ring each.
 - **One inbox**: an agent's question (`AskUserQuestion`) or a tool call that needs a yes becomes an inbox item with 2 to 4 options and a suggested answer. The session waits until the answer comes from the app; no agent can answer one. Approvals show the exact command and suggest Deny. "Use all suggestions" answers questions only, never approvals.
+- **Talk to an agent**: on the Mac, the picked project's page is a conversation, as in Claude Code: your messages, the agent's replies, each tool call with its result, and questions and approvals inline. Typing to a running agent reaches it mid-task (the runner checks every second); typing when no task is open starts one. Stop (or Esc) ends a running or queued task, Retry queues the last brief again. Messages go through the hub like everything else, so typing never answers or skips an inbox item.
 - **An independent check**: when a session ends, a separate read-only verifier session compares the work with the brief. Only a pass marks the project done; a fail sends it back once with the reason.
 - **Usage like Claude Code's**: Costs shows this month against the cap with what is left, all time, spend and tokens by model, by project and by goal, and the latest sessions with model and duration.
 - **Hard spend caps**: per month (default $25), per task ($2), per project and per goal. The runner checks them before each session and passes what is left as the session's budget; running tasks hold their share so two tasks cannot both spend the last dollars.
@@ -25,7 +26,7 @@ A personal orchestration app for Claude agents: a hub and a runner on one Mac st
                                  └─ verifier session (read-only)
 ```
 
-- **Hub** (`src/hub`): one SQLite file of projects, tasks, events, inbox items, goals and costs, behind a small HTTP API. Listens on `127.0.0.1` only and checks a bearer token on every call; tokens are stored as SHA-256 hashes. App tokens can read the board and answer the inbox; only the runner token can post events and costs.
+- **Hub** (`src/hub`): one SQLite file of projects, tasks, events, inbox items, goals and costs, behind a small HTTP API. Listens on `127.0.0.1` only and checks a bearer token on every call; tokens are stored as SHA-256 hashes. App tokens can read the board, answer the inbox, send messages and stop or retry tasks; only the runner token can post events and costs.
 - **Runner** (`src/runner`): claims tasks, starts or resumes the project's session, turns each SDK message into a hub event, and holds questions and approvals in the PreToolUse hook until the inbox answers. `guard.ts` decides which calls need the owner's yes (deletes, pushes, `sudo`, system settings); it reads command text, so it is not the boundary. The sandbox is.
 - **Stand-in model** (`src/stub`): plays scripted sessions, including one that tries the known ways out of the sandbox, so the tests prove the boundary holds.
 - **App** (`app/`): a Swift package of screens (`app/UI`) and an XcodeGen project for the Mac and iPhone apps (`app/App`). It holds no state of its own. See [app/README.md](app/README.md).
@@ -74,16 +75,16 @@ To build it yourself, change `bundleIdPrefix` in `app/App/project.yml` and set y
 ## Tests
 
 ```sh
-npm test                                # node:test: 20 tests in 3 files
+npm test                                # node:test: 25 tests in 3 files
 npm run typecheck
-app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 8 Swift tests
+app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 9 Swift tests
 ```
 
-The Node tests cover the hub API and token roles, caps and spend holds, releasing half-done tasks when the runner restarts, the guard's decisions, and end-to-end runs on the stand-in model: a question answered from the inbox, an approval, the verifier's verdict, the cap stopping a session, and a session trying seven ways out of the sandbox (reading the runner token, calling the hub, writing outside the project, asking to run unsandboxed) while the same call from outside the sandbox succeeds. The Swift tests decode the hub's JSON (board, inbox, usage) and check pairing links, money, model names, token counts and event text.
+The Node tests cover the hub API and token roles, caps and spend holds, releasing half-done tasks when the runner restarts, the guard's decisions, and end-to-end runs on the stand-in model: a question answered from the inbox, an approval, the verifier's verdict, the cap stopping a session, a message typed to a running agent, stopping and retrying a task, and a session trying seven ways out of the sandbox (reading the runner token, calling the hub, writing outside the project, asking to run unsandboxed) while the same call from outside the sandbox succeeds. The Swift tests decode the hub's JSON (board, inbox, usage) and check pairing links, money, model names, token counts, event text and the conversation transcript built from events.
 
 ## Status
 
-First version, run on one Mac. Checked: the full path on the stand-in model; one real task on the real model (a file written, the independent check passed, about $0.08 recorded); the Mac app and the iPhone app (in a simulator) live against the hub. Not yet checked: the inbox's Answer buttons pressed in the app (answers so far went through the same hub endpoint). Known limits: sandboxed commands can still read files outside Hecate's own folder that the user can read; spend holds live in the hub's memory; one runner at a time, and restarting it fails tasks it left half-done.
+First version, run on one Mac. Checked: the full path on the stand-in model; one real task on the real model (a file written, the independent check passed, about $0.08 recorded); the Mac app and the iPhone app (in a simulator) live against the hub. Also checked in the Mac app on the stand-in model: a message typed mid-task answered by the agent, an approval answered from the conversation, Stop while the agent waited on a question (the question is withdrawn and nothing more runs) and Retry. Voice input is not built. Known limits: sandboxed commands can still read files outside Hecate's own folder that the user can read; spend holds live in the hub's memory; one runner at a time, and restarting it fails tasks it left half-done.
 
 ## Design
 

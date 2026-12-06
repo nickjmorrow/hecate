@@ -13,6 +13,10 @@ export interface Derived {
   lastDone: string | null;
   lastDoneAt: string | null;
   verdict: { result: "pass" | "fail"; text: string; at: string } | null;
+  /** The newest task, so the app can stop or retry it. */
+  taskId: string | null;
+  /** Why the last task ended without finishing (failed, stopped, capped). */
+  endReason: string | null;
 }
 
 const LIVE: ProjectState[] = ["working", "waiting", "checking"];
@@ -25,6 +29,8 @@ export function derive(events: HubEvent[], openItems: number, runnerOnline: bool
   let lastDone: string | null = null;
   let lastDoneAt: string | null = null;
   let verdict: Derived["verdict"] = null;
+  let taskId: string | null = null;
+  let endReason: string | null = null;
   const briefs = new Map<string, string>();
 
   const set = (next: ProjectState, at: string) => {
@@ -35,12 +41,14 @@ export function derive(events: HubEvent[], openItems: number, runnerOnline: bool
   };
 
   for (const e of events) {
+    if (e.taskId) taskId = e.taskId;
     switch (e.kind) {
       case "task_queued":
         if (e.taskId) briefs.set(e.taskId, String(e.data.brief ?? ""));
         if (!LIVE.includes(state)) set("queued", e.at);
         break;
       case "task_claimed":
+        endReason = null;
         doing = (e.taskId && briefs.get(e.taskId)) || doing;
         set("working", e.at);
         break;
@@ -65,12 +73,19 @@ export function derive(events: HubEvent[], openItems: number, runnerOnline: bool
         set("done", e.at);
         break;
       case "task_failed":
+        endReason = String(e.data.reason ?? "") || null;
         doing = null;
         set("failed", e.at);
         break;
       case "budget_blocked":
+        endReason = String(e.data.reason ?? "") || null;
         doing = null;
         set("paused", e.at);
+        break;
+      case "task_stopped":
+        endReason = String(e.data.reason ?? "") || null;
+        doing = null;
+        set("stopped", e.at);
         break;
       default:
         break;
@@ -82,7 +97,7 @@ export function derive(events: HubEvent[], openItems: number, runnerOnline: bool
   if (openItems === 0 && state === "waiting") state = "working";
   if (LIVE.includes(state) && !runnerOnline) state = "stuck";
 
-  return { state, stateAt, doing, lastDone, lastDoneAt, verdict };
+  return { state, stateAt, doing, lastDone, lastDoneAt, verdict, taskId, endReason };
 }
 
 export function runnerOnline(store: Store, now = Date.now()): boolean {

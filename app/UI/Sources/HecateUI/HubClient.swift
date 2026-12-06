@@ -51,6 +51,24 @@ public struct HubClient: Sendable {
     public func events(project: String) async throws -> [HubEvent] {
         try await send(request("GET", "/v1/projects/\(project)/events"), as: [HubEvent].self)
     }
+    /// The newest events of a project, oldest first: its conversation.
+    public func latestEvents(project: String, count: Int) async throws -> [HubEvent] {
+        var r = request("GET", "/v1/projects/\(project)/events")
+        r.url = r.url?.appending(queryItems: [URLQueryItem(name: "latest", value: String(count))])
+        return try await send(r, as: [HubEvent].self)
+    }
+    /// Text to a project's agent: its open task gets it, or it starts a new task.
+    public func message(project: String, text: String) async throws -> MessageResult {
+        try await send(request("POST", "/v1/projects/\(project)/messages", body: ["text": text]), as: MessageResult.self)
+    }
+    public func stop(task: String) async throws {
+        struct OK: Decodable { let ok: Bool }
+        _ = try await send(request("POST", "/v1/tasks/\(task)/stop", body: [:]), as: OK.self)
+    }
+    public func retry(task: String) async throws {
+        struct Queued: Decodable { let id: String }
+        _ = try await send(request("POST", "/v1/tasks/\(task)/retry", body: [:]), as: Queued.self)
+    }
     public func answer(_ id: String, with label: String) async throws -> InboxItem {
         try await send(request("POST", "/v1/inbox/\(id)/answer", body: ["answer": label]), as: InboxItem.self)
     }
@@ -132,4 +150,10 @@ public enum Credentials {
         return (url, token)
         #endif
     }
+}
+
+public struct MessageResult: Decodable, Sendable {
+    public var taskId: String
+    /// True when the text started a new task, false when a running one took it.
+    public var started: Bool
 }

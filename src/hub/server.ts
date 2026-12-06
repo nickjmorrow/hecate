@@ -5,9 +5,12 @@
 // can approve anything through the hub.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Store, HttpError } from "./db.ts";
-import { board, monthStart } from "./board.ts";
+import { board, monthStart, runnerOnline } from "./board.ts";
 import { roleFor, type Config, type Role } from "./config.ts";
-import { EVENT_KINDS, type Budget, type EventKind, type Option } from "../shared/types.ts";
+import { EVENT_KINDS, TASK_ENDS, type Budget, type EventKind, type Option } from "../shared/types.ts";
+
+/** The longest message he can type to an agent. */
+const MAX_MESSAGE = 20_000;
 
 export interface HubOptions {
   store: Store;
@@ -84,12 +87,57 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("GET", "/v1/projects/:id", ["app", "runner"], (_r, _b, p) => store.project(p.id) ?? fail(404, "no such project"));
   route("PUT", "/v1/projects/:id", ["app"], (_r, b, p) => store.upsertProject({ ...b, id: p.id }));
-  route("GET", "/v1/projects/:id/events", ["app", "runner"], (_r, _b, p, url) => store.events(p.id, Number(url.searchParams.get("after") ?? 0)));
+  route("GET", "/v1/projects/:id/events", ["app", "runner"], (_r, _b, p, url) => {
+    const latest = url.searchParams.get("latest");
+    if (latest === null) return store.events(p.id, Number(url.searchParams.get("after") ?? 0));
+    const n = Number(latest);
+    if (!Number.isInteger(n) || n < 1 || n > 1000) fail(400, "latest must be 1 to 1000");
+    return store.latestEvents(p.id, n);
+  });
   route("POST", "/v1/projects/:id/tasks", ["app"], (_r, b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
     if (typeof b.brief !== "string" || !b.brief.trim()) fail(400, "brief is required");
     return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: b.brief.trim() });
   });
+
+  /**
+   * He types to a project's agent. A task that is queued or running gets the message (the runner hands it to the
+   * session); with none open, the text starts a new task. Approvals are untouched: a message is only text to the agent.
+   */
+  route("POST", "/v1/projects/:id/messages", ["app"], (_r, b, p) => {
+    if (!store.project(p.id)) fail(404, "no such project");
+    const text = typeof b.text === "string" ? b.text.trim() : "";
+    if (!text) fail(400, "text is required");
+    if (text.length > MAX_MESSAGE) fail(400, `text is longer than ${MAX_MESSAGE} characters`);
+    const open = store.openTask(p.id);
+    if (open) {
+      store.addMessage(open, text);
+      return { taskId: open.id, started: false };
+    }
+    return { taskId: store.addTask({ projectId: p.id, goalId: null, brief: text }).id, started: true };
+  });
+
+  route("POST", "/v1/tasks/:id/stop", ["app"], (_r, _b, p) => {
+    const task = store.task(p.id) ?? fail(404, "no such task");
+    if (store.taskEnded(task.id)) fail(409, "the task has already ended");
+    store.requestStop(task.id);
+    // Not started yet, or its runner is gone (the board shows it stuck): nothing would stop it, so the hub ends it
+    // here. Otherwise the runner stops the session on its next check.
+    const reason = !task.claimedAt ? "Stopped before it started." : !runnerOnline(store) ? "Stopped while the runner was not running." : null;
+    if (reason) {
+      holds.delete(task.id);
+      store.addEvent({ projectId: task.projectId, taskId: task.id, kind: "task_stopped", data: { reason } });
+    }
+    return { ok: true };
+  });
+
+  route("POST", "/v1/tasks/:id/retry", ["app"], (_r, _b, p) => {
+    const task = store.task(p.id) ?? fail(404, "no such task");
+    if (!store.taskEnded(task.id)) fail(409, "the task is still open");
+    return store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief });
+  });
+
+  route("GET", "/v1/tasks/:id/control", ["runner"], (_r, _b, p, url) => store.control(p.id, url.searchParams.get("messages") === "1"));
 
   route("PUT", "/v1/goals/:id", ["app"], (_r, b, p) => {
     store.upsertGoal({ id: p.id, title: b.title, budgetUsd: b.budgetUsd ?? null, projectIds: b.projectIds ?? [] });
@@ -153,8 +201,15 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("POST", "/v1/events", ["runner"], (_r, b) => {
     if (!EVENT_KINDS.includes(b.kind)) fail(400, "unknown event kind");
     if (!store.project(b.projectId)) fail(404, "no such project");
-    if (["task_done", "task_failed", "budget_blocked"].includes(b.kind) && typeof b.taskId === "string") holds.delete(b.taskId);
-    return store.addEvent({ projectId: b.projectId, taskId: b.taskId, sessionId: b.sessionId, kind: b.kind as EventKind, data: b.data ?? {} });
+    const ends = TASK_ENDS.includes(b.kind) && typeof b.taskId === "string";
+    if (ends) holds.delete(b.taskId);
+    const event = store.addEvent({ projectId: b.projectId, taskId: b.taskId, sessionId: b.sessionId, kind: b.kind as EventKind, data: b.data ?? {} });
+    // Messages that came in too late for the session become the next task, so nothing he typed is lost.
+    if (ends && b.kind !== "task_stopped") {
+      const late = store.takeUndelivered(b.taskId);
+      if (late.length) store.addTask({ projectId: b.projectId, goalId: null, brief: late.join("\n\n") });
+    }
+    return event;
   });
 
   route("POST", "/v1/sessions", ["runner"], (_r, b) => ({ id: store.addSession({ projectId: b.projectId, taskId: b.taskId ?? null, role: b.role }) }));

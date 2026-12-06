@@ -1,0 +1,1443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hecate — Mac: Board &amp; Agent Conversation</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ground: #f6f4f7;
+    --stage-glow: #d7d4e1;
+    --ink: #1c2420;
+    --ink-sub: #525955;
+    --ink-body: #565b57;
+    --ink-nav: #454b47;
+    --rule: #dedde0;
+
+    --window-bg: #101118;
+    --sidebar-bg: #15161f;
+    --list-bg: #12131b;
+    --surface-header: #20212a;
+    --surface-card: #202129;
+    --surface-card-selected: #262834;
+    --surface-approval: #242630;
+    --surface-input: #2c2d36;
+    --border-app: #282a33;
+    --border-window: #2e303b;
+    --tab-glyph: #62656d;
+
+    --text-primary: #ffffff;
+    --text-secondary: #8b8d92;
+    --text-meta: #8d9095;
+
+    --state-done: #43a780;
+    --state-working: #5287c6;
+    --state-waiting: #d99b2a;
+    --state-checking: #d4a72a;
+    --state-failed: #d76b6b;
+    --state-stuck: #d99b2a;
+    --state-paid: #5287c6;
+
+    --bar-track: #2c2d36;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    background: var(--ground);
+    color: var(--ink);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+  }
+
+  .canvas {
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 36px 28px 64px;
+  }
+
+  .top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 24px;
+    margin-bottom: 28px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .brand-wordmark {
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: -0.65px;
+    color: var(--ink);
+  }
+
+  .brand-note {
+    font-size: 14px;
+    color: var(--ink-sub);
+    letter-spacing: -0.1px;
+  }
+
+  .stage {
+    background: radial-gradient(ellipse 75% 40% at 50% 0%, var(--stage-glow) 0%, var(--ground) 65%);
+    border-radius: 28px;
+    padding: 40px 28px 48px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 48px;
+  }
+
+  .window-block {
+    width: 100%;
+    max-width: 1280px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    opacity: 0;
+    transform: translateY(18px);
+    animation: settle-in 750ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .window-block:nth-child(1) { animation-delay: 60ms; }
+  .window-block:nth-child(2) { animation-delay: 180ms; }
+
+  @keyframes settle-in {
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .window-caption {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-nav);
+    letter-spacing: -0.1px;
+  }
+
+  /* macOS Window Frame */
+  .mac-window {
+    width: 100%;
+    height: 800px;
+    background: var(--window-bg);
+    border-radius: 14px;
+    border: 1px solid var(--border-window);
+    box-shadow:
+      0 28px 64px -20px rgba(12, 14, 20, 0.36),
+      0 0 0 0.5px rgba(255, 255, 255, 0.06) inset;
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: 224px 1fr;
+    color: var(--text-primary);
+  }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--sidebar-bg);
+    border-right: 1px solid var(--border-app);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 16px 12px 14px;
+    user-select: none;
+  }
+
+  .sidebar-top {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .traffic-lights {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 6px;
+  }
+
+  .tl-btn {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .tl-close { background: #ff5f57; }
+  .tl-min { background: #febc2e; }
+  .tl-max { background: #28c840; }
+
+  .sidebar-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .nav-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-radius: 9px;
+    color: var(--text-secondary);
+    font-size: 13.5px;
+    font-weight: 500;
+    text-decoration: none;
+    cursor: default;
+    transition: background 140ms ease, color 140ms ease;
+  }
+
+  .nav-item:hover {
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-primary);
+  }
+
+  .nav-item.active {
+    background: var(--surface-card-selected);
+    color: var(--text-primary);
+  }
+
+  .nav-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .nav-badge {
+    min-width: 19px;
+    height: 19px;
+    padding: 0 5.5px;
+    border-radius: 999px;
+    background: var(--state-failed);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sidebar-footer {
+    padding: 10px 8px 2px;
+    border-top: 1px solid var(--border-app);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .hub-label {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    font-weight: 500;
+  }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(67, 167, 128, 0.12);
+    border: 1px solid rgba(67, 167, 128, 0.28);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--state-done);
+  }
+
+  .live-dot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    background: var(--state-done);
+    animation: live-pulse 2.4s ease-in-out infinite;
+  }
+
+  @keyframes live-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  /* Board Split: List + Agent Conversation */
+  .board-split {
+    display: grid;
+    grid-template-columns: 388px 1fr;
+    min-height: 0;
+    height: 100%;
+  }
+
+  .board-list-pane {
+    background: var(--list-bg);
+    border-right: 1px solid var(--border-app);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .pane-toolbar {
+    height: 54px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--border-app);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .pane-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-primary);
+    letter-spacing: -0.15px;
+  }
+
+  .pane-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .pane-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 18px 18px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-app) transparent;
+  }
+
+  .section-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+
+  .card-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .card {
+    background: var(--surface-card);
+    border-radius: 14px;
+    padding: 13px 15px;
+    border: 1px solid rgba(255, 255, 255, 0.045);
+  }
+
+  /* Goal Card */
+  .goal-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .goal-info {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .goal-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .goal-meta {
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ring-wrap {
+    position: relative;
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+  }
+
+  .ring-wrap svg {
+    transform: rotate(-90deg);
+  }
+
+  .ring-label {
+    position: absolute;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--state-done);
+  }
+
+  /* Project List Cards */
+  .proj-card {
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+    font-family: inherit;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .proj-card:hover {
+    background: #232530;
+    border-color: rgba(255, 255, 255, 0.09);
+  }
+
+  .proj-card.selected {
+    background: var(--surface-card-selected);
+    border-color: rgba(82, 135, 198, 0.45);
+    box-shadow: 0 0 0 1px rgba(82, 135, 198, 0.16);
+  }
+
+  .proj-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  .proj-name-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .state-dot {
+    width: 7.5px;
+    height: 7.5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .dot-done { background: var(--state-done); }
+  .dot-waiting { background: var(--state-waiting); }
+  .dot-working { background: var(--state-paid); }
+  .dot-failed { background: var(--state-failed); }
+
+  .proj-name {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8.5px;
+    border-radius: 999px;
+  }
+
+  .pill-done {
+    color: var(--state-done);
+    background: rgba(67, 167, 128, 0.14);
+  }
+
+  .pill-waiting {
+    color: var(--state-waiting);
+    background: rgba(217, 155, 42, 0.14);
+  }
+
+  .pill-working {
+    color: var(--state-paid);
+    background: rgba(82, 135, 198, 0.15);
+  }
+
+  .pill-failed {
+    color: var(--state-failed);
+    background: rgba(215, 107, 107, 0.15);
+  }
+
+  .proj-line {
+    font-size: 12.5px;
+    line-height: 1.44;
+    color: var(--text-primary);
+    margin-bottom: 6px;
+  }
+
+  .proj-line .muted {
+    color: var(--text-secondary);
+  }
+
+  .proj-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--text-meta);
+  }
+
+  .verdict {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .verdict-passed { color: var(--state-done); }
+  .verdict-waiting { color: var(--state-stuck); }
+  .verdict-running { color: var(--state-paid); }
+  .verdict-failed { color: var(--state-failed); }
+
+  .cost-val {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-meta);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .retry-btn {
+    appearance: none;
+    background: rgba(215, 107, 107, 0.14);
+    border: 1px solid rgba(215, 107, 107, 0.35);
+    color: var(--state-failed);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .retry-btn:hover {
+    background: rgba(215, 107, 107, 0.24);
+    border-color: rgba(215, 107, 107, 0.55);
+  }
+
+  /* Right Column: Agent Conversation */
+  .conv-pane {
+    background: var(--window-bg);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .conv-header-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .conv-header-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .conv-cost {
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .stop-btn {
+    appearance: none;
+    background: var(--surface-header);
+    border: 1px solid var(--border-app);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .stop-btn:hover {
+    background: var(--surface-input);
+    border-color: #3a3d49;
+  }
+
+  .stop-square {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    background: var(--state-failed);
+  }
+
+  .conv-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 22px 28px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-app) transparent;
+  }
+
+  /* Owner Message */
+  .msg-owner {
+    align-self: flex-end;
+    max-width: 78%;
+    background: var(--surface-card-selected);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 14px;
+    padding: 10px 14px;
+    font-size: 13.5px;
+    line-height: 1.48;
+    color: var(--text-primary);
+  }
+
+  /* Agent Reply */
+  .msg-agent {
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: rgba(255, 255, 255, 0.92);
+    max-width: 92%;
+  }
+
+  .msg-agent code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    background: var(--surface-card);
+    padding: 1.5px 5px;
+    border-radius: 5px;
+    color: var(--text-primary);
+  }
+
+  /* Tool Call Row */
+  .tool-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding-left: 12px;
+    border-left: 2px solid var(--border-app);
+  }
+
+  .tool-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .tool-icon {
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+  }
+
+  .tool-icon.pass { color: var(--state-done); }
+  .tool-icon.fail { color: var(--state-failed); }
+  .tool-icon.edit { color: var(--state-paid); }
+
+  .tool-result {
+    font-size: 12px;
+    color: var(--text-secondary);
+    padding-left: 22px;
+  }
+
+  /* Inline Approval Card */
+  .inline-approval {
+    background: var(--surface-approval);
+    border: 1px solid rgba(215, 107, 107, 0.28);
+    border-radius: 14px;
+    padding: 14px 16px;
+    max-width: 520px;
+  }
+
+  .approval-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+
+  .approval-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .kind-tag {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--state-failed);
+    padding: 2.5px 8px;
+    border-radius: 6px;
+    background: rgba(215, 107, 107, 0.14);
+  }
+
+  .cmd-box {
+    background: var(--window-bg);
+    border: 1px solid var(--border-app);
+    border-radius: 9px;
+    padding: 8px 11px;
+    margin: 8px 0 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    color: var(--text-primary);
+  }
+
+  .approval-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .btn-allow {
+    appearance: none;
+    background: transparent;
+    color: var(--text-primary);
+    border: 1px solid var(--border-app);
+    border-radius: 8px;
+    padding: 6px 14px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .btn-allow:hover {
+    background: var(--surface-input);
+    border-color: #3a3d49;
+  }
+
+  .btn-deny {
+    appearance: none;
+    background: rgba(215, 107, 107, 0.14);
+    color: var(--state-failed);
+    border: 1px solid rgba(215, 107, 107, 0.35);
+    border-radius: 8px;
+    padding: 6px 14px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 140ms ease;
+  }
+
+  .btn-deny:hover {
+    background: rgba(215, 107, 107, 0.22);
+  }
+
+  .suggested-label {
+    font-size: 10.5px;
+    font-weight: 500;
+    opacity: 0.85;
+  }
+
+  /* Verdict Card (for Demo) */
+  .verdict-card {
+    background: rgba(67, 167, 128, 0.09);
+    border: 1px solid rgba(67, 167, 128, 0.25);
+    border-radius: 14px;
+    padding: 13px 16px;
+    margin-top: 4px;
+  }
+
+  .verdict-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--state-done);
+    margin-bottom: 4px;
+  }
+
+  .verdict-card-head-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .verdict-card-time {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .verdict-quote {
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-primary);
+  }
+
+  /* Composer */
+  .composer-wrap {
+    padding: 12px 24px 16px;
+    border-top: 1px solid var(--border-app);
+    background: var(--window-bg);
+    flex-shrink: 0;
+  }
+
+  .composer-box {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: var(--surface-card);
+    border: 1px solid var(--border-app);
+    border-radius: 12px;
+    padding: 8px 10px 8px 14px;
+    transition: border-color 140ms ease;
+  }
+
+  .composer-box:focus-within {
+    border-color: rgba(82, 135, 198, 0.55);
+  }
+
+  .composer-input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13.5px;
+  }
+
+  .composer-input::placeholder {
+    color: var(--text-secondary);
+  }
+
+  .send-btn {
+    appearance: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--text-primary);
+    color: var(--window-bg);
+    border: none;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: opacity 140ms ease;
+  }
+
+  .send-btn:hover {
+    opacity: 0.88;
+  }
+
+  .composer-hint {
+    margin-top: 7px;
+    padding-left: 4px;
+    font-size: 11.5px;
+    color: var(--text-meta);
+  }
+
+  /* Responsive */
+  @media (max-width: 1100px) {
+    .mac-window {
+      height: auto;
+      min-height: 720px;
+      grid-template-columns: 196px 1fr;
+    }
+    .board-split {
+      grid-template-columns: 320px 1fr;
+    }
+  }
+
+  @media (max-width: 860px) {
+    .canvas {
+      padding: 24px 16px 40px;
+    }
+    .stage {
+      padding: 24px 14px 30px;
+      gap: 32px;
+    }
+    .mac-window {
+      grid-template-columns: 1fr;
+      height: auto;
+    }
+    .sidebar {
+      border-right: none;
+      border-bottom: 1px solid var(--border-app);
+      gap: 12px;
+    }
+    .sidebar-nav {
+      flex-direction: row;
+      flex-wrap: wrap;
+    }
+    .board-split {
+      grid-template-columns: 1fr;
+    }
+    .board-list-pane {
+      border-right: none;
+      border-bottom: 1px solid var(--border-app);
+    }
+    .top-bar {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .window-block {
+      opacity: 1;
+      transform: none;
+      animation: none;
+    }
+    .live-dot {
+      animation: none;
+    }
+  }
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <header class="top-bar">
+      <div class="brand">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M16.5 3.5C11.2 4.4 7.2 8.9 7.2 14.3C7.2 17.7 8.9 20.6 11.5 22.3C6.8 21.8 3.2 17.8 3.2 13C3.2 7.8 7.4 3.5 12.7 3.5H16.5Z" fill="#1c2420"/>
+          <path d="M17.8 4.8L12.6 11.4L19.6 14.2C18.8 18.2 15.6 21.3 11.6 22C16.8 21.6 20.8 17.3 20.8 12C20.8 9.2 19.7 6.7 17.8 4.8Z" fill="#525955"/>
+        </svg>
+        <span class="brand-wordmark">Hecate</span>
+      </div>
+      <div class="brand-note">Mac — Board &amp; Agent Conversation</div>
+    </header>
+
+    <main class="stage">
+
+      <!-- WINDOW 1: BOARD WITH FORGE SELECTED (WORKING) -->
+      <section class="window-block" aria-label="Hecate Mac window — Forge working">
+        <div class="mac-window">
+          <aside class="sidebar" aria-label="Sidebar navigation">
+            <div class="sidebar-top">
+              <div class="traffic-lights" aria-hidden="true">
+                <span class="tl-btn tl-close"></span>
+                <span class="tl-btn tl-min"></span>
+                <span class="tl-btn tl-max"></span>
+              </div>
+
+              <nav class="sidebar-nav">
+                <span class="nav-item active">
+                  <span class="nav-left">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                    <span>Board</span>
+                  </span>
+                </span>
+                <span class="nav-item">
+                  <span class="nav-left">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h5l2 3h2l2-3h5"/><path d="M5 5h14l2 8v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6l2-8z"/></svg>
+                    <span>Inbox</span>
+                  </span>
+                  <span class="nav-badge">2</span>
+                </span>
+                <span class="nav-item">
+                  <span class="nav-left">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="3" x2="12" y2="21"/><path d="M16.5 7.5c0-2-2-3.5-4.5-3.5s-4.5 1.5-4.5 3.5c0 4 9 2.5 9 7 0 2-2 3.5-4.5 3.5s-4.5-1.5-4.5-3.5"/></svg>
+                    <span>Costs</span>
+                  </span>
+                </span>
+              </nav>
+            </div>
+
+            <div class="sidebar-footer">
+              <span class="hub-label">Hub</span>
+              <div class="live-pill" title="Hub connection is open">
+                <span class="live-dot" aria-hidden="true"></span>
+                <span>Live</span>
+              </div>
+            </div>
+          </aside>
+
+          <div class="board-split">
+            <!-- Middle Column: Board List -->
+            <div class="board-list-pane">
+              <div class="pane-toolbar">
+                <h1 class="pane-title">Board</h1>
+                <span class="pane-sub">3 projects</span>
+              </div>
+
+              <div class="pane-scroll">
+                <div>
+                  <div class="section-label">Goals</div>
+                  <div class="card goal-card">
+                    <div class="goal-info">
+                      <div class="goal-title">Demo greeting</div>
+                      <div class="goal-meta">1 of 1 projects done · $0.05 of $1.00</div>
+                    </div>
+                    <div class="ring-wrap" role="img" aria-label="1 of 1 projects done">
+                      <svg width="40" height="40" viewBox="0 0 38 38">
+                        <circle cx="19" cy="19" r="15" fill="none" stroke="#2c2d36" stroke-width="3.5"/>
+                        <circle cx="19" cy="19" r="15" fill="none" stroke="#43a780" stroke-width="3.5" stroke-dasharray="94.25" stroke-dashoffset="0" stroke-linecap="round"/>
+                      </svg>
+                      <span class="ring-label">1/1</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="section-label">Projects</div>
+                  <div class="card-stack">
+
+                    <div class="card proj-card selected">
+                      <div class="proj-top">
+                        <div class="proj-name-wrap">
+                          <span class="state-dot dot-working" aria-hidden="true"></span>
+                          <span class="proj-name">Forge</span>
+                        </div>
+                        <span class="state-pill pill-working">Working</span>
+                      </div>
+                      <div class="proj-line">
+                        <span class="muted">Now:</span> Running the tests · <span class="muted">since 4 min</span>
+                      </div>
+                      <div class="proj-footer">
+                        <span class="verdict verdict-running">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                          Running
+                        </span>
+                        <span class="cost-val">$0.31</span>
+                      </div>
+                    </div>
+
+                    <div class="card proj-card">
+                      <div class="proj-top">
+                        <div class="proj-name-wrap">
+                          <span class="state-dot dot-waiting" aria-hidden="true"></span>
+                          <span class="proj-name">Tend</span>
+                        </div>
+                        <span class="state-pill pill-waiting">Waiting on you</span>
+                      </div>
+                      <div class="proj-line">
+                        <span class="muted">Now:</span> Asking which greeting GREETING.md should use
+                      </div>
+                      <div class="proj-footer">
+                        <span class="verdict verdict-waiting">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                          1 item for you
+                        </span>
+                        <span class="cost-val">$0.02</span>
+                      </div>
+                    </div>
+
+                    <div class="card proj-card">
+                      <div class="proj-top">
+                        <div class="proj-name-wrap">
+                          <span class="state-dot dot-done" aria-hidden="true"></span>
+                          <span class="proj-name">Demo</span>
+                        </div>
+                        <span class="state-pill pill-done">Done</span>
+                      </div>
+                      <div class="proj-line">
+                        <span class="muted">Last:</span> Wrote GREETING.md with “Hello from Hecate” · <span class="muted">2 min ago</span>
+                      </div>
+                      <div class="proj-footer">
+                        <span class="verdict verdict-passed">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>
+                          check passed
+                        </span>
+                        <span class="cost-val">$0.05</span>
+                      </div>
+                    </div>
+
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Column: Forge Conversation -->
+            <div class="conv-pane">
+              <div class="pane-toolbar">
+                <div class="conv-header-left">
+                  <span class="pane-sub">Board / Forge</span>
+                  <span class="state-pill pill-working" id="forgeStatusPill">Working</span>
+                </div>
+                <div class="conv-header-right">
+                  <span class="conv-cost">$0.31 · Sonnet 5.5</span>
+                  <button type="button" class="stop-btn" id="forgeStopBtn">
+                    <span class="stop-square" aria-hidden="true"></span>
+                    <span>Stop</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="conv-scroll" id="forgeTranscript">
+                <div class="msg-owner">Run the tests and fix any that fail</div>
+
+                <div class="msg-agent">I'll run the test suite first to see what's failing.</div>
+
+                <div class="tool-row">
+                  <div class="tool-line">
+                    <span class="tool-icon fail" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+                    </span>
+                    <span>Ran npm test — 2 failing</span>
+                  </div>
+                  <div class="tool-result">parseTokeniser: expected empty quote handling to return null</div>
+                </div>
+
+                <div class="msg-agent">Found two edge-case failures in <code>src/parse.ts</code> around unclosed quotes. Fixing the tokeniser now.</div>
+
+                <div class="tool-row">
+                  <div class="tool-line">
+                    <span class="tool-icon edit" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                    </span>
+                    <span>Edited src/parse.ts</span>
+                  </div>
+                  <div class="tool-result">+4 -2 lines · handled empty &amp; unclosed quote tokens</div>
+                </div>
+
+                <div class="tool-row">
+                  <div class="tool-line">
+                    <span class="tool-icon pass" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>
+                    </span>
+                    <span>Ran npm test — 20 passing</span>
+                  </div>
+                  <div class="tool-result">All 20 tests passing in 1.4s</div>
+                </div>
+
+                <div class="inline-approval" id="forgeApproval">
+                  <div class="approval-head">
+                    <span class="approval-title">Push to origin/main?</span>
+                    <span class="kind-tag">Approval</span>
+                  </div>
+                  <div class="cmd-box">git push origin main</div>
+                  <div class="approval-actions">
+                    <button type="button" class="btn-allow js-forge-approve">Allow</button>
+                    <button type="button" class="btn-deny js-forge-deny">
+                      <span>Deny</span>
+                      <span class="suggested-label">Suggested</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="msg-owner">also update the README test count</div>
+              </div>
+
+              <div class="composer-wrap">
+                <form class="composer-box" id="forgeForm">
+                  <input type="text" class="composer-input" id="forgeInput" placeholder="Message Forge…" aria-label="Message Forge">
+                  <button type="submit" class="send-btn" aria-label="Send message">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                  </button>
+                </form>
+                <div class="composer-hint">↩ to send · Esc to stop</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="window-caption">1. Board — Forge selected and working</div>
+      </section>
+
+      <!-- WINDOW 2: BOARD WITH DEMO SELECTED (DONE) + ATLAS FAILED -->
+      <section class="window-block" aria-label="Hecate Mac window — Demo finished">
+        <div class="mac-window">
+          <aside class="sidebar" aria-label="Sidebar navigation">
+            <div class="sidebar-top">
+              <div class="traffic-lights" aria-hidden="true">
+                <span class="tl-btn tl-close"></span>
+                <span class="tl-btn tl-min"></span>
+                <span class="tl-btn tl-max"></span>
+              </div>
+
+              <nav class="sidebar-nav">
+                <span class="nav-item active">
+                  <span class="nav-left">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                    <span>Board</span>
+                  </span>
+                </span>
+                <span class="nav-item">
+                  <span class="nav-left">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h5l2 3h2l2-3h5"/><path d="M5 5h14l2 8v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6l2-8z"/></svg>
+                    <span>Inbox</span>
+                  </span>
+                  <span class="nav-badge">1</span>
+                </span>
+                <span class="nav-item">
+                  <span class="nav-left">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="3" x2="12" y2="21"/><path d="M16.5 7.5c0-2-2-3.5-4.5-3.5s-4.5 1.5-4.5 3.5c0 4 9 2.5 9 7 0 2-2 3.5-4.5 3.5s-4.5-1.5-4.5-3.5"/></svg>
+                    <span>Costs</span>
+                  </span>
+                </span>
+              </nav>
+            </div>
+
+            <div class="sidebar-footer">
+              <span class="hub-label">Hub</span>
+              <div class="live-pill" title="Hub connection is open">
+                <span class="live-dot" aria-hidden="true"></span>
+                <span>Live</span>
+              </div>
+            </div>
+          </aside>
+
+          <div class="board-split">
+            <!-- Middle Column: Board List -->
+            <div class="board-list-pane">
+              <div class="pane-toolbar">
+                <h1 class="pane-title">Board</h1>
+                <span class="pane-sub">4 projects</span>
+              </div>
+
+              <div class="pane-scroll">
+                <div>
+                  <div class="section-label">Goals</div>
+                  <div class="card goal-card">
+                    <div class="goal-info">
+                      <div class="goal-title">Demo greeting</div>
+                      <div class="goal-meta">1 of 1 projects done · $0.05 of $1.00</div>
+                    </div>
+                    <div class="ring-wrap" role="img" aria-label="1 of 1 projects done">
+                      <svg width="40" height="40" viewBox="0 0 38 38">
+                        <circle cx="19" cy="19" r="15" fill="none" stroke="#2c2d36" stroke-width="3.5"/>
+                        <circle cx="19" cy="19" r="15" fill="none" stroke="#43a780" stroke-width="3.5" stroke-dasharray="94.25" stroke-dashoffset="0" stroke-linecap="round"/>
+                      </svg>
+                      <span class="ring-label">1/1</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div class="section-label">Projects</div>
+                  <div class="card-stack">
+
+                    <div class="card proj-card selected">
+                      <div class="proj-top">
+                        <div class="proj-name-wrap">
+                          <span class="state-dot dot-done" aria-hidden="true"></span>
+                          <span class="proj-name">Demo</span>
+                        </div>
+                        <span class="state-pill pill-done">Done</span>
+                      </div>
+                      <div class="proj-line">
+                        <span class="muted">Last:</span> Wrote GREETING.md with “Hello from Hecate” · <span class="muted">2 min ago</span>
+                      </div>
+                      <div class="proj-footer">
+                        <span class="verdict verdict-passed">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>
+                          check passed
+                        </span>
+                        <span class="cost-val">$0.05</span>
+                      </div>
+                    </div>
+
+                    <div class="card proj-card">
+                      <div class="proj-top">
+                        <div class="proj-name-wrap">
+                          <span class="state-dot dot-working" aria-hidden="true"></span>
+                          <span class="proj-name">Forge</span>
+                        </div>
+                        <span class="state-pill pill-working">Working</span>
+                      </div>
+                      <div class="proj-line">
+                        <span class="muted">Now:</span> Running the tests · <span class="muted">since 4 min</span>
+                      </div>
+                      <div class="proj-footer">
+                        <span class="verdict verdict-running">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                          Running
+                        </span>
+                        <span class="cost-val">$0.31</span>
+                      </div>
+                    </div>
+
+                    <div class="card proj-card">
+                      <div class="proj-top">
+                        <div class="proj-name-wrap">
+                          <span class="state-dot dot-waiting" aria-hidden="true"></span>
+                          <span class="proj-name">Tend</span>
+                        </div>
+                        <span class="state-pill pill-waiting">Waiting on you</span>
+                      </div>
+                      <div class="proj-line">
+                        <span class="muted">Now:</span> Asking which greeting GREETING.md should use
+                      </div>
+                      <div class="proj-footer">
+                        <span class="verdict verdict-waiting">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                          1 item for you
+                        </span>
+                        <span class="cost-val">$0.02</span>
+                      </div>
+                    </div>
+
+                    <div class="card proj-card" id="atlasCard">
+                      <div class="proj-top">
+                        <div class="proj-name-wrap">
+                          <span class="state-dot dot-failed" aria-hidden="true"></span>
+                          <span class="proj-name">Atlas</span>
+                        </div>
+                        <span class="state-pill pill-failed" id="atlasPill">Failed</span>
+                      </div>
+                      <div class="proj-line">
+                        <span class="muted">Error:</span> Build exited with code 1 · <span class="muted">6 min ago</span>
+                      </div>
+                      <div class="proj-footer">
+                        <button type="button" class="retry-btn" id="atlasRetryBtn">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                          <span>Retry</span>
+                        </button>
+                        <span class="cost-val">$0.14</span>
+                      </div>
+                    </div>
+
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Column: Demo Conversation (Done) -->
+            <div class="conv-pane">
+              <div class="pane-toolbar">
+                <div class="conv-header-left">
+                  <span class="pane-sub">Board / Demo</span>
+                  <span class="state-pill pill-done">Done</span>
+                </div>
+                <div class="conv-header-right">
+                  <span class="conv-cost">$0.05 · Haiku 5.5</span>
+                </div>
+              </div>
+
+              <div class="conv-scroll" id="demoTranscript">
+                <div class="msg-owner">Create GREETING.md for Demo greeting</div>
+
+                <div class="msg-agent">I'll check which greeting you'd like in <code>GREETING.md</code> before writing it.</div>
+
+                <div class="tool-row">
+                  <div class="tool-line">
+                    <span class="tool-icon edit" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12.5"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                    </span>
+                    <span>Asked you — Which greeting should GREETING.md use?</span>
+                  </div>
+                  <div class="tool-result">You answered “Hello”</div>
+                </div>
+
+                <div class="tool-row">
+                  <div class="tool-line">
+                    <span class="tool-icon pass" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                    </span>
+                    <span>Wrote GREETING.md</span>
+                  </div>
+                  <div class="tool-result">“Hello from Hecate”</div>
+                </div>
+
+                <div class="verdict-card">
+                  <div class="verdict-card-head">
+                    <span class="verdict-card-head-left">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>
+                      Check passed — the file matches the brief
+                    </span>
+                    <span class="verdict-card-time">2 min ago</span>
+                  </div>
+                  <div class="verdict-quote">GREETING.md exists and contains “Hello from Hecate”.</div>
+                </div>
+              </div>
+
+              <div class="composer-wrap">
+                <form class="composer-box" id="demoForm">
+                  <input type="text" class="composer-input" id="demoInput" placeholder="New task for Demo…" aria-label="New task for Demo">
+                  <button type="submit" class="send-btn" aria-label="Start new task">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                  </button>
+                </form>
+                <div class="composer-hint">↩ to send · Esc to stop</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="window-caption">2. Board — Demo finished &amp; Atlas failed with Retry</div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      /* Window 1: Forge inline approval */
+      const approval = document.getElementById('forgeApproval');
+      if (approval) {
+        approval.querySelector('.js-forge-approve').addEventListener('click', () => {
+          approval.innerHTML = '<div class="approval-head"><span class="approval-title">Push to origin/main?</span><span class="state-pill pill-done">Allowed</span></div>';
+        });
+        approval.querySelector('.js-forge-deny').addEventListener('click', () => {
+          approval.innerHTML = '<div class="approval-head"><span class="approval-title">Push to origin/main?</span><span class="kind-tag">Denied</span></div>';
+        });
+      }
+
+      /* Window 1: Stop button */
+      const stopBtn = document.getElementById('forgeStopBtn');
+      const statusPill = document.getElementById('forgeStatusPill');
+      if (stopBtn && statusPill) {
+        stopBtn.addEventListener('click', () => {
+          statusPill.textContent = 'Stopped';
+          statusPill.className = 'state-pill pill-waiting';
+          stopBtn.disabled = true;
+          stopBtn.style.opacity = '0.5';
+        });
+      }
+
+      /* Window 1 & 2: Composer send */
+      function bindComposer(formId, inputId, transcriptId) {
+        const form = document.getElementById(formId);
+        const input = document.getElementById(inputId);
+        const transcript = document.getElementById(transcriptId);
+        if (!form || !input || !transcript) return;
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const val = input.value.trim();
+          if (!val) return;
+          const msg = document.createElement('div');
+          msg.className = 'msg-owner';
+          msg.textContent = val;
+          transcript.appendChild(msg);
+          input.value = '';
+          transcript.scrollTop = transcript.scrollHeight;
+        });
+      }
+
+      bindComposer('forgeForm', 'forgeInput', 'forgeTranscript');
+      bindComposer('demoForm', 'demoInput', 'demoTranscript');
+
+      /* Window 2: Atlas Retry */
+      const retryBtn = document.getElementById('atlasRetryBtn');
+      const atlasPill = document.getElementById('atlasPill');
+      if (retryBtn && atlasPill) {
+        retryBtn.addEventListener('click', () => {
+          atlasPill.textContent = 'Working';
+          atlasPill.className = 'state-pill pill-working';
+          retryBtn.innerHTML = '<span>Retrying…</span>';
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

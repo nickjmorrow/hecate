@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import { derive } from "../src/hub/board.ts";
 import type { HubEvent } from "../src/shared/types.ts";
 import { startHub } from "./helpers.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { Store } from "../src/hub/db.ts";
 
 const ev = (seq: number, kind: HubEvent["kind"], data: Record<string, unknown> = {}, taskId = "t1"): HubEvent => ({
   seq,
@@ -213,5 +218,99 @@ test("a restarted runner releases tasks the last run left half-done", async () =
     assert.equal((await h.app("POST", "/v1/runner/started")).status, 403);
   } finally {
     await h.stop();
+  }
+});
+
+test("typing with no open task starts one; a running task gets the message; late messages start the next task", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/chat", { name: "Chat", path: "/tmp/chat" });
+    assert.equal((await h.app("POST", "/v1/projects/chat/messages", { text: "  " })).status, 400);
+    assert.equal((await h.app("POST", "/v1/projects/chat/messages", { text: "x".repeat(20_001) })).status, 400);
+    assert.equal((await h.runner("POST", "/v1/projects/chat/messages", { text: "hi" })).status, 403, "an agent cannot type as him");
+
+    const first = (await h.app("POST", "/v1/projects/chat/messages", { text: "Fix the header" })).body;
+    assert.equal(first.started, true);
+    const claimed = (await h.runner("POST", "/v1/tasks/claim")).body.task;
+    assert.equal(claimed.id, first.taskId);
+    assert.equal(claimed.brief, "Fix the header");
+
+    const second = (await h.app("POST", "/v1/projects/chat/messages", { text: "also the footer" })).body;
+    assert.deepEqual(second, { taskId: first.taskId, started: false });
+    assert.deepEqual((await h.runner("GET", `/v1/tasks/${first.taskId}/control`)).body, { stop: false, messages: [] }, "messages only when asked for");
+    assert.deepEqual((await h.runner("GET", `/v1/tasks/${first.taskId}/control?messages=1`)).body, { stop: false, messages: ["also the footer"] });
+    assert.deepEqual((await h.runner("GET", `/v1/tasks/${first.taskId}/control?messages=1`)).body.messages, [], "each message is handed over once");
+
+    await h.app("POST", "/v1/projects/chat/messages", { text: "and the logo" });
+    await h.runner("POST", "/v1/events", { projectId: "chat", taskId: first.taskId, kind: "task_done", data: { summary: "Header fixed" } });
+    const next = (await h.runner("POST", "/v1/tasks/claim")).body.task;
+    assert.equal(next.brief, "and the logo", "a message that missed the session starts the next task");
+    const kinds = (await h.app("GET", "/v1/projects/chat/events")).body.map((e: any) => e.kind);
+    assert.equal(kinds.filter((k: string) => k === "user_message").length, 2);
+    const latest = (await h.app("GET", "/v1/projects/chat/events?latest=2")).body.map((e: any) => e.kind);
+    assert.deepEqual(latest, kinds.slice(-2), "the newest events, oldest first");
+    assert.equal((await h.app("GET", "/v1/projects/chat/events?latest=0")).status, 400);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("stopping a queued task ends it without a runner; retry queues the same brief", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/halt", { name: "Halt", path: "/tmp/halt" });
+    const task = (await h.app("POST", "/v1/projects/halt/tasks", { brief: "Do a thing" })).body;
+    assert.equal((await h.app("POST", `/v1/tasks/${task.id}/retry`)).status, 409, "an open task cannot be retried");
+    assert.equal((await h.runner("POST", `/v1/tasks/${task.id}/stop`)).status, 403);
+    assert.equal((await h.app("POST", `/v1/tasks/${task.id}/stop`)).status, 200);
+    assert.equal((await h.runner("POST", "/v1/tasks/claim")).body.task, null, "a stopped task is never claimed");
+    const row = (await h.app("GET", "/v1/board")).body.projects[0];
+    assert.equal(row.state, "stopped");
+    assert.equal(row.taskId, task.id);
+    assert.equal(row.endReason, "Stopped before it started.");
+    const again = (await h.app("POST", `/v1/tasks/${task.id}/retry`)).body;
+    assert.equal(again.brief, "Do a thing");
+    assert.equal((await h.runner("POST", "/v1/tasks/claim")).body.task.id, again.id);
+    // A claimed task is stopped by the runner, which sees the request.
+    await h.runner("POST", "/v1/runner/heartbeat");
+    assert.equal((await h.app("POST", `/v1/tasks/${again.id}/stop`)).status, 200);
+    assert.equal((await h.runner("GET", `/v1/tasks/${again.id}/control`)).body.stop, true);
+    assert.equal((await h.app("GET", "/v1/board")).body.projects[0].state, "working", "ends only when the runner stops it");
+    await h.runner("POST", "/v1/events", { projectId: "halt", taskId: again.id, kind: "task_stopped", data: { reason: "Stopped by you." } });
+    // Claimed by a runner that is gone (stuck): nothing would stop it, so the hub ends it.
+    const third = (await h.app("POST", `/v1/tasks/${again.id}/retry`)).body;
+    assert.equal((await h.runner("POST", "/v1/tasks/claim")).body.task.id, third.id);
+    h.store.db.exec("UPDATE runner SET last_seen = '2000-01-01T00:00:00.000Z'");
+    assert.equal((await h.app("GET", "/v1/board")).body.projects[0].state, "stuck");
+    assert.equal((await h.app("POST", `/v1/tasks/${third.id}/stop`)).status, 200);
+    const stuck = (await h.app("GET", "/v1/board")).body.projects[0];
+    assert.equal(stuck.state, "stopped");
+    assert.equal(stuck.endReason, "Stopped while the runner was not running.");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a database from the last version is migrated: new event kinds and the stop column", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hecate-mig-"));
+  try {
+    const file = join(dir, "hub.sqlite");
+    const old = new DatabaseSync(file);
+    old.exec(`CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL, check_command TEXT, budget_usd REAL, sort REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT 'x');
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, goal_id TEXT, brief TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT 'x', claimed_at TEXT);
+      CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL DEFAULT 'x', project_id TEXT NOT NULL, task_id TEXT, session_id TEXT,
+        kind TEXT NOT NULL CHECK (kind IN ('task_queued','task_done')), data TEXT NOT NULL DEFAULT '{}');
+      INSERT INTO projects (id, name, path) VALUES ('p', 'P', '/tmp/p');
+      INSERT INTO tasks (id, project_id, brief) VALUES ('t', 'p', 'Old task');
+      INSERT INTO events (project_id, task_id, kind) VALUES ('p', 't', 'task_queued');`);
+    old.close();
+    const store = new Store(file);
+    store.addEvent({ projectId: "p", taskId: "t", kind: "user_message", data: { text: "hi" } });
+    assert.deepEqual(store.events("p").map((e) => e.kind), ["task_queued", "user_message"]);
+    store.requestStop("t");
+    assert.equal(store.control("t", false).stop, true);
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
