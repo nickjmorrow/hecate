@@ -2,7 +2,7 @@
     import SharedUI
     import SwiftUI
 
-    /// The Mac app as in B1 Mac (design/juice/b1-mac.html): a sidebar of Board, Inbox and Costs with the hub's state at
+    /// The Mac app as in B1 Mac (design/juice/b1-mac.html): a sidebar of the Orchestrator, Board, Inbox, Costs and How it works with the hub's state at
     /// its foot, and the picked screen beside it. The window has no title bar; each pane draws its own toolbar line.
     struct MacShell: View {
         @Binding var tab: AppTab
@@ -13,9 +13,11 @@
                 Divider().overlay(ThemeColor.line)
                 Group {
                     switch tab {
+                    case .orchestrator: MacOrchestrator()
                     case .board: MacBoard()
                     case .inbox: MacInbox()
                     case .costs: MacCosts()
+                    case .how: MacHowItWorks()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -33,9 +35,11 @@
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: Space.xxs) {
+                    row(.orchestrator, "Orchestrator", "sparkles")
                     row(.board, "Board", "square.grid.2x2")
                     row(.inbox, "Inbox", "tray", badge: store.inbox.count)
                     row(.costs, "Costs", "dollarsign")
+                    row(.how, "How it works", "point.3.connected.trianglepath.dotted")
                 }
                 Spacer(minLength: Space.l)
                 Divider().overlay(ThemeColor.line)
@@ -175,6 +179,30 @@
                             EmptyState("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
                         }
                     }
+            }
+        }
+    }
+
+    /// The orchestrator: the one agent he talks to, full width.
+    private struct MacOrchestrator: View {
+        @Environment(HubStore.self) private var store
+
+        var body: some View {
+            VStack(spacing: 0) {
+                PaneBar { PaneTitle("Orchestrator") } trailing: {
+                    Text("Starts and checks your project agents; approvals stay yours").textRole(.caption).foregroundStyle(ThemeColor.dim)
+                }
+                OrchestratorChat().frame(maxWidth: Look.columnWidth + Space.xxl * 2).frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    /// The loop and the harness, as a centred column.
+    private struct MacHowItWorks: View {
+        var body: some View {
+            VStack(spacing: 0) {
+                PaneBar { PaneTitle("How it works") } trailing: { EmptyView() }
+                ScrollView { HowItWorksContent().lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l) }
             }
         }
     }

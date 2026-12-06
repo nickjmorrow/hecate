@@ -451,7 +451,7 @@ test("stopping a queued task ends it without a runner; retry queues the same bri
   }
 });
 
-test("a database from the last version is migrated: new event kinds, the stop, spec and state columns, the holds table", () => {
+test("a database from the last version is migrated: new event kinds, the stop, spec and state columns, the holds table, costs with no project", () => {
   const dir = mkdtempSync(join(tmpdir(), "hecate-mig-"));
   try {
     const file = join(dir, "hub.sqlite");
@@ -462,7 +462,11 @@ test("a database from the last version is migrated: new event kinds, the stop, s
         kind TEXT NOT NULL CHECK (kind IN ('task_queued','task_done')), data TEXT NOT NULL DEFAULT '{}');
       INSERT INTO projects (id, name, path) VALUES ('p', 'P', '/tmp/p');
       INSERT INTO tasks (id, project_id, brief) VALUES ('t', 'p', 'Old task');
-      INSERT INTO events (project_id, task_id, kind) VALUES ('p', 't', 'task_queued');`);
+      INSERT INTO events (project_id, task_id, kind) VALUES ('p', 't', 'task_queued');
+      CREATE TABLE goals (id TEXT PRIMARY KEY, title TEXT NOT NULL, budget_usd REAL, created_at TEXT NOT NULL DEFAULT 'x');
+      CREATE TABLE costs (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL DEFAULT '2026-12-01T00:00:00Z', project_id TEXT NOT NULL, task_id TEXT, goal_id TEXT, session_id TEXT,
+        role TEXT NOT NULL CHECK (role IN ('worker','verifier')), usd REAL NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, model TEXT);
+      INSERT INTO costs (project_id, task_id, role, usd) VALUES ('p', 't', 'worker', 0.25);`);
     old.close();
     const store = new Store(file);
     store.addEvent({ projectId: "p", taskId: "t", kind: "user_message", data: { text: "hi" } });
@@ -474,6 +478,10 @@ test("a database from the last version is migrated: new event kinds, the stop, s
     store.addEvent({ projectId: "p", taskId: "t", kind: "task_waiting" });
     store.setHold("t", { projectId: "p", goalId: null, usd: 1 });
     assert.equal(store.holds().length, 1);
+    // Costs can now be the orchestrator's, with no project; the old rows are kept.
+    store.addCost({ projectId: null, role: "orchestrator", usd: 0.5 });
+    assert.equal(store.spent({}), 0.75);
+    assert.equal(store.task("t")?.id, "t");
     store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -595,6 +603,149 @@ test("a fixed-form brief: checked, written out for the agent, kept on retry, and
     // A plain brief, as he types one, still works.
     await h.app("POST", `/v1/tasks/${again.body.id}/stop`);
     assert.equal((await h.app("POST", "/v1/projects/p/tasks", { brief: "Tidy the README" })).body.spec, null);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the orchestrator's token: reads its board and starts tasks through its own checked routes, never answers or changes caps", async () => {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const base = mkdtempSync(join(tmpdir(), "hecate-orch-"));
+  const root = join(base, "Projects");
+  mkdirSync(join(root, "Tide Pool"), { recursive: true });
+  writeFileSync(join(root, "Tide Pool", "package.json"), JSON.stringify({ scripts: { test: "node --test" } }));
+  mkdirSync(join(base, "outside"));
+  mkdirSync(join(root, ".hidden"));
+  const { symlinkSync } = await import("node:fs");
+  symlinkSync(join(base, "outside"), join(root, "link"));
+  const h = await startHub({ projectsDir: root, monthlyCapUsd: 10, orchestratorTurnCapUsd: 0.5 });
+  try {
+    for (const id of ["a", "b", "c"]) await h.app("PUT", `/v1/projects/${id}`, { name: `Demo ${id}`, path: `/tmp/${id}` });
+    const brief = (projectId: string, extra: object = {}) => ({ projectId, objective: "Add a footer.", acceptance: "npm test", owns: ["src/"], ...extra });
+
+    // What it may not do.
+    const q = (await h.app("POST", "/v1/projects/a/tasks", { brief: "a task of his" })).body;
+    await h.store.addInbox({ projectId: "a", taskId: q.id, kind: "approval", title: "rm", command: "rm x", options: [{ label: "Allow", text: "" }, { label: "Deny", text: "" }], defaultLabel: "Deny" });
+    const item = (await h.app("GET", "/v1/inbox")).body[0];
+    assert.equal((await h.orch("POST", `/v1/inbox/${item.id}/answer`, { answer: "Allow" })).status, 403);
+    assert.equal((await h.orch("POST", "/v1/inbox/defaults", {})).status, 403);
+    assert.equal((await h.orch("PUT", "/v1/projects/a", { name: "x", path: "/tmp/x", budgetUsd: 999 })).status, 403);
+    assert.equal((await h.orch("PUT", "/v1/goals/g", { title: "g", projectIds: [] })).status, 403);
+    assert.equal((await h.orch("POST", "/v1/projects/b/tasks", { brief: "unchecked" })).status, 403);
+    assert.equal((await h.orch("POST", "/v1/costs", { role: "orchestrator", usd: 0 })).status, 403);
+    assert.equal((await h.orch("GET", "/v1/orchestrator/pending")).status, 403);
+    assert.equal((await h.runner("POST", "/v1/orchestrator/tasks", brief("b"))).status, 403);
+    await h.app("POST", `/v1/inbox/${item.id}/answer`, { answer: "Deny" });
+
+    // What it may: the board, with his folders that are not projects yet.
+    const board = (await h.orch("GET", "/v1/orchestrator/board")).body;
+    assert.deepEqual(board.projects.map((p: any) => p.id), ["a", "b", "c"]);
+    assert.deepEqual(board.folders, ["Tide Pool"]);
+
+    // Starting: a brief needs an acceptance command and owned paths; one open task per project; at most two of its own.
+    assert.equal((await h.orch("POST", "/v1/orchestrator/tasks", brief("b", { acceptance: "" }))).status, 400);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/tasks", brief("b", { owns: [] }))).status, 400);
+    assert.match((await h.orch("POST", "/v1/orchestrator/tasks", brief("a"))).body.error, /already has an open task/);
+    const tb = (await h.orch("POST", "/v1/orchestrator/tasks", brief("b"))).body;
+    assert.equal(h.store.task(tb.taskId)?.spec?.acceptance, "npm test");
+    assert.match(h.store.task(tb.taskId)!.brief, /Done means this command passes in the project: npm test/);
+    // A folder is made a project on first use, with its check command found for it.
+    const tp = (await h.orch("POST", "/v1/orchestrator/tasks", brief("Tide Pool"))).body;
+    assert.equal(tp.projectId, "tide-pool");
+    assert.equal(h.store.project("tide-pool")?.checkCommand, "npm test");
+    assert.match((await h.orch("POST", "/v1/orchestrator/tasks", brief("c"))).body.error, /2 tasks you started are still open/);
+    for (const bad of ["../outside", "nope", ".", ".hidden", "link"]) assert.equal((await h.orch("POST", "/v1/orchestrator/tasks", brief(bad))).status, 404, bad);
+    // His own task is his: it can't stop, retry or message it.
+    assert.equal((await h.orch("POST", `/v1/orchestrator/tasks/${q.id}/stop`, {})).status, 403);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/a/messages", { text: "hi" })).status, 403);
+    assert.match((await h.orch("POST", "/v1/orchestrator/tasks", brief("c", { budgetUsd: 50 }))).body.error, /tasks you started|asks for \$50/);
+
+    // Stopping one of its tasks, and retrying it.
+    assert.equal((await h.orch("POST", `/v1/orchestrator/tasks/${tb.taskId}/stop`, {})).status, 200);
+    assert.equal(h.store.taskEnded(tb.taskId), true);
+    const again = (await h.orch("POST", `/v1/orchestrator/tasks/${tb.taskId}/retry`, {})).body;
+    assert.equal(h.store.task(again.taskId)?.brief, h.store.task(tb.taskId)?.brief);
+
+    // A message to a task: the project's open one.
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/c/messages", { text: "hi" })).status, 409);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/b/messages", { text: "Use the blue footer." })).body.taskId, again.taskId);
+
+    // Its questions: three at a time. Too much waiting for him: nothing new starts, and no folder is made a project.
+    for (const t of [again.taskId, tp.taskId]) await h.orch("POST", `/v1/orchestrator/tasks/${t}/stop`, {});
+    const question = (i: number) => ({ projectId: "c", question: `Q${i}?`, options: [{ label: "Yes", text: "" }, { label: "No", text: "" }], default: "Yes" });
+    for (let i = 0; i < 3; i++) assert.equal((await h.orch("POST", "/v1/orchestrator/ask", question(i))).status, 200);
+    assert.match((await h.orch("POST", "/v1/orchestrator/ask", question(3))).body.error, /3 of your questions are still waiting/);
+    for (let i = 0; i < 2; i++) h.store.addInbox({ projectId: "c", kind: "question", title: `His Q${i}`, options: [{ label: "Yes", text: "" }, { label: "No", text: "" }], defaultLabel: "Yes" });
+    assert.match((await h.orch("POST", "/v1/orchestrator/tasks", brief("c"))).body.error, /items are waiting for the owner/);
+    mkdirSync(join(root, "Fresh"));
+    assert.equal((await h.orch("POST", "/v1/orchestrator/tasks", brief("Fresh"))).status, 409);
+    assert.equal(h.store.project("fresh"), null, "a refused start registers nothing");
+    assert.equal((await h.orch("POST", "/v1/orchestrator/ask", { projectId: "c", question: "Q?", options: [{ label: "Yes", text: "" }, { label: "No", text: "" }], default: "Maybe" })).status, 400);
+  } finally {
+    await h.stop();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("the orchestrator is woken by his messages, by the end of a task it started and by his answer to its question, each once", async () => {
+  const h = await startHub({ monthlyCapUsd: 10, orchestratorTurnCapUsd: 0.5 });
+  try {
+    await h.app("PUT", "/v1/projects/a", { name: "Demo a", path: "/tmp/a" });
+    const empty = (await h.runner("GET", "/v1/orchestrator/pending")).body;
+    assert.deepEqual([empty.messages, empty.finished, empty.answers, empty.sdkSessionId], [[], [], [], null]);
+
+    assert.equal((await h.app("POST", "/v1/chat", { text: "  " })).status, 400);
+    const m = (await h.app("POST", "/v1/chat", { text: "Add a footer to a." })).body;
+    assert.equal(m.from, "owner");
+    let p = (await h.runner("GET", "/v1/orchestrator/pending")).body;
+    assert.deepEqual(p.messages.map((x: any) => x.text), ["Add a footer to a."]);
+    const t = (await h.orch("POST", "/v1/orchestrator/tasks", { projectId: "a", objective: "Add a footer.", acceptance: "true", owns: ["x"] })).body;
+    await h.runner("POST", "/v1/orchestrator/turn", { messages: [m.id], answers: [], cursor: p.cursor, reply: "Started a task in Demo a.", sdkSessionId: "sdk-1" });
+    assert.deepEqual((await h.app("GET", "/v1/chat")).body.map((x: any) => [x.from, x.text]), [
+      ["owner", "Add a footer to a."],
+      ["orchestrator", "Started a task in Demo a."],
+    ]);
+    p = (await h.runner("GET", "/v1/orchestrator/pending")).body;
+    assert.deepEqual([p.messages.length, p.finished.length, p.sdkSessionId], [0, 0, "sdk-1"]);
+
+    // His own tasks don't wake it; its own do, once.
+    await h.app("PUT", "/v1/projects/b", { name: "Demo b", path: "/tmp/b" });
+    const his = (await h.app("POST", "/v1/projects/b/tasks", { brief: "his" })).body;
+    await h.runner("POST", "/v1/events", { projectId: "b", taskId: his.id, kind: "task_done", data: { summary: "his" } });
+    await h.runner("POST", "/v1/events", { projectId: "a", taskId: t.taskId, kind: "task_done", data: { summary: "Added the footer.", commit: "abc1234" } });
+    p = (await h.runner("GET", "/v1/orchestrator/pending")).body;
+    assert.equal(p.finished.length, 1);
+    assert.equal(p.finished[0].projectName, "Demo a");
+    assert.match(p.finished[0].text, /Added the footer\.; commit abc1234/);
+    await h.runner("POST", "/v1/orchestrator/turn", { messages: [], answers: [], cursor: p.cursor, reply: "Demo a's footer is in.", sdkSessionId: null });
+    assert.equal((await h.runner("GET", "/v1/orchestrator/pending")).body.finished.length, 0);
+
+    // Its question, answered by him: it hears the answer once.
+    const ask = (await h.orch("POST", "/v1/orchestrator/ask", { projectId: "a", question: "Blue or green?", options: [{ label: "Blue", text: "" }, { label: "Green", text: "" }], default: "Blue" })).body;
+    assert.equal((await h.runner("GET", "/v1/orchestrator/pending")).body.answers.length, 0);
+    await h.app("POST", `/v1/inbox/${ask.itemId}/answer`, { useDefault: true });
+    p = (await h.runner("GET", "/v1/orchestrator/pending")).body;
+    assert.deepEqual(p.answers.map((a: any) => [a.title, a.answer, a.usedDefault]), [["Blue or green?", "Blue", true]]);
+    await h.runner("POST", "/v1/orchestrator/turn", { messages: [], answers: [ask.itemId], cursor: p.cursor, reply: "", sdkSessionId: null });
+    assert.equal((await h.runner("GET", "/v1/orchestrator/pending")).body.answers.length, 0);
+    assert.equal((await h.app("GET", "/v1/chat")).body.length, 3, "an empty reply adds nothing");
+
+    // Its spend: per turn, no project, counted against the month.
+    assert.deepEqual((await h.runner("GET", "/v1/budget?for=orchestrator")).body, { allowed: true, remainingUsd: 0.5, reason: "the orchestrator's limit per request" });
+    await h.runner("POST", "/v1/costs", { role: "orchestrator", projectId: "a", usd: 9.8, model: "claude-sonnet-5-5" });
+    assert.equal(h.store.spent({ projectId: "a" }), 0, "its own turns are not charged to a project");
+    const b = (await h.runner("GET", "/v1/budget?for=orchestrator")).body;
+    assert.equal(b.reason, "the monthly cap");
+    assert.ok(Math.abs(b.remainingUsd - 0.2) < 1e-9);
+    assert.equal((await h.app("GET", "/v1/board")).body.spend.monthUsd, 9.8);
+    assert.equal((await h.runner("POST", "/v1/costs", { role: "worker", usd: 1 })).status, 400, "a worker's cost needs its project");
+
+    // The loop and harness as the app shows them, with this hub's own settings.
+    const setup = (await h.app("GET", "/v1/setup")).body;
+    assert.ok(setup.loop.length >= 6 && setup.loop.every((l: any) => l.title && l.what));
+    assert.ok(setup.harness.some((r: any) => r.enforced) && setup.harness.some((r: any) => !r.enforced));
+    assert.ok(setup.harness.some((r: any) => /\$10\.00 a month/.test(r.rule)), "live caps");
+    assert.equal((await h.orch("GET", "/v1/setup")).status, 403);
   } finally {
     await h.stop();
   }

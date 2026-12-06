@@ -83,6 +83,14 @@ public struct HubClient: Sendable {
         _ = try await send(request("POST", "/v1/inbox/defaults", body: project.map { ["projectId": $0] } ?? [:]), as: Count.self)
     }
 
+    /// His conversation with the orchestrator, oldest first.
+    public func chat() async throws -> [ChatMessage] { try await send(request("GET", "/v1/chat"), as: [ChatMessage].self) }
+    /// Text to the orchestrator; it answers in the conversation.
+    public func say(_ text: String) async throws -> ChatMessage {
+        try await send(request("POST", "/v1/chat", body: ["text": text]), as: ChatMessage.self)
+    }
+    public func setup() async throws -> Setup { try await send(request("GET", "/v1/setup"), as: Setup.self) }
+
     /// Calls `onChange` each time the hub says something changed, until the task is cancelled or the stream drops.
     public func stream(onChange: @Sendable () async -> Void) async throws {
         var r = request("GET", "/v1/stream")

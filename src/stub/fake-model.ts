@@ -68,6 +68,12 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   const id = () => "toolu_stub_" + Math.random().toString(36).slice(2, 12);
   const tool = (name: string, input: unknown): Block => ({ type: "tool_use", id: id(), name, input });
 
+  if (/HECATE-ORCHESTRATOR/.test(system)) {
+    // What woke it: the last user message with text in it (later ones in this turn are tool results).
+    const wake = [...msgs].reverse().map((m) => (m.role === "user" ? blocks(m).filter((b) => b.type === "text").map((b) => b.text).join("\n") : "")).find((t) => /The owner says:|A task you started has ended|The owner answered your question/.test(t)) ?? "";
+    return orchestratorTurn(wake, result, calledName, tool);
+  }
+
   if (verifier) {
     if (!result) return { kind: "verifier", step: "read", content: [tool("Read", { file_path: `${target}/GREETING.md` })] };
     if (calledName === "StructuredOutput") return { kind: "verifier", step: "after-verdict", content: [{ type: "text", text: "Verdict given." }] };
@@ -182,6 +188,38 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     return { kind: "worker", step: "done-without-rm", content: [{ type: "text", text: "Wrote GREETING.md. Removing DRAFT.md was declined, so it is still there." }] };
   }
   return { kind: "worker", step: "done", content: [{ type: "text", text: "Wrote GREETING.md with the chosen greeting and removed the old draft." }] };
+}
+
+/**
+ * The orchestrator's script. "STUB:orch start <project> Target: <dir>" from him: read the board, start a greeting task
+ * there, say so. "STUB:orch ask <project>": ask him a question. A task it started ending, or his answer: report it.
+ * Anything else: "Nothing to report."
+ */
+function orchestratorTurn(said: string, result: Block | undefined | null, calledName: string | undefined, tool: (name: string, input: unknown) => Block) {
+  const step = (s: string, content: Block[]) => ({ kind: "orchestrator", step: s, content });
+  const start = said.match(/STUB:orch start (\S+) Target: ([^\n]+)/);
+  const ask = said.match(/STUB:orch ask (\S+)/);
+  if (!result) {
+    if (start) return step("board", [tool("mcp__hecate__list_projects", {})]);
+    if (ask)
+      return step("ask", [
+        tool("mcp__hecate__ask_owner", { projectId: ask[1], question: "Which greeting?", options: [{ label: "Hello", text: "Plain." }, { label: "Howdy", text: "Playful." }], default: "Hello" }),
+      ]);
+    const ended = said.match(/A task you started has ended[^\n]*Project: ([^(]+) \(/);
+    if (ended) return step("report", [{ type: "text", text: `The task in ${ended[1].trim()} has ended: ${/, done,/.test(said) ? "it passed its checks" : "it did not pass"}.` }]);
+    const answer = said.match(/The owner answered your question "[^"]*" \([^)]*\): (.+)/);
+    if (answer) return step("answer", [{ type: "text", text: `He chose ${answer[1].trim()}.` }]);
+    return step("idle", [{ type: "text", text: "Nothing to report." }]);
+  }
+  const out = textOf(result.content);
+  if (calledName === "mcp__hecate__list_projects" && start) {
+    return step("start", [
+      tool("mcp__hecate__start_task", { projectId: start[1], objective: `Write a greeting file. Target: ${start[2].trim()}`, acceptance: "test -f GREETING.md", owns: ["GREETING.md", "DRAFT.md"] }),
+    ]);
+  }
+  if (calledName === "mcp__hecate__start_task") return step("started", [{ type: "text", text: result.is_error ? `I could not start it: ${out.slice(0, 200)}` : `Started a task in ${start?.[1]}.` }]);
+  if (calledName === "mcp__hecate__ask_owner") return step("asked", [{ type: "text", text: result.is_error ? `I could not ask: ${out.slice(0, 200)}` : "I asked you which greeting to use." }]);
+  return step("done", [{ type: "text", text: "Done." }]);
 }
 
 export function startFakeModel(port = 0): Promise<{ server: Server; url: string; log: StubLog }> {

@@ -85,7 +85,7 @@ struct CostsContent: View {
                     }
                     if !spend.recent.isEmpty {
                         CostGroup(title: "Recent sessions", rows: spend.recent.enumerated().map { i, r in
-                            CostLine(id: "\(i)", title: store.project(r.projectId)?.name ?? r.projectId, dot: nil, value: Money.usd(r.usd),
+                            CostLine(id: "\(i)", title: r.role == "orchestrator" ? "Orchestrator" : store.project(r.projectId)?.name ?? r.projectId, dot: nil, value: Money.usd(r.usd),
                                      meta: Self.sessionLine(r), share: nil, tone: .info)
                         })
                     }

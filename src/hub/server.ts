@@ -8,7 +8,9 @@ import { Store, HttpError } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
 import { expand, roleFor, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
-import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type TaskState } from "../shared/types.ts";
+import { orchestratorRoutes } from "./orchestrator.ts";
+import { setupView } from "./setup.ts";
+import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
 const MAX_MESSAGE = 20_000;
@@ -35,6 +37,14 @@ interface Route {
  * it has reported spending turn by turn, until its session ends; other tasks' budgets are worked out from what is
  * left.
  */
+/** What the orchestrator may spend on its next turn: the monthly cap less spend and what running tasks hold. */
+export function orchestratorBudget(store: Store, config: Config): Budget {
+  const held = store.holds().reduce((a, h) => a + h.usd, 0);
+  const left = Math.max(0, Math.round((config.monthlyCapUsd - store.spent({ since: monthStart() }) - held) * 10_000) / 10_000);
+  const usd = Math.min(left, config.orchestratorTurnCapUsd);
+  return { allowed: usd >= 0.001, remainingUsd: usd, reason: left <= config.orchestratorTurnCapUsd ? "the monthly cap" : "the orchestrator's limit per request" };
+}
+
 export function budgetFor(store: Store, config: Config, x: { projectId: string; taskId?: string | null; goalId?: string | null }): Budget {
   const project = store.project(x.projectId);
   const others = store.holds().filter((h) => h.taskId !== x.taskId);
@@ -126,7 +136,7 @@ export function checkState(b: any): TaskState {
   return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty") }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts, activeMs, failures };
 }
 
-function checkOptions(options: unknown): Option[] {
+export function checkOptions(options: unknown): Option[] {
   if (!Array.isArray(options) || options.length < 2 || options.length > 4) throw new HttpError(400, "options must be 2 to 4 items");
   return options.map((o) => {
     if (!o || typeof o.label !== "string" || !o.label) throw new HttpError(400, "each option needs a label");
@@ -205,6 +215,12 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("POST", "/v1/tasks/:id/stop", ["app"], (_r, _b, p) => {
     const task = store.task(p.id) ?? fail(404, "no such task");
     if (store.taskEnded(task.id)) fail(409, "the task has already ended");
+    stopTask(task);
+    return { ok: true };
+  });
+
+  /** Asks the runner to stop a task; one with no live run (queued, waiting for him, runner gone) is ended here. */
+  function stopTask(task: Task): void {
     store.requestStop(task.id);
     // Not running (not started yet, or waiting for his answer), or its runner is gone (the board shows it stuck):
     // nothing would stop it, so the hub ends it here. Otherwise the runner stops the session on its next check.
@@ -223,8 +239,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       store.addEvent({ projectId: task.projectId, taskId: task.id, kind: "task_stopped", data: { reason } });
       store.settleMessages(task.id);
     }
-    return { ok: true };
-  });
+  }
 
   route("POST", "/v1/tasks/:id/retry", ["app"], (_r, _b, p) => {
     const task = store.task(p.id) ?? fail(404, "no such task");
@@ -378,6 +393,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("POST", "/v1/tasks/claim", ["runner"], () => ({ task: store.claimTask() }));
   route("GET", "/v1/budget", ["runner", "app"], (_r, _b, _p, url, role) => {
+    // The orchestrator's own turns: what the monthly cap leaves after held spend.
+    if (url.searchParams.get("for") === "orchestrator") return orchestratorBudget(store, config);
     const x = {
       projectId: url.searchParams.get("projectId") ?? fail(400, "projectId is required"),
       taskId: url.searchParams.get("taskId"),
@@ -395,6 +412,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("POST", "/v1/costs", ["runner"], (_r, b) => {
     if (typeof b.usd !== "number" || !(b.usd >= 0)) fail(400, "usd must be a number >= 0");
+    if (b.role === "orchestrator") b = { ...b, projectId: null, taskId: null, goalId: null };
+    else if (typeof b.projectId !== "string") fail(400, "projectId is required");
     store.addCost(b);
     // A cost posted as a turn ends (final: false) is spent from the hold; the session's last one releases it.
     if (typeof b.taskId === "string") b.final === false ? store.reduceHold(b.taskId, b.usd) : store.releaseHold(b.taskId);
@@ -411,6 +430,9 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   });
 
   route("POST", "/v1/runner/heartbeat", ["runner"], () => (store.runnerSeen(), { ok: true }));
+
+  orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
+  route("GET", "/v1/setup", ["app"], () => setupView(config));
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://hub");

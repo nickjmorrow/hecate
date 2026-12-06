@@ -157,6 +157,36 @@ public enum JSONValue: Codable, Equatable, Sendable {
     public var number: Double? { if case let .number(n) = self { n } else { nil } }
 }
 
+/// One line of his conversation with the orchestrator.
+public struct ChatMessage: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var at: Date
+    /// "owner" (him) or "orchestrator".
+    public var from: String
+    public var text: String
+
+    public var isOwner: Bool { from == "owner" }
+}
+
+/// The loop a task goes through and the harness around it, with the hub's live settings.
+public struct Setup: Codable, Equatable, Sendable {
+    public var loop: [LoopStep]
+    public var harness: [HarnessRule]
+
+    public struct LoopStep: Codable, Equatable, Sendable {
+        public var title: String
+        public var what: String
+        public var value: String?
+    }
+
+    public struct HarnessRule: Codable, Equatable, Sendable {
+        public var rule: String
+        /// Held by code (the sandbox, the hub, a hook), or only guidance the agent reads.
+        public var enforced: Bool
+        public var how: String
+    }
+}
+
 public enum HubJSON {
     /// The hub writes ISO 8601 times with milliseconds.
     public static let decoder: JSONDecoder = {

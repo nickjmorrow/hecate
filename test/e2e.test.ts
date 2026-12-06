@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
-import { RUNNER, startHub, until } from "./helpers.ts";
+import { ORCH, RUNNER, startHub, until } from "./helpers.ts";
 
 let fake: Awaited<ReturnType<typeof startFakeModel>>;
 const scratch = mkdtempSync(join(tmpdir(), "hecate-e2e-"));
@@ -39,6 +39,7 @@ async function setup(name: string, config: Record<string, number> = {}, limits: 
       verifierModel: "claude-sonnet-5-5",
       hubPort: Number(new URL(h.url).port),
       pollMs: 200,
+      orchestrator: { token: ORCH, model: "claude-sonnet-5-5" },
       log: () => {},
       ...limits,
     });
@@ -583,6 +584,31 @@ test("a fixed-form brief: its acceptance command and owned paths are checked, an
     assert.equal(outside.verdict.pass, false);
     assert.match(outside.verdict.reasons[0], /Changed files the brief did not give you: .*GREETING\.md/);
     assert.equal((await t.row()).state, "failed");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("he asks the orchestrator: it starts a task with a checked brief, the task runs, and it reports the result back", { timeout: 240_000 }, async () => {
+  const t = await setup("orch");
+  try {
+    await t.h.app("POST", "/v1/chat", { text: `Please add a greeting. STUB:orch start orch Target: ${t.dir}` });
+    const started = await until(async () => (await t.h.app("GET", "/v1/chat")).body.find((m: any) => m.from === "orchestrator"), 60_000);
+    assert.equal(started.text, "Started a task in orch.");
+    const task = t.h.store.openTask("orch")!;
+    assert.equal(task.spec?.acceptance, "test -f GREETING.md");
+    assert.deepEqual(task.spec?.owns, ["GREETING.md", "DRAFT.md"]);
+    // The task runs as any other; his questions and approvals still come to him.
+    const row = await answerUntilEnd(t, "orch");
+    assert.equal(row.state, "done", row.endReason ?? "");
+    const report = await until(async () => (await t.h.app("GET", "/v1/chat")).body.find((m: any) => /has ended/.test(m.text)), 60_000);
+    assert.equal(report.text, "The task in Demo orch has ended: it passed its checks.");
+    // Its turns are costed as its own, against no project.
+    const own = t.h.store.db.prepare("SELECT COUNT(*) AS n, MIN(project_id IS NULL) AS none FROM costs WHERE role = 'orchestrator'").get() as any;
+    assert.ok(own.n >= 2 && own.none === 1, JSON.stringify(own));
+    // Nothing more wakes it.
+    const p = (await t.h.runner("GET", "/v1/orchestrator/pending")).body;
+    assert.deepEqual([p.messages.length, p.finished.length, p.answers.length], [0, 0, 0]);
   } finally {
     await t.stop();
   }

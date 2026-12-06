@@ -9,6 +9,9 @@ public final class HubStore {
     public private(set) var board: Board?
     public private(set) var inbox: [InboxItem] = []
     public private(set) var answered: [InboxItem] = []
+    /// His conversation with the orchestrator.
+    public private(set) var chat: [ChatMessage] = []
+    public private(set) var setup: Setup?
     public private(set) var live = false
     public private(set) var lastError: String?
     public private(set) var sending: Set<String> = []
@@ -68,7 +71,9 @@ public final class HubStore {
             async let b = client.board()
             async let open = client.inbox(status: "open")
             async let done = client.inbox(status: "answered")
-            let (board, inbox, answered) = try await (b, open, done)
+            async let talk = client.chat()
+            let (board, inbox, answered, chat) = try await (b, open, done, talk)
+            if chat != self.chat { self.chat = chat }
             if board != self.board { self.board = board }
             if inbox != self.inbox { self.inbox = inbox }
             let recent = Array(answered.prefix(20))
@@ -90,6 +95,17 @@ public final class HubStore {
     /// Sends text to a project's agent; false if the hub refused it (the text stays for him to send again).
     public func message(project: String, text: String) async -> Bool {
         await send("message-\(project)") { try await $0.message(project: project, text: text) }
+    }
+
+    /// Sends text to the orchestrator; false if the hub refused it (the text stays for him to send again).
+    public func say(_ text: String) async -> Bool {
+        await send("chat") { try await $0.say(text) }
+    }
+
+    /// The loop and harness, read when the screen opens (they change only with the hub's settings).
+    public func loadSetup() async {
+        guard let client else { return }
+        if let s = try? await client.setup(), s != setup { setup = s }
     }
 
     public func stop(task: String) async {

@@ -26,6 +26,9 @@ export interface Config {
   maxRounds: number;
   /** Hours after which a question or approval he has not answered is marked stale. */
   staleAfterHours: number;
+  /** The orchestrator agent's model, and the most one of its wake-ups may spend (it counts against the monthly cap). */
+  orchestratorModel: string;
+  orchestratorTurnCapUsd: number;
 }
 
 export const DEFAULTS: Config = {
@@ -41,6 +44,8 @@ export const DEFAULTS: Config = {
   taskIdleLimitMin: 20,
   maxRounds: 3,
   staleAfterHours: 72,
+  orchestratorModel: "claude-sonnet-5-5",
+  orchestratorTurnCapUsd: 0.5,
 };
 
 export function home(): string {
@@ -63,7 +68,7 @@ export function loadConfig(): Config {
   const given = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
   const config = { ...DEFAULTS, ...given };
   // A limit of 0, a negative one or a word would stop every task at once or never: refuse to start instead.
-  for (const k of ["taskTimeLimitMin", "taskIdleLimitMin", "staleAfterHours", "maxRounds"] as const) {
+  for (const k of ["taskTimeLimitMin", "taskIdleLimitMin", "staleAfterHours", "maxRounds", "orchestratorTurnCapUsd"] as const) {
     if (typeof config[k] !== "number" || !(config[k] > 0)) throw new Error(`${file}: ${k} must be a number above 0`);
   }
   if (!Number.isInteger(config.maxRounds)) throw new Error(`${file}: maxRounds must be a whole number`);
@@ -72,7 +77,8 @@ export function loadConfig(): Config {
 
 // Tokens: one per device or process. The file holds only hashes; the token itself is shown once.
 
-export type Role = "app" | "runner";
+/** app: his devices. runner: the runner. orchestrator: the orchestrator agent's tools (no answering, no caps). */
+export type Role = "app" | "runner" | "orchestrator";
 interface TokenEntry {
   name: string;
   role: Role;
@@ -106,9 +112,21 @@ export function roleFor(token: string | undefined): Role | null {
 
 /** The runner's own token, kept in a mode-600 file only the runner reads. */
 export function runnerToken(): string {
-  const f = join(ensureHome(), "runner-token");
-  if (existsSync(f)) return readFileSync(f, "utf8").trim();
-  const t = issueToken("runner", "runner");
+  return ownToken("runner", "runner-token");
+}
+
+/** The orchestrator's token, held by the runner and used only by the orchestrator's tools (in the runner itself). */
+export function orchestratorToken(): string {
+  return ownToken("orchestrator", "orchestrator-token");
+}
+
+function ownToken(role: "runner" | "orchestrator", file: string): string {
+  const f = join(ensureHome(), file);
+  if (existsSync(f)) {
+    const t = readFileSync(f, "utf8").trim();
+    if (roleFor(t) === role) return t; // still known to the hub; a reset token list gets a new one below
+  }
+  const t = issueToken(role, role);
   writeFileSync(f, t, { mode: 0o600 });
   return t;
 }

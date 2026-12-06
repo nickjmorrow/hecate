@@ -60,7 +60,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   claimed_at TEXT,
   stop_requested INTEGER NOT NULL DEFAULT 0,
   spec TEXT CHECK (spec IS NULL OR json_valid(spec)),
-  state TEXT CHECK (state IS NULL OR json_valid(state))
+  state TEXT CHECK (state IS NULL OR json_valid(state)),
+  -- Who started it: he did, or the orchestrator agent (whose tasks wake it when they end).
+  origin TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner','orchestrator'))
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -105,6 +107,9 @@ CREATE TABLE IF NOT EXISTS inbox (
   call_tool TEXT,
   call_hash TEXT,
   waited_on INTEGER NOT NULL DEFAULT 0 CHECK (waited_on IN (0,1)),
+  -- A question the orchestrator asked him, and whether it has been told his answer.
+  asked_by TEXT CHECK (asked_by IS NULL OR asked_by = 'orchestrator'),
+  seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0,1)),
   CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
   CHECK (kind = 'question' OR command IS NOT NULL)
 );
@@ -118,15 +123,17 @@ BEGIN SELECT RAISE(ABORT, 'default must be one of the options'); END;
 CREATE TABLE IF NOT EXISTS costs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  project_id TEXT NOT NULL REFERENCES projects(id),
+  -- No project for the orchestrator's own turns; they still count against the monthly cap.
+  project_id TEXT REFERENCES projects(id),
   task_id TEXT REFERENCES tasks(id),
   goal_id TEXT REFERENCES goals(id),
   session_id TEXT,
-  role TEXT NOT NULL CHECK (role IN ('worker','verifier')),
+  role TEXT NOT NULL CHECK (role IN ('worker','verifier','orchestrator')),
   usd REAL NOT NULL CHECK (usd >= 0),
   input_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
-  model TEXT
+  model TEXT,
+  CHECK (role = 'orchestrator' OR project_id IS NOT NULL)
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -144,6 +151,21 @@ CREATE TABLE IF NOT EXISTS holds (
   project_id TEXT NOT NULL REFERENCES projects(id),
   goal_id TEXT,
   usd REAL NOT NULL CHECK (usd >= 0)
+);
+
+-- His conversation with the orchestrator agent. An owner message is handled once a turn has read it.
+CREATE TABLE IF NOT EXISTS chat (
+  id TEXT PRIMARY KEY,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  sender TEXT NOT NULL CHECK (sender IN ('owner','orchestrator')),
+  text TEXT NOT NULL CHECK (length(text) > 0),
+  handled INTEGER NOT NULL DEFAULT 0 CHECK (handled IN (0,1))
+);
+
+-- The orchestrator's own state: its SDK session, and the last event it has been told about.
+CREATE TABLE IF NOT EXISTS orchestrator (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS runner (
@@ -258,6 +280,37 @@ export class Store {
     }
     if (tasks.length && !tasks.some((c) => c.name === "state")) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN state TEXT CHECK (state IS NULL OR json_valid(state))");
+    }
+    if (tasks.length && !tasks.some((c) => c.name === "origin")) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN origin TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner','orchestrator'))");
+    }
+    if (inbox.length && !inbox.some((c) => c.name === "asked_by")) {
+      this.db.exec(`ALTER TABLE inbox ADD COLUMN asked_by TEXT CHECK (asked_by IS NULL OR asked_by = 'orchestrator');
+        ALTER TABLE inbox ADD COLUMN seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0,1));`);
+    }
+    // Costs of the orchestrator's turns have no project: an older table, which required one, is rebuilt.
+    const costs = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'costs'").get() as Row | undefined;
+    if (costs && !String(costs.sql).includes("'orchestrator'")) {
+      this.db.exec(`BEGIN IMMEDIATE;
+        ALTER TABLE costs RENAME TO costs_old;
+        CREATE TABLE costs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          project_id TEXT REFERENCES projects(id),
+          task_id TEXT REFERENCES tasks(id),
+          goal_id TEXT REFERENCES goals(id),
+          session_id TEXT,
+          role TEXT NOT NULL CHECK (role IN ('worker','verifier','orchestrator')),
+          usd REAL NOT NULL CHECK (usd >= 0),
+          input_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0,
+          model TEXT,
+          CHECK (role = 'orchestrator' OR project_id IS NOT NULL)
+        );
+        INSERT INTO costs (id, at, project_id, task_id, goal_id, session_id, role, usd, input_tokens, output_tokens, model)
+          SELECT id, at, project_id, task_id, goal_id, session_id, role, usd, input_tokens, output_tokens, model FROM costs_old;
+        DROP TABLE costs_old;
+        COMMIT;`);
     }
   }
 
@@ -749,10 +802,10 @@ export class Store {
   // Costs
 
   addCost(c: {
-    projectId: string;
+    projectId: string | null;
     taskId?: string | null;
     sessionId?: string | null;
-    role: "worker" | "verifier";
+    role: "worker" | "verifier" | "orchestrator";
     usd: number;
     inputTokens?: number;
     outputTokens?: number;
@@ -778,7 +831,7 @@ export class Store {
   recentSessions(limit = 10): { projectId: string; role: string; model: string | null; usd: number; inputTokens: number; outputTokens: number; startedAt: string | null; at: string }[] {
     const rows = this.db
       .prepare(
-        "SELECT c.project_id AS p, c.role AS role, c.model AS model, c.usd AS usd, c.input_tokens AS i, c.output_tokens AS o, s.started_at AS started, c.at AS at FROM costs c LEFT JOIN sessions s ON s.id = c.session_id ORDER BY c.id DESC LIMIT ?",
+        "SELECT COALESCE(c.project_id, '') AS p, c.role AS role, c.model AS model, c.usd AS usd, c.input_tokens AS i, c.output_tokens AS o, s.started_at AS started, c.at AS at FROM costs c LEFT JOIN sessions s ON s.id = c.session_id ORDER BY c.id DESC LIMIT ?",
       )
       .all(limit) as Row[];
     return rows.map((r) => ({

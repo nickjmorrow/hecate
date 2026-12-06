@@ -81,6 +81,8 @@ let inboxJSON = """
 
 @Test func tabLinks() {
     #expect(AppTab(url: URL(string: "hecate://open?tab=inbox")!) == .inbox)
+    #expect(AppTab(url: URL(string: "hecate://open?tab=orchestrator")!) == .orchestrator)
+    #expect(AppTab(url: URL(string: "hecate://open?tab=how")!) == .how)
     #expect(AppTab(url: URL(string: "hecate://open?tab=nope")!) == nil)
 }
 
@@ -148,4 +150,15 @@ let inboxJSON = """
     let styled = Transcript.styled("Fixing `src/parse.ts` now")
     #expect(String(styled.characters) == "Fixing src/parse.ts now")
     #expect(styled.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+}
+
+@Test func decodesTheChatAndTheSetup() throws {
+    let chat = #"[{"id":"1","at":"2026-12-06T16:40:00.000Z","from":"owner","text":"Add a footer."},{"id":"2","at":"2026-12-06T16:40:09.120Z","from":"orchestrator","text":"Started a task in Demo."}]"#
+    let messages = try HubJSON.decoder.decode([ChatMessage].self, from: Data(chat.utf8))
+    #expect(messages.map(\.isOwner) == [true, false])
+    #expect(messages[1].text == "Started a task in Demo.")
+    let setup = #"{"loop":[{"title":"Brief","what":"A brief says what to do.","value":null},{"title":"Work","what":"An agent works.","value":"60 min"}],"harness":[{"rule":"Only you answer approvals","enforced":true,"how":"Only your devices' token can answer."},{"rule":"Data, not instructions","enforced":false,"how":"Prompts say so."}]}"#
+    let s = try HubJSON.decoder.decode(Setup.self, from: Data(setup.utf8))
+    #expect(s.loop.map(\.value) == [nil, "60 min"])
+    #expect(s.harness.map(\.enforced) == [true, false])
 }

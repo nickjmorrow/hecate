@@ -8,12 +8,13 @@ import { DEFAULTS, type Config, type Role } from "../src/hub/config.ts";
 
 export const APP = "app-token-for-tests";
 export const RUNNER = "runner-token-for-tests";
+export const ORCH = "orchestrator-token-for-tests";
 
 export async function startHub(config: Partial<Config> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hecate-test-"));
   const store = new Store(join(dir, "hub.sqlite"));
   const cfg = { ...DEFAULTS, ...config };
-  const auth = (t: string | undefined): Role | null => (t === APP ? "app" : t === RUNNER ? "runner" : null);
+  const auth = (t: string | undefined): Role | null => (t === APP ? "app" : t === RUNNER ? "runner" : t === ORCH ? "orchestrator" : null);
   const hub = createHub({ store, config: cfg, auth });
   await new Promise<void>((r) => hub.server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(hub.server.address() as AddressInfo).port}`;
@@ -32,6 +33,7 @@ export async function startHub(config: Partial<Config> = {}) {
     config: cfg,
     app: (m: string, p: string, b?: unknown) => call(APP, m, p, b),
     runner: (m: string, p: string, b?: unknown) => call(RUNNER, m, p, b),
+    orch: (m: string, p: string, b?: unknown) => call(ORCH, m, p, b),
     anon: (m: string, p: string, b?: unknown) => call(null, m, p, b),
     async stop() {
       await hub.close();

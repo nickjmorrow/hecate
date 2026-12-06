@@ -1,0 +1,308 @@
+// The hub's side of the orchestrator agent: its conversation with him, what wakes it, and the tools its token may
+// call. Every tool is checked here, so the limits hold whatever the model asks for:
+//   - a task needs a brief with an acceptance command;
+//   - one open task per project, and at most MAX_OPEN tasks it started open at once;
+//   - no new task while BACKLOG_LIMIT or more items wait for him;
+//   - the caps apply to every task it starts and to its own turns (they count against the monthly cap);
+//   - it cannot answer an inbox item, change a cap or a budget, or edit a project: no route lets its token.
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { HttpError, type Store } from "./db.ts";
+import { board } from "./board.ts";
+import { expand, type Config, type Role } from "./config.ts";
+import { workspace } from "./workspace.ts";
+import { TASK_ENDS, type Budget, type BriefSpec, type Option, type Task } from "../shared/types.ts";
+
+/** Tasks it started that may be open at once. */
+export const MAX_OPEN = 2;
+/** Items waiting for him at which it may start nothing new. */
+export const BACKLOG_LIMIT = 5;
+/** Its own questions that may wait for him at once. */
+export const MAX_QUESTIONS = 3;
+/** The longest message he can send it. */
+const MAX_CHAT = 20_000;
+
+export interface ChatMessage {
+  id: string;
+  at: string;
+  from: "owner" | "orchestrator";
+  text: string;
+}
+
+type Row = Record<string, unknown>;
+type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
+
+/** The server's own checks, shared so its rules and the orchestrator's are the same. */
+export interface Shared {
+  checkSpec: (b: unknown) => BriefSpec;
+  briefText: (spec: BriefSpec) => string;
+  budgetFor: (store: Store, config: Config, x: { projectId: string }) => Budget;
+  checkOptions: (v: unknown) => Option[];
+  stopTask: (task: Task) => void;
+}
+
+const fail = (status: number, message: string): never => {
+  throw new HttpError(status, message);
+};
+
+/**
+ * The check command for a folder with none set: `scripts/check`, then the usual test commands. Null when nothing
+ * fits; the brief then has to say how to prove the work.
+ */
+export function detectCheck(path: string): string | null {
+  const has = (f: string) => existsSync(join(path, f));
+  if (has("scripts/check")) return "scripts/check";
+  if (has("package.json")) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(path, "package.json"), "utf8"));
+      const t = pkg?.scripts?.test;
+      if (typeof t === "string" && t.trim() && !/no test specified/.test(t)) return "npm test";
+    } catch {}
+  }
+  if (has("Cargo.toml")) return "cargo test";
+  if (has("go.mod")) return "go test ./...";
+  if (has("pyproject.toml") || has("pytest.ini")) return "python3 -m pytest -q";
+  if (has("Package.swift")) return "swift test";
+  if (has("Makefile") && /^test:/m.test(readFileSync(join(path, "Makefile"), "utf8"))) return "make test";
+  return null;
+}
+
+/** A project id from a folder name: lower case letters, digits and dashes. */
+export function idFor(name: string): string {
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return (/^[a-z0-9]/.test(id) ? id : `p-${id}`).slice(0, 40).replace(/-+$/, "");
+}
+
+export function orchestratorRoutes(route: RouteFn, store: Store, config: Config, shared: Shared): void {
+  const { checkSpec, briefText, budgetFor, checkOptions, stopTask } = shared;
+  const db = store.db;
+  const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
+  const get = (key: string): string | null => {
+    const r = db.prepare("SELECT value FROM orchestrator WHERE key = ?").get(key) as Row | undefined;
+    return r ? String(r.value) : null;
+  };
+  const set = (key: string, value: string) => db.prepare("INSERT INTO orchestrator (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  const chat = (limit: number): ChatMessage[] =>
+    (db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(limit) as Row[]).map((r) => ({
+      id: String(r.id),
+      at: String(r.at),
+      from: r.sender === "owner" ? "owner" : "orchestrator",
+      text: String(r.text),
+    }));
+  const say = (from: "owner" | "orchestrator", text: string): ChatMessage => {
+    db.prepare("INSERT INTO chat (id, sender, text, handled) VALUES (?, ?, ?, ?)").run(randomUUID(), from, text, from === "owner" ? 0 : 1);
+    return chat(1)[0];
+  };
+  const markStarted = (taskId: string) => db.prepare("UPDATE tasks SET origin = 'orchestrator' WHERE id = ?").run(taskId);
+  const openStarted = () =>
+    Number(
+      (db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE origin = 'orchestrator' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))`).get() as Row).n,
+    );
+  const ownTask = (id: string) => {
+    const task = store.task(id) ?? fail(404, "no such task");
+    const origin = (db.prepare("SELECT origin FROM tasks WHERE id = ?").get(id) as Row).origin;
+    if (origin !== "orchestrator") fail(403, "that task is the owner's: only he can stop, retry or message it");
+    return task;
+  };
+  const checkBudget = (projectId: string, budgetUsd: number | null) => {
+    if (budgetUsd === null) return;
+    const most = Math.min(budgetFor(store, config, { projectId }).remainingUsd, config.perTaskCapUsd);
+    if (budgetUsd > most) fail(400, `the brief asks for $${budgetUsd} but only $${most} is left`);
+  };
+  const canStart = (projectId: string) => {
+    if (store.openTask(projectId)) fail(409, "the project already has an open task: wait for it, message it, or stop it");
+    if (openStarted() >= MAX_OPEN) fail(409, `${MAX_OPEN} tasks you started are still open: wait for one to end`);
+    const waiting = store.inbox("open").length;
+    if (waiting >= BACKLOG_LIMIT) fail(409, `${waiting} items are waiting for the owner: start nothing new until he has caught up`);
+  };
+
+  // His side: the conversation.
+  route("GET", "/v1/chat", ["app"], (_r, _b, _p, url) => {
+    const n = Number(url.searchParams.get("limit") ?? 100);
+    return chat(Number.isInteger(n) && n > 0 && n <= 500 ? n : 100);
+  });
+  route("POST", "/v1/chat", ["app"], (_r, b) => {
+    const text = typeof b.text === "string" ? b.text.trim() : "";
+    if (!text) fail(400, "text is required");
+    if (text.length > MAX_CHAT) fail(400, `text is longer than ${MAX_CHAT} characters`);
+    return say("owner", text);
+  });
+
+  // The runner's side: what wakes it, and its reply.
+  route("GET", "/v1/orchestrator/pending", ["runner"], () => {
+    const cursor = Number(get("cursor") ?? 0);
+    const messages = (db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' AND handled = 0 ORDER BY rowid").all() as Row[]).map((r) => ({
+      id: String(r.id),
+      text: String(r.text),
+      at: String(r.at),
+    }));
+    const rows = db
+      .prepare(
+        `SELECT e.seq, e.kind, e.data, t.id AS task_id, t.project_id, p.name FROM events e JOIN tasks t ON t.id = e.task_id JOIN projects p ON p.id = t.project_id
+         WHERE t.origin = 'orchestrator' AND e.kind IN (${ends}) AND e.seq > ? ORDER BY e.seq`,
+      )
+      .all(cursor) as Row[];
+    const finished = rows.map((r) => {
+      const data = JSON.parse(String(r.data));
+      const result = store.latestResult(String(r.task_id));
+      const checks = result?.checks.map((c) => `${c.name} ${c.ok ? "passed" : "failed"}`).join(", ");
+      const verdict = result?.verdict ? `verdict ${result.verdict.pass ? "pass" : "fail"}: ${result.verdict.reasons.join(" ")}` : "";
+      const said = String(data.summary ?? data.reason ?? "").slice(0, 500);
+      return {
+        taskId: String(r.task_id),
+        projectId: String(r.project_id),
+        projectName: String(r.name),
+        kind: String(r.kind),
+        text: [said, checks, verdict, data.commit ? `commit ${data.commit}` : ""].filter(Boolean).join("; ").slice(0, 1500),
+        costUsd: store.spent({ taskId: String(r.task_id) }),
+      };
+    });
+    const answers = (db.prepare("SELECT * FROM inbox WHERE asked_by = 'orchestrator' AND status = 'answered' AND seen = 0 ORDER BY answered_at").all() as Row[]).map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      title: String(r.title),
+      answer: String(r.answer),
+      usedDefault: Number(r.used_default) === 1,
+    }));
+    return { messages, finished, answers, cursor: rows.reduce((a, r) => Math.max(a, Number(r.seq)), cursor), sdkSessionId: get("sdk_session_id") };
+  });
+  route("POST", "/v1/orchestrator/turn", ["runner"], (_r, b) => {
+    const ids = (v: unknown): string[] => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v : fail(400, "ids must be a list of strings"));
+    if (!Number.isInteger(b.cursor) || b.cursor < 0) fail(400, "cursor must be a whole number");
+    const messages = ids(b.messages);
+    const answers = ids(b.answers);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const id of messages) db.prepare("UPDATE chat SET handled = 1 WHERE id = ? AND sender = 'owner'").run(id);
+      for (const id of answers) db.prepare("UPDATE inbox SET seen = 1 WHERE id = ? AND asked_by = 'orchestrator'").run(id);
+      if (b.cursor > Number(get("cursor") ?? 0)) set("cursor", String(b.cursor));
+      if (typeof b.sdkSessionId === "string" && b.sdkSessionId) set("sdk_session_id", b.sdkSessionId);
+      if (typeof b.reply === "string" && b.reply.trim()) say("orchestrator", b.reply.trim().slice(0, MAX_CHAT));
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+    return { ok: true };
+  });
+
+  // Its tools.
+  route("GET", "/v1/orchestrator/board", ["orchestrator"], async () => {
+    const b = board(store, config.monthlyCapUsd, Date.now(), config.staleAfterHours);
+    const ws = await workspace(expand(config.projectsDir), store.projects());
+    return {
+      spend: { monthUsd: b.spend.monthUsd, monthCapUsd: b.spend.monthCapUsd, perTaskCapUsd: config.perTaskCapUsd },
+      waitingForOwner: store.inbox("open").length,
+      projects: b.projects.map((p) => ({
+        id: p.id,
+        name: p.name,
+        state: p.state,
+        doing: p.doing,
+        lastDone: p.lastDone,
+        endReason: p.endReason,
+        openItems: p.openItems,
+        costUsd: p.costUsd,
+        budgetUsd: p.budgetUsd,
+        checkCommand: store.project(p.id)?.checkCommand ?? null,
+      })),
+      // Folders he has not made projects yet; start_task with a folder's name registers it.
+      folders: ws.projects.filter((f) => !f.hecateId).map((f) => f.name),
+    };
+  });
+  route("GET", "/v1/orchestrator/projects/:id", ["orchestrator"], (_r, _b, p) => {
+    const project = store.project(p.id) ?? fail(404, "no such project");
+    const open = store.openTask(project.id);
+    const last = db.prepare("SELECT id FROM tasks WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(project.id) as Row | undefined;
+    const lastId = open?.id ?? (last ? String(last.id) : null);
+    return {
+      id: project.id,
+      name: project.name,
+      checkCommand: project.checkCommand,
+      openTask: open
+        ? { id: open.id, brief: open.brief, running: !!open.claimedAt, state: open.state ? { round: open.state.round, waitingForOwner: !!open.state.park, interrupts: open.state.interrupts } : null }
+        : null,
+      lastTask: lastId ? { id: lastId, ended: store.taskEnded(lastId), result: store.latestResult(lastId) } : null,
+      // Kinds and short facts only: never a transcript.
+      recent: store.latestEvents(project.id, 30).map((e) => ({ at: e.at, kind: e.kind, taskId: e.taskId, ...short(e.data) })),
+    };
+  });
+  route("POST", "/v1/orchestrator/tasks", ["orchestrator"], (_r, b) => {
+    const spec = checkSpec({ objective: b.objective, acceptance: b.acceptance, owns: b.owns, outOfScope: b.outOfScope, budgetUsd: b.budgetUsd ?? null });
+    const given = typeof b.projectId === "string" && b.projectId ? b.projectId : fail(400, "projectId is required");
+    // A folder is checked first and registered only once every other check has passed.
+    const folder = store.project(given) ? null : checkFolder(given);
+    const projectId = folder ? folder.id : given;
+    canStart(projectId);
+    checkBudget(projectId, spec.budgetUsd);
+    if (folder) store.upsertProject({ id: folder.id, name: given, path: folder.path, checkCommand: detectCheck(folder.path) });
+    const task = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec });
+    markStarted(task.id);
+    return { taskId: task.id, projectId };
+  });
+  route("POST", "/v1/orchestrator/projects/:id/messages", ["orchestrator"], (_r, b, p) => {
+    if (!store.project(p.id)) fail(404, "no such project");
+    const open = store.openTask(p.id) ?? fail(409, "the project has no open task");
+    ownTask(open.id);
+    const text = typeof b.text === "string" ? b.text.trim() : "";
+    if (!text || text.length > MAX_CHAT) fail(400, `text is required, up to ${MAX_CHAT} characters`);
+    store.addMessage(open, `(From the orchestrator) ${text}`);
+    return { taskId: open.id };
+  });
+  route("POST", "/v1/orchestrator/tasks/:id/stop", ["orchestrator"], (_r, _b, p) => {
+    const task = ownTask(p.id);
+    if (store.taskEnded(task.id)) fail(409, "the task has already ended");
+    stopTask(task);
+    return { ok: true };
+  });
+  route("POST", "/v1/orchestrator/tasks/:id/retry", ["orchestrator"], (_r, _b, p) => {
+    const task = ownTask(p.id);
+    if (!store.taskEnded(task.id)) fail(409, "the task is still open");
+    canStart(task.projectId);
+    checkBudget(task.projectId, task.spec?.budgetUsd ?? null);
+    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec });
+    markStarted(again.id);
+    return { taskId: again.id };
+  });
+  route("POST", "/v1/orchestrator/ask", ["orchestrator"], (_r, b) => {
+    if (!store.project(String(b.projectId))) fail(404, "no such project");
+    const title = typeof b.question === "string" ? b.question.trim() : "";
+    if (!title || title.length > 500) fail(400, "question is required, up to 500 characters");
+    const options = checkOptions(b.options);
+    const def = typeof b.default === "string" ? b.default : fail(400, "default is required");
+    if (!options.some((o) => o.label === def)) fail(400, "default must be one of the options");
+    const asked = Number((db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE asked_by = 'orchestrator' AND status = 'open'").get() as Row).n);
+    if (asked >= MAX_QUESTIONS) fail(409, `${asked} of your questions are still waiting for him: wait for his answers`);
+    const waiting = store.inbox("open").length;
+    if (waiting >= BACKLOG_LIMIT) fail(409, `${waiting} items are waiting for the owner: ask nothing more until he has caught up`);
+    const item = store.addInbox({ projectId: String(b.projectId), kind: "question", title, options, defaultLabel: def, group: "orchestrator" });
+    db.prepare("UPDATE inbox SET asked_by = 'orchestrator' WHERE id = ?").run(item.id);
+    return { itemId: item.id };
+  });
+
+  /**
+   * A folder that can be made a project (any project, no setup): a real folder directly in his projects folder, as
+   * the workspace lists them. Not hidden, and not a link (which could lead anywhere).
+   */
+  function checkFolder(name: string): { id: string; path: string } {
+    const missing = () => fail(404, `no project or folder named "${name}"`);
+    if (name.startsWith(".") || basename(name) !== name) missing();
+    const root = resolve(expand(config.projectsDir));
+    const path = resolve(root, name);
+    if (!existsSync(path) || !lstatSync(path).isDirectory()) missing(); // lstat: a link is not a folder
+    if (resolve(realpathSync(path), "..") !== realpathSync(root)) missing();
+    const id = idFor(name);
+    if (!id || store.project(id)) fail(409, `can't make "${name}" a project: the id ${id || "(empty)"} is taken or empty`);
+    return { id, path };
+  }
+}
+
+/** An event's data cut to its facts: short strings, numbers and flags. */
+function short(data: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (typeof v === "string") out[k] = v.length > 200 ? v.slice(0, 199) + "…" : v;
+    else if (typeof v === "number" || typeof v === "boolean") out[k] = v;
+  }
+  return out;
+}

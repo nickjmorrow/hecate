@@ -1,7 +1,8 @@
 # The orchestrator agent
 
 The one agent you talk to. It reads your request, writes briefs for the project agents, watches them, checks their
-results and reports back. It is not built yet; this is the design it will be built to.
+results and reports back. It is built (`src/runner/orchestrator.ts`, `src/hub/orchestrator.ts`); where it differs from
+this design, the code and the README are right.
 
 The rule behind it: control stays in code, judgement goes to the agent. The hub keeps state, caps, the queue and the
 approvals. The orchestrator decides what to ask for, from which project, and whether the answer is good enough.
@@ -75,5 +76,5 @@ independent check's verdict as JSON.
 ## Can and can't, when first built
 
 - Can: start, message, stop and retry project agents; read their state and results; ask you questions; report.
-- Can't yet: resume a task after a runner crash (it fails today); run a task that depends on another's result
-  without you saying so; start or resume your Claude Code sessions (they are listed, read-only).
+- Can't yet: run a task that depends on another's result without you saying so; start or resume your Claude Code
+  sessions (they are listed, read-only).

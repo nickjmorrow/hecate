@@ -1,10 +1,10 @@
 import SharedUI
 import SwiftUI
 
-/// Board, Inbox and Costs. Until the app is paired with a hub it says how to pair.
+/// The orchestrator, Board, Inbox, Costs and How it works. Until the app is paired with a hub it says how to pair.
 public struct RootView: View {
     @Environment(HubStore.self) private var store
-    @State private var tab: AppTab = .board
+    @State private var tab: AppTab = .orchestrator
 
     public init() {}
 
@@ -30,17 +30,19 @@ public struct RootView: View {
     /// iPhone: the system tab bar.
     private var tabs: some View {
         TabView(selection: $tab) {
+            Tab("Ask", systemImage: "sparkles", value: AppTab.orchestrator) { NavigationStack { OrchestratorView() } }
             Tab("Board", systemImage: "square.grid.2x2", value: AppTab.board) { NavigationStack { BoardView() } }
             Tab("Inbox", systemImage: "tray", value: AppTab.inbox) { NavigationStack { InboxView() } }
                 .badge(store.inbox.count)
             Tab("Costs", systemImage: "dollarsign.circle", value: AppTab.costs) { NavigationStack { CostsView() } }
+            Tab("How", systemImage: "point.3.connected.trianglepath.dotted", value: AppTab.how) { NavigationStack { HowItWorksView() } }
         }
     }
 }
 
 /// The app's tabs. `hecate://open?tab=inbox` opens one (for links from elsewhere, such as a notification).
 public enum AppTab: String, Hashable, Sendable {
-    case board, inbox, costs
+    case orchestrator, board, inbox, costs, how
 
     public init?(url: URL) {
         guard url.scheme == "hecate", url.host() == "open",

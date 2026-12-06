@@ -5,10 +5,11 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
-import { expand, home, loadConfig, runnerToken } from "../hub/config.ts";
+import { expand, home, loadConfig, orchestratorToken, runnerToken } from "../hub/config.ts";
 import { startFakeModel } from "../stub/fake-model.ts";
 import { HubClient } from "./hub-client.ts";
 import { runTask, type RunnerSettings } from "./session.ts";
+import { orchestratorHome, orchestratorTick } from "./orchestrator.ts";
 
 export interface StartRunner {
   hubUrl: string;
@@ -28,6 +29,8 @@ export interface StartRunner {
   idleLimitMs?: number;
   /** Rounds of work before he is asked to rewrite the brief (default 3). */
   maxRounds?: number;
+  /** The orchestrator agent: its token (for its tools only) and model. Left out, it does not run. */
+  orchestrator?: { token: string; model: string };
   log?: (s: string) => void;
 }
 
@@ -105,13 +108,29 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   };
   const poll = setInterval(tick, o.pollMs ?? 1000);
 
+  // The orchestrator: one turn at a time, when he writes or something it started ends.
+  const orchestrator = o.orchestrator;
+  const orchAbort = new AbortController();
+  let orchBusy: Promise<unknown> | null = null;
+  const orchPoll = orchestrator
+    ? setInterval(() => {
+        if (stopped || orchBusy || !ready) return;
+        orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), model: orchestrator.model, env: o.env, home: orchestratorHome(home()), log }, orchAbort)
+          .catch((e) => log(`orchestrator: ${e instanceof Error ? e.message : e}`))
+          .finally(() => (orchBusy = null));
+      }, o.pollMs ?? 1000)
+    : null;
+
   return {
     async stop() {
       stopped = true;
       clearInterval(poll);
       clearInterval(heartbeat);
+      if (orchPoll) clearInterval(orchPoll);
+      orchAbort.abort();
       for (const r of running.values()) r.abort.abort();
       await Promise.all([...running.values()].map((r) => r.done));
+      await orchBusy;
     },
   };
 }
@@ -150,6 +169,7 @@ if (import.meta.main) {
     runLimitMs: config.taskTimeLimitMin * 60_000,
     idleLimitMs: config.taskIdleLimitMin * 60_000,
     maxRounds: config.maxRounds,
+    orchestrator: { token: orchestratorToken(), model: config.orchestratorModel },
   });
   console.log(`runner up (${stub ? "stand-in model" : config.model}), hub http://127.0.0.1:${config.port}`);
   const stop = async () => {

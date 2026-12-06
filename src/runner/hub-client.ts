@@ -1,6 +1,7 @@
 // The runner's side of the hub API. It holds the runner token, which can post events and inbox
 // items and wait for answers, but cannot answer anything.
 import type { Budget, EventKind, InboxItem, Option, Project, Task, TaskState } from "../shared/types.ts";
+import type { Pending } from "./orchestrator.ts";
 
 export class HubClient {
   readonly url: string;
@@ -59,7 +60,7 @@ export class HubClient {
     return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/handoff`);
   }
   /** `final: false` for a turn's share while the session goes on (it is taken off the hold); the last one releases it. */
-  cost(c: { projectId: string; taskId: string; sessionId: string; role: "worker" | "verifier"; usd: number; inputTokens?: number; outputTokens?: number; model?: string | null; final?: boolean }) {
+  cost(c: { projectId: string | null; taskId: string | null; sessionId: string | null; role: "worker" | "verifier" | "orchestrator"; usd: number; inputTokens?: number; outputTokens?: number; model?: string | null; final?: boolean }) {
     return this.call("POST", "/v1/costs", c);
   }
   setState(taskId: string, state: TaskState) {
@@ -100,6 +101,39 @@ export class HubClient {
     callHash?: string | null;
   }): Promise<InboxItem> {
     return this.call("POST", "/v1/inbox", x);
+  }
+
+  // The orchestrator: what wakes it and its reply (runner token)...
+  orchestratorBudget(): Promise<Budget> {
+    return this.call("GET", "/v1/budget?for=orchestrator");
+  }
+  orchestratorPending(): Promise<Pending> {
+    return this.call("GET", "/v1/orchestrator/pending");
+  }
+  orchestratorTurn(t: { messages: string[]; answers: string[]; cursor: number; reply: string; sdkSessionId: string | null }) {
+    return this.call("POST", "/v1/orchestrator/turn", t);
+  }
+  // ...and its tools (orchestrator token).
+  orchestratorBoard() {
+    return this.call("GET", "/v1/orchestrator/board");
+  }
+  orchestratorProject(projectId: string) {
+    return this.call("GET", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}`);
+  }
+  orchestratorStart(brief: { projectId: string; objective: string; acceptance: string; owns: string[]; outOfScope?: string[]; budgetUsd?: number }) {
+    return this.call("POST", "/v1/orchestrator/tasks", brief);
+  }
+  orchestratorMessage(projectId: string, text: string) {
+    return this.call("POST", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}/messages`, { text });
+  }
+  orchestratorStop(taskId: string) {
+    return this.call("POST", `/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/stop`, {});
+  }
+  orchestratorRetry(taskId: string) {
+    return this.call("POST", `/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/retry`, {});
+  }
+  orchestratorAsk(q: { projectId: string; question: string; options: Option[]; default: string }) {
+    return this.call("POST", "/v1/orchestrator/ask", q);
   }
 
   /** Waits, for as long as it takes, until he answers the item or it is cancelled. */

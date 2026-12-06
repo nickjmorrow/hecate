@@ -42,6 +42,9 @@ export const EVENT_KINDS = [
 export type EventKind = (typeof EVENT_KINDS)[number];
 
 /** Events that end a task. */
+/** Times a worker is turned back when it tries to finish with the check failing. */
+export const DONE_CHECK_TRIES = 2;
+
 export const TASK_ENDS: readonly EventKind[] = ["task_done", "task_failed", "budget_blocked", "task_stopped"];
 
 export interface HubEvent {
