@@ -860,12 +860,12 @@
       <div class="nav-group">
         <div class="nav-label">Projects</div>
 
-        <button class="nav-item" data-view="forge" type="button">
+        <button class="nav-item" data-view="kiln" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="4" y="4" width="16" height="16" rx="3"></rect>
             <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>
           </svg>
-          <span class="item-name">Forge</span>
+          <span class="item-name">Kiln</span>
           <span class="state-mark"><span class="dot working"></span>working</span>
         </button>
 
@@ -878,12 +878,12 @@
           <span class="state-mark"><span class="dot queued"></span>queued</span>
         </button>
 
-        <button class="nav-item" data-view="tend" type="button">
+        <button class="nav-item" data-view="orchard" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="4" y="4" width="16" height="16" rx="3"></rect>
             <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>
           </svg>
-          <span class="item-name">Tend</span>
+          <span class="item-name">Orchard</span>
           <span class="state-mark"><span class="dot waiting"></span>waiting</span>
         </button>
 
@@ -954,14 +954,14 @@
         <!-- Populated by Orchestrator default view -->
         <div class="block user-row">
           <div class="user-bubble">
-            Get the parser tests green in Forge, then update Atlas's README with the new test count.
+            Get the parser tests green in Kiln, then update Atlas's README with the new test count.
           </div>
         </div>
 
         <div class="block agent-block">
           <div class="msg-meta">Today, 9:41 AM</div>
           <div class="agent-text">
-            I'll start two agents: Forge fixes the parser tests, then Atlas updates its README once Forge's check passes.
+            I'll start two agents: Kiln fixes the parser tests, then Atlas updates its README once Kiln's check passes.
           </div>
 
           <div class="tool-list">
@@ -970,9 +970,9 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="9 18 15 12 9 6"></polyline>
                 </svg>
-                <span>Started agent in Forge</span>
+                <span>Started agent in Kiln</span>
               </button>
-              <div class="tool-detail">agent: forge-parser · branch: main · goal: fix failing parser tests</div>
+              <div class="tool-detail">agent: kiln-parser · branch: main · goal: fix failing parser tests</div>
             </div>
 
             <div class="tool-row">
@@ -980,7 +980,7 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="9 18 15 12 9 6"></polyline>
                 </svg>
-                <span>Read Forge's progress: 2 failing → 0 failing</span>
+                <span>Read Kiln's progress: 2 failing → 0 failing</span>
               </button>
               <div class="tool-detail">pytest tests/parser_test.py → 48 passed, 0 failed (1.42s)</div>
             </div>
@@ -992,7 +992,7 @@
           <div class="task-card">
             <div class="task-row">
               <span class="dot working"></span>
-              <span class="task-project">Forge</span>
+              <span class="task-project">Kiln</span>
               <span class="task-desc">Fix failing parser tests</span>
               <span class="task-meta">working · 3 min · $0.31</span>
             </div>
@@ -1000,7 +1000,7 @@
               <span class="dot queued"></span>
               <span class="task-project">Atlas</span>
               <span class="task-desc">Update README test count</span>
-              <span class="task-meta">queued · waits for Forge</span>
+              <span class="task-meta">queued · waits for Kiln</span>
             </div>
           </div>
         </div>
@@ -1009,7 +1009,7 @@
           <div class="approval-head">
             <span class="dot waiting"></span>
             <span>Push to origin/main?</span>
-            <span class="approval-source">Forge</span>
+            <span class="approval-source">Kiln</span>
           </div>
           <div class="approval-cmd">git push origin main</div>
           <div class="approval-actions" id="approvalActions">
@@ -1099,7 +1099,7 @@
         const actions = document.getElementById('approvalActions');
         if (!actions) return;
         const allowed = e.target.id === 'allowBtn';
-        actions.outerHTML = `<div class="approval-resolved">${allowed ? 'Allowed — pushing to origin/main' : 'Denied — Forge kept changes local'}</div>`;
+        actions.outerHTML = `<div class="approval-resolved">${allowed ? 'Allowed — pushing to origin/main' : 'Denied — Kiln kept changes local'}</div>`;
         if (inboxCount > 0) {
           inboxCount -= 1;
           inboxBadge.textContent = String(inboxCount);
@@ -1117,11 +1117,11 @@
         placeholder: 'Message the orchestrator',
         html: () => initialOrchestratorHTML
       },
-      forge: {
-        title: 'Forge',
+      kiln: {
+        title: 'Kiln',
         dot: 'working',
         status: 'Working · 3 min',
-        placeholder: 'Message Forge directly',
+        placeholder: 'Message Kiln directly',
         html: () => `
           <div class="secondary-note">Secondary agent thread · Started by Orchestrator</div>
           <div class="block agent-block">
@@ -1132,20 +1132,20 @@
       atlas: {
         title: 'Atlas',
         dot: 'queued',
-        status: 'Queued · waits for Forge',
+        status: 'Queued · waits for Kiln',
         placeholder: 'Message Atlas directly',
         html: () => `
           <div class="secondary-note">Secondary agent thread · Queued by Orchestrator</div>
           <div class="block agent-block">
             <div class="msg-meta">Queued</div>
-            <div class="agent-text">Waiting for Forge's parser check to finish before updating <code>README.md</code> with the new test count.</div>
+            <div class="agent-text">Waiting for Kiln's parser check to finish before updating <code>README.md</code> with the new test count.</div>
           </div>`
       },
-      tend: {
-        title: 'Tend',
+      orchard: {
+        title: 'Orchard',
         dot: 'waiting',
         status: 'Waiting on you',
-        placeholder: 'Reply to Tend',
+        placeholder: 'Reply to Orchard',
         html: () => `
           <div class="secondary-note">Secondary agent thread · Waiting on your input</div>
           <div class="block agent-block">
@@ -1184,11 +1184,11 @@
         placeholder: 'Message the orchestrator',
         html: () => `
           <div class="block approval-card">
-            <div class="approval-head"><span class="dot waiting"></span><span>Push to origin/main?</span><span class="approval-source">Forge</span></div>
+            <div class="approval-head"><span class="dot waiting"></span><span>Push to origin/main?</span><span class="approval-source">Kiln</span></div>
             <div class="approval-cmd">git push origin main</div>
           </div>
           <div class="block approval-card">
-            <div class="approval-head"><span class="dot waiting"></span><span>Archive legacy billing migration?</span><span class="approval-source">Tend</span></div>
+            <div class="approval-head"><span class="dot waiting"></span><span>Archive legacy billing migration?</span><span class="approval-source">Orchard</span></div>
             <div class="approval-cmd">git mv migrations/004_billing.sql archive/</div>
           </div>`
       }

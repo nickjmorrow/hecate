@@ -1023,10 +1023,10 @@
 
         <div class="sidebar-section-label">Projects</div>
 
-        <button class="nav-row" data-view="forge" type="button">
+        <button class="nav-row" data-view="kiln" type="button">
           <span class="nav-row-left">
             <span class="status-dot dot-working live" aria-label="Working"></span>
-            <span class="nav-row-name">Forge</span>
+            <span class="nav-row-name">Kiln</span>
           </span>
           <span class="nav-row-meta">working</span>
         </button>
@@ -1039,10 +1039,10 @@
           <span class="nav-row-meta">queued</span>
         </button>
 
-        <button class="nav-row" data-view="tend" type="button">
+        <button class="nav-row" data-view="orchard" type="button">
           <span class="nav-row-left">
             <span class="status-dot dot-waiting" aria-label="Waiting on you"></span>
-            <span class="nav-row-name">Tend</span>
+            <span class="nav-row-name">Orchard</span>
           </span>
           <span class="nav-row-meta">waiting</span>
         </button>
@@ -1106,7 +1106,7 @@
             <!-- User message bubble -->
             <div class="user-turn msg-item" style="animation-delay: 0ms;">
               <div class="user-bubble">
-                Get the parser tests green in Forge, then update Atlas's README with the new test count.
+                Get the parser tests green in Kiln, then update Atlas's README with the new test count.
               </div>
               <div class="msg-meta">13:27</div>
             </div>
@@ -1114,7 +1114,7 @@
             <!-- Orchestrator flat response -->
             <div class="agent-turn">
               <div class="agent-text msg-item" style="animation-delay: 120ms;">
-                I'll start two agents: Forge fixes the parser tests, then Atlas updates its README once Forge's check passes.
+                I'll start two agents: Kiln fixes the parser tests, then Atlas updates its README once Kiln's check passes.
               </div>
 
               <!-- Small task list / progress line -->
@@ -1122,7 +1122,7 @@
                 <div class="task-row">
                   <div class="task-row-left">
                     <span class="status-dot dot-working live"></span>
-                    <span class="task-project">Forge</span>
+                    <span class="task-project">Kiln</span>
                     <span class="task-sep">—</span>
                     <span class="task-desc">Fix failing parser tests</span>
                   </div>
@@ -1135,7 +1135,7 @@
                     <span class="task-sep">—</span>
                     <span class="task-desc">Update README test count</span>
                   </div>
-                  <span class="task-meta">queued · waits for Forge</span>
+                  <span class="task-meta">queued · waits for Kiln</span>
                 </div>
               </div>
 
@@ -1148,13 +1148,13 @@
                         <polyline points="4 17 10 11 4 5" />
                         <line x1="12" y1="19" x2="20" y2="19" />
                       </svg>
-                      <span>Started agent in Forge</span>
+                      <span>Started agent in Kiln</span>
                     </span>
                     <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <polyline points="9 18 15 12 9 6" />
                     </svg>
                   </button>
-                  <div class="tool-detail">session: forge-04 · branch: fix/parser-edge-cases · model: sonnet-5.5</div>
+                  <div class="tool-detail">session: kiln-04 · branch: fix/parser-edge-cases · model: sonnet-5.5</div>
                 </div>
 
                 <div class="tool-row-wrap">
@@ -1163,7 +1163,7 @@
                       <svg class="tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <polyline points="20 6 9 17 4 12" />
                       </svg>
-                      <span>Read Forge's progress: 2 failing → 0 failing</span>
+                      <span>Read Kiln's progress: 2 failing → 0 failing</span>
                     </span>
                     <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <polyline points="9 18 15 12 9 6" />
@@ -1173,14 +1173,14 @@
                 </div>
               </div>
 
-              <!-- Inline Approval from Forge -->
-              <div class="approval-card msg-item" id="forge-approval" style="animation-delay: 480ms;">
+              <!-- Inline Approval from Kiln -->
+              <div class="approval-card msg-item" id="kiln-approval" style="animation-delay: 480ms;">
                 <div class="approval-header">
                   <span class="approval-title">Push to origin/main?</span>
-                  <span class="approval-source">Forge</span>
+                  <span class="approval-source">Kiln</span>
                 </div>
                 <div class="approval-cmd">git push origin main</div>
-                <div class="approval-actions" id="forge-approval-actions">
+                <div class="approval-actions" id="kiln-approval-actions">
                   <button class="btn-approval btn-deny" data-decision="deny" type="button">Deny (suggested)</button>
                   <button class="btn-approval btn-allow" data-decision="allow" type="button">Allow</button>
                 </div>
@@ -1188,8 +1188,8 @@
             </div>
           </div>
 
-          <!-- FORGE SECONDARY VIEW -->
-          <div class="view-panel" id="view-forge">
+          <!-- KILN SECONDARY VIEW -->
+          <div class="view-panel" id="view-kiln">
             <button class="back-link" data-view="orchestrator" type="button">← Back to Orchestrator</button>
             <div class="agent-turn">
               <div class="agent-text">
@@ -1219,25 +1219,25 @@
             <button class="back-link" data-view="orchestrator" type="button">← Back to Orchestrator</button>
             <div class="agent-turn">
               <div class="agent-text">
-                Queued by Orchestrator. Waiting for Forge's check to finish before updating <code>README.md</code> with the new test count.
+                Queued by Orchestrator. Waiting for Kiln's check to finish before updating <code>README.md</code> with the new test count.
               </div>
             </div>
           </div>
 
-          <!-- TEND SECONDARY VIEW -->
-          <div class="view-panel" id="view-tend">
+          <!-- ORCHARD SECONDARY VIEW -->
+          <div class="view-panel" id="view-orchard">
             <button class="back-link" data-view="orchestrator" type="button">← Back to Orchestrator</button>
             <div class="agent-turn">
               <div class="agent-text">
                 Migration script is ready. Waiting for your approval to run it against the local database.
               </div>
-              <div class="approval-card" id="tend-approval">
+              <div class="approval-card" id="orchard-approval">
                 <div class="approval-header">
                   <span class="approval-title">Run database migration?</span>
-                  <span class="approval-source">Tend</span>
+                  <span class="approval-source">Orchard</span>
                 </div>
                 <div class="approval-cmd">npm run db:migrate -- --env=local</div>
-                <div class="approval-actions" id="tend-approval-actions">
+                <div class="approval-actions" id="orchard-approval-actions">
                   <button class="btn-approval btn-deny" data-decision="deny" type="button">Deny</button>
                   <button class="btn-approval btn-allow" data-decision="allow" type="button">Allow</button>
                 </div>
@@ -1274,7 +1274,7 @@
                 <div class="task-row">
                   <div class="task-row-left">
                     <span class="status-dot dot-waiting"></span>
-                    <span class="task-project">Forge</span>
+                    <span class="task-project">Kiln</span>
                     <span class="task-sep">—</span>
                     <span class="task-desc">Push to origin/main?</span>
                   </div>
@@ -1283,11 +1283,11 @@
                 <div class="task-row">
                   <div class="task-row-left">
                     <span class="status-dot dot-waiting"></span>
-                    <span class="task-project">Tend</span>
+                    <span class="task-project">Orchard</span>
                     <span class="task-sep">—</span>
                     <span class="task-desc">Run database migration?</span>
                   </div>
-                  <button class="back-link" data-view="tend" type="button">Open →</button>
+                  <button class="back-link" data-view="orchard" type="button">Open →</button>
                 </div>
               </div>
             </div>
@@ -1388,9 +1388,9 @@
 
       const viewMeta = {
         orchestrator: { title: 'Orchestrator', sub: '2 active tasks', dot: 'dot-working live', placeholder: 'Ask the orchestrator…' },
-        forge:        { title: 'Forge', sub: 'working · 3 min · $0.31', dot: 'dot-working live', placeholder: 'Message Forge…' },
-        atlas:        { title: 'Atlas', sub: 'queued · waits for Forge', dot: 'dot-queued', placeholder: 'Message Atlas…' },
-        tend:         { title: 'Tend', sub: 'waiting on you', dot: 'dot-waiting', placeholder: 'Message Tend…' },
+        kiln:        { title: 'Kiln', sub: 'working · 3 min · $0.31', dot: 'dot-working live', placeholder: 'Message Kiln…' },
+        atlas:        { title: 'Atlas', sub: 'queued · waits for Kiln', dot: 'dot-queued', placeholder: 'Message Atlas…' },
+        orchard:         { title: 'Orchard', sub: 'waiting on you', dot: 'dot-waiting', placeholder: 'Message Orchard…' },
         demo:         { title: 'Demo', sub: 'done', dot: 'dot-done', placeholder: 'Message Demo…' },
         abacus:       { title: 'Abacus', sub: 'failed', dot: 'dot-failed', placeholder: 'Message Abacus…' },
         inbox:        { title: 'Inbox', sub: 'waiting on you', dot: 'dot-waiting', placeholder: 'Ask the orchestrator…' }

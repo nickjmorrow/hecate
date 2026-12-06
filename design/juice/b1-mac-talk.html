@@ -931,8 +931,8 @@
 
     <main class="stage">
 
-      <!-- WINDOW 1: BOARD WITH FORGE SELECTED (WORKING) -->
-      <section class="window-block" aria-label="Hecate Mac window — Forge working">
+      <!-- WINDOW 1: BOARD WITH KILN SELECTED (WORKING) -->
+      <section class="window-block" aria-label="Hecate Mac window — Kiln working">
         <div class="mac-window">
           <aside class="sidebar" aria-label="Sidebar navigation">
             <div class="sidebar-top">
@@ -1008,7 +1008,7 @@
                       <div class="proj-top">
                         <div class="proj-name-wrap">
                           <span class="state-dot dot-working" aria-hidden="true"></span>
-                          <span class="proj-name">Forge</span>
+                          <span class="proj-name">Kiln</span>
                         </div>
                         <span class="state-pill pill-working">Working</span>
                       </div>
@@ -1028,7 +1028,7 @@
                       <div class="proj-top">
                         <div class="proj-name-wrap">
                           <span class="state-dot dot-waiting" aria-hidden="true"></span>
-                          <span class="proj-name">Tend</span>
+                          <span class="proj-name">Orchard</span>
                         </div>
                         <span class="state-pill pill-waiting">Waiting on you</span>
                       </div>
@@ -1069,11 +1069,11 @@
               </div>
             </div>
 
-            <!-- Right Column: Forge Conversation -->
+            <!-- Right Column: Kiln Conversation -->
             <div class="conv-pane">
               <div class="pane-toolbar">
                 <div class="conv-header-left">
-                  <span class="pane-sub">Board / Forge</span>
+                  <span class="pane-sub">Board / Kiln</span>
                   <span class="state-pill pill-working" id="forgeStatusPill">Working</span>
                 </div>
                 <div class="conv-header-right">
@@ -1129,8 +1129,8 @@
                   </div>
                   <div class="cmd-box">git push origin main</div>
                   <div class="approval-actions">
-                    <button type="button" class="btn-allow js-forge-approve">Allow</button>
-                    <button type="button" class="btn-deny js-forge-deny">
+                    <button type="button" class="btn-allow js-kiln-approve">Allow</button>
+                    <button type="button" class="btn-deny js-kiln-deny">
                       <span>Deny</span>
                       <span class="suggested-label">Suggested</span>
                     </button>
@@ -1142,7 +1142,7 @@
 
               <div class="composer-wrap">
                 <form class="composer-box" id="forgeForm">
-                  <input type="text" class="composer-input" id="forgeInput" placeholder="Message Forge…" aria-label="Message Forge">
+                  <input type="text" class="composer-input" id="forgeInput" placeholder="Message Kiln…" aria-label="Message Kiln">
                   <button type="submit" class="send-btn" aria-label="Send message">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
                   </button>
@@ -1152,7 +1152,7 @@
             </div>
           </div>
         </div>
-        <div class="window-caption">1. Board — Forge selected and working</div>
+        <div class="window-caption">1. Board — Kiln selected and working</div>
       </section>
 
       <!-- WINDOW 2: BOARD WITH DEMO SELECTED (DONE) + ATLAS FAILED -->
@@ -1252,7 +1252,7 @@
                       <div class="proj-top">
                         <div class="proj-name-wrap">
                           <span class="state-dot dot-working" aria-hidden="true"></span>
-                          <span class="proj-name">Forge</span>
+                          <span class="proj-name">Kiln</span>
                         </div>
                         <span class="state-pill pill-working">Working</span>
                       </div>
@@ -1272,7 +1272,7 @@
                       <div class="proj-top">
                         <div class="proj-name-wrap">
                           <span class="state-dot dot-waiting" aria-hidden="true"></span>
-                          <span class="proj-name">Tend</span>
+                          <span class="proj-name">Orchard</span>
                         </div>
                         <span class="state-pill pill-waiting">Waiting on you</span>
                       </div>
@@ -1382,13 +1382,13 @@
 
   <script>
     (function () {
-      /* Window 1: Forge inline approval */
+      /* Window 1: Kiln inline approval */
       const approval = document.getElementById('forgeApproval');
       if (approval) {
-        approval.querySelector('.js-forge-approve').addEventListener('click', () => {
+        approval.querySelector('.js-kiln-approve').addEventListener('click', () => {
           approval.innerHTML = '<div class="approval-head"><span class="approval-title">Push to origin/main?</span><span class="state-pill pill-done">Allowed</span></div>';
         });
-        approval.querySelector('.js-forge-deny').addEventListener('click', () => {
+        approval.querySelector('.js-kiln-deny').addEventListener('click', () => {
           approval.innerHTML = '<div class="approval-head"><span class="approval-title">Push to origin/main?</span><span class="kind-tag">Denied</span></div>';
         });
       }

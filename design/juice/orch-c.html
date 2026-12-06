@@ -1059,9 +1059,9 @@
         <div class="sidebar-section-label">Projects</div>
 
         <nav class="project-list" aria-label="Projects">
-          <button class="nav-item" data-view="forge" type="button">
+          <button class="nav-item" data-view="kiln" type="button">
             <span class="state-mark" title="Working"><span class="dot dot-working"></span></span>
-            <span class="nav-label">Forge</span>
+            <span class="nav-label">Kiln</span>
             <span class="nav-meta">working</span>
           </button>
 
@@ -1071,9 +1071,9 @@
             <span class="nav-meta">queued</span>
           </button>
 
-          <button class="nav-item" data-view="tend" type="button">
+          <button class="nav-item" data-view="orchard" type="button">
             <span class="state-mark" title="Waiting on you"><span class="dot dot-waiting"></span></span>
-            <span class="nav-label">Tend</span>
+            <span class="nav-label">Orchard</span>
             <span class="nav-meta">waiting</span>
           </button>
 
@@ -1144,13 +1144,13 @@
           <div class="transcript-col" id="viewOrchestrator">
             <!-- User Message Bubble -->
             <div class="msg-user">
-              Get the parser tests green in Forge, then update Atlas's README with the new test count.
+              Get the parser tests green in Kiln, then update Atlas's README with the new test count.
             </div>
 
             <!-- Orchestrator Flat Response -->
             <div class="msg-agent">
               <p class="agent-text">
-                I'll start two agents: Forge fixes the parser tests, then Atlas updates its README once Forge's check passes.
+                I'll start two agents: Kiln fixes the parser tests, then Atlas updates its README once Kiln's check passes.
               </p>
 
               <!-- Task List / Progress -->
@@ -1161,7 +1161,7 @@
                 </div>
                 <div class="task-row">
                   <span class="state-mark"><span class="dot dot-working"></span></span>
-                  <span class="task-project">Forge</span>
+                  <span class="task-project">Kiln</span>
                   <span class="task-desc">Fix failing parser tests</span>
                   <span class="task-meta"><span class="status-working">working</span> · 3 min · $0.31</span>
                 </div>
@@ -1169,7 +1169,7 @@
                   <span class="state-mark"><span class="dot dot-queued"></span></span>
                   <span class="task-project">Atlas</span>
                   <span class="task-desc">Update README test count</span>
-                  <span class="task-meta">queued · waits for Forge</span>
+                  <span class="task-meta">queued · waits for Kiln</span>
                 </div>
               </div>
 
@@ -1180,7 +1180,7 @@
                     <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <polyline points="9 18 15 12 9 6" />
                     </svg>
-                    <span>Started agent in Forge</span>
+                    <span>Started agent in Kiln</span>
                   </button>
                   <div class="tool-detail">
                     branch: fix/parser-tests · brief: Run pytest on tests/parser/, resolve failures, report final count.
@@ -1192,7 +1192,7 @@
                     <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <polyline points="9 18 15 12 9 6" />
                     </svg>
-                    <span>Read Forge's progress: 2 failing → 0 failing</span>
+                    <span>Read Kiln's progress: 2 failing → 0 failing</span>
                   </button>
                   <div class="tool-detail">
                     pytest tests/parser/ — 48 passed in 1.42s (fixed edge-case tokenizer escape and empty block AST node).
@@ -1204,7 +1204,7 @@
               <div class="approval-card" id="approvalCard">
                 <div class="approval-top">
                   <div class="approval-title">
-                    <span class="approval-source">Forge</span>
+                    <span class="approval-source">Kiln</span>
                     <span>Push to origin/main?</span>
                   </div>
                 </div>
@@ -1423,8 +1423,8 @@
       const viewSecondary = document.getElementById('viewSecondary');
 
       const secondaryViews = {
-        forge: {
-          title: 'Forge',
+        kiln: {
+          title: 'Kiln',
           sub: 'working · 3 min · $0.31',
           html: `
             <div class="secondary-card">
@@ -1438,19 +1438,19 @@
         },
         atlas: {
           title: 'Atlas',
-          sub: 'queued · waits for Forge',
+          sub: 'queued · waits for Kiln',
           html: `
             <div class="secondary-card">
               <div>
                 <div class="secondary-card-title">Update README test count</div>
-                <div class="secondary-card-sub">Queued by Orchestrator — starts automatically once Forge finishes.</div>
+                <div class="secondary-card-sub">Queued by Orchestrator — starts automatically once Kiln finishes.</div>
               </div>
               <span class="secondary-mono">queued</span>
             </div>
           `
         },
-        tend: {
-          title: 'Tend',
+        orchard: {
+          title: 'Orchard',
           sub: 'waiting on you',
           html: `
             <div class="secondary-card">
@@ -1494,14 +1494,14 @@
           html: `
             <div class="secondary-card">
               <div>
-                <div class="secondary-card-title">Forge — Push to origin/main?</div>
+                <div class="secondary-card-title">Kiln — Push to origin/main?</div>
                 <div class="secondary-card-sub">git push origin main</div>
               </div>
               <span class="secondary-mono" style="color:var(--state-amber)">approval</span>
             </div>
             <div class="secondary-card">
               <div>
-                <div class="secondary-card-title">Tend — Waiting for your input</div>
+                <div class="secondary-card-title">Orchard — Waiting for your input</div>
                 <div class="secondary-card-sub">Confirm migration plan before running</div>
               </div>
               <span class="secondary-mono" style="color:var(--state-amber)">waiting</span>
@@ -1512,9 +1512,9 @@
           title: 'Costs',
           sub: '$4.12 of $25 this month',
           html: `
-            <div class="secondary-card"><div class="secondary-card-title">Forge</div><span class="secondary-mono">$1.84</span></div>
+            <div class="secondary-card"><div class="secondary-card-title">Kiln</div><span class="secondary-mono">$1.84</span></div>
             <div class="secondary-card"><div class="secondary-card-title">Atlas</div><span class="secondary-mono">$1.12</span></div>
-            <div class="secondary-card"><div class="secondary-card-title">Tend</div><span class="secondary-mono">$0.74</span></div>
+            <div class="secondary-card"><div class="secondary-card-title">Orchard</div><span class="secondary-mono">$0.74</span></div>
             <div class="secondary-card"><div class="secondary-card-title">Abacus</div><span class="secondary-mono">$0.42</span></div>
           `
         }
