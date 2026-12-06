@@ -1,8 +1,8 @@
 import SharedUI
 import SwiftUI
 
-/// Estimated spend this month against the hard cap, all time, per project and per goal, as in design B: a card
-/// with the month's figure and a thin bar, then a card per project or goal with its share as a bar. Estimates from
+/// Usage as in design B1 and, on an API key, as close to Claude Code's /usage as a key allows: this month against the
+/// hard cap with what is left, all time, then by model, by project, by goal, and the latest sessions. Estimates from
 /// the Agent SDK, not billing.
 public struct CostsView: View {
     @Environment(HubStore.self) private var store
@@ -27,7 +27,7 @@ public struct CostsView: View {
                                 Text("of \(Money.usd(spend.monthCapUsd))").textRole(.callout).foregroundStyle(ThemeColor.dim)
                             }
                             Text("Estimated spend against the hard monthly cap").textRole(.fine).foregroundStyle(ThemeColor.dim)
-                            ProgressLine(used, tone: used >= 1 ? .danger : used >= 0.8 ? .warning : .accent, thickness: Space.xs, label: "Monthly cap used")
+                            ProgressLine(used, tone: used >= 1 ? .danger : used >= 0.8 ? .warning : .info, thickness: Space.xs, label: "Monthly cap used")
                                 .padding(.top, Space.xs)
                             HStack {
                                 Text(String(format: "%.1f%% used", used * 100))
@@ -48,17 +48,31 @@ public struct CostsView: View {
                     .cardSurface(.compact)
                     .accessibilityElement(children: .combine)
 
+                    if !spend.byModel.isEmpty {
+                        let tones: [Chip.Tone] = [.info, .done, .accent, .warning]
+                        CostGroup(title: "By model", rows: spend.byModel.enumerated().map { i, m in
+                            CostLine(id: m.model, title: ModelName.display(m.model), dot: nil, value: Money.usd(m.usd),
+                                     meta: "\(m.sessions) \(m.sessions == 1 ? "session" : "sessions") · \(Tokens.short(m.inputTokens)) in, \(Tokens.short(m.outputTokens)) out",
+                                     share: spend.monthUsd > 0 ? m.usd / spend.monthUsd : 0, tone: tones[i % tones.count])
+                        })
+                    }
+
                     let projects = board.projects.sorted { $0.costUsd > $1.costUsd }
                     let top = max(projects.first?.costUsd ?? 0, 0.000_001)
-                    CostGroup(title: "Projects", rows: projects.map {
-                        CostLine(id: $0.id, title: $0.name, state: $0.state, value: Money.of($0.costUsd, cap: $0.budgetUsd),
-                                 share: Self.share($0.costUsd, cap: $0.budgetUsd, top: top), meta: nil)
+                    CostGroup(title: "By project", rows: projects.map {
+                        CostLine(id: $0.id, title: $0.name, dot: $0.state.tone, value: Money.usd($0.costUsd), meta: $0.budgetUsd.map { "of \(Money.usd($0)) cap" },
+                                 share: Self.share($0.costUsd, cap: $0.budgetUsd, top: top), tone: $0.state.tone)
                     })
                     if !board.goals.isEmpty {
-                        CostGroup(title: "Goals", rows: board.goals.map { g in
-                            CostLine(id: g.id, title: g.title, state: nil, value: Money.of(g.costUsd, cap: g.budgetUsd),
-                                     share: g.budgetUsd.map { $0 > 0 ? g.costUsd / $0 : 0 },
-                                     meta: "\(g.projects.filter(\.done).count) of \(g.projects.count) projects done")
+                        CostGroup(title: "By goal", rows: board.goals.map { g in
+                            CostLine(id: g.id, title: g.title, dot: nil, value: Money.usd(g.costUsd), meta: Money.of(g.costUsd, cap: g.budgetUsd),
+                                     share: nil, tone: .info)
+                        })
+                    }
+                    if !spend.recent.isEmpty {
+                        CostGroup(title: "Recent sessions", rows: spend.recent.enumerated().map { i, r in
+                            CostLine(id: "\(i)", title: store.project(r.projectId)?.name ?? r.projectId, dot: nil, value: Money.usd(r.usd),
+                                     meta: Self.sessionLine(r), share: nil, tone: .info)
                         })
                     }
                     Text("Estimates from the Agent SDK, not your bill. The runner enforces the cap.").textRole(.footnote).foregroundStyle(ThemeColor.dim)
@@ -76,18 +90,41 @@ public struct CostsView: View {
         if let cap { return cap > 0 ? cost / cap : 0 }
         return cost / top
     }
+
+    /// "Sonnet 5.5 · check · 4 min · 2 min ago".
+    static func sessionLine(_ r: Board.SessionUse) -> String {
+        var parts = [ModelName.display(r.model)]
+        if r.role == "verifier" { parts.append("check") }
+        if let start = r.startedAt, r.at.timeIntervalSince(start) >= 1 { parts.append(DisplayFormat.duration(seconds: Int(r.at.timeIntervalSince(start)))) }
+        parts.append(DisplayFormat.ago(r.at))
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// "1.2k", "34k", "1.1M": token counts the way Claude Code abbreviates them.
+enum Tokens {
+    static func short(_ n: Int) -> String {
+        switch n {
+        case ..<1000: "\(n)"
+        case ..<1_000_000: String(format: n < 10000 ? "%.1fk" : "%.0fk", Double(n) / 1000)
+        default: String(format: "%.1fM", Double(n) / 1_000_000)
+        }
+    }
 }
 
 struct CostLine: Identifiable {
     let id: String
     let title: String
-    let state: ProjectState?
+    /// A state dot before the title, in this tone.
+    let dot: Chip.Tone?
     let value: String
-    /// Its bar: against its own cap when it has one, else against the biggest spender. Nil: no bar.
-    let share: Double?
     let meta: String?
+    /// Its bar, 0 to 1. Nil: no bar.
+    let share: Double?
+    let tone: Chip.Tone
 }
 
+/// A group of B1's cost rows in one card: name and amount, a line below, a thin bar.
 struct CostGroup: View {
     let title: String
     let rows: [CostLine]
@@ -95,22 +132,27 @@ struct CostGroup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             SectionLabel(title)
-            VStack(spacing: Look.cardGap) {
-                ForEach(rows) { row in
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    if index > 0 { Divider().overlay(ThemeColor.line) }
                     VStack(alignment: .leading, spacing: Space.xs + Space.xxs) {
                         HStack(spacing: Space.s) {
-                            if let state = row.state { StateDot(state: state) }
+                            if let dot = row.dot {
+                                Circle().fill(dot.color).frame(width: Look.dot, height: Look.dot).accessibilityHidden(true)
+                            }
                             Text(row.title).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
                             Spacer(minLength: Space.s)
                             Text(row.value).textRole(.callout, weight: .semibold).monospacedDigit().foregroundStyle(ThemeColor.text)
                         }
                         if let meta = row.meta { Text(meta).textRole(.fine).foregroundStyle(ThemeColor.dim) }
-                        if let share = row.share { ProgressLine(min(max(share, 0), 1), thickness: Space.xs) }
+                        if let share = row.share { ProgressLine(min(max(share, 0), 1), tone: row.tone, thickness: Space.xs) }
                     }
-                    .cardSurface(.compact)
+                    .padding(.horizontal, Space.l)
+                    .padding(.vertical, Space.m)
                     .accessibilityElement(children: .combine)
                 }
             }
+            .cardSurface(.rows)
         }
     }
 }

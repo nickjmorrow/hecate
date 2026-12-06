@@ -18,6 +18,40 @@ public struct Board: Codable, Equatable, Sendable {
         public var monthUsd: Double
         public var monthCapUsd: Double
         public var totalUsd: Double
+        /// This month by model, biggest first (Claude Code's /usage view, on a key).
+        public var byModel: [ModelUse]
+        /// The latest sessions' costs, newest first.
+        public var recent: [SessionUse]
+
+        enum CodingKeys: String, CodingKey { case monthUsd, monthCapUsd, totalUsd, byModel, recent }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            monthUsd = try c.decode(Double.self, forKey: .monthUsd)
+            monthCapUsd = try c.decode(Double.self, forKey: .monthCapUsd)
+            totalUsd = try c.decode(Double.self, forKey: .totalUsd)
+            byModel = try c.decodeIfPresent([ModelUse].self, forKey: .byModel) ?? []
+            recent = try c.decodeIfPresent([SessionUse].self, forKey: .recent) ?? []
+        }
+    }
+
+    public struct ModelUse: Codable, Equatable, Sendable {
+        public var model: String
+        public var usd: Double
+        public var inputTokens: Int
+        public var outputTokens: Int
+        public var sessions: Int
+    }
+
+    public struct SessionUse: Codable, Equatable, Sendable {
+        public var projectId: String
+        public var role: String
+        public var model: String?
+        public var usd: Double
+        public var inputTokens: Int
+        public var outputTokens: Int
+        public var startedAt: Date?
+        public var at: Date
     }
 }
 

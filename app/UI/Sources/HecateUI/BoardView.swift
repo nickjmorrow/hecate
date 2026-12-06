@@ -48,8 +48,8 @@ public struct BoardView: View {
     }
 }
 
-/// A project card as in B: dot, name and state word on top; what it is doing now (or last did) and when; then the
-/// verdict, what it needs from you, or "Running" on the left and its cost on the right.
+/// A project card as in B1: dot, name and state word on top; what it is doing now (or last did) and when; then the
+/// verdict, what it needs from you, or "Running" on the left and its cost on the right. State is a tinted pill.
 struct ProjectRowView: View {
     let project: ProjectRow
 
@@ -61,7 +61,7 @@ struct ProjectRowView: View {
                 StateDot(state: project.state)
                 Text(project.name).textRole(.headline, weight: .semibold).foregroundStyle(ThemeColor.text).lineLimit(1)
                 Spacer(minLength: Space.s)
-                Text(project.state.label).textRole(.fine, weight: .medium).foregroundStyle(project.state.tint)
+                Chip(project.state.label, tone: project.state.tone)
             }
             if showsNow, let doing = project.doing {
                 ActivityLine(prefix: "Now:", text: doing, when: project.stateAt.map { "since \(DisplayFormat.ago($0))" })
@@ -86,7 +86,7 @@ struct ProjectRowView: View {
             Label(project.openItems == 1 ? "1 item for you" : "\(project.openItems) items for you", systemImage: "exclamationmark.circle")
                 .textRole(.fine).foregroundStyle(ThemeColor.warning)
         } else if project.state.isLive {
-            Label("Running", systemImage: "arrow.triangle.2.circlepath").textRole(.fine).foregroundStyle(ThemeColor.dim)
+            Label(project.state == .checking ? "Checking" : "Running", systemImage: "clock").textRole(.fine).foregroundStyle(project.state.tint)
         } else if let v = project.verdict {
             Label(v.passed ? "check passed" : "check failed", systemImage: v.passed ? "checkmark.circle" : "xmark.circle")
                 .textRole(.fine).foregroundStyle(v.passed ? ThemeColor.done : ThemeColor.danger)
@@ -150,8 +150,8 @@ struct LoadingOrError: View {
     }
 }
 
-/// One project, in B's language: a summary card (state, since when, cost of its cap, this month), the independent
-/// check's verdict, then the session's activity as it happens.
+/// One project, as in B1: its name with state, since when and its goal; two tiles (cost of its cap, this month);
+/// the independent check as a tinted note; then the session's activity as a dotted list.
 struct ProjectDetailView: View {
     @Environment(HubStore.self) private var store
     let projectID: String
@@ -161,30 +161,20 @@ struct ProjectDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Look.sectionGap) {
                 if let p = store.project(projectID) {
-                    VStack(alignment: .leading, spacing: Space.s) {
-                        HStack(spacing: Space.s) {
-                            StateDot(state: p.state)
-                            Text(p.state.label).textRole(.callout, weight: .semibold).foregroundStyle(p.state.tint)
-                            if let at = p.stateAt { Text("since \(DisplayFormat.ago(at))").textRole(.fine).foregroundStyle(ThemeColor.dim) }
-                            Spacer(minLength: Space.s)
-                            Text(Money.of(p.costUsd, cap: p.budgetUsd)).textRole(.fine, weight: .medium).monospacedDigit().foregroundStyle(ThemeColor.dim)
-                        }
-                        if let doing = p.doing, p.state.isLive || p.state == .queued { ActivityLine(prefix: "Now:", text: doing) }
-                        if let last = p.lastDone { ActivityLine(prefix: "Last:", text: last) }
-                        Text("This month \(Money.usd(p.monthCostUsd))").textRole(.fine).foregroundStyle(ThemeColor.dim)
+                    Text(subtitle(p)).textRole(.secondary).foregroundStyle(ThemeColor.dim)
+
+                    HStack(alignment: .top, spacing: Look.cardGap) {
+                        Tile(label: p.budgetUsd == nil ? "Cost" : "Cost of cap", value: Money.usd(p.costUsd),
+                             detail: p.budgetUsd.map { "of \(Money.usd($0)) cap" })
+                        Tile(label: "This month", value: Money.usd(p.monthCostUsd), detail: runs)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .cardSurface(.compact)
-                    .accessibilityElement(children: .combine)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     if let v = p.verdict {
                         VStack(alignment: .leading, spacing: Space.s) {
                             SectionLabel("Independent check")
-                            Label(v.text, systemImage: v.passed ? "checkmark.circle" : "xmark.circle")
-                                .textRole(.secondary)
-                                .foregroundStyle(v.passed ? ThemeColor.done : ThemeColor.danger)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .cardSurface(.compact)
+                            Notice(v.passed ? "Check passed" : "Check failed", message: "\u{201C}\(v.text)\u{201D}",
+                                   tone: v.passed ? .done : .danger, systemImage: v.passed ? "checkmark.circle" : "xmark.circle")
                         }
                     }
                 }
@@ -192,11 +182,12 @@ struct ProjectDetailView: View {
                     VStack(alignment: .leading, spacing: Space.s) {
                         SectionLabel("Activity")
                         VStack(spacing: 0) {
-                            ForEach(Array(events.reversed().enumerated()), id: \.element.id) { index, e in
-                                if index > 0 { Divider().overlay(ThemeColor.line) }
-                                EventRow(event: e)
+                            ForEach(events.reversed()) { e in
+                                let line = EventText.line(e)
+                                TimelineRow(title: line.title, detail: line.detail, time: DisplayFormat.ago(e.at), tone: EventText.tone(e))
                             }
                         }
+                        .padding(.vertical, Space.xs)
                         .cardSurface(.rows)
                     }
                 }
@@ -205,27 +196,43 @@ struct ProjectDetailView: View {
         }
         .screenSurface()
         .navigationTitle(store.project(projectID)?.name ?? projectID)
+        .toolbar {
+            if let p = store.project(projectID) { ToolbarItem { Chip(p.state.label, tone: p.state.tone) } }
+        }
         .task(id: store.board?.seq) {
             if let client = store.client, let e = try? await client.events(project: projectID) { events = e }
         }
     }
+
+    /// "Done since 2 min ago · Demo greeting".
+    private func subtitle(_ p: ProjectRow) -> String {
+        var parts = [p.state.label + (p.stateAt.map { " since \(DisplayFormat.ago($0))" } ?? "")]
+        if let goal = store.board?.goals.first(where: { $0.projects.contains { $0.projectId == p.id } }) { parts.append(goal.title) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// "Sonnet 5.5 · 2 runs", from this month's sessions of this project.
+    private var runs: String? {
+        let mine = (store.board?.spend.recent ?? []).filter { $0.projectId == projectID }
+        guard let last = mine.first else { return nil }
+        return "\(ModelName.display(last.model)) · \(mine.count) \(mine.count == 1 ? "run" : "runs")"
+    }
 }
 
-struct EventRow: View {
-    let event: HubEvent
+/// A small figure with its label above and a line below, two to a row (B1's project tiles).
+struct Tile: View {
+    let label: String
+    let value: String
+    var detail: String?
+
     var body: some View {
-        let line = EventText.line(event)
         VStack(alignment: .leading, spacing: Space.xxs) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(line.title).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
-                Spacer(minLength: Space.s)
-                Text(DisplayFormat.ago(event.at)).textRole(.fine).foregroundStyle(ThemeColor.dim)
-            }
-            if let d = line.detail, !d.isEmpty { Text(d).textRole(.secondary).foregroundStyle(ThemeColor.dim).lineLimit(6) }
+            Text(label).textRole(.fine).foregroundStyle(ThemeColor.dim)
+            Text(value).textRole(.figureSmall).foregroundStyle(ThemeColor.text)
+            if let detail { Text(detail).textRole(.fine).foregroundStyle(ThemeColor.dim) }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Space.l)
-        .padding(.vertical, Space.m)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .cardSurface(.compact)
         .accessibilityElement(children: .combine)
     }
 }

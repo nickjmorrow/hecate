@@ -459,6 +459,35 @@ export class Store {
       .run(c.projectId, c.taskId ?? null, goalId, c.sessionId ?? null, c.role, c.usd, c.inputTokens ?? 0, c.outputTokens ?? 0, c.model ?? null);
   }
 
+  /** Usage by model since a time, as Claude Code's /usage shows it: spend, tokens and sessions per model. */
+  usageByModel(since: string): { model: string; usd: number; inputTokens: number; outputTokens: number; sessions: number }[] {
+    const rows = this.db
+      .prepare(
+        "SELECT COALESCE(model, 'unknown') AS model, SUM(usd) AS usd, SUM(input_tokens) AS i, SUM(output_tokens) AS o, COUNT(DISTINCT COALESCE(session_id, id)) AS n FROM costs WHERE at >= ? GROUP BY 1 ORDER BY 2 DESC",
+      )
+      .all(since) as Row[];
+    return rows.map((r) => ({ model: String(r.model), usd: Number(r.usd), inputTokens: Number(r.i), outputTokens: Number(r.o), sessions: Number(r.n) }));
+  }
+
+  /** The latest sessions' costs, newest first: which project, worker or verifier, which model, how long and how much. */
+  recentSessions(limit = 10): { projectId: string; role: string; model: string | null; usd: number; inputTokens: number; outputTokens: number; startedAt: string | null; at: string }[] {
+    const rows = this.db
+      .prepare(
+        "SELECT c.project_id AS p, c.role AS role, c.model AS model, c.usd AS usd, c.input_tokens AS i, c.output_tokens AS o, s.started_at AS started, c.at AS at FROM costs c LEFT JOIN sessions s ON s.id = c.session_id ORDER BY c.id DESC LIMIT ?",
+      )
+      .all(limit) as Row[];
+    return rows.map((r) => ({
+      projectId: String(r.p),
+      role: String(r.role),
+      model: r.model == null ? null : String(r.model),
+      usd: Number(r.usd),
+      inputTokens: Number(r.i),
+      outputTokens: Number(r.o),
+      startedAt: r.started == null ? null : String(r.started),
+      at: String(r.at),
+    }));
+  }
+
   spent(where: { projectId?: string; goalId?: string; taskId?: string; since?: string }): number {
     const clauses: string[] = [];
     const args: string[] = [];

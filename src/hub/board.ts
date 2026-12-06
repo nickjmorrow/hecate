@@ -134,7 +134,7 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now()) {
     at: new Date(now).toISOString(),
     seq: store.lastSeq(),
     runner: { online, lastSeen: store.runnerLastSeen() },
-    spend: { monthUsd: store.spent({ since }), monthCapUsd: monthlyCapUsd, totalUsd: store.spent({}) },
+    spend: { monthUsd: store.spent({ since }), monthCapUsd: monthlyCapUsd, totalUsd: store.spent({}), byModel: store.usageByModel(since), recent: store.recentSessions() },
     projects,
     goals,
   };

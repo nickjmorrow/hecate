@@ -74,3 +74,16 @@ let inboxJSON = """
     #expect(AppTab(url: URL(string: "hecate://open?tab=inbox")!) == .inbox)
     #expect(AppTab(url: URL(string: "hecate://open?tab=nope")!) == nil)
 }
+
+@Test func modelNamesAndTokens() throws {
+    #expect(ModelName.display("claude-sonnet-5-5") == "Sonnet 5.5")
+    #expect(ModelName.display("claude-haiku-5-5-20261001") == "Haiku 5.5")
+    #expect(ModelName.display(nil) == "Unknown model")
+    #expect(Tokens.short(950) == "950")
+    #expect(Tokens.short(1200) == "1.2k")
+    #expect(Tokens.short(34000) == "34k")
+    let json = #"{"monthUsd":0.5,"monthCapUsd":25,"totalUsd":0.5,"byModel":[{"model":"claude-sonnet-5-5","usd":0.3,"inputTokens":1200,"outputTokens":300,"sessions":1}],"recent":[{"projectId":"demo","role":"worker","model":"claude-sonnet-5-5","usd":0.3,"inputTokens":1200,"outputTokens":300,"startedAt":"2026-12-06T04:25:09.603Z","at":"2026-12-06T04:29:09.603Z"}]}"#
+    let spend = try HubJSON.decoder.decode(Board.Spend.self, from: Data(json.utf8))
+    #expect(spend.byModel.first?.sessions == 1)
+    #expect(CostsView.sessionLine(spend.recent[0]).hasPrefix("Sonnet 5.5 · 4"))
+}

@@ -2,7 +2,7 @@ import SharedUI
 import SwiftUI
 
 /// One inbox for every question and approval from every project. Each has a suggested answer;
-/// "Use all suggestions" answers the questions only, never an approval. Design B (see Look.swift).
+/// "Use all suggestions" answers the questions only, never an approval. Design B1 (see Look.swift).
 public struct InboxView: View {
     @Environment(HubStore.self) private var store
 
@@ -70,7 +70,7 @@ struct AnsweredRow: View {
     }
 }
 
-/// A question or approval, as in B: project and kind, the title, the exact command for an approval, the options
+/// A question or approval, as in B1: project and kind, the title, the exact command for an approval, the options
 /// with the suggested one picked, then Answer and Use suggestion side by side.
 struct InboxCard: View {
     @Environment(HubStore.self) private var store
@@ -86,7 +86,7 @@ struct InboxCard: View {
             HStack(spacing: Space.s) {
                 Text(store.project(item.projectId)?.name ?? item.projectId).textRole(.fine, weight: .medium).foregroundStyle(ThemeColor.dim)
                 Spacer(minLength: 0)
-                Chip(isApproval ? "Approval" : "Question", tone: isApproval ? .danger : .neutral)
+                Chip(isApproval ? "Approval" : "Question", tone: isApproval ? .danger : .info)
             }
             .accessibilityElement(children: .combine)
 
@@ -128,7 +128,7 @@ struct InboxCard: View {
     }
 }
 
-/// One answer as in B: a radio mark and its label, "Suggested" in green on the default (in red when the default is
+/// One answer as in B1: a radio mark and its label, "Suggested" in green on the default (in red when the default is
 /// to refuse), and an outline in the accent on the picked one (red when it refuses).
 struct OptionRow: View {
     let option: Option

@@ -7,6 +7,7 @@ A personal orchestration app for Claude agents: a hub and a runner on one Mac st
 - **One board**: every project with its state (working, waiting on you, checking, done, failed, stuck), what it is doing now or last did, how long ago, the independent check's verdict and its cost. The state is worked out by the hub from events, never typed by an agent. Goals that span projects show one progress ring each.
 - **One inbox**: an agent's question (`AskUserQuestion`) or a tool call that needs a yes becomes an inbox item with 2 to 4 options and a suggested answer. The session waits until the answer comes from the app; no agent can answer one. Approvals show the exact command and suggest Deny. "Use all suggestions" answers questions only, never approvals.
 - **An independent check**: when a session ends, a separate read-only verifier session compares the work with the brief. Only a pass marks the project done; a fail sends it back once with the reason.
+- **Usage like Claude Code's**: Costs shows this month against the cap with what is left, all time, spend and tokens by model, by project and by goal, and the latest sessions with model and duration.
 - **Hard spend caps**: per month (default $25), per task ($2), per project and per goal. The runner checks them before each session and passes what is left as the session's budget; running tasks hold their share so two tasks cannot both spend the last dollars.
 - **Sandboxed sessions**: shell commands run inside the macOS sandbox (Seatbelt) with no opt-out. They cannot read Hecate's tokens or the API key, cannot reach the hub, and reach only the hosts on an allowlist (default: the npm registry).
 - **Live apps**: the Mac and iPhone apps refresh whenever the hub's event stream says something changed. Each install has its own token.
@@ -55,7 +56,7 @@ Hub data lives in `~/.hecate/` (database, token hashes). Settings go in `~/.heca
 | `port` | Hub port on `127.0.0.1` | `8803` |
 | `monthlyCapUsd`, `perTaskCapUsd` | Hard spend caps | `25`, `2` |
 | `apiKeyFile` | File holding the Anthropic API key (mode 600) | `~/.hecate/anthropic-api-key` |
-| `model`, `verifierModel` | Models for the work and the check | `claude-sonnet-5-5` |
+| `model`, `verifierModel` | Models for the work and the check: a full model ID or a Claude Code alias (`sonnet`, `opus`, `haiku`) | `claude-sonnet-5-5` |
 | `allowedDomains` | Hosts sandboxed shell commands may reach | `["registry.npmjs.org"]` |
 
 `HECATE_HOME` moves `~/.hecate`. The hub has no accounts and no TLS of its own: keep it on localhost, or put it behind a private network (for example `tailscale serve`, never a public tunnel) so only your devices reach it.
@@ -75,14 +76,14 @@ To build it yourself, change `bundleIdPrefix` in `app/App/project.yml` and set y
 ```sh
 npm test                                # node:test: 20 tests in 3 files
 npm run typecheck
-app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 7 Swift tests
+app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 8 Swift tests
 ```
 
-The Node tests cover the hub API and token roles, caps and spend holds, releasing half-done tasks when the runner restarts, the guard's decisions, and end-to-end runs on the stand-in model: a question answered from the inbox, an approval, the verifier's verdict, the cap stopping a session, and a session trying seven ways out of the sandbox (reading the runner token, calling the hub, writing outside the project, asking to run unsandboxed) while the same call from outside the sandbox succeeds. The Swift tests decode the hub's JSON and check pairing links, money formatting and event text.
+The Node tests cover the hub API and token roles, caps and spend holds, releasing half-done tasks when the runner restarts, the guard's decisions, and end-to-end runs on the stand-in model: a question answered from the inbox, an approval, the verifier's verdict, the cap stopping a session, and a session trying seven ways out of the sandbox (reading the runner token, calling the hub, writing outside the project, asking to run unsandboxed) while the same call from outside the sandbox succeeds. The Swift tests decode the hub's JSON (board, inbox, usage) and check pairing links, money, model names, token counts and event text.
 
 ## Status
 
-First version, run on one Mac with the stand-in model. Not yet checked: a real model run, the iPhone app against a live hub, and clicks on the app's buttons by a test. Known limits: sandboxed commands can still read files outside Hecate's own folder that the user can read; spend holds live in the hub's memory; one runner at a time.
+First version, run on one Mac with the stand-in model. The Mac app and the iPhone app (in a simulator) have been seen live against the hub. Not yet checked: a real model run, and the inbox's Answer buttons pressed in the app (answers so far went through the same hub endpoint). Known limits: sandboxed commands can still read files outside Hecate's own folder that the user can read; spend holds live in the hub's memory; one runner at a time.
 
 ## Design
 

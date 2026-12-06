@@ -1,23 +1,25 @@
 import SharedUI
 import SwiftUI
 
-// The chosen Juice design, in one place: design/b.html ("B Plain iOS"), the owner's pick on 6 Dec 2026, built on
-// SharedUI's tokens and the .hecate system theme. Swapping to another direction means changing this file and the
-// screens' bodies; the models, store and hub client stay as they are.
+// The chosen Juice design, in one place: design/juice/b1.html, the round on B ("Plain iOS", the owner's pick on
+// 6 Dec 2026) briefed with his words: polished, Apple-looking, minimal, with tasteful colour. Built on SharedUI's
+// tokens and the .hecate system theme. Swapping to another direction means changing this file and the screens'
+// bodies; the models, store and hub client stay as they are.
 //
-// What B asks for, and how it is met here:
-// - dark system screen, rounded cards with a hairline edge       -> preferredColorScheme(.dark), cardSurface (.hecate outlines cards)
-// - the system face throughout; monospace only for a command     -> SharedUI text roles
-// - a state as a coloured dot beside the name and a coloured word -> StateDot and State word, colour from ProjectState.tint
-// - small sentence-case labels over groups                       -> SectionLabel
-// - a goal's ring; spend as thin bars on Costs                    -> ProgressRing, ProgressLine
-// Deliberate differences: B's blue selection and bars are the .hecate violet accent (shared design package); the
-// tab bar is the system one.
+// What B1 asks for, and how it is met here:
+// - dark system screen, rounded cards with a hairline edge        -> preferredColorScheme(.dark), cardSurface (.hecate outlines cards)
+// - the system face; monospace only for a command                 -> SharedUI text roles
+// - state as a tinted pill, and a dot of the same colour          -> Chip(tone:) and StateDot, from ProjectState.tone
+// - small capitals over groups                                    -> SectionLabel
+// - a goal's ring; spend as thin coloured bars on Costs            -> ProgressRing, ProgressLine
+// - the check as a tinted green note; activity as a dotted list   -> Notice(tone: .done), TimelineRow
+// Deliberate differences: B1's blue selection is the .hecate violet accent (shared design package); the tab bar is
+// the system one.
 
 enum Look {
     static let cardGap = Space.s + Space.xxs
     static let sectionGap = Space.l
-    /// B's state dot.
+    /// B1's state dot.
     static let dot = Space.s
 }
 
@@ -36,21 +38,26 @@ extension View {
     }
 }
 
-extension ProjectState {
-    /// B's state colours: green done, amber checking, red failed, orange stuck; working and waiting stay grey, so
-    /// colour is kept for what needs a look.
-    var tint: ThemeColor {
+extension Chip.Tone {
+    /// The role a tone draws in, for a dot or a bar beside a chip of that tone.
+    var color: ThemeColor {
         switch self {
+        case .neutral: ThemeColor.dim
+        case .accent: ThemeColor.accent
         case .done: ThemeColor.done
-        case .checking, .stuck: ThemeColor.warning
-        case .failed: ThemeColor.danger
-        case .working, .waiting, .paused: ThemeColor.dim
-        case .idle, .queued: ThemeColor.faint
+        case .danger: ThemeColor.danger
+        case .warning: ThemeColor.warning
+        case .info: ThemeColor.info
+        case .record: ThemeColor.record
         }
     }
 }
 
-/// B's state dot, always beside a word that says the state.
+extension ProjectState {
+    var tint: ThemeColor { tone.color }
+}
+
+/// B1's state dot, always beside a word that says the state.
 struct StateDot: View {
     let state: ProjectState
     var body: some View {
@@ -58,7 +65,7 @@ struct StateDot: View {
     }
 }
 
-/// B's "Live" pill: a green dot and a word while the hub's stream is open.
+/// B1's "Live" pill: a green dot and a word while the hub's stream is open.
 struct LivePill: View {
     let live: Bool
     var body: some View {
@@ -70,6 +77,31 @@ struct LivePill: View {
         .padding(.vertical, Space.xs)
         .background(ThemeColor.field, in: Capsule())
         .overlay(Capsule().strokeBorder(ThemeColor.line))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One line of a project's activity in B1: a dot in the event's colour, what happened and its detail, and the time.
+struct TimelineRow: View {
+    let title: String
+    let detail: String?
+    let time: String
+    let tone: Chip.Tone
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.m) {
+            Circle().fill(tone.color).frame(width: Space.xs + Space.xxs, height: Space.xs + Space.xxs)
+                .padding(.top, Space.xs + Space.xxs)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(title).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
+                if let detail, !detail.isEmpty { Text(detail).textRole(.fine).foregroundStyle(ThemeColor.dim).lineLimit(4) }
+            }
+            Spacer(minLength: Space.s)
+            Text(time).textRole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
+        }
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.s + Space.xxs)
         .accessibilityElement(children: .combine)
     }
 }

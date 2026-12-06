@@ -132,10 +132,10 @@ test("board is derived from events, and the spend caps are computed by the hub",
 
     let b = (await h.runner("GET", `/v1/budget?projectId=demo&taskId=${task.id}&goalId=g1`)).body;
     assert.deepEqual(b, { allowed: true, remainingUsd: 0.5, reason: 'the goal "Both on the new look" budget' });
-    await h.runner("POST", "/v1/costs", { projectId: "demo", taskId: task.id, role: "worker", usd: 0.3 });
+    await h.runner("POST", "/v1/costs", { projectId: "demo", taskId: task.id, role: "worker", usd: 0.3, model: "claude-sonnet-5-5", inputTokens: 1200, outputTokens: 300 });
     b = (await h.runner("GET", `/v1/budget?projectId=demo&taskId=${task.id}&goalId=g1`)).body;
     assert.equal(b.remainingUsd, 0.2);
-    await h.runner("POST", "/v1/costs", { projectId: "demo", taskId: task.id, role: "verifier", usd: 0.2 });
+    await h.runner("POST", "/v1/costs", { projectId: "demo", taskId: task.id, role: "verifier", usd: 0.2, model: "claude-haiku-5-5", inputTokens: 800, outputTokens: 100 });
     b = (await h.runner("GET", `/v1/budget?projectId=demo&taskId=${task.id}&goalId=g1`)).body;
     assert.equal(b.allowed, false);
 
@@ -148,6 +148,15 @@ test("board is derived from events, and the spend caps are computed by the hub",
     assert.equal(board.goals[0].costUsd, 0.5);
     assert.equal(board.goals[0].progress, 0.5);
     assert.equal(board.spend.monthUsd, 0.5);
+    // Usage as Claude Code's /usage shows it: per model this month, and the latest sessions.
+    assert.deepEqual(board.spend.byModel.map((m: any) => [m.model, m.usd, m.inputTokens, m.outputTokens]), [
+      ["claude-sonnet-5-5", 0.3, 1200, 300],
+      ["claude-haiku-5-5", 0.2, 800, 100],
+    ]);
+    assert.deepEqual(board.spend.recent.map((r: any) => [r.projectId, r.role, r.model, r.usd]), [
+      ["demo", "verifier", "claude-haiku-5-5", 0.2],
+      ["demo", "worker", "claude-sonnet-5-5", 0.3],
+    ]);
     assert.equal((await h.runner("POST", "/v1/events", { projectId: "demo", kind: "state_set" })).status, 400);
   } finally {
     await h.stop();

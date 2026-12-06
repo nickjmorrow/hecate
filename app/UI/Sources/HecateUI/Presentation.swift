@@ -33,10 +33,10 @@ public extension ProjectState {
 
     var tone: Chip.Tone {
         switch self {
-        case .idle, .queued: .neutral
-        case .working: .accent
-        case .checking: .info
-        case .waiting, .stuck, .paused: .warning
+        case .idle, .queued, .paused: .neutral
+        case .working: .info
+        case .checking: .accent
+        case .waiting, .stuck: .warning
         case .done: .done
         case .failed: .danger
         }
@@ -62,13 +62,27 @@ public enum Money {
 
 /// One line for an event in a project's activity list.
 public enum EventText {
+    /// The dot's colour in B1's activity list: what needs you in amber, your answers and the agent's work in blue,
+    /// passes and finishes in green, failures in red.
+    public static func tone(_ e: HubEvent) -> Chip.Tone {
+        switch e.kind {
+        case "inbox_opened", "task_sent_back", "budget_blocked": .warning
+        case "inbox_answered", "tool_use", "assistant_text", "session_started": .info
+        case "verdict": e.data["result"]?.string == "pass" ? .done : .danger
+        case "task_done": .done
+        case "task_failed", "tool_denied": .danger
+        case "verify_started": .accent
+        default: .neutral
+        }
+    }
+
     public static func line(_ e: HubEvent) -> (title: String, detail: String?) {
         let d = e.data
         let role = d["role"]?.string == "verifier" ? "Verifier" : "Agent"
         switch e.kind {
         case "task_queued": return ("Task queued", d["brief"]?.string)
         case "task_claimed": return ("Task started", nil)
-        case "session_started": return ((d["resumed"] == .bool(true)) ? "Session resumed" : "Session started", d["model"]?.string)
+        case "session_started": return ((d["resumed"] == .bool(true)) ? "Session resumed" : "Session started", d["model"]?.string.map { ModelName.display($0) })
         case "assistant_text": return ("\(role) said", d["text"]?.string)
         case "tool_use": return ("\(role) used \(d["name"]?.string ?? "a tool")", d["summary"]?.string)
         case "inbox_opened": return (d["kind"]?.string == "approval" ? "Asked for approval" : "Asked you", d["title"]?.string)
@@ -85,5 +99,17 @@ public enum EventText {
         case "budget_blocked": return ("Stopped by the spend cap", d["reason"]?.string)
         default: return (e.kind, nil)
         }
+    }
+}
+
+/// "claude-sonnet-5-5" -> "Sonnet 5.5", the way Claude Code names its models.
+public enum ModelName {
+    public static func display(_ id: String?) -> String {
+        guard let id, !id.isEmpty else { return "Unknown model" }
+        let parts = id.split(separator: "-").map(String.init)
+        guard parts.first == "claude", parts.count >= 2 else { return id }
+        let family = parts[1].prefix(1).uppercased() + parts[1].dropFirst()
+        let version = parts.dropFirst(2).filter { $0.allSatisfy(\.isNumber) && $0.count <= 2 }
+        return version.isEmpty ? family : "\(family) \(version.joined(separator: "."))"
     }
 }
