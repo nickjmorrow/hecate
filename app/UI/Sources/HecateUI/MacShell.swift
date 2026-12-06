@@ -11,6 +11,8 @@
         @State private var pick: MacPick = .tab(.orchestrator)
         /// What he is writing to the orchestrator, kept while he looks at other screens.
         @State private var draft = ""
+        /// The shortcuts list or the project finder, over the window.
+        @State private var sheet: MacSheet?
 
         var body: some View {
             HStack(spacing: 0) {
@@ -46,6 +48,12 @@
             // Closed: a click on a notification opens a window through the hecate:// link instead.
             .onDisappear { Notifier.shared.openInbox = nil }
             .focusedSceneValue(\.hecateShell, actions)
+            .sheet(item: $sheet) { which in
+                switch which {
+                case .shortcuts: ShortcutsSheet()
+                case .finder: ProjectFinder(projects: store.board?.projects ?? []) { pick = .project($0) }
+                }
+            }
             .onChange(of: pick) {
                 switch pick {
                 case let .tab(t): if t != tab { tab = t }
@@ -53,6 +61,12 @@
                 }
             }
         }
+    }
+
+    /// What can sit over the window.
+    enum MacSheet: String, Identifiable {
+        case shortcuts, finder
+        var id: String { rawValue }
     }
 
     extension MacShell {
@@ -66,13 +80,48 @@
                 if open, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
                 if !open, p.state.canRetry, !store.sending.contains("retry-\(task)") { retry = { Task { await store.retry(task: task) } } }
             }
-            return ShellActions(projects: store.board?.projects ?? [], go: { pick = $0 },
-                                newRequest: {
-                                    pick = .tab(.orchestrator)
-                                    draft = ""
-                                    BoxFocus.shared.ask()
-                                },
-                                focusBox: hasBox ? { BoxFocus.shared.ask() } : nil, stop: stop, retry: retry)
+            var actions = ShellActions(projects: store.board?.projects ?? [], go: { pick = $0 },
+                                       newRequest: {
+                                           pick = .tab(.orchestrator)
+                                           draft = ""
+                                           BoxFocus.shared.ask()
+                                       },
+                                       jumpToProject: { sheet = .finder },
+                                       showShortcuts: { sheet = .shortcuts },
+                                       focusBox: hasBox ? { BoxFocus.shared.ask() } : nil,
+                                       talk: hasBox ? { TalkRequest.shared.ask() } : nil,
+                                       pickModel: hasBox ? { ModelPickerRequest.shared.ask() } : nil,
+                                       stop: stop, retry: retry)
+            inboxActions(&actions)
+            return actions
+        }
+
+        /// The Inbox keys: moving between waiting items from any screen; answering only on the Inbox, where the item
+        /// they act on is marked.
+        private func inboxActions(_ actions: inout ShellActions) {
+            let waiting = store.inbox.filter { $0.status == .open }
+            let ids = waiting.map(\.id)
+            guard !ids.isEmpty else { return }
+            let onInbox = pick == .tab(.inbox)
+            let marked = InboxCursor.marked(ids, InboxCursor.shared.current)
+            let move = { (by: Int) in
+                InboxCursor.shared.current = InboxCursor.step(ids, from: onInbox ? marked : nil, by: by)
+                pick = .tab(.inbox)
+            }
+            actions.next = { move(1) }
+            actions.previous = { move(-1) }
+            // Not behind the shortcuts list or the finder, where the marked item can't be seen.
+            guard onInbox, sheet == nil, let item = waiting.first(where: { $0.id == marked }), !store.sending.contains(item.id) else { return }
+            // One answer per press: a held key repeats, and each repeat would answer the next item unread.
+            let answer = { (send: @escaping () async -> Void) in
+                guard NSApp.currentEvent?.isARepeat != true else { return }
+                InboxCursor.shared.current = InboxCursor.after(ids, answering: item.id)
+                Task { await send() }
+            }
+            actions.useSuggestion = { answer { await store.useDefault(item) } }
+            guard item.kind == .approval else { return }
+            actions.allow = { answer { await store.answer(item, with: "Allow") } }
+            actions.deny = { answer { await store.answer(item, with: "Deny") } }
         }
     }
 
@@ -107,12 +156,22 @@
     private struct MacInbox: View {
         @Environment(HubStore.self) private var store
 
+        /// The item the Inbox keys act on.
+        private var marked: String? {
+            InboxCursor.marked(store.inbox.filter { $0.status == .open }.map(\.id), InboxCursor.shared.current)
+        }
+
         var body: some View {
             VStack(spacing: 0) {
                 HeaderA(title: "Inbox") {
                     if store.inbox.contains(where: { $0.kind == .question }) { UseAllSuggestions() }
                 }
-                ScrollView { InboxList().lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l) }
+                ScrollViewReader { proxy in
+                    ScrollView { InboxList(marked: marked).lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l) }
+                        .onChange(of: marked) { if let marked { withAnimation { proxy.scrollTo(marked, anchor: .center) } } }
+                        // The mark stays on its item: one that arrives at the top doesn't take it over.
+                        .onChange(of: marked, initial: true) { if InboxCursor.shared.current != marked { InboxCursor.shared.current = marked } }
+                }
                     .overlay {
                         if store.inbox.isEmpty, store.answered.isEmpty, store.board != nil {
                             EmptyState("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}

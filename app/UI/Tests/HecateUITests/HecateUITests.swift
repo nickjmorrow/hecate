@@ -234,6 +234,43 @@ let inboxJSON = """
         #expect(MacShortcut.project(9) == nil, "only nine projects get a number")
     }
 
+    @Test func shortcutsListIsTheMenusTable() {
+        #expect(MacShortcut.label(MacShortcut.inbox.key) == "⇧⌘I")
+        #expect(MacShortcut.label(MacShortcut.useSuggestion.key) == "⌘↩")
+        #expect(MacShortcut.label(MacShortcut.stopTask.key) == "⌥⌘.")
+        #expect(MacShortcut.label(MacShortcut.shortcuts.key) == "⌘/")
+        #expect(MacShortcut.Menu.allCases.allSatisfy { !MacShortcut.items(in: $0).isEmpty }, "an empty menu")
+        let listed = MacShortcut.Menu.allCases.flatMap { MacShortcut.items(in: $0) }
+        #expect(listed.count == MacShortcut.allCases.count, "every shortcut is in exactly one menu")
+        #expect(Set(MacShortcut.allCases.map(\.title)).count == MacShortcut.allCases.count)
+        #expect(MacShortcut.items(in: .go).prefix(2) == [.jumpToProject, .orchestrator], "Go draws the projects after these two")
+    }
+
+    @Test func inboxKeysMoveAndWrap() {
+        let ids = ["a", "b", "c"]
+        #expect(InboxCursor.marked(ids, nil) == "a")
+        #expect(InboxCursor.marked(ids, "gone") == "a", "an answered item falls back to the first")
+        #expect(InboxCursor.marked(ids, "b") == "b")
+        #expect(InboxCursor.marked([], "b") == nil)
+        #expect(InboxCursor.step(ids, from: "c", by: 1) == "a")
+        #expect(InboxCursor.step(ids, from: "a", by: -1) == "c")
+        #expect(InboxCursor.step(ids, from: nil, by: 1) == "a")
+        #expect(InboxCursor.step(ids, from: nil, by: -1) == "c")
+        #expect(InboxCursor.after(ids, answering: "b") == "c")
+        #expect(InboxCursor.after(ids, answering: "c") == "b")
+        #expect(InboxCursor.after(["a"], answering: "a") == nil)
+    }
+
+    @Test func projectFinderPutsPrefixesFirst() throws {
+        let row = { (id: String, name: String) in #"{"id":"\#(id)","name":"\#(name)","state":"idle","needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0}"# }
+        let json = "[\(row("1", "Orchard")),\(row("2", "Kiln")),\(row("3", "Atlas Orbit"))]"
+        let projects = try HubJSON.decoder.decode([ProjectRow].self, from: Data(json.utf8))
+        #expect(ProjectFinder.matches(projects, "").map(\.id) == ["1", "2", "3"])
+        #expect(ProjectFinder.matches(projects, "or").map(\.id) == ["1", "3"])
+        #expect(ProjectFinder.matches(projects, " ORB ").map(\.id) == ["3"])
+        #expect(ProjectFinder.matches(projects, "zzz").isEmpty)
+    }
+
     @Test func onlyNewItemsAreAnnounced() throws {
         let items = try HubJSON.decoder.decode([InboxItem].self, from: Data(inboxJSON.utf8))
         #expect(Notifier.fresh(items, seen: nil).isEmpty, "what was waiting at launch is history")

@@ -31,11 +31,13 @@ public struct InboxView: View {
 /// The open items, then the latest answered ones.
 struct InboxList: View {
     @Environment(HubStore.self) private var store
+    /// On the Mac, the item the Inbox keys act on, outlined.
+    var marked: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Look.sectionGap) {
             VStack(spacing: Look.cardGap) {
-                ForEach(store.inbox) { InboxCard(item: $0) }
+                ForEach(store.inbox) { InboxCard(item: $0, isMarked: $0.id == marked).id($0.id) }
             }
             if !store.answered.isEmpty {
                 VStack(alignment: .leading, spacing: Space.s) {
@@ -88,6 +90,7 @@ struct AnsweredRow: View {
 struct InboxCard: View {
     @Environment(HubStore.self) private var store
     let item: InboxItem
+    var isMarked = false
     @State private var choice: String?
 
     private var selected: String { choice ?? item.defaultLabel }
@@ -150,7 +153,17 @@ struct InboxCard: View {
                 #endif
             }
         }
-        .cardSurface(.compact)
+        .modifier(MarkedCard(isMarked: isMarked))
+        .accessibilityAddTraits(isMarked ? .isSelected : [])
+    }
+}
+
+/// A card, with an accent edge when it is the one the Mac's Inbox keys act on.
+private struct MarkedCard: ViewModifier {
+    let isMarked: Bool
+
+    func body(content: Content) -> some View {
+        if isMarked { content.cardSurface(.compact, edge: ThemeColor.accent) } else { content.cardSurface(.compact) }
     }
 }
 

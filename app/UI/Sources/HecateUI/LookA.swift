@@ -404,6 +404,11 @@
             .pushToTalk(dictation, draft: $draft)
             .onAppear { focused = true }
             .onChange(of: BoxFocus.shared.asks) { focused = true }
+            .onChange(of: TalkRequest.shared.asks) {
+                if dictation.isActive { dictation.stop() } else {
+                    Task { await dictation.start(read: { draft }, write: { draft = $0 }) }
+                }
+            }
         }
     }
 #endif
