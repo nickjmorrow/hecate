@@ -134,11 +134,11 @@ struct InboxCard: View {
             // iPhone: the two buttons share the card's width. Mac (B1 Mac): compact, at the start of the line.
             HStack(spacing: Space.s) {
                 Button { Task { await store.answer(item, with: selected) } } label: { Text("Answer").frame(maxWidth: Self.buttonWidth) }
-                    .buttonStyle(.primary(compact: true))
+                    .modifier(InboxButton(primary: true))
                     .disabled(busy)
                     .accessibilityHint("Sends \(selected)")
                 Button { Task { await store.useDefault(item) } } label: { Text("Use suggestion").frame(maxWidth: Self.buttonWidth) }
-                    .buttonStyle(.secondary(fills: false))
+                    .modifier(InboxButton(primary: false))
                     .disabled(busy)
                     .accessibilityHint("Sends \(item.defaultLabel)")
                 #if os(macOS)
@@ -188,5 +188,18 @@ struct OptionRow: View {
         .buttonStyle(.pressable)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityHint(isSuggested ? "Suggested answer" : "")
+    }
+}
+
+/// iPhone: SharedUI's buttons, a full touch target. Mac: B1 Mac's compact flat ones.
+private struct InboxButton: ViewModifier {
+    let primary: Bool
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+            content.buttonStyle(CompactButtonStyle(primary: primary))
+        #else
+            if primary { content.buttonStyle(.primary(compact: true)) } else { content.buttonStyle(.secondary(fills: false)) }
+        #endif
     }
 }

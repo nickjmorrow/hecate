@@ -35,6 +35,8 @@ enum Look {
     static let titleBarRoom: CGFloat = 52
     /// A tinted note's fill over its tone.
     static let tintFill = 0.1
+    static let pressedOpacity = 0.8
+    static let disabledOpacity = 0.5
 }
 
 extension View {
@@ -141,5 +143,25 @@ struct CheckNote: View {
         .background(tint.opacity(Look.tintFill), in: shape)
         .overlay(shape.strokeBorder(tint.opacity(Notice.outlineOpacity)))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// B1 Mac's inbox buttons: compact (about 32 pt) with a flat fill and the control radius. The primary is filled in
+/// the accent, the secondary is an outline. SharedUI's buttons are 44 pt with a gradient, which Juice did not draw here.
+struct CompactButtonStyle: ButtonStyle {
+    var primary: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        configuration.label
+            .textRole(.callout, weight: primary ? .semibold : .medium)
+            .foregroundStyle(primary ? ThemeColor.onAccent : ThemeColor.text)
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.s)
+            .background(primary ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(configuration.isPressed ? ThemeColor.raised : ThemeColor.card), in: shape)
+            .overlay { if !primary { shape.strokeBorder(ThemeColor.line) } }
+            .opacity(isEnabled ? (configuration.isPressed && primary ? Look.pressedOpacity : 1) : Look.disabledOpacity)
+            .contentShape(shape)
     }
 }
