@@ -168,6 +168,21 @@
 
         var body: some View {
             ApprovalCardA(title: item.title, source: source, command: item.command) {
+                if let image = item.image {
+                    PictureView(id: image, maxHeight: 280, radius: LookA.smallRadius, label: "Picture for: \(item.title)")
+                }
+                if item.options.contains(where: { $0.image != nil }) {
+                    // Answers with pictures: a click on a picture answers with it.
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
+                        ForEach(ordered.filter { $0.image != nil }, id: \.label) { option in
+                            PictureTileA(option: option, suggested: option.label == item.defaultLabel) {
+                                Task { await store.answer(item, with: option.label) }
+                            }
+                            .disabled(store.sending.contains(item.id))
+                        }
+                    }
+                }
+            } actions: {
                 ForEach(ordered, id: \.label) { option in
                     let suggested = option.label == item.defaultLabel
                     Button(suggested ? "\(option.label) (suggested)" : option.label) {
@@ -182,6 +197,34 @@
 
         private var ordered: [Option] {
             item.options.filter { $0.label == item.defaultLabel } + item.options.filter { $0.label != item.defaultLabel }
+        }
+    }
+
+    /// One answer's picture with its label under it; the suggested one has a lighter edge. A click answers with it.
+    private struct PictureTileA: View {
+        let option: Option
+        let suggested: Bool
+        let pick: () -> Void
+
+        var body: some View {
+            Button(action: pick) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let image = option.image {
+                        PictureView(id: image, maxHeight: 160, radius: LookA.smallRadius, label: "Picture of \(option.label)")
+                    }
+                    Text(suggested ? "\(option.label) (suggested)" : option.label)
+                        .font(LookA.text(12, .medium)).foregroundStyle(suggested ? LookA.ink : LookA.secondary)
+                }
+                .padding(8)
+                .background(LookA.window, in: RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
+                    .strokeBorder(suggested ? LookA.ink : LookA.inputBorder))
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help(option.text.isEmpty ? "Answer \(option.label)" : option.text)
+            .accessibilityLabel(option.label)
+            .accessibilityHint(suggested ? "Suggested answer. Answers with this picture." : "Answers with this picture.")
         }
     }
 #endif

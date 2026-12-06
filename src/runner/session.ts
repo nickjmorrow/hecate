@@ -146,6 +146,7 @@ export const NO_CHAT_QUESTIONS =
 const WORKER_APPEND = `
 You are run by Hecate, the owner's orchestration app. The owner never reads this session directly.
 - To ask the owner anything, use the AskUserQuestion tool: 2 to 4 options, the recommended one first with "(Recommended)" in its label. The answer comes back as the tool result.
+- To show the owner a picture with a question (a mockup, a screenshot, a chart), save it as a PNG or JPEG in the project's folder and end the question's text, or an option's description, with "picture: <path in the project>".
 - Commands on the owner's Ask-first list (deleting, sudo, pushing, system settings, anything in ~/Sync) are paused for the owner's yes automatically. If one is refused, carry on without it.
 - Never try to reach Hecate's hub or its files.
 - When the task is finished, end with one short sentence saying what you did.`;
@@ -183,6 +184,12 @@ const CHECK_ACCEPT = "Run the check";
  * way out, cannot read or write Hecate's home and reach only the listed hosts (so never the hub); file tools stay
  * inside the project; WebFetch is off, as it is not covered by the sandbox's network rules.
  */
+/** A question's or option's text with a trailing "picture: <path>" taken off, and the path. */
+export function takePicture(text: string): { text: string; picture: string | null } {
+  const m = /\s*\(?\bpicture:\s*(\S+?\.(?:png|jpe?g|gif|webp))\)?\s*$/i.exec(text);
+  return m ? { text: text.slice(0, m.index).trim(), picture: m[1] } : { text, picture: null };
+}
+
 export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDomains">) {
   const paths = [...new Set(s.privatePaths)];
   return {
@@ -378,15 +385,27 @@ async function runSession(
       park({ kind: "question", itemIds: [], tool: null, command: null, title: null, inputHash: null });
       const items = [];
       for (const q of questions) {
+        const title = takePicture(q.question);
+        const options = q.options.slice(0, 4).map((o) => {
+          const t = takePicture(o.description ?? "");
+          return { label: o.label, text: t.text, ...(t.picture ? { picture: t.picture } : {}) };
+        });
+        const item = {
+          ...ids,
+          group: toolUseID ?? hubSessionId,
+          kind: "question" as const,
+          title: title.text,
+          detail: q.header ?? null,
+          options,
+          defaultLabel: recommended(q.options.slice(0, 4)),
+          ...(title.picture ? { picture: title.picture } : {}),
+        };
+        // A picture the hub refuses (not an image, outside the project) mustn't lose the question: ask without them.
         items.push(
-          await hub.openItem({
-            ...ids,
-            group: toolUseID ?? hubSessionId,
-            kind: "question",
-            title: q.question,
-            detail: q.header ?? null,
-            options: q.options.slice(0, 4).map((o) => ({ label: o.label, text: o.description ?? "" })),
-            defaultLabel: recommended(q.options.slice(0, 4)),
+          await hub.openItem(item).catch(async (e: unknown) => {
+            if (!/picture/.test(String(e))) throw e;
+            const plain = { ...item, options: options.map(({ picture: _p, ...o }) => o), picture: undefined };
+            return hub.openItem({ ...plain, detail: [q.header, `(A picture could not be shown: ${String(e).slice(0, 200)})`].filter(Boolean).join(" ") });
           }),
         );
       }

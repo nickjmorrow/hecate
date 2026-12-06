@@ -15,6 +15,7 @@ The app's look comes from Juice (see the design rule in the top-level README).
 | `juice/orch-a.html`, `orch-b.html`, `orch-c.html` and `hecate-orch-a.png`, `-b`, `-c` | Three directions for the redesign around one orchestrator chat, with a sidebar, transcript and input closer to Claude Code's (6 Dec 2026), on stand-in data. The owner picked A; the Mac's sidebar, orchestrator, conversation and message box are built from it 1:1 (`LookA.swift`, its differences listed at the top) |
 | `hecate-icon-512.png` | The app icon: an engraved plate (a key under a crescent) in the same family as the owner's other app icons |
 | `built-mac-orch-a.png` | The orchestrator screen as built from look A, on made-up data (the drawing's own projects and request), to set beside `hecate-orch-a.png` |
+| `built-mac-pictures.png` | A question with a picture for each answer (made-up palettes), as built on the Mac; a click on a picture answers with it |
 | `built-mac-board.png`, `built-mac-inbox.png`, `built-mac-costs.png` | The Mac app as built from B1 Mac, on stand-in data |
 | `built-iphone-*.png` | The iPhone app as built from B1, on the stand-in model |
 

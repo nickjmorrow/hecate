@@ -112,10 +112,20 @@ CREATE TABLE IF NOT EXISTS inbox (
   -- A question the orchestrator asked him, and whether it has been told his answer.
   asked_by TEXT CHECK (asked_by IS NULL OR asked_by = 'orchestrator'),
   seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0,1)),
+  -- A picture for the whole question (pictures.id).
+  image TEXT,
   CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
   CHECK (kind = 'question' OR command IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS inbox_open ON inbox(status, created_at);
+
+-- Pictures in his questions, copied from a project's folder when asked (pictures.ts checks them).
+CREATE TABLE IF NOT EXISTS pictures (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL CHECK (type IN ('image/png','image/jpeg','image/gif','image/webp')),
+  data BLOB NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
 
 CREATE TRIGGER IF NOT EXISTS inbox_default_is_an_option
 BEFORE INSERT ON inbox
@@ -208,6 +218,7 @@ function toItem(r: Row): InboxItem {
     title: String(r.title),
     detail: s(r.detail),
     command: s(r.command),
+    image: s(r.image),
     options: JSON.parse(String(r.options)),
     defaultLabel: String(r.default_label),
     status: r.status as InboxItem["status"],
@@ -294,6 +305,9 @@ export class Store {
     if (tasks.length && !tasks.some((c) => c.name === "request_id")) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN request_id TEXT");
     }
+    if (inbox.length && !inbox.some((c) => c.name === "image")) {
+      this.db.exec("ALTER TABLE inbox ADD COLUMN image TEXT");
+    }
     if (inbox.length && !inbox.some((c) => c.name === "asked_by")) {
       this.db.exec(`ALTER TABLE inbox ADD COLUMN asked_by TEXT CHECK (asked_by IS NULL OR asked_by = 'orchestrator');
         ALTER TABLE inbox ADD COLUMN seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0,1));`);
@@ -331,7 +345,7 @@ export class Store {
   private txDepth = 0;
 
   /** One transaction; a call inside another joins it. */
-  private tx<T>(fn: () => T): T {
+  tx<T>(fn: () => T): T {
     if (this.txDepth) {
       this.txDepth++;
       try {
@@ -738,13 +752,14 @@ export class Store {
     defaultLabel: string;
     callTool?: string | null;
     callHash?: string | null;
+    image?: string | null;
   }): InboxItem {
     return this.tx(() => {
       const id = randomUUID();
       this.db
         .prepare(
-          `INSERT INTO inbox (id, project_id, task_id, session_id, grp, kind, title, detail, command, options, default_label, call_tool, call_hash)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO inbox (id, project_id, task_id, session_id, grp, kind, title, detail, command, options, default_label, call_tool, call_hash, image)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -760,10 +775,23 @@ export class Store {
           x.defaultLabel,
           x.callTool ?? null,
           x.callHash ?? null,
+          x.image ?? null,
         );
       this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
       return this.item(id)!;
     });
+  }
+
+  /** Keeps a picture for a question; pictures.ts has checked it. */
+  addPicture(type: string, data: Buffer): string {
+    const id = randomUUID();
+    this.db.prepare("INSERT INTO pictures (id, type, data) VALUES (?, ?, ?)").run(id, type, data);
+    return id;
+  }
+
+  picture(id: string): { type: string; data: Buffer } | null {
+    const r = this.db.prepare("SELECT type, data FROM pictures WHERE id = ?").get(id) as Row | undefined;
+    return r ? { type: String(r.type), data: Buffer.from(r.data as Uint8Array) } : null;
   }
 
   item(id: string): InboxItem | null {

@@ -109,6 +109,7 @@ struct InboxCard: View {
             .accessibilityElement(children: .combine)
 
             Text(item.title).textRole(.headline, weight: .semibold).foregroundStyle(ThemeColor.text)
+            if let image = item.image { PictureView(id: image, label: "Picture for: \(item.title)") }
             if let detail = item.detail, !detail.isEmpty {
                 Text(detail).textRole(.secondary).foregroundStyle(ThemeColor.dim)
             }
@@ -173,6 +174,7 @@ struct OptionRow: View {
                 VStack(alignment: .leading, spacing: Space.xxs) {
                     Text(option.label).textRole(.callout).foregroundStyle(ThemeColor.text)
                     if !option.text.isEmpty { Text(option.text).textRole(.fine).foregroundStyle(ThemeColor.dim) }
+                    if let image = option.image { PictureView(id: image, maxHeight: 180, label: "Picture of \(option.label)") }
                 }
                 Spacer(minLength: 0)
                 if isSuggested {

@@ -14,7 +14,12 @@ if ! xcodebuild -project Hecate.xcodeproj -scheme Hecate -configuration "$config
   echo "build failed; full log: app/App/$log"
   exit 1
 fi
-pkill -x Hecate 2>/dev/null || true
-rm -rf /Applications/Hecate.app
-cp -R "build.noindex/Build/Products/$config/Hecate.app" /Applications/Hecate.app
-echo "installed: /Applications/Hecate.app"
+# A running Hecate is left running: the new copy is swapped in beside it and loads at the next launch.
+new="/Applications/.Hecate.app.new"
+old="/Applications/.Hecate.app.old"
+rm -rf "$new" "$old"
+cp -R "build.noindex/Build/Products/$config/Hecate.app" "$new"
+[ -e /Applications/Hecate.app ] && mv /Applications/Hecate.app "$old"
+mv "$new" /Applications/Hecate.app
+rm -rf "$old"
+if pgrep -x Hecate > /dev/null; then echo "installed: /Applications/Hecate.app (the running copy updates at its next launch)"; else echo "installed: /Applications/Hecate.app"; fi

@@ -237,11 +237,13 @@
 
     /// A's approval card: a dark card with an amber left edge, the question and its project, the command in mono, and
     /// the answers as small buttons (the suggested one filled).
-    struct ApprovalCardA<Actions: View>: View {
+    struct ApprovalCardA<Media: View, Actions: View>: View {
         let title: String
         let source: String?
         let command: String?
         var resolved = false
+        /// Pictures under the title (a question's picture, its answers' pictures).
+        @ViewBuilder var media: Media
         @ViewBuilder var actions: Actions
 
         var body: some View {
@@ -251,6 +253,7 @@
                     Spacer(minLength: 8)
                     if let source { Text(source).font(LookA.text(12)).foregroundStyle(LookA.waiting) }
                 }
+                media
                 if let command {
                     Text(command).font(LookA.mono(13)).foregroundStyle(LookA.ink).textSelection(.enabled)
                         .padding(.horizontal, 12).padding(.vertical, 9)
@@ -269,6 +272,12 @@
                     .fill(resolved ? LookA.rule : LookA.waiting).frame(width: 2)
             }
             .opacity(resolved ? 0.78 : 1)
+        }
+    }
+
+    extension ApprovalCardA where Media == EmptyView {
+        init(title: String, source: String?, command: String?, resolved: Bool = false, @ViewBuilder actions: () -> Actions) {
+            self.init(title: title, source: source, command: command, resolved: resolved, media: { EmptyView() }, actions: actions)
         }
     }
 

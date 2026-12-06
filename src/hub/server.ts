@@ -11,6 +11,7 @@ import { workspace } from "./workspace.ts";
 import { orchestratorRoutes } from "./orchestrator.ts";
 import { setupView } from "./setup.ts";
 import { graphView } from "./graph.ts";
+import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
 import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState, type CommitIdentity } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
@@ -147,11 +148,12 @@ export function checkState(b: any): TaskState {
   return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty"), who: checkIdentity(start.who) }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts, activeMs, failures };
 }
 
-export function checkOptions(options: unknown): Option[] {
+export function checkOptions(options: unknown): (Option & { picture?: unknown })[] {
   if (!Array.isArray(options) || options.length < 2 || options.length > 4) throw new HttpError(400, "options must be 2 to 4 items");
   return options.map((o) => {
     if (!o || typeof o.label !== "string" || !o.label) throw new HttpError(400, "each option needs a label");
-    return { label: o.label, text: typeof o.text === "string" ? o.text : "" };
+    // `picture`: a path in the project's folder, turned into a kept picture by withPictures.
+    return { label: o.label, text: typeof o.text === "string" ? o.text : "", ...(o.picture != null ? { picture: o.picture } : {}) };
   });
 }
 
@@ -340,10 +342,23 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("POST", "/v1/inbox", ["runner"], (_r, b) => {
     if (b.kind !== "question" && b.kind !== "approval") fail(400, "kind must be question or approval");
-    const options = checkOptions(b.options);
-    const def = typeof b.defaultLabel === "string" ? b.defaultLabel : options[0].label;
-    if (!options.some((o) => o.label === def)) fail(400, "default must be one of the options");
-    return store.addInbox({ ...b, options, defaultLabel: def });
+    const project = store.project(String(b.projectId)) ?? fail(404, "no such project");
+    const asked = checkOptions(b.options);
+    const def = typeof b.defaultLabel === "string" ? b.defaultLabel : asked[0].label;
+    if (!asked.some((o) => o.label === def)) fail(400, "default must be one of the options");
+    // The pictures and the question are kept together or not at all.
+    return store.tx(() => {
+      if (b.picture != null || asked.some((o) => (o as { picture?: unknown }).picture != null)) roomForPictures(store, project.id);
+      const options = withPictures(store, project.path, asked);
+      const image = b.picture == null ? null : storePicture(store, project.path, b.picture);
+      return store.addInbox({ ...b, options, defaultLabel: def, image });
+    });
+  });
+
+  /** A picture in a question, for his devices only. */
+  route("GET", "/v1/pictures/:id", ["app"], (_r, _b, p) => {
+    const pic = store.picture(p.id) ?? fail(404, "no such picture");
+    return new RawBody(pic.type, pic.data);
   });
 
   route("POST", "/v1/inbox/:id/answer", ["app"], (_r, b, p) => {
@@ -497,7 +512,22 @@ function fail(status: number, message: string): never {
   throw new HttpError(status, message);
 }
 
+/** A reply that isn't JSON: a picture. */
+class RawBody {
+  readonly type: string;
+  readonly data: Buffer;
+  constructor(type: string, data: Buffer) {
+    this.type = type;
+    this.data = data;
+  }
+}
+
 function send(res: ServerResponse, status: number, body: unknown) {
+  if (body instanceof RawBody) {
+    res.writeHead(status, { "content-type": body.type, "content-length": body.data.length, "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" });
+    res.end(body.data);
+    return;
+  }
   res.writeHead(status, { "content-type": "application/json" });
   res.end(JSON.stringify(body ?? null));
 }

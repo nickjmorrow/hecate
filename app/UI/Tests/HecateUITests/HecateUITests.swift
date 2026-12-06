@@ -46,6 +46,16 @@ let inboxJSON = """
     #expect(items.first?.defaultLabel == "Deny")
 }
 
+@Test func decodesPicturesInQuestions() throws {
+    let json = #"{"id":"i2","projectId":"demo","kind":"question","title":"Which layout?","detail":null,"command":null,"image":"p1","options":[{"label":"A","text":"Cards","image":"p2"},{"label":"B","text":"List"}],"defaultLabel":"A","status":"open","answer":null,"usedDefault":false,"createdAt":"2026-12-06T04:25:09.603Z","answeredAt":null}"#
+    let item = try HubJSON.decoder.decode(InboxItem.self, from: Data(json.utf8))
+    #expect(item.image == "p1")
+    #expect(item.options.map(\.image) == ["p2", nil])
+    // An item from before pictures still decodes, with none.
+    let old = try HubJSON.decoder.decode([InboxItem].self, from: Data(inboxJSON.utf8))
+    #expect(old.first?.image == nil)
+}
+
 @Test func everyStateHasAWordAndASymbol() {
     for s in ProjectState.allCases {
         #expect(!s.label.isEmpty)

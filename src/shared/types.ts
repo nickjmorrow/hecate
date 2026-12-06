@@ -60,6 +60,8 @@ export interface HubEvent {
 export interface Option {
   label: string;
   text: string;
+  /** A picture the hub keeps for this option (an id for GET /v1/pictures/:id). */
+  image?: string;
 }
 
 export type InboxKind = "question" | "approval";
@@ -74,6 +76,8 @@ export interface InboxItem {
   title: string;
   detail: string | null;
   command: string | null; // approvals: the exact call being asked about
+  /** A picture for the whole question (an id for GET /v1/pictures/:id). */
+  image: string | null;
   options: Option[];
   defaultLabel: string;
   status: "open" | "answered" | "cancelled";

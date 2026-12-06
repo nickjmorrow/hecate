@@ -12,6 +12,7 @@ import { HttpError, type Store } from "./db.ts";
 import { board } from "./board.ts";
 import { expand, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
+import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
 import { TASK_ENDS, type Budget, type BriefSpec, type Option, type Task } from "../shared/types.ts";
 
 /** Tasks it started that may be open at once. */
@@ -275,16 +276,22 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!store.project(String(b.projectId))) fail(404, "no such project");
     const title = typeof b.question === "string" ? b.question.trim() : "";
     if (!title || title.length > 500) fail(400, "question is required, up to 500 characters");
-    const options = checkOptions(b.options);
+    const choices = checkOptions(b.options);
     const def = typeof b.default === "string" ? b.default : fail(400, "default is required");
-    if (!options.some((o) => o.label === def)) fail(400, "default must be one of the options");
+    if (!choices.some((o) => o.label === def)) fail(400, "default must be one of the options");
     const asked = Number((db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE asked_by = 'orchestrator' AND status = 'open'").get() as Row).n);
     if (asked >= MAX_QUESTIONS) fail(409, `${asked} of your questions are still waiting for him: wait for his answers`);
     const waiting = store.inbox("open").length;
     if (waiting >= BACKLOG_LIMIT) fail(409, `${waiting} items are waiting for the owner: ask nothing more until he has caught up`);
-    const item = store.addInbox({ projectId: String(b.projectId), kind: "question", title, options, defaultLabel: def, group: "orchestrator" });
-    db.prepare("UPDATE inbox SET asked_by = 'orchestrator' WHERE id = ?").run(item.id);
-    return { itemId: item.id };
+    const path = store.project(String(b.projectId))!.path;
+    return store.tx(() => {
+      if (b.picture != null || choices.some((o) => (o as { picture?: unknown }).picture != null)) roomForPictures(store, String(b.projectId));
+      const options = withPictures(store, path, choices);
+      const image = b.picture == null ? null : storePicture(store, path, b.picture);
+      const item = store.addInbox({ projectId: String(b.projectId), kind: "question", title, options, defaultLabel: def, group: "orchestrator", image });
+      db.prepare("UPDATE inbox SET asked_by = 'orchestrator' WHERE id = ?").run(item.id);
+      return { itemId: item.id };
+    });
   });
 
   /**

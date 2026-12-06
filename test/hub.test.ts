@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { derive } from "../src/hub/board.ts";
 import { graphView, stagesFor } from "../src/hub/graph.ts";
 import type { HubEvent } from "../src/shared/types.ts";
-import { startHub } from "./helpers.ts";
-import { mkdtempSync, rmSync } from "node:fs";
+import { APP, RUNNER, startHub } from "./helpers.ts";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -827,5 +827,77 @@ test("the graph: his requests with the tasks the orchestrator started for each, 
     assert.deepEqual(g.yours.map((t: any) => [t.id, t.objective, t.origin]), [[his.id, "his own", "owner"]]);
   } finally {
     await h.stop();
+  }
+});
+
+test("pictures in questions: copied from inside the project's folder, real images only, shown to his devices only", async () => {
+  const h = await startHub();
+  const project = mkdtempSync(join(tmpdir(), "hecate-pics-"));
+  const outside = mkdtempSync(join(tmpdir(), "hecate-outside-"));
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("rest of a tiny png")]);
+  try {
+    mkdirSync(join(project, "mockups"));
+    writeFileSync(join(project, "mockups", "warm.png"), png);
+    writeFileSync(join(project, "notes.png"), "not an image, whatever its name says");
+    writeFileSync(join(outside, "secret.png"), png);
+    symlinkSync(join(outside, "secret.png"), join(project, "link.png"));
+    await h.app("PUT", "/v1/projects/demo", { name: "Demo", path: project });
+    const ask = (options: unknown, picture?: string) =>
+      h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "question", title: "Which palette?", options, defaultLabel: "Warm", ...(picture ? { picture } : {}) });
+
+    const r = await ask([{ label: "Warm", text: "Reds", picture: "mockups/warm.png" }, { label: "Cool", text: "Blues" }], "mockups/warm.png");
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const item = (await h.app("GET", "/v1/inbox")).body[0];
+    assert.match(item.options[0].image, /^[0-9a-f-]{36}$/);
+    assert.equal(item.options[1].image, undefined);
+    assert.equal(item.options[0].picture, undefined, "his devices get the kept copy, not the agent's path");
+    assert.match(item.image, /^[0-9a-f-]{36}$/);
+
+    const get = (token: string) => fetch(`${h.url}/v1/pictures/${item.options[0].image}`, { headers: { authorization: `Bearer ${token}` } });
+    const res = await get(APP);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), png);
+    assert.equal((await get(RUNNER)).status, 403, "agents can't read pictures back");
+
+    for (const [picture, why] of [
+      // Outside and missing get the same answer, so asking can't tell what exists elsewhere.
+      ["../" + join("..", outside, "secret.png"), /no such file in the project's folder/],
+      [join(outside, "secret.png"), /no such file in the project's folder/],
+      ["link.png", /no such file in the project's folder/],
+      ["notes.png", /not a PNG/],
+      ["missing.png", /no such file in the project's folder/],
+      ["mockups", /not a file/],
+    ] as const) {
+      // The first option's picture is fine; the second's is refused, and nothing of the question is kept.
+      const bad = await ask([{ label: "Warm", text: "", picture: "mockups/warm.png" }, { label: "Cool", text: "", picture }]);
+      assert.equal(bad.status, 400, picture);
+      assert.match(bad.body.error, why, picture);
+    }
+    assert.equal((await h.app("GET", "/v1/inbox")).body.length, 1, "a refused picture opens no question");
+    const kept = () => Number((h.store.db.prepare("SELECT COUNT(*) AS n FROM pictures").get() as any).n);
+    assert.equal(kept(), 2, "and keeps none of its pictures");
+
+    const q = await h.orch("POST", "/v1/orchestrator/ask", {
+      projectId: "demo",
+      question: "Which mockup?",
+      picture: "mockups/warm.png",
+      options: [{ label: "A", text: "", picture: "mockups/warm.png" }, { label: "B", text: "" }],
+      default: "A",
+    });
+    assert.equal(q.status, 200, JSON.stringify(q.body));
+    const asked = (await h.app("GET", "/v1/inbox")).body.find((i: any) => i.id === q.body.itemId);
+    assert.ok(asked.image && asked.options[0].image);
+
+    // Open questions with pictures are capped per project; one without a picture still goes through.
+    for (let i = 0; i < 2; i++) assert.equal((await ask([{ label: "Warm", text: "", picture: "mockups/warm.png" }, { label: "Cool", text: "" }])).status, 200);
+    const full = await ask([{ label: "Warm", text: "", picture: "mockups/warm.png" }, { label: "Cool", text: "" }]);
+    assert.equal(full.status, 400);
+    assert.match(full.body.error, /already waiting/);
+    assert.equal((await ask([{ label: "Warm", text: "" }, { label: "Cool", text: "" }])).status, 200);
+  } finally {
+    await h.stop();
+    rmSync(project, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });

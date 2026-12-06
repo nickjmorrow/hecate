@@ -94,8 +94,10 @@ export class HubClient {
     title: string;
     detail?: string | null;
     command?: string | null;
-    options: Option[];
+    options: (Option & { picture?: string })[];
     defaultLabel: string;
+    /** A picture for the whole question: an image file's path in the project's folder. */
+    picture?: string;
     /** For an approval: the tool and a hash of the exact call, so his Allow can grant that call and no other. */
     callTool?: string | null;
     callHash?: string | null;
@@ -132,7 +134,7 @@ export class HubClient {
   orchestratorRetry(taskId: string) {
     return this.call("POST", `/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/retry`, {});
   }
-  orchestratorAsk(q: { projectId: string; question: string; options: Option[]; default: string }) {
+  orchestratorAsk(q: { projectId: string; question: string; picture?: string; options: (Option & { picture?: string })[]; default: string }) {
     return this.call("POST", "/v1/orchestrator/ask", q);
   }
 

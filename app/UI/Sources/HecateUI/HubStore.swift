@@ -20,6 +20,8 @@ public final class HubStore {
     public private(set) var sending: Set<String> = []
     /// Unsent messages already put back in a message box, so each comes back once.
     var returnedUnsent: Set<Int> = []
+    /// Pictures in questions, by id: a picture never changes once stored, so each is fetched once.
+    @ObservationIgnored private var pictures: [String: Data] = [:]
     private var streamTask: Task<Void, Never>?
 
     public init() {
@@ -105,6 +107,14 @@ public final class HubStore {
     /// Sends text to the orchestrator; false if the hub refused it (the text stays for him to send again).
     public func say(_ text: String) async -> Bool {
         await send("chat") { try await $0.say(text) }
+    }
+
+    /// A picture in a question, from the cache or the hub; nil when the hub can't give it.
+    public func picture(_ id: String) async -> Data? {
+        if let data = pictures[id] { return data }
+        guard let client, let data = try? await client.picture(id) else { return nil }
+        pictures[id] = data
+        return data
     }
 
     /// The loop and harness, read when the screen opens (they change only with the hub's settings).

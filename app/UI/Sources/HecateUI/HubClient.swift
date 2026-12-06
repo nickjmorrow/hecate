@@ -89,6 +89,14 @@ public struct HubClient: Sendable {
     public func say(_ text: String) async throws -> ChatMessage {
         try await send(request("POST", "/v1/chat", body: ["text": text]), as: ChatMessage.self)
     }
+    /// A picture in a question: its bytes (PNG, JPEG, GIF or WebP).
+    public func picture(_ id: String) async throws -> Data {
+        let (data, response) = try await session.data(for: request("GET", "/v1/pictures/\(id)"))
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else { throw Failure.http(code, "no picture \(id)") }
+        return data
+    }
+
     public func setup() async throws -> Setup { try await send(request("GET", "/v1/setup"), as: Setup.self) }
     public func graph() async throws -> Graph { try await send(request("GET", "/v1/graph"), as: Graph.self) }
 

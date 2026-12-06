@@ -104,6 +104,8 @@ public struct GoalRow: Codable, Equatable, Identifiable, Sendable {
 public struct Option: Codable, Equatable, Hashable, Sendable {
     public var label: String
     public var text: String
+    /// A picture of this answer (a mockup, a chart), fetched from the hub by id.
+    public var image: String?
 }
 
 public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
@@ -123,6 +125,8 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     public var usedDefault: Bool
     public var createdAt: Date
     public var answeredAt: Date?
+    /// A picture the question is about, fetched from the hub by id.
+    public var image: String?
 }
 
 public struct HubEvent: Codable, Equatable, Identifiable, Sendable {
