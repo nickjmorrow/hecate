@@ -12,6 +12,7 @@ settings:
     SWIFT_VERSION: "5.0"
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_CFBundleDisplayName: Hecate
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 packages:
   HecateUI:
     path: ../UI
