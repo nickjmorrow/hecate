@@ -23,6 +23,11 @@ export interface StartRunner {
   privatePaths?: string[];
   maxParallel?: number;
   pollMs?: number;
+  /** Work time a task may take in all, and how long an agent may go silent (defaults: 60 and 20 minutes). */
+  runLimitMs?: number;
+  idleLimitMs?: number;
+  /** Rounds of work before he is asked to rewrite the brief (default 3). */
+  maxRounds?: number;
   log?: (s: string) => void;
 }
 
@@ -56,7 +61,9 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
     home: homedir(),
     allowedDomains: o.allowedDomains ?? ["registry.npmjs.org"],
     privatePaths: [home(), join(homedir(), ".hecate"), ...(o.privatePaths ?? [])],
-    maxSendBacks: 1,
+    maxSendBacks: (o.maxRounds ?? 3) - 1,
+    runLimitMs: o.runLimitMs ?? 60 * 60_000,
+    idleLimitMs: o.idleLimitMs ?? 20 * 60_000,
     controlMs: o.pollMs ?? 1000,
     log,
   };
@@ -140,6 +147,9 @@ if (import.meta.main) {
     hubPort: config.port,
     allowedDomains: config.allowedDomains,
     privatePaths: [expand(config.apiKeyFile)],
+    runLimitMs: config.taskTimeLimitMin * 60_000,
+    idleLimitMs: config.taskIdleLimitMin * 60_000,
+    maxRounds: config.maxRounds,
   });
   console.log(`runner up (${stub ? "stand-in model" : config.model}), hub http://127.0.0.1:${config.port}`);
   const stop = async () => {

@@ -18,6 +18,14 @@ export interface Config {
   allowedDomains: string[];
   /** His projects folder: each folder in it is listed with its Claude Code sessions. */
   projectsDir: string;
+  /** Minutes of work a task may take in all (time waiting for him does not count). */
+  taskTimeLimitMin: number;
+  /** Minutes an agent may go without any output before it is stopped as stuck. */
+  taskIdleLimitMin: number;
+  /** Rounds of work a task gets (the first plus each send-back) before he is asked to rewrite the brief. */
+  maxRounds: number;
+  /** Hours after which a question or approval he has not answered is marked stale. */
+  staleAfterHours: number;
 }
 
 export const DEFAULTS: Config = {
@@ -29,6 +37,10 @@ export const DEFAULTS: Config = {
   verifierModel: "claude-sonnet-5-5",
   allowedDomains: ["registry.npmjs.org"],
   projectsDir: "~/Projects",
+  taskTimeLimitMin: 60,
+  taskIdleLimitMin: 20,
+  maxRounds: 3,
+  staleAfterHours: 72,
 };
 
 export function home(): string {
@@ -49,7 +61,13 @@ export function ensureHome(): string {
 export function loadConfig(): Config {
   const file = join(home(), "config.json");
   const given = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-  return { ...DEFAULTS, ...given };
+  const config = { ...DEFAULTS, ...given };
+  // A limit of 0, a negative one or a word would stop every task at once or never: refuse to start instead.
+  for (const k of ["taskTimeLimitMin", "taskIdleLimitMin", "staleAfterHours", "maxRounds"] as const) {
+    if (typeof config[k] !== "number" || !(config[k] > 0)) throw new Error(`${file}: ${k} must be a number above 0`);
+  }
+  if (!Number.isInteger(config.maxRounds)) throw new Error(`${file}: maxRounds must be a whole number`);
+  return config;
 }
 
 // Tokens: one per device or process. The file holds only hashes; the token itself is shown once.

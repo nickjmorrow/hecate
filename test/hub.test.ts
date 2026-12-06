@@ -310,6 +310,22 @@ test("stopping a task that waits for his answer ends it at once and withdraws it
   }
 });
 
+test("a question he has left for days is marked stale, on the item and on its project's row", async () => {
+  const h = await startHub({ staleAfterHours: 72 });
+  try {
+    await h.app("PUT", "/v1/projects/a", { name: "A", path: "/tmp/a" });
+    const ta = (await h.app("POST", "/v1/projects/a/tasks", { brief: "one" })).body;
+    const old = (await h.runner("POST", "/v1/inbox", { projectId: "a", taskId: ta.id, kind: "question", title: "Old?", options: [{ label: "A" }, { label: "B" }], defaultLabel: "A" })).body;
+    await h.runner("POST", "/v1/inbox", { projectId: "a", taskId: ta.id, kind: "question", title: "New?", options: [{ label: "A" }, { label: "B" }], defaultLabel: "A" });
+    h.store.db.prepare("UPDATE inbox SET created_at = ? WHERE id = ?").run(new Date(Date.now() - 73 * 3_600_000).toISOString(), old.id);
+    const items = (await h.app("GET", "/v1/inbox")).body;
+    assert.deepEqual(items.map((i: any) => [i.title, i.stale]).sort(), [["New?", false], ["Old?", true]]);
+    assert.equal((await h.app("GET", "/v1/board")).body.projects[0].staleItems, 1);
+  } finally {
+    await h.stop();
+  }
+});
+
 test("held spend survives a hub restart, and a turn's cost comes off the hold", async () => {
   const h = await startHub({ monthlyCapUsd: 3, perTaskCapUsd: 2 });
   try {

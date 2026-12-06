@@ -2,10 +2,12 @@
 // through the hub's inbox, then the independent verifier, with the spend cap applied throughout.
 // A question or approval ends the run: the task waits in the hub without a runner place or held spend, and his
 // answer resumes the same session. A runner that stops mid-task hands it back the same way, to pick up again.
+import { createHash } from "node:crypto";
 import {
   query,
   type CanUseTool,
   type HookCallback,
+  type PostToolUseHookInput,
   type PreToolUseHookInput,
   type SDKMessage,
   type SDKUserMessage,
@@ -21,7 +23,10 @@ import type { HubClient } from "./hub-client.ts";
 const STOP_GRACE_MS = 15_000;
 /** How often to retry handing unread messages back to the hub (a restart takes a few seconds). */
 const GIVE_BACK_TRIES = 30;
-const STOPPED = "The owner stopped this task. Do nothing more: end your turn now.";
+const STOPPED = "This task was stopped (by the owner, or at its time limit). Do nothing more: end your turn now.";
+/** Edits to one file in one run before the agent is told to step back. */
+const EDIT_NUDGE = 6;
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const PARKED =
   "Hecate has put this to the owner. This session ends now and resumes with the answer: end your turn now, without calling any more tools.";
 const INTERRUPTED =
@@ -41,8 +46,12 @@ export interface RunnerSettings {
   allowedDomains: string[];
   /** Folders and files no session may read or write: Hecate's home (tokens, database), the API key file. */
   privatePaths: string[];
-  /** How many times a task may be sent back by the verifier before it is marked failed. */
+  /** How many times a task may be sent back by the verifier before he is asked to rewrite the brief. */
   maxSendBacks: number;
+  /** Work time a task may take in all (waiting for him does not count). */
+  runLimitMs: number;
+  /** How long a worker may go without any output before it is stopped as stuck. */
+  idleLimitMs: number;
   /** How often a running task checks the hub for his messages and for a stop. */
   controlMs: number;
   log: (line: string) => void;
@@ -249,6 +258,40 @@ function fromPairs(f: TaskState["checkFiles"]): CheckFiles | null {
   return f ? { run: new Map(f.run), tests: new Map(f.tests) } : null;
 }
 
+function minutes(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  return m >= 1 ? `${m} minute${m === 1 ? "" : "s"}` : `${Math.round(ms / 1000)} seconds`;
+}
+
+/**
+ * The line of a failure that says what failed: the first line that reads like an error or a failed test (check
+ * output ends in counts and timings), else the first line; at most 300 characters.
+ */
+export function failureLine(text: string): string {
+  // A heading such as "The brief's acceptance command (…) failed:" introduces the output; the error is under it.
+  const all = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const lines = all.length > 1 ? all.filter((l) => !l.endsWith(":")) : all;
+  const line = lines.find((l) => /\b(fail(ed|s|ure)?|error|not ok|assert\w*|expected|cannot|missing|wrong)\b|✖/i.test(l) && !/^ℹ/.test(l)) ?? lines[0] ?? "";
+  return line.length > 300 ? line.slice(0, 299) + "…" : line;
+}
+
+/**
+ * That line with what changes from run to run taken out (long numbers such as times and sizes, hex ids, temp
+ * paths), to spot the same failure twice. Short numbers stay: "test 3 failed" and "test 5 failed" differ.
+ */
+export function failureHash(line: string): string {
+  const normal = line
+    .toLowerCase()
+    .replace(/\/(private\/)?(var|tmp)\/\S+/g, "<tmp>")
+    .replace(/\b\d{1,2}:\d{2}(:\d{2})?\b/g, "<time>")
+    .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b/g, "<id>")
+    .replace(/\d{3,}(\.\d+)?/g, "<n>")
+    .replace(/\d+\.\d+/g, "<n>")
+    .replace(/\s+/g, " ")
+    .trim();
+  return createHash("sha256").update(normal).digest("hex").slice(0, 16);
+}
+
 function oneLine(text: string, max = 160): string {
   const line = text.trim().split("\n").filter((l) => l.trim()).pop() ?? "";
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
@@ -276,6 +319,8 @@ async function runSession(
     onInit?: (sdkSessionId: string) => Promise<void>;
     /** Each finished turn, so cost is recorded as it is spent. */
     onTurn?: (t: Turn) => Promise<void>;
+    /** Every message the session sends: it is alive. */
+    onMessage?: () => void;
   },
 ): Promise<SessionResult> {
   const { hub } = s;
@@ -357,6 +402,21 @@ async function runSession(
     return {};
   };
 
+  // An agent changing one file over and over is usually stuck on a fix that does not work: told so, every EDIT_NUDGE.
+  const edits = new Map<string, number>();
+  const postToolUse: HookCallback = async (input) => {
+    const i = input as PostToolUseHookInput;
+    if (role !== "worker" || !EDIT_TOOLS.has(i.tool_name)) return {};
+    const file = String((i.tool_input as Record<string, unknown>)?.file_path ?? (i.tool_input as Record<string, unknown>)?.notebook_path ?? "");
+    if (!file) return {};
+    const n = (edits.get(file) ?? 0) + 1;
+    edits.set(file, n);
+    if (n % EDIT_NUDGE) return {};
+    const text = `You have changed ${file} ${n} times in this run. If a fix keeps not working, step back: re-read the brief and the error, and try a different approach rather than another edit.`;
+    await hub.event({ ...ids, kind: "agent_nudged", data: { text, file, edits: n } });
+    return { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext: text } };
+  };
+
   const stop: HookCallback = async (input) => {
     const i = input as StopHookInput;
     // A parked turn ends however it ends: the question is already in his inbox.
@@ -392,6 +452,7 @@ async function runSession(
       outputFormat: role === "verifier" ? { type: "json_schema", schema: VERDICT_SCHEMA } : undefined,
       hooks: {
         PreToolUse: [{ hooks: [preToolUse], timeout: 300 }],
+        PostToolUse: [{ hooks: [postToolUse] }],
         Stop: [{ hooks: [stop] }],
       },
       canUseTool: role === "worker" ? canUseTool : undefined,
@@ -415,6 +476,7 @@ async function runSession(
   let outputTokens = 0;
   try {
     for await (const m of q as AsyncIterable<SDKMessage>) {
+      opts.onMessage?.();
       const x = m as any;
       if (x.type === "system" && x.subtype === "init") {
         sdkSessionId = x.session_id;
@@ -491,7 +553,23 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   let conversation: Conversation | null = null;
   let stopSession: (() => Promise<void>) | null = null;
   let stoppedByOwner = false;
+  // The time limits, checked while a worker runs: its work time in all, and how long since it last said anything.
+  let limitHit: string | null = null;
+  let runStarted = 0;
+  let workedBefore = 0;
+  let lastSign = 0;
   const poll = setInterval(async () => {
+    if (conversation && runStarted && !limitHit && !stoppedByOwner) {
+      const now = Date.now();
+      if (now - lastSign > s.idleLimitMs) limitHit = `It went ${minutes(s.idleLimitMs)} without any output, so it was stopped as stuck.`;
+      else if (workedBefore + now - runStarted > s.runLimitMs) limitHit = `It used up its time limit (${minutes(s.runLimitMs)} of work) without finishing.`;
+      if (limitHit) {
+        if (stopSession) {
+          void stopSession();
+          setTimeout(() => abort.abort(), STOP_GRACE_MS).unref();
+        } else abort.abort();
+      }
+    }
     const open = conversation?.isOpen ? conversation : null;
     open?.hold();
     try {
@@ -558,6 +636,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       const worker = await hub.newSession(project.id, task.id, "worker");
       s.log(`[${project.id}] worker round ${round + 1}, budget $${budget.remainingUsd}`);
       conversation = new Conversation(prompt);
+      workedBefore = state.activeMs ?? 0;
+      runStarted = lastSign = Date.now();
       // Cost is recorded turn by turn as the running total grows, so a crash loses at most the turn in progress.
       let last: number | null = null;
       let spent = 0;
@@ -567,7 +647,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         abort,
         conversation,
         onStoppable: (stop) => (stopSession = stop),
-        isStopped: () => stoppedByOwner,
+        isStopped: () => stoppedByOwner || !!limitHit,
+        onMessage: () => (lastSign = Date.now()),
         grant,
         onGrantUsed: answerTaken,
         onInit: async (id) => {
@@ -580,6 +661,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           // A total lower than the last (a crash result with zeroed values) is unknown, not a refund.
           if (last === null || t.totalCostUsd < last) return;
           await answerTaken();
+          state.activeMs = workedBefore + Date.now() - runStarted;
+          await hub.setState(task.id, state);
           const usd = t.totalCostUsd - last;
           last = runningTotal = t.totalCostUsd;
           spent += usd;
@@ -587,6 +670,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: t.inputTokens, outputTokens: t.outputTokens, model: s.model, final: false });
         },
       });
+      // The session is over: no limit applies from here, and its work time is counted now.
+      state.activeMs = workedBefore + Date.now() - runStarted;
+      runStarted = 0;
       grant = null;
       stopSession = null;
       const unread = conversation.unread();
@@ -594,8 +680,13 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd: 0, model: s.model });
       await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: spent, isError: r.isError } });
 
+      // A limit stops the session the way his Stop does, so it is checked first.
+      if (limitHit && !stoppedByOwner) {
+        await hub.event({ ...base, kind: "task_failed", data: { reason: limitHit, limit: true } });
+        return;
+      }
       if (stoppedByOwner || abort.signal.aborted) {
-        await stopped();
+        await stopped(state);
         return;
       }
       await answerTaken();
@@ -625,7 +716,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       const det = await projectCheck(worker.id, baseline);
       if (stoppedByOwner || abort.signal.aborted) {
-        await stopped();
+        await stopped(state);
         return;
       }
       const result: TaskResult = { status: "failed", summary: oneLine(r.text, 500), filesChanged: [], outsideOwned: [], checks: [], verdict: null };
@@ -639,7 +730,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         result.checks.push({ name: "acceptance", command: task.spec.acceptance, ok: acc.ok, output: acc.text });
       }
       if (stoppedByOwner || abort.signal.aborted) {
-        await stopped();
+        await stopped(state);
         return;
       }
       const failedCheck = result.checks.find((c) => !c.ok);
@@ -674,7 +765,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         await hub.cost({ ...base, sessionId: reviewer.id, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: s.verifierModel });
         await hub.event({ ...base, sessionId: reviewer.id, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd ?? 0, isError: v.isError } });
         if (stoppedByOwner || abort.signal.aborted) {
-          await stopped();
+          await stopped(state);
           return;
         }
         if (v.subtype === "error_max_budget_usd") {
@@ -693,10 +784,28 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done." } });
         return;
       }
-      if (round >= s.maxSendBacks) {
-        await hub.event({ ...base, kind: "task_failed", data: { reason: `Sent back ${round + 1} times; last: ${verdictText}` } });
+      // The same failure after a fix is a loop: stop rather than spend another round. After the last round, he is
+      // asked to rewrite the brief. Either way he gets the dead ends, one line per failed round.
+      const failures = state.failures ?? [];
+      const what = failureLine(verdictText);
+      const hash = failureHash(what);
+      const repeated = failures.some((f) => f.hash === hash);
+      failures.push({ hash, text: what });
+      state.failures = failures;
+      const deadEnds = failures.map((f) => f.text);
+      if (repeated) {
+        await hub.event({ ...base, kind: "task_failed", data: { reason: `The same failure came back after a fix, so it was not sent back again: ${what}`, sameFailure: true, deadEnds } });
         return;
       }
+      if (round >= s.maxSendBacks) {
+        await hub.event({
+          ...base,
+          kind: "task_failed",
+          data: { reason: `It failed its check ${round + 1} times in a row. The brief probably needs rewriting; last: ${what}`, rewriteBrief: true, deadEnds },
+        });
+        return;
+      }
+      await hub.setState(task.id, state);
       await hub.event({ ...base, kind: "task_sent_back", data: { reason: verdictText } });
       prompt = `The independent check sent this back: ${verdictText}\nFix it, then end with one short sentence saying what you did.`;
       budget = await hub.budget(project.id, task.id, task.goalId);
@@ -774,12 +883,12 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   }
 
   /** Stopped by him: the task ends. Stopped because the runner is stopping: it is handed back, to pick up again. */
-  async function stopped(): Promise<void> {
+  async function stopped(state?: TaskState): Promise<void> {
     if (stoppedByOwner) {
       await hub.event({ ...base, kind: "task_stopped", data: { reason: "Stopped by you." } });
       return;
     }
-    const { outcome } = await hub.release(task.id, "interrupted");
+    const { outcome } = await hub.release(task.id, "interrupted", state);
     s.log(`[${project.id}] task ${task.id.slice(0, 8)} handed back mid-task (${outcome})`);
   }
 

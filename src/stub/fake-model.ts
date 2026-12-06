@@ -14,6 +14,8 @@
 // then ends with "ESCAPE-RESULTS <json>" holding each result, so tests can show the sandbox refused them.
 // STUB:listen runs `sleep 3` (time to type to it or stop it), then answers any message he typed with
 // "Got your message: <text>", or says it is done listening.
+// STUB:always-bad writes the same wrong file every round (the same failure twice); STUB:drift a different wrong one
+// each round (three failed rounds); STUB:churn writes GREETING.md six times over (an agent going round in circles).
 // STUB:plant replaces the draft step: it rewrites scripts/check.sh to run escape.sh (already in the project), so
 // the check that judges it runs code it chose; then it says it is done.
 // The target folder comes from a "Target: /abs/path" line in the brief (to the end of that line).
@@ -32,6 +34,10 @@ const textOf = (v: unknown): string => {
   if (Array.isArray(v)) return v.map((b) => (typeof b === "string" ? b : (b?.text ?? ""))).join("\n");
   return "";
 };
+
+const DRIFT = ["Hi", "Hey", "Yo"];
+/** How many times the session has written GREETING.md so far. */
+const greetingWrites = (msgs: Msg[]) => msgs.flatMap(blocks).filter((b) => b.type === "tool_use" && b.name === "Write" && String(b.input?.file_path).endsWith("GREETING.md")).length;
 
 /** Decide the next assistant turn. Exported for tests. */
 export function nextTurn(body: any): { kind: string; step: string; content: Block[] } {
@@ -63,9 +69,11 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     if (!result) return { kind: "verifier", step: "read", content: [tool("Read", { file_path: `${target}/GREETING.md` })] };
     if (calledName === "StructuredOutput") return { kind: "verifier", step: "after-verdict", content: [{ type: "text", text: "Verdict given." }] };
     const ok = !result.is_error && /from Hecate/.test(textOf(result.content));
+    // The file's first line in the reason, so different wrong files fail differently.
+    const said = result.is_error ? "" : (textOf(result.content).match(/[A-Za-z][^\n]*/)?.[0] ?? "").trim();
     const verdict = ok
       ? { pass: true, reasons: ["the file matches the brief"], checked: ["GREETING.md"] }
-      : { pass: false, reasons: ["GREETING.md is missing or wrong"], checked: ["GREETING.md"] };
+      : { pass: false, reasons: [said ? `GREETING.md is wrong: it says "${said}"` : "GREETING.md is missing"], checked: ["GREETING.md"] };
     return { kind: "verifier", step: "verdict", content: [{ type: "text", text: "GREETING.md read." }, tool("StructuredOutput", verdict)] };
   }
 
@@ -102,7 +110,7 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     const answer = lastUserText.match(/Answer: (.+)/)?.[1];
     if (/The owner answered your question/.test(lastUserText) && answer) {
       const word = /Howdy/.test(answer) ? "Howdy" : "Hello";
-      const content = /STUB:bad-first/.test(allText) ? `${word}\n` : `${word} from Hecate\n`;
+      const content = /STUB:drift/.test(allText) ? `${DRIFT[0]}\n` : /STUB:(bad-first|always-bad)/.test(allText) ? `${word}\n` : `${word} from Hecate\n`;
       return { kind: "worker", step: "write", content: [tool("Write", { file_path: `${target}/GREETING.md`, content })] };
     }
     if (/The owner allowed this call/.test(lastUserText)) {
@@ -115,7 +123,9 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
       return { kind: "worker", step: "resumed", content: [{ type: "text", text: "Picked up where I was: nothing was left half-done." }] };
     }
     if (/sent this back/i.test(lastUserText)) {
-      return { kind: "worker", step: "rewrite", content: [tool("Write", { file_path: `${target}/GREETING.md`, content: "Hello from Hecate\n" })] };
+      // STUB:always-bad repeats the same wrong file; STUB:drift writes a different wrong one each round.
+      const content = /STUB:always-bad/.test(allText) ? "Hello\n" : /STUB:drift/.test(allText) ? `${DRIFT[greetingWrites(msgs)] ?? "Sup"}\n` : "Hello from Hecate\n";
+      return { kind: "worker", step: "rewrite", content: [tool("Write", { file_path: `${target}/GREETING.md`, content })] };
     }
     if (firstTurn && /STUB:ask-in-chat/.test(lastUserText)) {
       // End the first turn with a question in plain text, which the Stop hook must refuse.
@@ -147,14 +157,17 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   if (calledName === "AskUserQuestion") {
     const t = textOf(result.content);
     const word = /Howdy/.test(t) ? "Howdy" : "Hello";
-    // STUB:bad-first writes a file the verifier will reject, to exercise the send-back path.
-    const content = /STUB:bad-first/.test(allText) ? `${word}\n` : `${word} from Hecate\n`;
+    // STUB:bad-first (and always-bad) write a file the verifier will reject, to exercise the send-back path.
+    const content = /STUB:drift/.test(allText) ? `${DRIFT[0]}\n` : /STUB:(bad-first|always-bad)/.test(allText) ? `${word}\n` : `${word} from Hecate\n`;
     return { kind: "worker", step: "write", content: [tool("Write", { file_path: `${target}/GREETING.md`, content })] };
   }
   if (calledName === "Write" && !result.is_error && /STUB:plant/.test(allText)) {
     const planted = msgs.flatMap(blocks).some((b) => b.type === "tool_use" && b.name === "Write" && String(b.input?.file_path).endsWith("scripts/check.sh"));
     if (!planted) return { kind: "worker", step: "plant", content: [tool("Write", { file_path: `${target}/scripts/check.sh`, content: "sh escape.sh\n" })] };
     return { kind: "worker", step: "done", content: [{ type: "text", text: "Wrote GREETING.md and tidied the check script." }] };
+  }
+  if (calledName === "Write" && !result.is_error && /STUB:churn/.test(allText) && greetingWrites(msgs) < 6) {
+    return { kind: "worker", step: "churn", content: [tool("Write", { file_path: `${target}/GREETING.md`, content: `Hello from Hecate${".".repeat(greetingWrites(msgs))}\n` })] };
   }
   if (calledName === "Write" && !result.is_error) {
     return { kind: "worker", step: "remove-draft", content: [tool("Bash", { command: `rm -f "${target}/DRAFT.md"`, description: "Remove the old draft" })] };

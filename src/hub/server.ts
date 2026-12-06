@@ -117,7 +117,13 @@ export function checkState(b: any): TaskState {
     park = { kind: k.kind, itemIds: k.itemIds, tool: str(k.tool), command: str(k.command), title: str(k.title), inputHash: str(k.inputHash) };
   }
   const interrupts = Number.isInteger(b.interrupts) && b.interrupts >= 0 ? b.interrupts : 0;
-  return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty") }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts };
+  if (b.activeMs !== undefined && !(typeof b.activeMs === "number" && b.activeMs >= 0)) throw new HttpError(400, "state.activeMs must be a number >= 0");
+  const activeMs = b.activeMs ?? 0;
+  if (b.failures !== undefined && (!Array.isArray(b.failures) || b.failures.length > MAX_LIST || !b.failures.every((f: any) => typeof f?.hash === "string" && typeof f?.text === "string"))) {
+    throw new HttpError(400, "state.failures must be a list of {hash, text}");
+  }
+  const failures = (b.failures ?? []).map((f: any) => ({ hash: f.hash.slice(0, 64), text: f.text.slice(0, 500) }));
+  return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty") }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts, activeMs, failures };
 }
 
 function checkOptions(options: unknown): Option[] {
@@ -152,7 +158,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("GET", "/v1/health", "public", () => ({ ok: true }));
 
-  route("GET", "/v1/board", ["app", "runner"], () => board(store, config.monthlyCapUsd));
+  route("GET", "/v1/board", ["app", "runner"], () => board(store, config.monthlyCapUsd, Date.now(), config.staleAfterHours));
 
   route("GET", "/v1/workspace", ["app"], () => workspace(expand(config.projectsDir), store.projects()));
   route("GET", "/v1/projects/:id", ["app", "runner"], (_r, _b, p) => store.project(p.id) ?? fail(404, "no such project"));
@@ -298,7 +304,9 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("GET", "/v1/inbox", ["app", "runner"], (_r, _b, _p, url) => {
     const status = url.searchParams.get("status") ?? "open";
     if (!["open", "answered", "all"].includes(status)) fail(400, "bad status");
-    return store.inbox(status as "open" | "answered" | "all");
+    // An item open longer than staleAfterHours is marked, so the app can raise it; it never answers itself.
+    const before = Date.now() - config.staleAfterHours * 3_600_000;
+    return store.inbox(status as "open" | "answered" | "all").map((i) => ({ ...i, stale: i.status === "open" && Date.parse(i.createdAt) < before }));
   });
 
   route("POST", "/v1/inbox", ["runner"], (_r, b) => {

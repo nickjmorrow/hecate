@@ -109,6 +109,7 @@ public enum EventText {
         case "task_result": return (d["status"]?.string == "passed" ? "Result: passed" : "Result: failed", d["summary"]?.string)
         case "check_files_changed": return ("Changed the check's own files", d["text"]?.string)
         case "task_waiting": return ("Waiting for you", "The agent's run ended; your answer picks it up where it was.")
+        case "agent_nudged": return ("Told to step back", d["text"]?.string)
         case "task_interrupted": return ("Interrupted", "Hecate restarted mid-task; the agent picks it up where it was.")
         case "message_unsent": return ("Not sent", "The task stopped before the agent read this. It is back in the message box.")
         default: return (e.kind, nil)

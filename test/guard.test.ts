@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classify, describeCall } from "../src/runner/guard.ts";
-import { endsWithQuestion, readVerdict } from "../src/runner/session.ts";
+import { endsWithQuestion, failureHash, failureLine, readVerdict } from "../src/runner/session.ts";
 
 const ctx = { projectPath: "/Users/me/Projects/app", hecateHome: "/Users/me/.hecate", hubPort: 8803, home: "/Users/me" };
 const bash = (command: string) => classify("Bash", { command }, ctx).action;
@@ -73,4 +73,18 @@ test("a turn ending in a question is spotted; verdicts are read strictly", () =>
   assert.equal(readVerdict(undefined).pass, false);
   assert.equal(readVerdict("VERDICT: pass").pass, false);
   assert.equal(readVerdict({ pass: "true" }).pass, false);
+});
+
+test("a failure is read by the line that says what failed, and the same failure is known again", () => {
+  const out = "exit 1\nℹ tests 3\n✖ adds two numbers (12.5ms)\n  AssertionError: expected 4, got 5\nℹ duration_ms 516";
+  assert.equal(failureLine(out), "✖ adds two numbers (12.5ms)");
+  assert.equal(failureLine("Just one line"), "Just one line");
+  assert.equal(failureLine("The brief's acceptance command (npm test) failed:\nexit 1\nError: GREETING.md not found"), "Error: GREETING.md not found");
+  assert.equal(failureHash("failed at 12:34:56"), failureHash("failed at 01:02:03"));
+  // What changes from run to run does not make it a different failure...
+  assert.equal(failureHash("✖ adds two numbers (12.5ms) in /private/var/folders/x/T/a1"), failureHash("✖ adds two numbers (40.25ms) in /tmp/b2"));
+  assert.equal(failureHash("build 1a2b3c4d5e failed after 1500 ms"), failureHash("build 9f8e7d6c5b failed after 2300 ms"));
+  // ...but a different test is.
+  assert.notEqual(failureHash("test 3 failed"), failureHash("test 5 failed"));
+  assert.notEqual(failureHash("the build was defaced"), failureHash("the build was effaced"));
 });

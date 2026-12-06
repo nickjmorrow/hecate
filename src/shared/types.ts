@@ -37,6 +37,7 @@ export const EVENT_KINDS = [
   "task_result",
   "task_interrupted",
   "task_waiting",
+  "agent_nudged",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -111,6 +112,10 @@ export interface TaskState {
   interrupted: boolean;
   /** Times in a row the runner stopped mid-task; reset once a run reaches the check. The hub fails the task at 3. */
   interrupts: number;
+  /** Time the worker has spent working on the task so far (waiting for him does not count), for the time limit. */
+  activeMs?: number;
+  /** Each failed round's reason, oldest first: a repeat stops the task, and they go to him as the dead ends. */
+  failures?: { hash: string; text: string }[];
 }
 
 export interface Park {

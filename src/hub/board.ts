@@ -118,7 +118,9 @@ export function monthStart(now = new Date()): string {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
 }
 
-export function board(store: Store, monthlyCapUsd: number, now = Date.now()) {
+export function board(store: Store, monthlyCapUsd: number, now = Date.now(), staleAfterHours = 72) {
+  const staleBefore = now - staleAfterHours * 3_600_000;
+  const openItems = store.inbox("open");
   const online = runnerOnline(store, now);
   const since = monthStart(new Date(now));
   const projects = store.projects().map((p) => {
@@ -129,6 +131,8 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now()) {
       name: p.name,
       ...d,
       needsYou: open > 0,
+      /** Questions and approvals he has left for more than staleAfterHours. */
+      staleItems: openItems.filter((i) => i.projectId === p.id && Date.parse(i.createdAt) < staleBefore).length,
       openItems: open,
       costUsd: store.spent({ projectId: p.id }),
       monthCostUsd: store.spent({ projectId: p.id, since }),

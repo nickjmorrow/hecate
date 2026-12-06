@@ -23,7 +23,7 @@ after(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-async function setup(name: string, config: Record<string, number> = {}) {
+async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number } = {}) {
   const h = await startHub(config);
   const dir = join(scratch, `project ${name}`); // a space in the path, like Application Support
   mkdirSync(dir, { recursive: true });
@@ -40,6 +40,7 @@ async function setup(name: string, config: Record<string, number> = {}) {
       hubPort: Number(new URL(h.url).port),
       pollMs: 200,
       log: () => {},
+      ...limits,
     });
   let runner = launch();
   await h.app("PUT", `/v1/projects/${name}`, { name: `Demo ${name}`, path: dir });
@@ -306,6 +307,79 @@ test("a runner restarted mid-task hands the task back, and the new runner resume
     assert.equal(after.data.resumed, true);
     assert.equal(after.data.sdkSessionId, starts[0].data.sdkSessionId, "the same SDK session was resumed");
     assert.ok(all.some((e) => e.kind === "assistant_text" && /Picked up where I was/.test(e.data.text)), "told it was interrupted");
+  } finally {
+    await t.stop();
+  }
+});
+
+/** Answers whatever the task asks (questions with the suggestion, approvals with Deny) until it ends. */
+async function answerUntilEnd(t: Awaited<ReturnType<typeof setup>>, name: string) {
+  return until(async () => {
+    for (const i of (await t.h.app("GET", "/v1/inbox")).body) if (i.projectId === name) await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: i.kind === "approval" ? "Deny" : i.defaultLabel });
+    const r = await t.row();
+    return ["done", "failed", "stopped", "paused"].includes(r.state) ? r : null;
+  }, 200_000);
+}
+
+test("an agent that goes quiet is stopped as stuck, and one past its work-time limit is stopped too", { timeout: 240_000 }, async () => {
+  const quiet = await setup("quiet", {}, { idleLimitMs: 1000 });
+  try {
+    await quiet.h.app("POST", "/v1/projects/quiet/tasks", { brief: `Listen. STUB:listen Target: ${quiet.dir}` });
+    const row = await answerUntilEnd(quiet, "quiet");
+    assert.equal(row.state, "failed");
+    assert.match(row.endReason, /without any output, so it was stopped as stuck/);
+  } finally {
+    await quiet.stop();
+  }
+  const slow = await setup("slow", {}, { runLimitMs: 1500 });
+  try {
+    await slow.h.app("POST", "/v1/projects/slow/tasks", { brief: `Listen. STUB:listen Target: ${slow.dir}` });
+    const row = await answerUntilEnd(slow, "slow");
+    assert.equal(row.state, "failed");
+    assert.match(row.endReason, /used up its time limit/);
+  } finally {
+    await slow.stop();
+  }
+});
+
+test("the same failure after a fix stops the task; three different failures ask for a rewritten brief, with the dead ends", { timeout: 300_000 }, async () => {
+  const same = await setup("same");
+  try {
+    await same.h.app("POST", "/v1/projects/same/tasks", { brief: `Write a greeting file. STUB:always-bad Target: ${same.dir}` });
+    const row = await answerUntilEnd(same, "same");
+    assert.equal(row.state, "failed");
+    assert.match(row.endReason, /The same failure came back after a fix/);
+    const events = (await same.h.app("GET", "/v1/projects/same/events")).body;
+    assert.equal(events.filter((e: any) => e.kind === "task_sent_back").length, 1, "sent back once, not again");
+    assert.equal(events.find((e: any) => e.kind === "task_failed").data.sameFailure, true);
+  } finally {
+    await same.stop();
+  }
+  const drift = await setup("drift");
+  try {
+    await drift.h.app("POST", "/v1/projects/drift/tasks", { brief: `Write a greeting file. STUB:drift Target: ${drift.dir}` });
+    const row = await answerUntilEnd(drift, "drift");
+    assert.equal(row.state, "failed");
+    const failed = (await drift.h.app("GET", "/v1/projects/drift/events")).body.find((e: any) => e.kind === "task_failed");
+    assert.equal(failed.data.rewriteBrief, true);
+    assert.match(failed.data.reason, /failed its check 3 times in a row/);
+    assert.deepEqual(
+      failed.data.deadEnds.map((d: string) => d.match(/"(\w+)"/)?.[1]),
+      ["Hi", "Hey", "Yo"],
+    );
+  } finally {
+    await drift.stop();
+  }
+});
+
+test("an agent that keeps changing one file is told to step back", { timeout: 180_000 }, async () => {
+  const t = await setup("churn");
+  try {
+    await t.h.app("POST", "/v1/projects/churn/tasks", { brief: `Write a greeting file. STUB:churn Target: ${t.dir}` });
+    await answerUntilEnd(t, "churn");
+    const nudges = (await t.h.app("GET", "/v1/projects/churn/events")).body.filter((e: any) => e.kind === "agent_nudged");
+    assert.equal(nudges.length, 1);
+    assert.match(nudges[0].data.text, /changed .*GREETING\.md 6 times/);
   } finally {
     await t.stop();
   }
