@@ -1,6 +1,6 @@
 // The board: each project's state worked out from its events, stamped with the hub's clock.
 // Nothing here is typed by an agent; an agent's words only ever appear as "doing" and "last done".
-import type { HubEvent, ProjectState } from "../shared/types.ts";
+import { TASK_ENDS as TASK_END_KINDS, type HubEvent, type ProjectState } from "../shared/types.ts";
 import type { Store } from "./db.ts";
 
 /** How long the runner may stay silent before live rows are shown as stuck. */
@@ -40,8 +40,12 @@ export function derive(events: HubEvent[], openItems: number, runnerOnline: bool
     }
   };
 
+  // Waiting with its run ended: once he has answered, it is queued for the runner until it is picked up again.
+  let parked = false;
   for (const e of events) {
     if (e.taskId) taskId = e.taskId;
+    if (e.kind === "task_waiting") parked = true;
+    else if (e.kind === "task_claimed" || TASK_END_KINDS.includes(e.kind)) parked = false;
     switch (e.kind) {
       case "task_queued":
         if (e.taskId) briefs.set(e.taskId, String(e.data.brief ?? ""));
@@ -58,7 +62,11 @@ export function derive(events: HubEvent[], openItems: number, runnerOnline: bool
         set("working", e.at);
         break;
       case "inbox_opened":
+      case "task_waiting":
         set("waiting", e.at);
+        break;
+      case "task_interrupted":
+        set("queued", e.at);
         break;
       case "verify_started":
         set("checking", e.at);
@@ -94,8 +102,9 @@ export function derive(events: HubEvent[], openItems: number, runnerOnline: bool
 
   // Open items decide "waiting" whatever order the events came in.
   if (openItems > 0 && state === "working") state = "waiting";
-  if (openItems === 0 && state === "waiting") state = "working";
-  if (LIVE.includes(state) && !runnerOnline) state = "stuck";
+  if (openItems === 0 && state === "waiting") state = parked ? "queued" : "working";
+  // Waiting needs only his answer (the run has ended), so a quiet runner makes only working and checking stuck.
+  if (LIVE.includes(state) && state !== "waiting" && !runnerOnline) state = "stuck";
 
   return { state, stateAt, doing, lastDone, lastDoneAt, verdict, taskId, endReason };
 }

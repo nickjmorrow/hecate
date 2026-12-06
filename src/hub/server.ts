@@ -8,7 +8,7 @@ import { Store, HttpError } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
 import { expand, roleFor, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
-import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option } from "../shared/types.ts";
+import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type TaskState } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
 const MAX_MESSAGE = 20_000;
@@ -31,14 +31,13 @@ interface Route {
 }
 
 /**
- * Spend held by tasks that are running now. Cost is only known when a session ends, so each running task holds
- * what it was allowed until it reports; other tasks' budgets are worked out from what is left.
+ * Spend held by tasks that are running now (kept in the store). A running task holds what it was allowed, less what
+ * it has reported spending turn by turn, until its session ends; other tasks' budgets are worked out from what is
+ * left.
  */
-export type Holds = Map<string, { usd: number; projectId: string; goalId: string | null }>;
-
-export function budgetFor(store: Store, config: Config, x: { projectId: string; taskId?: string | null; goalId?: string | null }, holds: Holds = new Map()): Budget {
+export function budgetFor(store: Store, config: Config, x: { projectId: string; taskId?: string | null; goalId?: string | null }): Budget {
   const project = store.project(x.projectId);
-  const others = [...holds].filter(([id]) => id !== x.taskId).map(([, h]) => h);
+  const others = store.holds().filter((h) => h.taskId !== x.taskId);
   const held = (f: (h: { projectId: string; goalId: string | null }) => boolean) => others.filter(f).reduce((a, h) => a + h.usd, 0);
   const caps: [number, string][] = [[config.monthlyCapUsd - store.spent({ since: monthStart() }) - held(() => true), "the monthly cap"]];
   if (x.taskId) caps.push([config.perTaskCapUsd - store.spent({ taskId: x.taskId }), "the per-task cap"]);
@@ -95,6 +94,32 @@ export function briefText(spec: BriefSpec): string {
   ].join("\n");
 }
 
+const pairs = (v: unknown, name: string): [string, string][] => {
+  if (!Array.isArray(v) || !v.every((x) => Array.isArray(x) && x.length === 2 && typeof x[0] === "string" && typeof x[1] === "string")) {
+    throw new HttpError(400, `state.${name} must be a list of [path, text] pairs`);
+  }
+  return v as [string, string][];
+};
+
+/** The runner's task state, checked for shape. */
+export function checkState(b: any): TaskState {
+  if (!b || typeof b !== "object") throw new HttpError(400, "state must be an object");
+  const start = b.start;
+  if (!start || typeof start !== "object" || !(start.commit === null || typeof start.commit === "string")) throw new HttpError(400, "state.start needs a commit");
+  const files = b.checkFiles === null ? null : { run: pairs(b.checkFiles?.run, "checkFiles.run"), tests: pairs(b.checkFiles?.tests, "checkFiles.tests") };
+  if (!Number.isInteger(b.round) || b.round < 0) throw new HttpError(400, "state.round must be a whole number");
+  let park: Park | null = null;
+  if (b.park != null) {
+    const k = b.park;
+    if (k.kind !== "question" && k.kind !== "approval") throw new HttpError(400, "state.park.kind must be question or approval");
+    if (!Array.isArray(k.itemIds) || !k.itemIds.length || !k.itemIds.every((x: unknown) => typeof x === "string")) throw new HttpError(400, "state.park.itemIds must list items");
+    const str = (v: unknown) => (typeof v === "string" ? v : null);
+    park = { kind: k.kind, itemIds: k.itemIds, tool: str(k.tool), command: str(k.command), title: str(k.title), inputHash: str(k.inputHash) };
+  }
+  const interrupts = Number.isInteger(b.interrupts) && b.interrupts >= 0 ? b.interrupts : 0;
+  return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty") }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts };
+}
+
 function checkOptions(options: unknown): Option[] {
   if (!Array.isArray(options) || options.length < 2 || options.length > 4) throw new HttpError(400, "options must be 2 to 4 items");
   return options.map((o) => {
@@ -108,7 +133,6 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   const auth = opts.auth ?? roleFor;
   const streams = new Set<ServerResponse>();
   const waiters = new Map<string, Set<() => void>>();
-  const holds: Holds = new Map();
 
   const notify = () => {
     const line = `data: ${JSON.stringify({ seq: store.lastSeq() })}\n\n`;
@@ -145,7 +169,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (b.spec !== undefined) {
       const spec = checkSpec(b.spec);
       if (spec.budgetUsd !== null) {
-        const left = budgetFor(store, config, { projectId: p.id, goalId: b.goalId ?? null }, holds);
+        const left = budgetFor(store, config, { projectId: p.id, goalId: b.goalId ?? null });
         if (config.perTaskCapUsd < left.remainingUsd) Object.assign(left, { remainingUsd: config.perTaskCapUsd, reason: "the per-task cap" });
         if (spec.budgetUsd > left.remainingUsd) fail(400, `the brief asks for $${spec.budgetUsd} but ${left.reason} leaves $${left.remainingUsd}`);
       }
@@ -176,11 +200,20 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const task = store.task(p.id) ?? fail(404, "no such task");
     if (store.taskEnded(task.id)) fail(409, "the task has already ended");
     store.requestStop(task.id);
-    // Not started yet, or its runner is gone (the board shows it stuck): nothing would stop it, so the hub ends it
-    // here. Otherwise the runner stops the session on its next check.
-    const reason = !task.claimedAt ? "Stopped before it started." : !runnerOnline(store) ? "Stopped while the runner was not running." : null;
+    // Not running (not started yet, or waiting for his answer), or its runner is gone (the board shows it stuck):
+    // nothing would stop it, so the hub ends it here. Otherwise the runner stops the session on its next check.
+    const reason = !task.claimedAt
+      ? task.state?.park
+        ? "Stopped while it waited for you."
+        : task.state
+          ? "Stopped before it picked up again."
+          : "Stopped before it started."
+      : !runnerOnline(store)
+        ? "Stopped while the runner was not running."
+        : null;
     if (reason) {
-      holds.delete(task.id);
+      store.releaseHold(task.id);
+      store.cancelOpenForTask(task.id);
       store.addEvent({ projectId: task.projectId, taskId: task.id, kind: "task_stopped", data: { reason } });
       store.settleMessages(task.id);
     }
@@ -209,6 +242,53 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   });
 
   route("GET", "/v1/tasks/:id/control", ["runner"], (_r, _b, p, url) => store.control(p.id, url.searchParams.get("messages") === "1"));
+
+  /** What the runner keeps between runs of the task (where it started, which round, what it waits on). */
+  route("PUT", "/v1/tasks/:id/state", ["runner"], (_r, b, p) => {
+    const task = store.task(p.id) ?? fail(404, "no such task");
+    if (store.taskEnded(task.id)) fail(409, "the task has already ended");
+    const next = checkState(b);
+    // Where the task started is fixed once written: a later run cannot move it to hide work from the check.
+    if (task.state && JSON.stringify(task.state.start) !== JSON.stringify(next.start)) fail(409, "the task's start point cannot change");
+    // A park is set only by a release, where it is checked against its items.
+    if (next.park && JSON.stringify(next.park) !== JSON.stringify(task.state?.park ?? null)) fail(409, "a park is set by releasing the task");
+    // The interruption count is the hub's: the runner may only reset it (a run reached its check), never raise it.
+    store.setTaskState(task.id, { ...next, interrupts: Math.min(next.interrupts, task.state?.interrupts ?? 0) });
+    return { ok: true };
+  });
+
+  /**
+   * The runner ends a run without ending the task: it is waiting for his answer, or the runner is stopping. The task
+   * gives up its runner place and held spend, and is handed out again (to resume) once he answers or the runner is
+   * back.
+   */
+  route("POST", "/v1/tasks/:id/release", ["runner"], (_r, b, p) => {
+    if (b.how !== "waiting" && b.how !== "interrupted") fail(400, "how must be waiting or interrupted");
+    const task = store.task(p.id) ?? fail(404, "no such task");
+    if (!task.claimedAt) fail(409, "the task is not running");
+    const state = b.state === undefined ? null : checkState(b.state);
+    if (state && task.state && JSON.stringify(task.state.start) !== JSON.stringify(state.start)) fail(409, "the task's start point cannot change");
+    if (b.how === "waiting") {
+      const park = state?.park;
+      if (!park?.itemIds.length) fail(400, "a waiting task needs the items it waits on");
+      // What it waits on must be this task's own open items of that kind; an approval's command is the item's.
+      const items = park.itemIds.map((id) => store.item(id));
+      // (He may already have answered: the task is then handed out again at once.)
+      // Each item is waited on once, so an old Allow cannot be waited on again to grant a new call.
+      if (items.some((i) => !i || i.taskId !== task.id || i.kind !== park.kind || i.status === "cancelled" || store.itemCall(i.id)!.waitedOn)) {
+        fail(400, "a task can wait only on its own items, each once");
+      }
+      if (park.kind === "approval") {
+        const call = store.itemCall(items[0]!.id)!;
+        if (items.length !== 1 || !call.hash || call.hash !== park.inputHash || call.tool !== park.tool) fail(400, "an approval waits on one item, for the call it was opened for");
+        park.command = items[0]!.command;
+        park.title = items[0]!.title;
+      }
+    }
+    if (state) state.interrupts = task.state?.interrupts ?? 0;
+    const reason = b.how === "waiting" ? "Waiting for your answer." : "The runner stopped in the middle of this task.";
+    return { outcome: store.releaseTask(task.id, b.how, state, reason) };
+  });
 
   route("PUT", "/v1/goals/:id", ["app"], (_r, b, p) => {
     store.upsertGoal({ id: p.id, title: b.title, budgetUsd: b.budgetUsd ?? null, projectIds: b.projectIds ?? [] });
@@ -273,7 +353,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (!EVENT_KINDS.includes(b.kind)) fail(400, "unknown event kind");
     if (!store.project(b.projectId)) fail(404, "no such project");
     const ends = TASK_ENDS.includes(b.kind) && typeof b.taskId === "string";
-    if (ends) holds.delete(b.taskId);
+    if (ends) store.releaseHold(b.taskId);
     const event = store.addEvent({ projectId: b.projectId, taskId: b.taskId, sessionId: b.sessionId, kind: b.kind as EventKind, data: b.data ?? {} });
     // Messages that never reached the session: the next task, or back to him after a stop. Never dropped.
     if (ends) store.settleMessages(b.taskId);
@@ -291,20 +371,21 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       taskId: url.searchParams.get("taskId"),
       goalId: url.searchParams.get("goalId"),
     };
-    const b = budgetFor(store, config, x, holds);
-    // The runner asks right before it starts a session: that session holds its budget until it reports its cost.
-    if (role === "runner" && x.taskId && b.allowed) holds.set(x.taskId, { usd: b.remainingUsd, projectId: x.projectId, goalId: x.goalId });
+    const b = budgetFor(store, config, x);
+    // The runner asks right before it starts a session: that session holds its budget until its session ends.
+    if (role === "runner" && x.taskId && b.allowed) store.setHold(x.taskId, { usd: b.remainingUsd, projectId: x.projectId, goalId: x.goalId });
     return b;
   });
   route("POST", "/v1/runner/started", ["runner"], () => {
-    holds.clear();
+    store.clearHolds();
     return { released: store.releaseOrphans() };
   });
 
   route("POST", "/v1/costs", ["runner"], (_r, b) => {
     if (typeof b.usd !== "number" || !(b.usd >= 0)) fail(400, "usd must be a number >= 0");
     store.addCost(b);
-    if (typeof b.taskId === "string") holds.delete(b.taskId);
+    // A cost posted as a turn ends (final: false) is spent from the hold; the session's last one releases it.
+    if (typeof b.taskId === "string") b.final === false ? store.reduceHold(b.taskId, b.usd) : store.releaseHold(b.taskId);
     return { ok: true };
   });
 

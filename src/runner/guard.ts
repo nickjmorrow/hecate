@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // Decides, before every tool call, whether it may run as is, needs the owner's yes in the inbox, or is refused.
 // Pure, so it is easy to test. The hook that uses it lives in session.ts.
 import { resolve } from "node:path";
@@ -69,6 +70,17 @@ export function classify(tool: string, input: Record<string, unknown>, ctx: Guar
     }
   }
   return { action: "pass", reason: "" };
+}
+
+/**
+ * The identity of one exact call, for a grant: the tool and its whole input (sorted keys), less the free-text
+ * description a model rewords from one try to the next.
+ */
+export function callHash(tool: string, input: Record<string, unknown>): string {
+  const canonical = (v: unknown): unknown =>
+    Array.isArray(v) ? v.map(canonical) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical((v as any)[k])])) : v;
+  const { description: _ignored, ...rest } = input;
+  return createHash("sha256").update(JSON.stringify([tool, canonical(rest)])).digest("hex");
 }
 
 /** A one-line title and the exact call, for an approval card. */

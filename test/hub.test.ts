@@ -42,6 +42,7 @@ test("derive: a live row with a silent runner is stuck; open items mean waiting"
   const evs = [ev(1, "task_queued", { brief: "x" }), ev(2, "task_claimed")];
   assert.equal(derive(evs, 0, false).state, "stuck");
   assert.equal(derive(evs, 2, true).state, "waiting");
+  assert.equal(derive(evs, 2, false).state, "waiting", "a task waiting for him does not need the runner");
   assert.equal(derive([...evs, ev(3, "task_done")], 0, false).state, "done");
   assert.equal(derive([...evs, ev(3, "budget_blocked")], 0, true).state, "paused");
 });
@@ -205,17 +206,126 @@ test("a running task holds its budget, so a second task cannot spend the same mo
   }
 });
 
-test("a restarted runner releases tasks the last run left half-done", async () => {
+const STATE = { start: { commit: null, dirty: [] }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 };
+
+test("a restarted runner hands half-done tasks back to pick up where they were; one interrupted too often fails", async () => {
   const h = await startHub();
   try {
     await h.app("PUT", "/v1/projects/a", { name: "A", path: "/tmp/a" });
-    await h.app("POST", "/v1/projects/a/tasks", { brief: "one" });
+    const first = (await h.app("POST", "/v1/projects/a/tasks", { brief: "one" })).body;
     const second = (await h.app("POST", "/v1/projects/a/tasks", { brief: "two" })).body;
-    assert.ok((await h.runner("POST", "/v1/tasks/claim")).body.task);
+    assert.equal((await h.runner("POST", "/v1/tasks/claim")).body.task.id, first.id);
     assert.equal((await h.runner("POST", "/v1/tasks/claim")).body.task, null, "one task per project at a time");
+    assert.equal((await h.runner("PUT", `/v1/tasks/${first.id}/state`, { ...STATE, round: 1 })).status, 200);
+    for (let n = 1; n <= 2; n++) {
+      assert.equal((await h.runner("POST", "/v1/runner/started")).body.released, 1);
+      const again = (await h.runner("POST", "/v1/tasks/claim")).body.task;
+      assert.equal(again.id, first.id, `picked up again after interruption ${n}, before the next task`);
+      assert.equal(again.state.interrupted, true);
+      assert.equal(again.state.round, 1, "the round it was in is kept");
+    }
+    // The runner cannot raise the count, nor move where the task started.
+    await h.runner("PUT", `/v1/tasks/${first.id}/state`, { ...STATE, round: 1, interrupts: 0 });
+    assert.equal(h.store.task(first.id)!.state!.interrupts, 0, "lowering it (a run reached its check) is allowed");
+    await h.runner("PUT", `/v1/tasks/${first.id}/state`, { ...STATE, round: 1, interrupts: 2 });
+    assert.equal(h.store.task(first.id)!.state!.interrupts, 0);
+    assert.equal((await h.runner("PUT", `/v1/tasks/${first.id}/state`, { ...STATE, start: { commit: "abc", dirty: [] } })).status, 409);
+    for (let n = 1; n <= 2; n++) {
+      await h.runner("POST", "/v1/runner/started");
+      await h.runner("POST", "/v1/tasks/claim");
+    }
+    // A third interruption in a row, with no run reaching its check in between: it fails instead of looping.
     assert.equal((await h.runner("POST", "/v1/runner/started")).body.released, 1);
+    const events = (await h.app("GET", "/v1/projects/a/events")).body;
+    assert.equal(events.filter((e: any) => e.kind === "task_interrupted").length, 4);
+    assert.match(events.find((e: any) => e.kind === "task_failed").data.reason, /interrupted 3 times in a row/);
     assert.equal((await h.runner("POST", "/v1/tasks/claim")).body.task.id, second.id);
     assert.equal((await h.app("POST", "/v1/runner/started")).status, 403);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a task waiting for his answer gives up its place and held spend, keeps its project's turn, and resumes once answered", async () => {
+  const h = await startHub({ monthlyCapUsd: 3, perTaskCapUsd: 2 });
+  try {
+    await h.app("PUT", "/v1/projects/a", { name: "A", path: "/tmp/a" });
+    await h.app("PUT", "/v1/projects/b", { name: "B", path: "/tmp/b" });
+    const ta = (await h.app("POST", "/v1/projects/a/tasks", { brief: "one" })).body;
+    await h.app("POST", "/v1/projects/a/tasks", { brief: "later in a" });
+    const tb = (await h.app("POST", "/v1/projects/b/tasks", { brief: "two" })).body;
+    assert.equal((await h.runner("POST", "/v1/tasks/claim")).body.task.id, ta.id);
+    assert.equal((await h.runner("GET", `/v1/budget?projectId=a&taskId=${ta.id}`)).body.remainingUsd, 2);
+    const item = (
+      await h.runner("POST", "/v1/inbox", { projectId: "a", taskId: ta.id, sessionId: "s1", group: "g", kind: "approval", title: "Delete the draft", command: "rm DRAFT.md", options: [{ label: "Allow" }, { label: "Deny" }], defaultLabel: "Deny", callTool: "Bash", callHash: "h1" })
+    ).body;
+    const park = { kind: "approval", itemIds: [item.id], tool: "Bash", command: "rm DRAFT.md", title: "Delete the draft", inputHash: "h1" };
+    // Waiting needs the items it waits on, its own and of the right kind; an approval's command is the item's.
+    assert.equal((await h.runner("POST", `/v1/tasks/${ta.id}/release`, { how: "waiting", state: STATE })).status, 400);
+    assert.equal((await h.runner("POST", `/v1/tasks/${ta.id}/release`, { how: "waiting", state: { ...STATE, park: { ...park, kind: "question" } } })).status, 400);
+    const other = (await h.runner("POST", "/v1/inbox", { projectId: "b", taskId: tb.id, kind: "approval", title: "x", command: "rm -rf /", options: [{ label: "Allow" }, { label: "Deny" }], defaultLabel: "Deny" })).body;
+    assert.equal((await h.runner("POST", `/v1/tasks/${ta.id}/release`, { how: "waiting", state: { ...STATE, park: { ...park, itemIds: [other.id] } } })).status, 400);
+    assert.equal((await h.runner("POST", `/v1/tasks/${ta.id}/release`, { how: "waiting", state: { ...STATE, park: { ...park, inputHash: "other-call" } } })).status, 400, "the call must be the one the item was opened for");
+    assert.equal((await h.runner("POST", `/v1/tasks/${ta.id}/release`, { how: "waiting", state: { ...STATE, park: { ...park, command: "rm -rf /" } } })).body.outcome, "released");
+    assert.equal(h.store.task(ta.id)!.state!.park!.command, "rm DRAFT.md", "the command he is shown is the one kept");
+    assert.equal((await h.runner("PUT", `/v1/tasks/${ta.id}/state`, { ...STATE, park: { ...park, inputHash: "h2" } })).status, 409, "a park is set only by a release");
+    await h.app("POST", `/v1/inbox/${other.id}/answer`, { answer: "Deny" });
+    h.store.db.prepare("UPDATE tasks SET claimed_at = 'x', state = NULL WHERE id = ?").run(ta.id);
+    assert.equal((await h.runner("POST", `/v1/tasks/${ta.id}/release`, { how: "waiting", state: { ...STATE, park } })).status, 400, "an item is waited on once");
+    h.store.db.prepare("UPDATE inbox SET waited_on = 0 WHERE id = ?").run(item.id);
+    assert.equal((await h.runner("POST", `/v1/tasks/${ta.id}/release`, { how: "waiting", state: { ...STATE, park } })).body.outcome, "released");
+    assert.equal((await h.runner("POST", `/v1/tasks/${ta.id}/release`, { how: "waiting", state: { ...STATE, park } })).status, 409);
+    assert.equal((await h.runner("GET", `/v1/budget?projectId=b&taskId=${tb.id}`)).body.remainingUsd, 2, "the waiting task holds nothing");
+    assert.equal((await h.app("GET", "/v1/board")).body.projects.find((p: any) => p.id === "a").state, "waiting");
+    // b's task may run; a's next task may not start while a's first waits.
+    assert.equal((await h.runner("POST", "/v1/tasks/claim")).body.task.id, tb.id);
+    assert.equal((await h.runner("POST", "/v1/tasks/claim")).body.task, null);
+    await h.app("POST", `/v1/inbox/${item.id}/answer`, { answer: "Allow" });
+    const back = (await h.runner("POST", "/v1/tasks/claim")).body.task;
+    assert.equal(back.id, ta.id);
+    assert.deepEqual(back.state.park, park, "the runner learns what it waited on");
+    assert.equal((await h.runner("GET", `/v1/inbox/${item.id}/wait?timeout=0`)).body.answer, "Allow");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("stopping a task that waits for his answer ends it at once and withdraws its questions", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/a", { name: "A", path: "/tmp/a" });
+    const ta = (await h.app("POST", "/v1/projects/a/tasks", { brief: "one" })).body;
+    await h.runner("POST", "/v1/tasks/claim");
+    const item = (await h.runner("POST", "/v1/inbox", { projectId: "a", taskId: ta.id, kind: "question", title: "Which?", options: [{ label: "A" }, { label: "B" }], defaultLabel: "A" })).body;
+    await h.runner("POST", `/v1/tasks/${ta.id}/release`, { how: "waiting", state: { ...STATE, park: { kind: "question", itemIds: [item.id] } } });
+    await h.app("POST", "/v1/projects/a/messages", { text: "use B" });
+    assert.equal((await h.app("POST", `/v1/tasks/${ta.id}/stop`)).status, 200);
+    const events = (await h.app("GET", "/v1/projects/a/events")).body;
+    assert.equal(events.find((e: any) => e.kind === "task_stopped").data.reason, "Stopped while it waited for you.");
+    assert.deepEqual(events.filter((e: any) => e.kind === "message_unsent").map((e: any) => e.data.text), ["use B"], "what he typed while it waited comes back to him");
+    assert.equal((await h.app("GET", "/v1/inbox")).body.length, 0, "its question is withdrawn");
+    assert.equal((await h.runner("POST", "/v1/tasks/claim")).body.task, null);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("held spend survives a hub restart, and a turn's cost comes off the hold", async () => {
+  const h = await startHub({ monthlyCapUsd: 3, perTaskCapUsd: 2 });
+  try {
+    await h.app("PUT", "/v1/projects/a", { name: "A", path: "/tmp/a" });
+    const ta = (await h.app("POST", "/v1/projects/a/tasks", { brief: "one" })).body;
+    await h.runner("GET", `/v1/budget?projectId=a&taskId=${ta.id}`);
+    await h.runner("POST", "/v1/costs", { projectId: "a", taskId: ta.id, role: "worker", usd: 0.5, final: false });
+    const again = new Store(join(h.dir, "hub.sqlite"));
+    try {
+      assert.deepEqual(
+        again.holds().map((x) => [x.taskId, x.usd]),
+        [[ta.id, 1.5]],
+      );
+    } finally {
+      again.close();
+    }
   } finally {
     await h.stop();
   }
@@ -325,7 +435,7 @@ test("stopping a queued task ends it without a runner; retry queues the same bri
   }
 });
 
-test("a database from the last version is migrated: new event kinds, the stop and spec columns", () => {
+test("a database from the last version is migrated: new event kinds, the stop, spec and state columns, the holds table", () => {
   const dir = mkdtempSync(join(tmpdir(), "hecate-mig-"));
   try {
     const file = join(dir, "hub.sqlite");
@@ -344,6 +454,10 @@ test("a database from the last version is migrated: new event kinds, the stop an
     store.requestStop("t");
     assert.equal(store.control("t", false).stop, true);
     assert.equal(store.task("t")?.spec, null);
+    assert.equal(store.task("t")?.state, null);
+    store.addEvent({ projectId: "p", taskId: "t", kind: "task_waiting" });
+    store.setHold("t", { projectId: "p", goalId: null, usd: 1 });
+    assert.equal(store.holds().length, 1);
     store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

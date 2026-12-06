@@ -35,6 +35,8 @@ export const EVENT_KINDS = [
   "message_unsent",
   "check_files_changed",
   "task_result",
+  "task_interrupted",
+  "task_waiting",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -87,6 +89,39 @@ export interface Task {
   spec: BriefSpec | null;
   createdAt: string;
   claimedAt: string | null;
+  /** What the runner keeps between runs of the task, so a resumed run carries on rather than starting over. */
+  state: TaskState | null;
+}
+
+/**
+ * Kept by the runner in the hub. A task's run ends when it needs his answer (it waits without holding a place or
+ * money) or when the runner stops; the next run reads this to judge only the task's own work and to pick up where
+ * it was.
+ */
+export interface TaskState {
+  /** Where the task started: the commit and the files already changed then (with a hash of each). */
+  start: { commit: string | null; dirty: [string, string][] };
+  /** The files that define the check, as they were at the start (or as he last accepted them). */
+  checkFiles: { run: [string, string][]; tests: [string, string][] } | null;
+  /** Which round of the work this is (a send-back starts the next). */
+  round: number;
+  /** Set while the task waits for him: the inbox items, and for an approval the exact call he is asked about. */
+  park: Park | null;
+  /** Set when the runner stopped in the middle of the task: the next run is told so. */
+  interrupted: boolean;
+  /** Times in a row the runner stopped mid-task; reset once a run reaches the check. The hub fails the task at 3. */
+  interrupts: number;
+}
+
+export interface Park {
+  kind: "question" | "approval";
+  itemIds: string[];
+  /** For an approval: the tool and the command shown to him (the hub copies it from the item). */
+  tool: string | null;
+  command: string | null;
+  title: string | null;
+  /** For an approval: a hash of the call's exact input. An Allow grants that one call, once. */
+  inputHash: string | null;
 }
 
 /** A brief in fixed form: what to do, the command that proves it, what the agent may change, and what it may spend. */

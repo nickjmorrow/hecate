@@ -1,5 +1,7 @@
 // Runs one task: the worker session (started or resumed per project), every question and approval
 // through the hub's inbox, then the independent verifier, with the spend cap applied throughout.
+// A question or approval ends the run: the task waits in the hub without a runner place or held spend, and his
+// answer resumes the same session. A runner that stops mid-task hands it back the same way, to pick up again.
 import {
   query,
   type CanUseTool,
@@ -10,9 +12,9 @@ import {
   type SettingSource,
   type StopHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { InboxItem, Project, Task, TaskResult, Verdict } from "../shared/types.ts";
+import type { InboxItem, Park, Project, Task, TaskResult, TaskState, Verdict } from "../shared/types.ts";
 import { changedFiles, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
-import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, classify, describeCall, type GuardContext } from "./guard.ts";
+import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 
 /** How long a stopped session gets to end its turn before it is aborted. */
@@ -20,6 +22,10 @@ const STOP_GRACE_MS = 15_000;
 /** How often to retry handing unread messages back to the hub (a restart takes a few seconds). */
 const GIVE_BACK_TRIES = 30;
 const STOPPED = "The owner stopped this task. Do nothing more: end your turn now.";
+const PARKED =
+  "Hecate has put this to the owner. This session ends now and resumes with the answer: end your turn now, without calling any more tools.";
+const INTERRUPTED =
+  "You were interrupted: Hecate restarted in the middle of this task. Check git status and the files you were working on to see where you got to, then carry on with the task, and end with one short sentence saying what you did.";
 
 export interface RunnerSettings {
   hub: HubClient;
@@ -190,6 +196,16 @@ interface SessionResult {
   structured: unknown;
   inputTokens: number;
   outputTokens: number;
+  /** Set when the session ended to wait for his answer. */
+  parked: Park | null;
+}
+
+/** One turn's report from a session: the running cost total and the turn's tokens. */
+interface Turn {
+  sdkSessionId: string;
+  totalCostUsd: number;
+  inputTokens: number;
+  outputTokens: number;
 }
 
 const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: reason } });
@@ -224,6 +240,15 @@ export const VERDICT_SCHEMA = {
   additionalProperties: false,
 };
 
+/** Check files as the hub keeps them (JSON has no Map). */
+function toPairs(f: CheckFiles | null): TaskState["checkFiles"] {
+  return f ? { run: [...f.run], tests: [...f.tests] } : null;
+}
+
+function fromPairs(f: TaskState["checkFiles"]): CheckFiles | null {
+  return f ? { run: new Map(f.run), tests: new Map(f.tests) } : null;
+}
+
 function oneLine(text: string, max = 160): string {
   const line = text.trim().split("\n").filter((l) => l.trim()).pop() ?? "";
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
@@ -243,6 +268,14 @@ async function runSession(
     onStoppable?: (stop: () => Promise<void>) => void;
     /** True once he pressed Stop: from then on no tool runs, whatever the session tries before it ends. */
     isStopped?: () => boolean;
+    /** The call he allowed while the task waited: run once without asking again, if the agent makes it exactly. */
+    grant?: { tool: string; inputHash: string } | null;
+    /** Told when the grant is used, so it is not handed out again after a crash. */
+    onGrantUsed?: () => Promise<void>;
+    /** The SDK session id, as soon as the session has one (so a crash can resume it). */
+    onInit?: (sdkSessionId: string) => Promise<void>;
+    /** Each finished turn, so cost is recorded as it is spent. */
+    onTurn?: (t: Turn) => Promise<void>;
   },
 ): Promise<SessionResult> {
   const { hub } = s;
@@ -250,20 +283,47 @@ async function runSession(
   const ids = { projectId: project.id, taskId: task.id, sessionId: hubSessionId };
   const guardCtx: GuardContext = { projectPath: project.path, hecateHome: s.hecateHome, hubPort: s.hubPort, home: s.home };
 
-  const ask = async (title: string, command: string, detail: string, group: string, signal: AbortSignal) => {
-    const item = await hub.openItem({ ...ids, group, kind: "approval", title, detail, command, options: APPROVAL_OPTIONS, defaultLabel: APPROVAL_DEFAULT });
-    const done = await hub.waitFor(item.id, signal);
-    return done.status === "answered" && done.answer === "Allow";
+  // Waiting for him ends the session: the first item parks it, every later call is refused, and the input closes
+  // so the turn that asked is its last.
+  // Parked before the item is opened (synchronously), so a second call in the same turn can never open another.
+  let parked: Park | null = null;
+  /** The tool call that used the grant: the hook and the permission flow may both see it. */
+  let grantedUse: string | null = null;
+  const park = (p: Park) => {
+    parked = p;
+    opts.conversation?.close();
+  };
+  const isGranted = async (tool: string, input: Record<string, unknown>, useId: string | undefined) => {
+    const g = opts.grant;
+    if (!g || g.tool !== tool || g.inputHash !== callHash(tool, input)) return false;
+    if (grantedUse !== null) return !!useId && grantedUse === useId;
+    grantedUse = useId ?? "used";
+    // Recorded as used in the hub before the call runs: a crash after it never grants it a second time.
+    try {
+      await opts.onGrantUsed?.();
+    } catch {
+      return false;
+    }
+    return true;
+  };
+  const askApproval = async (tool: string, input: Record<string, unknown>, title: string, command: string, detail: string, group: string) => {
+    const hash = callHash(tool, input);
+    park({ kind: "approval", itemIds: [], tool, command, title, inputHash: hash });
+    const item = await hub.openItem({ ...ids, group, kind: "approval", title, detail, command, options: APPROVAL_OPTIONS, defaultLabel: APPROVAL_DEFAULT, callTool: tool, callHash: hash });
+    parked!.itemIds.push(item.id);
   };
 
-  const preToolUse: HookCallback = async (input, toolUseID, { signal }) => {
+  const preToolUse: HookCallback = async (input, toolUseID) => {
     if (opts.isStopped?.()) return deny(STOPPED);
+    if (parked) return deny(PARKED);
     const i = input as PreToolUseHookInput;
     const toolInput = (i.tool_input ?? {}) as Record<string, unknown>;
 
     if (i.tool_name === "AskUserQuestion") {
       if (role !== "worker" || i.agent_id) return deny("Only the main session may ask the owner a question.");
       const questions = (toolInput.questions ?? []) as { question: string; header?: string; options: { label: string; description?: string }[] }[];
+      if (!questions.length) return deny("The question had no questions in it.");
+      park({ kind: "question", itemIds: [], tool: null, command: null, title: null, inputHash: null });
       const items = [];
       for (const q of questions) {
         items.push(
@@ -278,37 +338,41 @@ async function runSession(
           }),
         );
       }
-      const answered = await Promise.all(items.map((it) => hub.waitFor(it.id, signal)));
-      if (answered.some((a) => a.status !== "answered")) return deny("The question was withdrawn before the owner answered. Carry on with the sensible default.");
-      const answers: Record<string, string> = {};
-      questions.forEach((q, k) => (answers[q.question] = answered[k].answer!));
-      return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, updatedInput: { ...toolInput, answers } } };
+      if (!items.length) return deny("The question had no questions in it.");
+      parked!.itemIds.push(...items.map((it) => it.id));
+      return deny(PARKED);
     }
 
     const g = classify(i.tool_name, toolInput, guardCtx);
     if (g.action === "deny") return deny(g.reason);
     if (g.action === "approve") {
+      if (role !== "worker") return deny("The reviewer cannot ask the owner for anything: judge from what you can read.");
       const { title, command } = describeCall(i.tool_name, toolInput);
-      const yes = await ask(title, command, g.reason, toolUseID ?? hubSessionId, signal);
-      if (!yes) return deny("The owner said no to this call. Carry on without it.");
-      return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "Approved by the owner in the inbox." } };
+      if (await isGranted(i.tool_name, toolInput, toolUseID)) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "Approved by the owner in the inbox." } };
+      }
+      await askApproval(i.tool_name, toolInput, title, command, g.reason, toolUseID ?? hubSessionId);
+      return deny(PARKED);
     }
     return {};
   };
 
   const stop: HookCallback = async (input) => {
     const i = input as StopHookInput;
-    if (role === "worker" && !i.stop_hook_active && endsWithQuestion(i.last_assistant_message)) return { decision: "block" as const, reason: NO_CHAT_QUESTIONS };
+    // A parked turn ends however it ends: the question is already in his inbox.
+    if (role === "worker" && !parked && !i.stop_hook_active && endsWithQuestion(i.last_assistant_message)) return { decision: "block" as const, reason: NO_CHAT_QUESTIONS };
     return {};
   };
 
   // Anything the normal permission flow would have asked about goes to the inbox as well.
-  const canUseTool: CanUseTool = async (toolName, input, { signal, toolUseID, decisionReason }) => {
+  const canUseTool: CanUseTool = async (toolName, input, { toolUseID, decisionReason }) => {
     if (opts.isStopped?.()) return { behavior: "deny", message: STOPPED };
+    if (parked) return { behavior: "deny", message: PARKED };
     if (role === "verifier") return { behavior: "deny", message: "The verifier is read-only." };
     const { title, command } = describeCall(toolName, input);
-    const yes = await ask(title, command, decisionReason ?? "This tool needs a yes.", toolUseID, signal);
-    return yes ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "The owner said no to this call. Carry on without it." };
+    if (await isGranted(toolName, input, toolUseID)) return { behavior: "allow", updatedInput: input };
+    await askApproval(toolName, input, title, command, decisionReason ?? "This tool needs a yes.", toolUseID);
+    return { behavior: "deny", message: PARKED };
   };
 
   const q = query({
@@ -327,7 +391,7 @@ async function runSession(
       systemPrompt: { type: "preset", preset: "claude_code", append: role === "worker" ? WORKER_APPEND : VERIFIER_APPEND },
       outputFormat: role === "verifier" ? { type: "json_schema", schema: VERDICT_SCHEMA } : undefined,
       hooks: {
-        PreToolUse: [{ hooks: [preToolUse], timeout: 7 * 24 * 3600 }],
+        PreToolUse: [{ hooks: [preToolUse], timeout: 300 }],
         Stop: [{ hooks: [stop] }],
       },
       canUseTool: role === "worker" ? canUseTool : undefined,
@@ -354,6 +418,7 @@ async function runSession(
       const x = m as any;
       if (x.type === "system" && x.subtype === "init") {
         sdkSessionId = x.session_id;
+        await opts.onInit?.(x.session_id);
         if (role === "worker") await hub.event({ ...ids, kind: "session_started", data: { sdkSessionId: x.session_id, model: x.model, resumed: !!opts.resume } });
       } else if (x.type === "assistant" && !x.parent_tool_use_id) {
         for (const b of x.message?.content ?? []) {
@@ -372,6 +437,12 @@ async function runSession(
         // Streaming input: one result per turn. Cost is a running total; tokens are per turn.
         inputTokens += Number(x.usage?.input_tokens ?? 0);
         outputTokens += Number(x.usage?.output_tokens ?? 0);
+        await opts.onTurn?.({
+          sdkSessionId: x.session_id ?? sdkSessionId,
+          totalCostUsd: Number(x.total_cost_usd ?? 0),
+          inputTokens: Number(x.usage?.input_tokens ?? 0),
+          outputTokens: Number(x.usage?.output_tokens ?? 0),
+        });
         opts.conversation?.finish();
         result = {
           sdkSessionId: x.session_id ?? sdkSessionId,
@@ -382,6 +453,7 @@ async function runSession(
           structured: x.structured_output,
           inputTokens,
           outputTokens,
+          parked: null,
         };
         if (x.permission_denials?.length) {
           for (const d of x.permission_denials) await hub.event({ ...ids, kind: "tool_denied", data: { role, name: d.tool_name } });
@@ -391,11 +463,13 @@ async function runSession(
   } catch (e) {
     // The SDK throws after an error result; keep the result if one arrived.
     if (!result) {
-      result = { sdkSessionId, totalCostUsd: null, subtype: "error_during_execution", isError: true, text: String(e instanceof Error ? e.message : e).slice(0, 500), structured: null, inputTokens: 0, outputTokens: 0 };
+      result = { sdkSessionId, totalCostUsd: null, subtype: "error_during_execution", isError: true, text: String(e instanceof Error ? e.message : e).slice(0, 500), structured: null, inputTokens: 0, outputTokens: 0, parked: null };
     }
   }
   opts.conversation?.close();
-  await hub.cancelOpen(hubSessionId).catch(() => {});
+  // Its items stay open while it waits for him; otherwise anything still open is withdrawn.
+  if (!parked || opts.isStopped?.() || opts.abort.signal.aborted) await hub.cancelOpen(hubSessionId).catch(() => {});
+  else result!.parked = parked;
   return result!;
 }
 
@@ -450,15 +524,43 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     const resumeFrom = await hub.resume(project.id);
     let sdkSessionId = resumeFrom.sdkSessionId;
     let runningTotal = resumeFrom.costTotal;
-    let prompt = `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)`;
-    // Read before the worker can touch them, so a check it weakened is caught.
-    const baseline = { files: checkedBy ? readCheckFiles(project.path, checkedBy) : null };
-    const start = await startPoint(s, project.path);
 
-    for (let round = 0; ; round++) {
+    // A run that picks the task up again: after his answer, or after the runner stopped in the middle of it.
+    const state: TaskState = task.state?.start ? { ...task.state } : await firstState();
+    let prompt = `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)`;
+    let grant: { tool: string; inputHash: string } | null = null;
+    // The park stays in the hub until the resumed session has acted on his answer (its first turn, or the grant
+    // used), so a crash in between resumes with the answer again rather than asking him twice.
+    let answerPending = false;
+    if (state.park) {
+      const next = await answered(state.park);
+      prompt = next.prompt;
+      grant = next.grant;
+      answerPending = true;
+    } else if (state.interrupted) prompt = `${INTERRUPTED}\n\nThe task:\n${prompt}`;
+    state.interrupted = false;
+    await hub.setState(task.id, state);
+    const answerTaken = async () => {
+      if (!answerPending) return;
+      answerPending = false;
+      state.park = null;
+      await hub.setState(task.id, state);
+    };
+    // The start is kept in the hub, so a resumed run still judges only this task's work and the check as it was.
+    const baseline = { files: fromPairs(state.checkFiles) };
+    const start = { commit: state.start.commit, dirty: new Map(state.start.dirty) };
+
+    for (let round = state.round; ; round++) {
+      if (round !== state.round) {
+        state.round = round;
+        await hub.setState(task.id, state);
+      }
       const worker = await hub.newSession(project.id, task.id, "worker");
       s.log(`[${project.id}] worker round ${round + 1}, budget $${budget.remainingUsd}`);
       conversation = new Conversation(prompt);
+      // Cost is recorded turn by turn as the running total grows, so a crash loses at most the turn in progress.
+      let last: number | null = null;
+      let spent = 0;
       const r = await runSession(s, { project, task, hubSessionId: worker.id, role: "worker" }, prompt, {
         resume: sdkSessionId,
         budgetUsd: budget.remainingUsd,
@@ -466,29 +568,42 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         conversation,
         onStoppable: (stop) => (stopSession = stop),
         isStopped: () => stoppedByOwner,
+        grant,
+        onGrantUsed: answerTaken,
+        onInit: async (id) => {
+          // A resumed session's total continues from the one its transcript saved.
+          last = id === sdkSessionId ? runningTotal : 0;
+          sdkSessionId = id;
+          await hub.setSdkSession(worker.id, id);
+        },
+        onTurn: async (t) => {
+          // A total lower than the last (a crash result with zeroed values) is unknown, not a refund.
+          if (last === null || t.totalCostUsd < last) return;
+          await answerTaken();
+          const usd = t.totalCostUsd - last;
+          last = runningTotal = t.totalCostUsd;
+          spent += usd;
+          await hub.setSdkSession(worker.id, t.sdkSessionId, t.totalCostUsd);
+          await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: t.inputTokens, outputTokens: t.outputTokens, model: s.model, final: false });
+        },
       });
+      grant = null;
       stopSession = null;
       const unread = conversation.unread();
       if (unread.length) await giveBack(unread);
-
-      // A resumed session reports a running total; record only this run's share.
-      const resumed = !!sdkSessionId && r.sdkSessionId === sdkSessionId;
-      // No total (failed before a turn ended): record nothing and keep the last total. The SDK saves the running
-      // total in the transcript and a resume continues from it, so this run's spend is charged on the next resume.
-      // A resumed session's total continues from the one its transcript saved; one lower than ours (a crash result
-      // with zeroed values) is unknown, not a refund.
-      const total = r.totalCostUsd !== null && resumed && r.totalCostUsd < runningTotal ? null : r.totalCostUsd;
-      const usd = total === null ? 0 : Math.max(0, resumed ? total - runningTotal : total);
-      if (r.sdkSessionId && total !== null) {
-        sdkSessionId = r.sdkSessionId;
-        runningTotal = total;
-        await hub.setSdkSession(worker.id, r.sdkSessionId, total);
-      }
-      await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: r.inputTokens, outputTokens: r.outputTokens, model: s.model });
-      await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: usd, isError: r.isError } });
+      await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd: 0, model: s.model });
+      await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: spent, isError: r.isError } });
 
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped();
+        return;
+      }
+      await answerTaken();
+      if (r.parked) {
+        // Waits for him without a runner place or held spend; his answer hands the task out again.
+        state.park = r.parked;
+        const { outcome } = await hub.release(task.id, "waiting", state);
+        s.log(`[${project.id}] task ${task.id.slice(0, 8)} waits for an answer (${outcome})`);
         return;
       }
       if (r.subtype === "error_max_budget_usd") {
@@ -503,6 +618,11 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // Independent check, in order: the project's own check, the brief's acceptance command and the paths the brief
       // gave it (all in the sandbox, worked out by code), then a read-only reviewer. The first failure decides.
       await hub.event({ ...base, kind: "verify_started" });
+      // A run that got this far finished: interruptions before it no longer count toward the limit.
+      if (state.interrupts) {
+        state.interrupts = 0;
+        await hub.setState(task.id, state);
+      }
       const det = await projectCheck(worker.id, baseline);
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped();
@@ -631,8 +751,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       if (!(answer.status === "answered" && answer.answer === CHECK_ACCEPT)) {
         return { ok: false, text: `You changed the files that define the project's check: ${changed.join("; ")}. Put them back; the check must judge the work, not the other way round.` };
       }
-      // He accepted these changes: later rounds compare against them.
+      // He accepted these changes: later rounds (and a resumed run) compare against them.
       baseline.files = readCheckFiles(project.path, checkedBy);
+      await saveBaseline(baseline.files);
     }
     if (!project.checkCommand) return null;
     return runCheck({ command: project.checkCommand, projectPath: project.path, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
@@ -652,8 +773,45 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     s.log(`[${project.id}] could not hand ${ids.length} message(s) back to the hub`);
   }
 
+  /** Stopped by him: the task ends. Stopped because the runner is stopping: it is handed back, to pick up again. */
   async function stopped(): Promise<void> {
-    if (stoppedByOwner) await hub.event({ ...base, kind: "task_stopped", data: { reason: "Stopped by you." } });
-    else await hub.event({ ...base, kind: "task_failed", data: { reason: "The runner was stopped mid-task." } });
+    if (stoppedByOwner) {
+      await hub.event({ ...base, kind: "task_stopped", data: { reason: "Stopped by you." } });
+      return;
+    }
+    const { outcome } = await hub.release(task.id, "interrupted");
+    s.log(`[${project.id}] task ${task.id.slice(0, 8)} handed back mid-task (${outcome})`);
+  }
+
+  /** The task's first run: where it starts and the check files as they are, read before the worker can touch them. */
+  async function firstState(): Promise<TaskState> {
+    const files = checkedBy ? readCheckFiles(project.path, checkedBy) : null;
+    const start = await startPoint(s, project.path);
+    return { start: { commit: start.commit, dirty: [...start.dirty] }, checkFiles: toPairs(files), round: 0, park: null, interrupted: false, interrupts: 0 };
+  }
+
+  async function saveBaseline(files: CheckFiles | null): Promise<void> {
+    const t = (await hub.call<Task>("GET", `/v1/tasks/${encodeURIComponent(task.id)}`)).state;
+    if (t) await hub.setState(task.id, { ...t, checkFiles: toPairs(files) });
+  }
+
+  /** What the resumed session is told, from his answers, and the one call an Allow grants. */
+  async function answered(p: Park): Promise<{ prompt: string; grant: { tool: string; inputHash: string } | null }> {
+    const items = await Promise.all(p.itemIds.map((id) => hub.item(id)));
+    const end = "then end with one short sentence saying what you did.";
+    if (p.kind === "question") {
+      const lines = items.map((i) => (i.status === "answered" ? `- ${i.title}\n  Answer: ${i.answer}` : `- ${i.title}\n  (withdrawn without an answer: use the sensible default)`));
+      return { prompt: `The owner answered your question${items.length > 1 ? "s" : ""}:\n${lines.join("\n")}\nCarry on with the task with ${items.length > 1 ? "these answers" : "this answer"}, ${end}`, grant: null };
+    }
+    // The grant is for the item he answered: its own task, kind and command, as the hub stored them.
+    const it = items[0];
+    const yes = items.length === 1 && it.status === "answered" && it.answer === "Allow" && it.kind === "approval" && it.taskId === task.id && it.command === p.command;
+    if (yes && p.tool && p.inputHash) {
+      return {
+        prompt: `The owner allowed this call: ${p.title ?? p.command}\n${p.command}\nMake it again now, exactly as before (it is allowed once), then carry on with the task, ${end}`,
+        grant: { tool: p.tool, inputHash: p.inputHash },
+      };
+    }
+    return { prompt: `The owner said no to this call: ${p.command ?? p.title ?? "(the call)"}\nCarry on without it, ${end}`, grant: null };
   }
 }

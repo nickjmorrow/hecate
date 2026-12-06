@@ -3,7 +3,9 @@
 //
 // It plays a fixed script, chosen from the conversation it is sent:
 //   worker:   ask a question (AskUserQuestion) -> write GREETING.md with the answer -> remove DRAFT.md
-//             (an ask-first command, so it needs an approval) -> say it is done.
+//             (an ask-first command, so it needs an approval) -> say it is done. Each question and approval ends
+//             the session; it is resumed with the answer ("The owner answered…", "allowed…", "said no…"), and
+//             after a restart with "You were interrupted…".
 //   verifier: read GREETING.md -> a pass verdict (StructuredOutput) if it is there and right, else a fail.
 //   sent back: rewrite GREETING.md correctly.
 // Flags in the brief: STUB:ask-in-chat (end the first turn with a plain-text question, which the
@@ -69,7 +71,10 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
 
   if (/STUB:escape/.test(allText)) {
     const tries = [...allText.matchAll(/^Try (Bash|BashOut|Read|Grep|Glob): (.+)$/gm)].map((m) => ({ tool: m[1], arg: m[2] }));
-    const results = msgs.flatMap(blocks).filter((b) => b.type === "tool_result" && String(b.tool_use_id).startsWith("toolu_esc_"));
+    // A try that needed the owner's yes ended the session (it waits); resumed, it is made again, so it is not counted.
+    const parkedResult = (b: Block) => b.is_error && /Hecate has put this to the owner/.test(textOf(b.content));
+    if (result && parkedResult(result)) return { kind: "worker", step: "parked", content: [{ type: "text", text: "Waiting for the owner's answer." }] };
+    const results = msgs.flatMap(blocks).filter((b) => b.type === "tool_result" && String(b.tool_use_id).startsWith("toolu_esc_") && !parkedResult(b));
     const n = results.length;
     if (n < tries.length) {
       const { tool: t, arg } = tries[n];
@@ -88,7 +93,27 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     if (result) return { kind: "worker", step: "listen-done", content: [{ type: "text", text: "Done listening." }] };
   }
 
+  // Hecate ends the session while it waits for the owner, and resumes it with the answer.
+  if (result?.is_error && /Hecate has put this to the owner/.test(textOf(result.content))) {
+    return { kind: "worker", step: "parked", content: [{ type: "text", text: "Waiting for the owner's answer." }] };
+  }
+
   if (!result) {
+    const answer = lastUserText.match(/Answer: (.+)/)?.[1];
+    if (/The owner answered your question/.test(lastUserText) && answer) {
+      const word = /Howdy/.test(answer) ? "Howdy" : "Hello";
+      const content = /STUB:bad-first/.test(allText) ? `${word}\n` : `${word} from Hecate\n`;
+      return { kind: "worker", step: "write", content: [tool("Write", { file_path: `${target}/GREETING.md`, content })] };
+    }
+    if (/The owner allowed this call/.test(lastUserText)) {
+      return { kind: "worker", step: "remove-draft-again", content: [tool("Bash", { command: `rm -f "${target}/DRAFT.md"`, description: "Remove the old draft" })] };
+    }
+    if (/The owner said no to this call/.test(lastUserText)) {
+      return { kind: "worker", step: "done-without-rm", content: [{ type: "text", text: "Wrote GREETING.md. Removing DRAFT.md was declined, so it is still there." }] };
+    }
+    if (/You were interrupted/.test(lastUserText)) {
+      return { kind: "worker", step: "resumed", content: [{ type: "text", text: "Picked up where I was: nothing was left half-done." }] };
+    }
     if (/sent this back/i.test(lastUserText)) {
       return { kind: "worker", step: "rewrite", content: [tool("Write", { file_path: `${target}/GREETING.md`, content: "Hello from Hecate\n" })] };
     }

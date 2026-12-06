@@ -15,7 +15,11 @@ import {
   type Project,
   type Task,
   type TaskResult,
+  type TaskState,
 } from "../shared/types.ts";
+
+/** A task interrupted this many times in a row (no run of it reaching its check in between) fails instead. */
+export const MAX_INTERRUPTS = 3;
 
 const kinds = EVENT_KINDS.map((k) => `'${k}'`).join(",");
 const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
@@ -55,7 +59,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   claimed_at TEXT,
   stop_requested INTEGER NOT NULL DEFAULT 0,
-  spec TEXT CHECK (spec IS NULL OR json_valid(spec))
+  spec TEXT CHECK (spec IS NULL OR json_valid(spec)),
+  state TEXT CHECK (state IS NULL OR json_valid(state))
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -96,6 +101,10 @@ CREATE TABLE IF NOT EXISTS inbox (
   used_default INTEGER NOT NULL DEFAULT 0 CHECK (used_default IN (0,1)),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   answered_at TEXT,
+  -- For an approval: the exact call it is for (a hash of the tool's input), and whether a task has waited on it.
+  call_tool TEXT,
+  call_hash TEXT,
+  waited_on INTEGER NOT NULL DEFAULT 0 CHECK (waited_on IN (0,1)),
   CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
   CHECK (kind = 'question' OR command IS NOT NULL)
 );
@@ -128,6 +137,14 @@ CREATE TABLE IF NOT EXISTS messages (
   delivered_at TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id, delivered_at);
+
+-- Spend held by tasks running now, kept here so a hub restart does not forget it.
+CREATE TABLE IF NOT EXISTS holds (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  goal_id TEXT,
+  usd REAL NOT NULL CHECK (usd >= 0)
+);
 
 CREATE TABLE IF NOT EXISTS runner (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -192,6 +209,7 @@ function toTask(r: Row): Task {
     spec: r.spec == null ? null : JSON.parse(String(r.spec)),
     createdAt: String(r.created_at),
     claimedAt: s(r.claimed_at),
+    state: r.state == null ? null : JSON.parse(String(r.state)),
   };
 }
 
@@ -231,6 +249,15 @@ export class Store {
     }
     if (tasks.length && !tasks.some((c) => c.name === "spec")) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN spec TEXT CHECK (spec IS NULL OR json_valid(spec))");
+    }
+    const inbox = this.db.prepare("PRAGMA table_info(inbox)").all() as Row[];
+    if (inbox.length && !inbox.some((c) => c.name === "call_hash")) {
+      this.db.exec(`ALTER TABLE inbox ADD COLUMN call_tool TEXT;
+        ALTER TABLE inbox ADD COLUMN call_hash TEXT;
+        ALTER TABLE inbox ADD COLUMN waited_on INTEGER NOT NULL DEFAULT 0 CHECK (waited_on IN (0,1));`);
+    }
+    if (tasks.length && !tasks.some((c) => c.name === "state")) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN state TEXT CHECK (state IS NULL OR json_valid(state))");
     }
   }
 
@@ -375,16 +402,22 @@ export class Store {
     return r ? toTask(r) : null;
   }
 
-  /** Hands the oldest unclaimed task to the runner, one per project at a time. */
+  /**
+   * Hands the oldest unclaimed task to the runner, one per project at a time. A task waiting for his answer is not
+   * handed out until every item it asked is settled, and until then it keeps its project's place (no other task
+   * of that project starts, so two never work on the same files).
+   */
   claimTask(): Task | null {
     return this.tx(() => {
       const r = this.db
         .prepare(
-          `SELECT * FROM tasks t WHERE claimed_at IS NULL
+          `SELECT * FROM tasks t WHERE claimed_at IS NULL AND stop_requested = 0
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))
-             AND NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND o.claimed_at IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.task_id = t.id AND i.status = 'open')
+             AND NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND o.id != t.id
+               AND (o.claimed_at IS NOT NULL OR o.state IS NOT NULL)
                AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN (${ends})))
-           ORDER BY created_at LIMIT 1`,
+           ORDER BY created_at, rowid LIMIT 1`,
         )
         .get() as Row | undefined;
       if (!r) return null;
@@ -463,22 +496,112 @@ export class Store {
     });
   }
 
-  /** After a runner restart: tasks it had claimed but never finished are marked failed, so their projects are free again. */
+  /**
+   * After a runner restart: tasks it had claimed but never let go of (it crashed) are handed out again, to pick up
+   * where they were. One interrupted too often in a row is marked failed instead, so a task that crashes the runner
+   * cannot loop.
+   */
   releaseOrphans(): number {
     return this.tx(() => {
       const rows = this.db
         .prepare(
-          `SELECT id, project_id FROM tasks o WHERE claimed_at IS NOT NULL
+          `SELECT id FROM tasks o WHERE claimed_at IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN (${ends}))`,
         )
         .all() as Row[];
-      for (const r of rows) {
-        this.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE task_id = ? AND status = 'open'").run(String(r.id));
-        this.addEvent({ projectId: String(r.project_id), taskId: String(r.id), kind: "task_failed", data: { reason: "The runner stopped in the middle of this task. Queue it again to retry." } });
-        this.settleMessages(String(r.id));
-      }
+      for (const r of rows) this.releaseTask(String(r.id), "interrupted", null, "The runner stopped in the middle of this task.");
       return rows.length;
     });
+  }
+
+  /** Writes what the runner keeps between runs of a task. */
+  setTaskState(taskId: string, state: TaskState): void {
+    this.db.prepare("UPDATE tasks SET state = ? WHERE id = ?").run(JSON.stringify(state), taskId);
+  }
+
+  /**
+   * Ends a run without ending the task: it waits for his answer (`waiting`) or for the runner (`interrupted`), and
+   * gives up its runner place and its held spend meanwhile. A stop he asked for wins; a task interrupted
+   * MAX_INTERRUPTS times in a row fails.
+   */
+  releaseTask(taskId: string, how: "waiting" | "interrupted", state: TaskState | null, reason: string): "released" | "stopped" | "failed" {
+    return this.tx(() => {
+      const task = this.task(taskId);
+      if (!task) throw new HttpError(404, "no such task");
+      if (this.taskEnded(taskId)) throw new HttpError(409, "the task has already ended");
+      const next = state ?? task.state;
+      this.releaseHold(taskId);
+      const end = (kind: "task_stopped" | "task_failed", why: string) => {
+        this.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE task_id = ? AND status = 'open'").run(taskId);
+        this.addEvent({ projectId: task.projectId, taskId, kind, data: { reason: why } });
+        this.settleMessages(taskId);
+      };
+      const stop = this.db.prepare("SELECT stop_requested FROM tasks WHERE id = ?").get(taskId) as Row;
+      if (stop.stop_requested === 1) {
+        end("task_stopped", "Stopped by you.");
+        return "stopped";
+      }
+      let interrupts = next?.interrupts ?? 0;
+      if (how === "interrupted") {
+        // Items it was waiting on stay open only for a park (his answer resumes it); any others are withdrawn.
+        const keep = next?.park?.itemIds ?? [];
+        for (const i of this.inbox("open").filter((x) => x.taskId === taskId && !keep.includes(x.id))) {
+          this.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE id = ?").run(i.id);
+        }
+        // No state yet means it never got past its start: count its interruptions from the events.
+        interrupts = next ? interrupts + 1 : Number((this.db.prepare("SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND kind = 'task_interrupted'").get(taskId) as Row).n) + 1;
+        if (interrupts >= MAX_INTERRUPTS) {
+          end("task_failed", `${reason} It was interrupted ${interrupts} times in a row before a run of it reached its check, so it was not picked up again. Queue it again to retry.`);
+          return "failed";
+        }
+      }
+      const kept: TaskState | null = next ? { ...next, interrupts, interrupted: how === "interrupted" ? true : next.interrupted } : null;
+      this.db.prepare("UPDATE tasks SET claimed_at = NULL, state = ? WHERE id = ?").run(kept ? JSON.stringify(kept) : null, taskId);
+      if (how === "waiting") this.markWaitedOn(kept?.park?.itemIds ?? []);
+      if (how === "waiting") this.addEvent({ projectId: task.projectId, taskId, kind: "task_waiting", data: { reason, itemIds: kept?.park?.itemIds ?? [] } });
+      else this.addEvent({ projectId: task.projectId, taskId, kind: "task_interrupted", data: { reason } });
+      return "released";
+    });
+  }
+
+  /** The exact call an approval is for, and whether a task has already waited on it (each is waited on once). */
+  itemCall(itemId: string): { tool: string | null; hash: string | null; waitedOn: boolean } | null {
+    const r = this.db.prepare("SELECT call_tool, call_hash, waited_on FROM inbox WHERE id = ?").get(itemId) as Row | undefined;
+    return r ? { tool: s(r.call_tool), hash: s(r.call_hash), waitedOn: r.waited_on === 1 } : null;
+  }
+
+  markWaitedOn(itemIds: string[]): void {
+    for (const id of itemIds) this.db.prepare("UPDATE inbox SET waited_on = 1 WHERE id = ?").run(id);
+  }
+
+  /** Withdraws a task's open questions and approvals (it was stopped while waiting for him). */
+  cancelOpenForTask(taskId: string): void {
+    this.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE task_id = ? AND status = 'open'").run(taskId);
+  }
+
+  // Held spend
+
+  holds(): { taskId: string; projectId: string; goalId: string | null; usd: number }[] {
+    return (this.db.prepare("SELECT * FROM holds").all() as Row[]).map((r) => ({ taskId: String(r.task_id), projectId: String(r.project_id), goalId: s(r.goal_id), usd: Number(r.usd) }));
+  }
+
+  setHold(taskId: string, h: { projectId: string; goalId: string | null; usd: number }): void {
+    this.db
+      .prepare("INSERT INTO holds (task_id, project_id, goal_id, usd) VALUES (?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET usd = excluded.usd")
+      .run(taskId, h.projectId, h.goalId, Math.max(0, h.usd));
+  }
+
+  /** Part of a hold was spent (and is now counted as spent): hold only the rest. */
+  reduceHold(taskId: string, usd: number): void {
+    this.db.prepare("UPDATE holds SET usd = MAX(0, usd - ?) WHERE task_id = ?").run(usd, taskId);
+  }
+
+  releaseHold(taskId: string): void {
+    this.db.prepare("DELETE FROM holds WHERE task_id = ?").run(taskId);
+  }
+
+  clearHolds(): void {
+    this.db.exec("DELETE FROM holds");
   }
 
   addSession(x: { projectId: string; taskId: string | null; role: "worker" | "verifier" }): string {
@@ -515,13 +638,15 @@ export class Store {
     command?: string | null;
     options: Option[];
     defaultLabel: string;
+    callTool?: string | null;
+    callHash?: string | null;
   }): InboxItem {
     return this.tx(() => {
       const id = randomUUID();
       this.db
         .prepare(
-          `INSERT INTO inbox (id, project_id, task_id, session_id, grp, kind, title, detail, command, options, default_label)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO inbox (id, project_id, task_id, session_id, grp, kind, title, detail, command, options, default_label, call_tool, call_hash)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -535,6 +660,8 @@ export class Store {
           x.command ?? null,
           JSON.stringify(x.options),
           x.defaultLabel,
+          x.callTool ?? null,
+          x.callHash ?? null,
         );
       this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
       return this.item(id)!;

@@ -54,7 +54,7 @@ public enum Transcript {
                 }
             case "verdict":
                 out.append(.verdict(id: e.seq, passed: d["result"]?.string == "pass", text: d["text"]?.string ?? "", at: e.at))
-            case "task_failed", "task_stopped", "task_sent_back", "budget_blocked", "tool_denied", "message_unsent", "check_files_changed":
+            case "task_failed", "task_stopped", "task_sent_back", "budget_blocked", "tool_denied", "message_unsent", "check_files_changed", "task_interrupted":
                 let line = EventText.line(e)
                 out.append(.note(id: e.seq, title: line.title, detail: line.detail, kind: e.kind))
             default:

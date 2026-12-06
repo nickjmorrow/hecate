@@ -1,6 +1,6 @@
 // The runner's side of the hub API. It holds the runner token, which can post events and inbox
 // items and wait for answers, but cannot answer anything.
-import type { Budget, EventKind, InboxItem, Option, Project, Task } from "../shared/types.ts";
+import type { Budget, EventKind, InboxItem, Option, Project, Task, TaskState } from "../shared/types.ts";
 
 export class HubClient {
   readonly url: string;
@@ -53,8 +53,20 @@ export class HubClient {
   resume(projectId: string): Promise<{ sdkSessionId: string | null; costTotal: number }> {
     return this.call("GET", `/v1/projects/${encodeURIComponent(projectId)}/resume`);
   }
-  cost(c: { projectId: string; taskId: string; sessionId: string; role: "worker" | "verifier"; usd: number; inputTokens?: number; outputTokens?: number; model?: string | null }) {
+  /** `final: false` for a turn's share while the session goes on (it is taken off the hold); the last one releases it. */
+  cost(c: { projectId: string; taskId: string; sessionId: string; role: "worker" | "verifier"; usd: number; inputTokens?: number; outputTokens?: number; model?: string | null; final?: boolean }) {
     return this.call("POST", "/v1/costs", c);
+  }
+  setState(taskId: string, state: TaskState) {
+    return this.call("PUT", `/v1/tasks/${encodeURIComponent(taskId)}/state`, state);
+  }
+  /** Ends this run without ending the task: it waits for his answer, or the runner is stopping. */
+  release(taskId: string, how: "waiting" | "interrupted", state?: TaskState): Promise<{ outcome: "released" | "stopped" | "failed" }> {
+    return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/release`, { how, state });
+  }
+  /** An inbox item as it is now. */
+  item(itemId: string): Promise<InboxItem> {
+    return this.call("GET", `/v1/inbox/${itemId}/wait?timeout=0`);
   }
   /** Whether he asked to stop the task and, with `messages`, what he typed to it since the last call. */
   control(taskId: string, messages: boolean): Promise<{ stop: boolean; messages: { id: string; text: string }[] }> {
@@ -78,6 +90,9 @@ export class HubClient {
     command?: string | null;
     options: Option[];
     defaultLabel: string;
+    /** For an approval: the tool and a hash of the exact call, so his Allow can grant that call and no other. */
+    callTool?: string | null;
+    callHash?: string | null;
   }): Promise<InboxItem> {
     return this.call("POST", "/v1/inbox", x);
   }

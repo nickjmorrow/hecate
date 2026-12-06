@@ -30,16 +30,18 @@ async function setup(name: string, config: Record<string, number> = {}) {
   writeFileSync(join(dir, "DRAFT.md"), "old draft\n");
   const configDir = join(scratch, `claude-${name}`);
   mkdirSync(configDir, { recursive: true });
-  const runner = startRunner({
-    hubUrl: h.url,
-    token: RUNNER,
-    env: sessionEnv({ apiKey: "stub-no-key", baseUrl: fake.url, configDir }),
-    model: "claude-sonnet-5-5",
-    verifierModel: "claude-sonnet-5-5",
-    hubPort: Number(new URL(h.url).port),
-    pollMs: 200,
-    log: () => {},
-  });
+  const launch = () =>
+    startRunner({
+      hubUrl: h.url,
+      token: RUNNER,
+      env: sessionEnv({ apiKey: "stub-no-key", baseUrl: fake.url, configDir }),
+      model: "claude-sonnet-5-5",
+      verifierModel: "claude-sonnet-5-5",
+      hubPort: Number(new URL(h.url).port),
+      pollMs: 200,
+      log: () => {},
+    });
+  let runner = launch();
   await h.app("PUT", `/v1/projects/${name}`, { name: `Demo ${name}`, path: dir });
   const row = async () => (await h.app("GET", "/v1/board")).body.projects.find((p: any) => p.id === name);
   const openItem = (kind: string) =>
@@ -49,6 +51,11 @@ async function setup(name: string, config: Record<string, number> = {}) {
     dir,
     row,
     openItem,
+    /** Stops the runner mid-task, as a restart would, and starts a new one. */
+    async restartRunner() {
+      await runner.stop();
+      runner = launch();
+    },
     async stop() {
       await runner.stop();
       await h.stop();
@@ -94,6 +101,11 @@ test("a task runs end to end: question, approval, verifier, done", { timeout: 18
       assert.ok(kinds.includes(k), `event ${k}`);
     }
     assert.ok(kinds.indexOf("verify_started") < kinds.indexOf("task_done"), "verified before done");
+    // Each wait ended the run and his answer resumed the same session.
+    assert.equal(kinds.filter((k: string) => k === "task_waiting").length, 2);
+    assert.equal(kinds.filter((k: string) => k === "task_claimed").length, 3);
+    const sessions = (await t.h.app("GET", "/v1/projects/greet/events")).body.filter((e: any) => e.kind === "session_started");
+    assert.ok(sessions.slice(1).every((e: any) => e.data.resumed && e.data.sdkSessionId === sessions[0].data.sdkSessionId));
     const costs = (await t.h.app("GET", "/v1/costs")).body;
     assert.ok(costs.projects[0].costUsd > 0);
   } finally {
@@ -271,6 +283,34 @@ test("he types to a running agent: the session gets the message and answers it",
   }
 });
 
+test("a runner restarted mid-task hands the task back, and the new runner resumes the same session where it was", { timeout: 240_000 }, async () => {
+  const t = await setup("crash");
+  try {
+    const task = (await t.h.app("POST", "/v1/projects/crash/tasks", { brief: `Listen. STUB:listen Target: ${t.dir}` })).body;
+    const events = async () => (await t.h.app("GET", "/v1/projects/crash/events")).body as any[];
+    await until(async () => (await events()).some((e) => e.kind === "tool_use"), 60_000);
+    await t.restartRunner();
+    // The resumed run goes on as usual: it is sent back once (nothing written yet), then asks to remove the draft.
+    const row = await until(async () => {
+      for (const i of (await t.h.app("GET", "/v1/inbox")).body) if (i.projectId === "crash") await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: i.kind === "approval" ? "Deny" : i.defaultLabel });
+      const r = await t.row();
+      return r.state === "done" || r.state === "failed" ? r : null;
+    }, 200_000);
+    assert.equal(row.state, "done", row.endReason ?? "");
+    const all = await events();
+    assert.equal(all.filter((e) => e.kind === "task_interrupted").length, 1);
+    assert.ok(!all.some((e) => e.kind === "task_failed"), "not failed by the restart");
+    assert.ok(all.every((e) => !e.taskId || e.taskId === task.id), "the same task carried on; none was queued again");
+    const starts = all.filter((e) => e.kind === "session_started");
+    const after = starts.find((e) => e.seq > all.find((x) => x.kind === "task_interrupted").seq);
+    assert.equal(after.data.resumed, true);
+    assert.equal(after.data.sdkSessionId, starts[0].data.sdkSessionId, "the same SDK session was resumed");
+    assert.ok(all.some((e) => e.kind === "assistant_text" && /Picked up where I was/.test(e.data.text)), "told it was interrupted");
+  } finally {
+    await t.stop();
+  }
+});
+
 test("he stops a running task, then retries it", { timeout: 180_000 }, async () => {
   const t = await setup("halt");
   try {
@@ -295,13 +335,14 @@ test("he stops a running task, then retries it", { timeout: 180_000 }, async () 
   }
 });
 
-test("stopping while the agent waits on a question: nothing more runs, and a message typed after Stop comes back", { timeout: 180_000 }, async () => {
+test("stopping while the agent waits on a question: nothing more runs, and a message typed while it waited comes back", { timeout: 180_000 }, async () => {
   const t = await setup("hush");
   try {
     const task = (await t.h.app("POST", "/v1/projects/hush/tasks", { brief: `Write a greeting file. Target: ${t.dir}` })).body;
     await t.openItem("question");
-    assert.equal((await t.h.app("POST", `/v1/tasks/${task.id}/stop`)).status, 200);
+    await until(async () => (await t.h.app("GET", "/v1/projects/hush/events")).body.some((e: any) => e.kind === "task_waiting"), 60_000);
     await t.h.app("POST", "/v1/projects/hush/messages", { text: "keep the old draft" });
+    assert.equal((await t.h.app("POST", `/v1/tasks/${task.id}/stop`)).status, 200);
     await until(async () => ((await t.row()).state === "stopped" ? true : null), 60_000);
     const events = (await t.h.app("GET", "/v1/projects/hush/events")).body;
     assert.equal(events.filter((e: any) => e.kind === "inbox_opened").length, 1, "no new question or approval after Stop");
