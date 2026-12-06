@@ -58,7 +58,7 @@ export function setupView(config: Config): { loop: LoopStep[]; harness: HarnessR
       },
       {
         title: "Commit and report",
-        what: "Work that passes is committed as Hecate, its own files only. The orchestrator tells you what finished, how it was checked and what it cost.",
+        what: "Work that passes is committed in your name (the repo's own git identity), its own files only, and never pushed. The orchestrator tells you what finished, how it was checked and what it cost.",
         value: null,
       },
     ],

@@ -394,6 +394,8 @@ test("done means the check passes; a passed task is committed; the next task sta
     mkdirSync(join(t.dir, "scripts"), { recursive: true });
     writeFileSync(join(t.dir, "scripts", "greeting-check.sh"), "grep -q 'from Hecate' GREETING.md\n");
     git("init", "-q");
+    git("config", "user.name", "Repo Owner");
+    git("config", "user.email", "owner@example.com");
     git("add", "-A");
     git("commit", "-qm", "start");
     await t.h.app("PUT", "/v1/projects/fresh", { name: "Demo fresh", path: t.dir, checkCommand: "sh scripts/greeting-check.sh" });
@@ -404,8 +406,9 @@ test("done means the check passes; a passed task is committed; the next task sta
     assert.ok(events.some((e: any) => e.kind === "agent_nudged" && /The check fails, so the task is not done yet/.test(e.data.text)), "turned back when it tried to finish");
     assert.equal(events.filter((e: any) => e.kind === "task_sent_back").length, 0, "fixed before the independent check, so never sent back");
     const done = events.find((e: any) => e.kind === "task_done");
-    assert.match(done.data.commit, /^[0-9a-f]{7,}$/);
-    assert.match(git("log", "-1", "--format=%an|%s"), /^Hecate\|Write a greeting file/);
+    assert.match(done.data.commit ?? JSON.stringify(done.data), /^[0-9a-f]{7,}$/);
+    // By the repo's own identity, and the task it came from is in Hecate's events, not the message.
+    assert.match(git("log", "-1", "--format=%an <%ae>|%B"), /^Repo Owner <owner@example\.com>\|Write a greeting file[^\n]*\n*$/);
     assert.equal(git("status", "--porcelain").trim(), "", "its files are committed");
 
     // The next task in the project: a new SDK session, told about the last task by Hecate.

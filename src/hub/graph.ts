@@ -106,7 +106,9 @@ export function stagesFor(events: HubEvent[]): { stages: Stage[]; round: number 
         st.check = { key: "check", status: "pending", note: null };
         break;
       case "task_done": {
-        const commit = typeof e.data.commit === "string" && e.data.commit ? `Committed ${e.data.commit.slice(0, 7)}` : "Passed";
+        const commit = typeof e.data.commit === "string" && e.data.commit
+          ? `Committed ${e.data.commit.slice(0, 7)}`
+          : typeof e.data.commitProblem === "string" ? `Passed. ${line(e.data.commitProblem, 140)}` : "Passed";
         end("done", commit);
         break;
       }

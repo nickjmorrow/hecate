@@ -11,7 +11,7 @@ import { workspace } from "./workspace.ts";
 import { orchestratorRoutes } from "./orchestrator.ts";
 import { setupView } from "./setup.ts";
 import { graphView } from "./graph.ts";
-import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState } from "../shared/types.ts";
+import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState, type CommitIdentity } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
 const MAX_MESSAGE = 20_000;
@@ -112,6 +112,16 @@ const pairs = (v: unknown, name: string): [string, string][] => {
   return v as [string, string][];
 };
 
+/** The repo's git identity a task started with: kept only when it is well formed, else none (nothing is committed). */
+function checkIdentity(w: any): CommitIdentity | null {
+  const text = (v: unknown, max = 200) => (typeof v === "string" && v.length <= max && !/[\n\r\0]/.test(v) ? v : null);
+  if (!w || typeof w !== "object") return null;
+  const g = w.signing;
+  if (g != null && !(typeof g === "object" && text(g.format))) return null; // signing it can't read: never commit unsigned
+  const signing = g ? { format: text(g.format)!, key: text(g.key, 4000), program: text(g.program, 1000) } : null;
+  return { name: text(w.name), email: text(w.email), signing };
+}
+
 /** The runner's task state, checked for shape. */
 export function checkState(b: any): TaskState {
   if (!b || typeof b !== "object") throw new HttpError(400, "state must be an object");
@@ -134,7 +144,7 @@ export function checkState(b: any): TaskState {
     throw new HttpError(400, "state.failures must be a list of {hash, text}");
   }
   const failures = (b.failures ?? []).map((f: any) => ({ hash: f.hash.slice(0, 64), text: f.text.slice(0, 500) }));
-  return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty") }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts, activeMs, failures };
+  return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty"), who: checkIdentity(start.who) }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts, activeMs, failures };
 }
 
 export function checkOptions(options: unknown): Option[] {

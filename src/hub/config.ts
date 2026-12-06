@@ -29,6 +29,11 @@ export interface Config {
   /** The orchestrator agent's model, and the most one of its wake-ups may spend (it counts against the monthly cap). */
   orchestratorModel: string;
   orchestratorTurnCapUsd: number;
+  /**
+   * Off (null) by default: a passed task is committed as the repo's own git identity, signed as the repo signs. Set
+   * { name, email } to commit as a separate agent identity instead; those commits are unsigned.
+   */
+  agentCommitIdentity: { name: string; email: string } | null;
 }
 
 export const DEFAULTS: Config = {
@@ -46,6 +51,7 @@ export const DEFAULTS: Config = {
   staleAfterHours: 72,
   orchestratorModel: "claude-sonnet-5-5",
   orchestratorTurnCapUsd: 0.5,
+  agentCommitIdentity: null,
 };
 
 export function home(): string {
@@ -72,6 +78,10 @@ export function loadConfig(): Config {
     if (typeof config[k] !== "number" || !(config[k] > 0)) throw new Error(`${file}: ${k} must be a number above 0`);
   }
   if (!Number.isInteger(config.maxRounds)) throw new Error(`${file}: maxRounds must be a whole number`);
+  const agent = config.agentCommitIdentity;
+  if (agent !== null && !(typeof agent?.name === "string" && agent.name.trim() && typeof agent?.email === "string" && agent.email.includes("@"))) {
+    throw new Error(`${file}: agentCommitIdentity must be null or { "name": "…", "email": "…@…" }`);
+  }
   return config;
 }
 

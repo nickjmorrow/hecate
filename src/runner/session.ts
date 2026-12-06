@@ -15,7 +15,7 @@ import {
   type StopHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
 import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
-import { changedFiles, commitTask, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
+import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 
@@ -49,6 +49,8 @@ export interface RunnerSettings {
   privatePaths: string[];
   /** How many times a task may be sent back by the verifier before he is asked to rewrite the brief. */
   maxSendBacks: number;
+  /** Commit passed tasks as this identity, unsigned, instead of the repo's own (off unless the config sets it). */
+  agentCommitIdentity?: { name: string; email: string } | null;
   /** Work time a task may take in all (waiting for him does not count). */
   runLimitMs: number;
   /** How long a worker may go without any output before it is stopped as stuck. */
@@ -813,8 +815,13 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         const subject = (task.spec?.objective ?? task.brief).split("\n")[0].trim().slice(0, 72) || "Hecate task";
         // Never a file he had changed before the task, even one the agent changed too: his edits stay his to commit.
         const own = result.filesChanged.filter((f) => !start.dirty.has(f));
-        const commit = await commitTask(s, project.path, own, start.commit, `${subject}\n\nDone by a Hecate agent (task ${task.id.slice(0, 8)}); checked: ${result.checks.map((c) => c.name).join(", ") || "reviewer"}.`);
-        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done.", commit } });
+        // His own identity (the repo's, read before the agent ran) unless the config names an agent identity. Which
+        // task made the commit is kept in Hecate's events (task_done), not in the message.
+        // A task saved by an older runner has no identity from its start; reading one now would trust what the agent
+        // may have written into .git/config, so it is left for him to commit.
+        const who = s.agentCommitIdentity ? { ...s.agentCommitIdentity, signing: null } : (state.start.who ?? { name: null, email: null, signing: null });
+        const made = await commitTask(s, project.path, own, start.commit, subject, who);
+        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done.", commit: made.commit, ...(made.problem ? { commitProblem: made.problem } : {}) } });
         return;
       }
       // The same failure after a fix is a loop: stop rather than spend another round. After the last round, he is
@@ -959,7 +966,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   async function firstState(): Promise<TaskState> {
     const files = checkedBy ? readCheckFiles(project.path, checkedBy) : null;
     const start = await startPoint(s, project.path);
-    return { start: { commit: start.commit, dirty: [...start.dirty] }, checkFiles: toPairs(files), round: 0, park: null, interrupted: false, interrupts: 0 };
+    return { start: { commit: start.commit, dirty: [...start.dirty], who: start.commit === null ? null : repoIdentity(project.path) }, checkFiles: toPairs(files), round: 0, park: null, interrupted: false, interrupts: 0 };
   }
 
   async function saveBaseline(files: CheckFiles | null): Promise<void> {

@@ -97,14 +97,25 @@ export interface Task {
   state: TaskState | null;
 }
 
+/** Who a task's commit is by, and how it is signed: the repo's own settings, read before the agent ran. */
+export interface CommitIdentity {
+  name: string | null;
+  email: string | null;
+  /** The repo's signing settings when it signs commits (commit.gpgsign), else null. */
+  signing: { format: string; key: string | null; program: string | null } | null;
+}
+
 /**
  * Kept by the runner in the hub. A task's run ends when it needs his answer (it waits without holding a place or
  * money) or when the runner stops; the next run reads this to judge only the task's own work and to pick up where
  * it was.
  */
 export interface TaskState {
-  /** Where the task started: the commit and the files already changed then (with a hash of each). */
-  start: { commit: string | null; dirty: [string, string][] };
+  /**
+   * Where the task started: the commit, the files already changed then (with a hash of each), and the repo's git
+   * identity (missing in a task saved by an older runner).
+   */
+  start: { commit: string | null; dirty: [string, string][]; who?: CommitIdentity | null };
   /** The files that define the check, as they were at the start (or as he last accepted them). */
   checkFiles: { run: [string, string][]; tests: [string, string][] } | null;
   /** Which round of the work this is (a send-back starts the next). */

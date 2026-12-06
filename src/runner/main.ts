@@ -29,6 +29,8 @@ export interface StartRunner {
   idleLimitMs?: number;
   /** Rounds of work before he is asked to rewrite the brief (default 3). */
   maxRounds?: number;
+  /** Commit passed tasks as this identity instead of the repo's own (default: the repo's own). */
+  agentCommitIdentity?: { name: string; email: string } | null;
   /** The orchestrator agent: its token (for its tools only) and model. Left out, it does not run. */
   orchestrator?: { token: string; model: string };
   log?: (s: string) => void;
@@ -65,6 +67,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
     allowedDomains: o.allowedDomains ?? ["registry.npmjs.org"],
     privatePaths: [home(), join(homedir(), ".hecate"), ...(o.privatePaths ?? [])],
     maxSendBacks: (o.maxRounds ?? 3) - 1,
+    agentCommitIdentity: o.agentCommitIdentity ?? null,
     runLimitMs: o.runLimitMs ?? 60 * 60_000,
     idleLimitMs: o.idleLimitMs ?? 20 * 60_000,
     controlMs: o.pollMs ?? 1000,
@@ -169,6 +172,7 @@ if (import.meta.main) {
     runLimitMs: config.taskTimeLimitMin * 60_000,
     idleLimitMs: config.taskIdleLimitMin * 60_000,
     maxRounds: config.maxRounds,
+    agentCommitIdentity: config.agentCommitIdentity,
     orchestrator: { token: orchestratorToken(), model: config.orchestratorModel },
   });
   console.log(`runner up (${stub ? "stand-in model" : config.model}), hub http://127.0.0.1:${config.port}`);

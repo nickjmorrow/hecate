@@ -8,7 +8,8 @@
 //     gain lines but not lose or change them, and added lines that skip or end tests early are reported too. He
 //     then decides whether the check still counts. This is a tripwire, not a proof: a determined worker can still
 //     write a test that passes trivially, which is what the reviewer is for.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import type { CommitIdentity } from "../shared/types.ts";
 import { createHash } from "node:crypto";
 import { existsSync, globSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -280,13 +281,64 @@ async function blankFilters(git: (args: string[], maxBuffer: number) => Promise<
   return [...new Set(filters)].flatMap((n) => ["-c", `filter.${n}.clean=`, "-c", `filter.${n}.smudge=`, "-c", `filter.${n}.process=`]);
 }
 
+const SIGNING_PROGRAM: Record<string, string> = { openpgp: "gpg.program", ssh: "gpg.ssh.program", x509: "gpg.x509.program" };
+
 /**
- * Commits a passed task's own files (and nothing he had changed himself), so the next task starts from a commit.
- * Runs sandboxed like every other git call, with hooks and filters off. Returns the commit, or null when there was
- * nothing left to commit (the agent committed its work itself) or git refused.
+ * The identity git would commit with in this repo (its own config, then his global and system config), read before
+ * the agent runs, so nothing the agent writes into .git/config can change who a commit is by or what signs it.
+ * `git config --get` only reads files: it runs nothing.
  */
-export async function commitTask(s: { privatePaths: string[]; hubPort: number }, path: string, files: string[], startCommit: string | null, message: string): Promise<string | null> {
-  if (startCommit === null || !existsSync(join(path, ".git"))) return null;
+export function repoIdentity(path: string): CommitIdentity {
+  // Exit 1 means the key isn't set; any other failure (a timeout, a broken config) means git couldn't say, and a
+  // commit then could be made under the wrong name or unsigned: no identity, so nothing is committed.
+  const get = (key: string, type?: "bool") => {
+    try {
+      const args = ["-C", path, "config", ...(type ? [`--type=${type}`] : []), "--get", key];
+      return execFileSync("/usr/bin/git", args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+    } catch (e) {
+      if ((e as { status?: number }).status === 1) return null;
+      throw e;
+    }
+  };
+  try {
+    const format = get("gpg.format") ?? "openpgp";
+    return {
+      name: get("user.name"),
+      email: get("user.email"),
+      signing: get("commit.gpgsign", "bool") === "true" ? { format, key: get("user.signingkey"), program: SIGNING_PROGRAM[format] ? get(SIGNING_PROGRAM[format]) : null } : null,
+    };
+  } catch {
+    return { name: null, email: null, signing: null };
+  }
+}
+
+/** The -c settings that make a commit by `who`, signed exactly as the repo signed when the task started. */
+export function identityArgs(who: CommitIdentity): string[] {
+  const c = (kv: string) => ["-c", kv];
+  const args = [...c(`user.name=${who.name}`), ...c(`user.email=${who.email}`), ...c(`commit.gpgsign=${who.signing ? "true" : "false"}`)];
+  if (who.signing) {
+    const programKey = SIGNING_PROGRAM[who.signing.format] ?? "gpg.program";
+    const fallback: Record<string, string> = { "gpg.program": "gpg", "gpg.ssh.program": "ssh-keygen", "gpg.x509.program": "gpgsm" };
+    args.push(...c(`gpg.format=${who.signing.format}`), ...c(`${programKey}=${who.signing.program ?? fallback[programKey]}`));
+    if (who.signing.key) args.push(...c(`user.signingkey=${who.signing.key}`));
+  }
+  return args;
+}
+
+export interface CommitResult {
+  /** The commit, or null when there was nothing to commit or it could not be made. */
+  commit: string | null;
+  /** Why the work was left uncommitted, in words he can act on. */
+  problem?: string;
+}
+
+/**
+ * Commits a passed task's own files (and nothing he had changed himself), so the next task starts from a commit,
+ * as `who` (the repo's own identity unless the config names an agent identity). Runs sandboxed like every other git
+ * call, with hooks and filters off. Never pushes.
+ */
+export async function commitTask(s: { privatePaths: string[]; hubPort: number }, path: string, files: string[], startCommit: string | null, message: string, who: CommitIdentity): Promise<CommitResult> {
+  if (startCommit === null || !existsSync(join(path, ".git"))) return { commit: null };
   // File names are the agent's: read literally, never as globs or pathspec magic ("*", ":(top)…").
   const git = gitIn(s, path, { GIT_LITERAL_PATHSPECS: "1" });
   const head = async () => {
@@ -298,20 +350,25 @@ export async function commitTask(s: { privatePaths: string[]; hubPort: number },
   if (!pending?.ok || !pending.stdout.trim()) {
     // Nothing left: the agent committed its work itself, if HEAD moved.
     const now = await head();
-    return now && !startCommit.startsWith(now) ? now : null;
+    return { commit: now && !startCommit.startsWith(now) ? now : null };
   }
+  if (!who.name || !who.email) return { commit: null, problem: "Not committed: Hecate couldn't read this repo's git user.name and user.email when the task started. Check they are set, then commit the task's files yourself." };
   const add = await git([...blank, "add", "-A", "--", ...files]);
   if (!add.ok) {
     await git(["reset", "-q", "--", ...files]); // a partial add: leave his index as it was
-    return null;
+    return { commit: null, problem: "Not committed: git could not stage the task's files." };
   }
-  const who = ["-c", "user.name=Hecate", "-c", "user.email=hecate@localhost", "-c", "commit.gpgsign=false"];
-  const commit = await git([...blank, ...who, "commit", "--no-verify", "-q", "-m", message, "--", ...files]);
+  const commit = await git([...blank, ...identityArgs(who), "commit", "--no-verify", "-q", "-m", message, "--", ...files]);
   if (!commit.ok) {
     await git(["reset", "-q", "--", ...files]); // leave his index as it was
-    return null;
+    return {
+      commit: null,
+      problem: who.signing
+        ? "Not committed: this repo signs its commits, and signing could not run unattended in the sandbox. The changes are in the folder for you to commit."
+        : "Not committed: git refused the commit. The changes are in the folder for you to commit.",
+    };
   }
-  return head();
+  return { commit: await head() };
 }
 
 /** Git's empty tree: what a repository with no commit yet is compared against. */

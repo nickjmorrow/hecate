@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { changedFiles, commitTask, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
+import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
 
 function scratch() {
   const base = mkdtempSync(join(tmpdir(), "hecate-check-test-"));
@@ -188,26 +188,39 @@ test("changed files come from git since the task started; the brief's owned path
   }
 });
 
-test("a passed task is committed: only its own files, names read literally, a first commit works, his index is left alone", async () => {
+test("a passed task is committed as the repo's own identity: only its own files, names read literally, a first commit works, his index is left alone", async () => {
   const s = scratch();
   const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: s.project, encoding: "utf8" });
   const sb = { privatePaths: [s.priv], hubPort: 1 };
   const write = (f: string, t: string) => writeFileSync(join(s.project, f), t);
   try {
     git("init", "-q");
+    git("config", "user.name", "Repo Owner");
+    git("config", "user.email", "owner@example.com");
     // No commit yet: the task's commit is the repository's first.
     const fresh = await startPoint(sb, s.project);
+    const who = repoIdentity(s.project);
+    assert.deepEqual([who.name, who.email], ["Repo Owner", "owner@example.com"]);
+    // A bare "gpgsign" key is true to git: it is read as signing, never as off.
+    const config = join(s.project, ".git", "config");
+    const plain = readFileSync(config, "utf8");
+    writeFileSync(config, plain + "[commit]\n\tgpgsign\n");
+    assert.ok(repoIdentity(s.project).signing, "signing read from the repo");
+    writeFileSync(config, plain);
+    // What the agent writes into .git/config after the start changes nothing: the identity was read before it ran.
+    git("config", "user.email", "planted@example.com");
     write("a.txt", "a\n");
-    const first = await commitTask(sb, s.project, ["a.txt"], fresh.commit, "First");
+    const first = (await commitTask(sb, s.project, ["a.txt"], fresh.commit, "First", who)).commit;
     assert.match(first ?? "", /^[0-9a-f]{7,}$/);
-    assert.equal(git("log", "--format=%an %s").trim(), "Hecate First");
+    assert.equal(git("log", "--format=%an <%ae> %cn <%ce> %s").trim(), "Repo Owner <owner@example.com> Repo Owner <owner@example.com> First");
+    assert.equal(git("log", "--format=%B").trim(), "First", "the message is the subject alone: which task made it is in Hecate's events");
 
     write("mine.txt", "his own, staged\n");
     git("add", "mine.txt");
     const start = await startPoint(sb, s.project);
     write("*", "a file named star\n"); // as a pathspec this would match every file
     write("b.txt", "b\n");
-    const c = await commitTask(sb, s.project, ["*"], start.commit, "Star");
+    const c = (await commitTask(sb, s.project, ["*"], start.commit, "Star", who)).commit;
     assert.ok(c);
     assert.deepEqual(git("show", "--name-only", "--format=", "HEAD").trim().split("\n"), ["*"]);
     assert.match(git("status", "--porcelain"), /^A  mine\.txt$/m); // still staged, not committed
@@ -215,7 +228,28 @@ test("a passed task is committed: only its own files, names read literally, a fi
 
     // Nothing left to commit, but the agent made a commit itself: that one is reported.
     git("commit", "-qm", "by the agent", "--", "mine.txt");
-    assert.equal(await commitTask(sb, s.project, [], c && start.commit, "None"), git("rev-parse", "--short", "HEAD").trim());
+    assert.equal((await commitTask(sb, s.project, [], c && start.commit, "None", who)).commit, git("rev-parse", "--short", "HEAD").trim());
+
+    // An agent identity, when the config names one, is used as given and unsigned.
+    const before = git("rev-parse", "HEAD").trim();
+    write("d.txt", "d\n");
+    const agent = await commitTask(sb, s.project, ["d.txt"], before, "Agent", { name: "Agent", email: "agent@example.com", signing: null });
+    assert.ok(agent.commit);
+    assert.equal(git("log", "-1", "--format=%an <%ae>").trim(), "Agent <agent@example.com>");
+
+    // A repo that signs keeps signing: when signing can't run, nothing is committed, he is told why, his index stays.
+    const head = git("rev-parse", "HEAD").trim();
+    write("e.txt", "e\n");
+    const signed = await commitTask(sb, s.project, ["e.txt"], head, "Signed", { ...who, signing: { format: "openpgp", key: "ABC", program: "/usr/bin/false" } });
+    assert.equal(signed.commit, null);
+    assert.match(signed.problem ?? "", /signs its commits/);
+    assert.equal(git("rev-parse", "HEAD").trim(), head);
+    assert.match(git("status", "--porcelain"), /^\?\? e\.txt$/m);
+
+    // No identity at all: nothing committed, and he is told what to set.
+    const none = await commitTask(sb, s.project, ["e.txt"], head, "Nobody", { name: null, email: null, signing: null });
+    assert.equal(none.commit, null);
+    assert.match(none.problem ?? "", /user\.name and user\.email/);
   } finally {
     s.done();
   }
