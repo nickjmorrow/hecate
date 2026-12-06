@@ -16,6 +16,8 @@
         @State private var returned = false
         /// The model he picked in the box for the next task or a retry; nil: the project's default (a retry keeps its own).
         @State private var nextModel: String?
+        /// One of his Claude Code chats, open in a sheet.
+        @State private var openChat: ClaudeChat?
 
         private static let shown = 300
 
@@ -28,6 +30,7 @@
                 }
             }
             .background(LookA.window)
+            .sheet(item: $openChat) { ChatSheetA(projectID: projectID, chat: $0).environment(store) }
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)") {
                 if let client = store.client, let e = try? await client.latestEvents(project: projectID, count: Self.shown) {
                     events = e
@@ -44,6 +47,7 @@
             HeaderA(title: p.name, subtitle: p.state.label.lowercased(), dot: LookA.color(p.state), live: p.state.isLive) {
                 HStack(spacing: 14) {
                     Text([Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
+                    ChatsButtonA(projectID: p.id, open: $openChat)
                     if let task = p.taskId, !taskOpen(p), p.state.canRetry {
                         Button {
                             Task {

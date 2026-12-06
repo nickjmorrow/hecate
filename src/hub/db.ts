@@ -69,7 +69,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- For the orchestrator's tasks: his chat message it was working on when it started the task (the graph's rows).
   request_id TEXT,
   -- The model chosen for it: 'auto' (picked from the work when it runs) or a model id.
-  model TEXT NOT NULL DEFAULT 'auto'
+  model TEXT NOT NULL DEFAULT 'auto',
+  -- A turn of one of his Claude Code chats (its session id): it resumes that chat instead of starting a session.
+  chat TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -202,6 +204,17 @@ CREATE TABLE IF NOT EXISTS orchestrator (
   value TEXT NOT NULL
 );
 
+-- What Hecate last saw of each of his Claude Code chats (its transcript's size and message count), so what he added
+-- outside since shows as new; and the size it left the last time it wrote to it, so a recent change of its own is
+-- told from someone else's. Looking at a chat never moves written.
+CREATE TABLE IF NOT EXISTS chat_seen (
+  session_id TEXT PRIMARY KEY,
+  size INTEGER NOT NULL,
+  messages INTEGER NOT NULL,
+  written INTEGER,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
 CREATE TABLE IF NOT EXISTS runner (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   last_seen TEXT NOT NULL
@@ -269,6 +282,7 @@ function toTask(r: Row): Task {
     claimedAt: s(r.claimed_at),
     state: r.state == null ? null : JSON.parse(String(r.state)),
     model: String(r.model ?? "auto"),
+    chat: s(r.chat),
   };
 }
 
@@ -326,6 +340,11 @@ export class Store {
     }
     if (tasks.length && !tasks.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");
+    }
+    const seenCols = this.db.prepare("PRAGMA table_info(chat_seen)").all() as Row[];
+    if (seenCols.length && !seenCols.some((c) => c.name === "written")) this.db.exec("ALTER TABLE chat_seen ADD COLUMN written INTEGER");
+    if (tasks.length && !tasks.some((c) => c.name === "chat")) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN chat TEXT");
     }
     const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];
     if (projects.length && !projects.some((c) => c.name === "model")) {
@@ -533,14 +552,14 @@ export class Store {
 
   /** `fromMessages`: the brief is messages he already typed, which the conversation shows once already. */
   /** `model`: the choice for this task; left out, it takes the project's default. */
-  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean; model?: string }): Task {
+  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean; model?: string; chat?: string | null }): Task {
     return this.tx(() => {
       const id = randomUUID();
       const model = t.model ?? this.project(t.projectId)?.model ?? "auto";
       this.db
-        .prepare("INSERT INTO tasks (id, project_id, goal_id, brief, spec, model) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(id, t.projectId, t.goalId ?? null, t.brief, t.spec ? JSON.stringify(t.spec) : null, model);
-      const data = { brief: t.brief, goalId: t.goalId ?? null, ...(t.spec ? { spec: true } : {}), ...(t.fromMessages ? { fromMessages: true } : {}) };
+        .prepare("INSERT INTO tasks (id, project_id, goal_id, brief, spec, model, chat) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(id, t.projectId, t.goalId ?? null, t.brief, t.spec ? JSON.stringify(t.spec) : null, model, t.chat ?? null);
+      const data = { brief: t.brief, goalId: t.goalId ?? null, ...(t.spec ? { spec: true } : {}), ...(t.fromMessages ? { fromMessages: true } : {}), ...(t.chat ? { chat: t.chat } : {}) };
       this.addEvent({ projectId: t.projectId, taskId: id, kind: "task_queued", data });
       return this.task(id)!;
     });
@@ -641,8 +660,29 @@ export class Store {
       if (!late.length) return;
       const ended = this.db.prepare(`SELECT kind FROM events WHERE task_id = ? AND kind IN (${ends}) ORDER BY seq DESC LIMIT 1`).get(taskId) as Row;
       if (ended.kind === "task_stopped") this.addEvent({ projectId: task.projectId, taskId, kind: "message_unsent", data: { text: late.join("\n\n") } });
-      else this.addTask({ projectId: task.projectId, goalId: null, brief: late.join("\n\n"), fromMessages: true });
+      // Typed into one of his chats: the next turn of the same chat.
+      else this.addTask({ projectId: task.projectId, goalId: null, brief: late.join("\n\n"), fromMessages: true, chat: task.chat });
     });
+  }
+
+  /** What Hecate last saw of one of his chats. */
+  chatSeen(sessionId: string): { size: number; messages: number; written: number | null; at: string } | null {
+    const r = this.db.prepare("SELECT size, messages, written, at FROM chat_seen WHERE session_id = ?").get(sessionId) as Row | undefined;
+    return r ? { size: Number(r.size), messages: Number(r.messages), written: r.written == null ? null : Number(r.written), at: String(r.at) } : null;
+  }
+
+  /** He looked at the chat in Hecate: what is in it now is no longer new. */
+  markChatSeen(sessionId: string, size: number, messages: number): void {
+    this.db
+      .prepare("INSERT INTO chat_seen (session_id, size, messages) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET size = excluded.size, messages = excluded.messages, at = strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+      .run(sessionId, size, messages);
+  }
+
+  /** Hecate wrote to the chat and left it at this size. */
+  markChatWritten(sessionId: string, written: number): void {
+    this.db
+      .prepare("INSERT INTO chat_seen (session_id, size, messages, written) VALUES (?, 0, 0, ?) ON CONFLICT(session_id) DO UPDATE SET written = excluded.written")
+      .run(sessionId, written);
   }
 
   /**

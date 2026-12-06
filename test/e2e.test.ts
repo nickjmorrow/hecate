@@ -703,6 +703,89 @@ test("the orchestrator's memory: past its threshold it is summarised and re-orie
   }
 });
 
+test("his Claude Code chats: listed, read, continued here in the same session in his own folder, and never written while someone else has it", { timeout: 240_000 }, async () => {
+  const { realpathSync, utimesSync, appendFileSync, readdirSync, unlinkSync } = await import("node:fs");
+  const his = join(scratch, "his-claude"); // stands in for his ~/.claude
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = his;
+  const t = await setup("chat");
+  try {
+    const cwd = realpathSync(t.dir);
+    const sid = "00000000-0000-4000-8000-0000000000c1";
+    const folder = join(his, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, `${sid}.jsonl`);
+    const L = (o: object) => JSON.stringify(o) + "\n";
+    const at = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    writeFileSync(
+      file,
+      L({ type: "user", cwd, sessionId: sid, uuid: at(1), parentUuid: null, timestamp: "2026-12-01T10:00:00Z", entrypoint: "cli", message: { role: "user", content: "Fix the parser" } }) +
+        L({ type: "assistant", cwd, sessionId: sid, uuid: at(2), parentUuid: at(1), timestamp: "2026-12-01T10:00:05Z", entrypoint: "cli", message: { role: "assistant", id: "msg_1", type: "message", model: "claude-sonnet-5-5", content: [{ type: "text", text: "Done, the parser is fixed." }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } } }),
+    );
+    const old = Date.now() / 1000 - 3600;
+    utimesSync(file, old, old);
+    const list = async () => (await t.h.app("GET", "/v1/projects/chat/chats")).body.chats;
+    const send = (text: string) => t.h.app("POST", `/v1/projects/chat/chats/${sid}/messages`, { text });
+
+    // 1. Listed and read, with the exact way back into Claude Code.
+    const [c] = await list();
+    assert.equal(c.id, sid);
+    assert.equal(c.busy, null);
+    assert.equal(c.changedOutside, false);
+    assert.match(c.command, new RegExp(`^cd '.*project chat' && claude --resume ${sid}$`));
+    const read = (await t.h.app("GET", `/v1/projects/chat/chats/${sid}`)).body;
+    assert.deepEqual(read.lines.map((l: any) => l.role), ["you", "claude"]);
+    assert.equal(read.newFrom, null, "never seen before: nothing is marked new");
+
+    // 2. Open in Claude Code elsewhere (a live process holds it): refused, and said why.
+    mkdirSync(join(his, "sessions"), { recursive: true });
+    const holderFile = join(his, "sessions", `${process.pid}.json`);
+    writeFileSync(holderFile, JSON.stringify({ pid: process.pid, sessionId: sid, status: "busy", entrypoint: "cli" }));
+    const held = await send("also add tests");
+    assert.equal(held.status, 409);
+    assert.match(held.body.error, /Open in a terminal \(busy\)/);
+    unlinkSync(holderFile);
+
+    // 3. Written outside Hecate a moment ago: refused too; once it settles, what he added there shows as new.
+    appendFileSync(file, L({ type: "user", cwd, sessionId: sid, uuid: at(3), parentUuid: at(2), timestamp: "2026-12-01T10:01:00Z", entrypoint: "cli", message: { role: "user", content: "Added in the terminal" } }));
+    assert.match((await send("also add tests")).body.error, /Changed in the last 2 minutes/);
+    utimesSync(file, old, old);
+    assert.equal((await list())[0].changedOutside, true);
+    const again = (await t.h.app("GET", `/v1/projects/chat/chats/${sid}`)).body;
+    assert.equal(again.newFrom, 2);
+    assert.equal(again.lines[2].text, "Added in the terminal");
+    // Looking at it in Hecate doesn't make a fresh outside change Hecate's own.
+    appendFileSync(file, L({ type: "assistant", cwd, sessionId: sid, uuid: at(4), parentUuid: at(3), timestamp: "2026-12-01T10:01:05Z", entrypoint: "cli", message: { role: "assistant", id: "msg_2", type: "message", model: "claude-sonnet-5-5", content: [{ type: "text", text: "Noted." }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } } }));
+    await t.h.app("GET", `/v1/projects/chat/chats/${sid}`);
+    assert.match((await t.h.app("GET", `/v1/projects/chat/chats/${sid}`)).body.busy ?? "", /Changed in the last 2 minutes/);
+    assert.match((await send("also add tests")).body.error, /Changed in the last 2 minutes/);
+    utimesSync(file, old, old);
+
+    // 4. Continued here: the same session, in his folder, his words as the message; no check, reviewer or commit.
+    const sent = await send("also add tests");
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const row = await until(async () => ((await t.row())?.state === "done" || (await t.row())?.state === "failed" ? t.row() : null), 120_000);
+    assert.equal(row.state, "done", row.endReason ?? "");
+    const done = t.h.store.events("chat", 0).find((e: any) => e.kind === "task_done")!;
+    assert.equal(done.data.chat, sid);
+    assert.ok(!t.h.store.events("chat", 0).some((e: any) => e.kind === "verify_started"));
+    const after = (await t.h.app("GET", `/v1/projects/chat/chats/${sid}`)).body;
+    assert.deepEqual(after.lines.slice(-2).map((l: any) => l.text), ["also add tests", "Chat reply to: also add tests. Anything else?"]);
+    assert.deepEqual(readdirSync(folder).filter((f) => f.endsWith(".jsonl")), [`${sid}.jsonl`], "the same session, not a copy");
+    // The model was sent his chat from its start: the session was resumed, not begun again.
+    assert.ok(fake.log.prompts.some((p) => p.startsWith("Fix the parser")), "resumed from his chat's first message");
+    // Hecate's own write doesn't count as someone else's: the next message goes straight in.
+    const [now] = await list();
+    assert.equal(now.busy, null);
+    assert.equal(now.changedOutside, false);
+    assert.equal(now.id, sid, "still one of his chats after Hecate wrote to it");
+  } finally {
+    await t.stop();
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = saved;
+  }
+});
+
 test("he asks the orchestrator: it starts a task with a checked brief, the task runs, and it reports the result back", { timeout: 240_000 }, async () => {
   const t = await setup("orch");
   try {

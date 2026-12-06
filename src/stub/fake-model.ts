@@ -62,6 +62,11 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   const cwd = /Target: cwd\b/.test(allText) ? /Primary working directory: (\/[^\n]+)/.exec(allText)?.[1].trim() : undefined;
   const target = cwd ?? ([...allText.matchAll(/Target: (\/[^\n]+)/g)].map((m) => m[1].trim()).sort((x, y) => y.length - x.length)[0] ?? "/tmp");
   const verifier = /HECATE-VERIFIER/.test(allText);
+  // One of his own chats, continued from Hecate: it answers what he said, and may end with a question.
+  if (/continuing the owner's own Claude Code chat/.test(system)) {
+    const said = [...msgs].reverse().map((m) => (m.role === "user" ? blocks(m).filter((b) => b.type === "text" && !/^\s*<system-reminder>/.test(b.text)).map((b) => b.text).join("\n") : "")).find((t) => t.trim()) ?? "";
+    return { kind: "chat", step: "reply", content: [{ type: "text", text: `Chat reply to: ${said.trim().split("\n")[0].slice(0, 80)}. Anything else?` }] };
+  }
 
   // Everything after the model's last turn. Claude Code also sends its own "system" messages, so
   // the very last message is not always the tool result.

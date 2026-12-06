@@ -53,6 +53,14 @@ export class HubClient {
   setSdkSession(id: string, sdkSessionId: string, costTotal?: number) {
     return this.call("PUT", `/v1/sessions/${id}/sdk`, { sdkSessionId, costTotal });
   }
+  /** For a turn of one of his chats: its session, where his chats live, and whether someone else has it now. */
+  chat(taskId: string): Promise<{ sessionId: string; configDir: string; size: number; busy: string | null }> {
+    return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/chat`);
+  }
+  /** After a chat's turn begun at fromSize: what Hecate wrote is its own; how many lines someone else wrote meanwhile. */
+  chatSeen(taskId: string, fromSize: number): Promise<{ outside: number }> {
+    return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/chat/seen`, { fromSize });
+  }
   /** The task's own last worker session, for a run that picks it up again. */
   resume(taskId: string): Promise<{ sdkSessionId: string | null; costTotal: number }> {
     return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/resume`);

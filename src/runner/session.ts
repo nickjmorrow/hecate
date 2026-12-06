@@ -3,6 +3,8 @@
 // A question or approval ends the run: the task waits in the hub without a runner place or held spend, and his
 // answer resumes the same session. A runner that stops mid-task hands it back the same way, to pick up again.
 import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   query,
   type CanUseTool,
@@ -161,6 +163,23 @@ You are run by Hecate, the owner's orchestration app. The owner never reads this
 - Never try to reach Hecate's hub or its files.
 - When the task is finished, end with one short sentence saying what you did.`;
 
+const CHAT_APPEND = `
+You are continuing the owner's own Claude Code chat from Hecate, his orchestration app; he reads your replies there.
+- To give him a choice, use the AskUserQuestion tool: 2 to 4 options, the recommended one first with "(Recommended)" in its label. A plain question at the end of a reply is fine too: he answers in the chat.
+- Commands on the owner's Ask-first list (deleting, sudo, pushing, system settings, anything in ~/Sync) are paused for the owner's yes automatically. If one is refused, carry on without it.
+- Never try to reach Hecate's hub or its files.`;
+
+/**
+ * A chat's environment: Hecate's credential and allow-list, in his own Claude Code folder. His default folder is
+ * Claude Code's default (no CLAUDE_CONFIG_DIR), so it also reads his usual config file, as his own chats do.
+ */
+export function chatEnv(env: Record<string, string>, configDir: string): Record<string, string> {
+  const out = { ...env };
+  if (configDir === join(homedir(), ".claude")) delete out.CLAUDE_CONFIG_DIR;
+  else out.CLAUDE_CONFIG_DIR = configDir;
+  return out;
+}
+
 const VERIFIER_APPEND = `
 HECATE-VERIFIER. You are an independent, read-only reviewer. You did not do this work.
 Check the work against the brief using only Read, Glob and Grep. Be strict: a pass means the brief is met as written.
@@ -245,6 +264,8 @@ interface Turn {
   /** The model the session really ran on, or null if it has not said. */
   model: string | null;
   paidBy: PaidBy;
+  /** What this turn alone cost, as Claude Code reports it (a resumed chat's total includes its earlier turns). */
+  turnCostUsd: number | null;
 }
 
 const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: reason } });
@@ -353,6 +374,8 @@ async function runSession(
     onMessage?: () => void;
     /** The check, run when the worker tries to finish: a failure turns it back (at most DONE_CHECK_TRIES times). */
     doneCheck?: () => Promise<{ ok: boolean; text: string } | null>;
+    /** A turn of his own Claude Code chat: run in his Claude Code folder, and it may end with a question to him. */
+    chat?: { configDir: string } | null;
   },
 ): Promise<SessionResult> {
   const { hub } = s;
@@ -477,7 +500,7 @@ async function runSession(
       }
     }
     // A parked turn ends however it ends: the question is already in his inbox.
-    if (role === "worker" && !parked && !i.stop_hook_active && endsWithQuestion(i.last_assistant_message)) return { decision: "block" as const, reason: NO_CHAT_QUESTIONS };
+    if (role === "worker" && !opts.chat && !parked && !i.stop_hook_active && endsWithQuestion(i.last_assistant_message)) return { decision: "block" as const, reason: NO_CHAT_QUESTIONS };
     return {};
   };
 
@@ -507,14 +530,16 @@ async function runSession(
       cwd: project.path,
       model: ctx.model.model,
       resume: opts.resume ?? undefined,
-      env: cred.env,
+      env: opts.chat ? chatEnv(cred.env, opts.chat.configDir) : cred.env,
+      // His own MCP servers (in his Claude Code config) are not given to a chat run: only the sandboxed tools.
+      strictMcpConfig: opts.chat ? true : undefined,
       settingSources: s.settingSources,
       permissionMode: role === "worker" ? "acceptEdits" : "dontAsk",
       allowedTools: role === "worker" ? WORKER_ALLOWED : VERIFIER_TOOLS,
       tools: role === "verifier" ? VERIFIER_TOOLS : undefined,
       maxBudgetUsd: cred.paidBy === "api" ? opts.budgetUsd : undefined,
       maxTurns: role === "worker" ? 200 : 25,
-      systemPrompt: { type: "preset", preset: "claude_code", append: role === "worker" ? WORKER_APPEND : VERIFIER_APPEND },
+      systemPrompt: { type: "preset", preset: "claude_code", append: role === "verifier" ? VERIFIER_APPEND : opts.chat ? CHAT_APPEND : WORKER_APPEND },
       outputFormat: role === "verifier" ? { type: "json_schema", schema: VERDICT_SCHEMA } : undefined,
       hooks: {
         PreToolUse: [{ hooks: [preToolUse], timeout: 300 }],
@@ -584,6 +609,7 @@ async function runSession(
           outputTokens: Number(x.usage?.output_tokens ?? 0),
           model: usedModel,
           paidBy: cred.paidBy,
+          turnCostUsd: x.model_usage_since_last_result ? Object.values(x.model_usage_since_last_result as Record<string, { costUSD?: number }>).reduce((a, u) => a + Number(u?.costUSD ?? 0), 0) : null,
         });
         opts.conversation?.finish();
         result = {
@@ -627,6 +653,21 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   const ownRepo = s.ownRepo === undefined ? OWN_REPO : s.ownRepo;
   const isSelf = ownRepo !== null && isOwnRepo(listed.path, ownRepo);
   let project = listed;
+  // A turn of one of his chats resumes that chat, in his own Claude Code folder, if no one else has it open.
+  let chat: { sessionId: string; configDir: string; size: number } | null = null;
+  let chatSeenDone = false;
+  if (task.chat) {
+    const why = isSelf
+      ? "Chats in Hecate's own repo are continued in Claude Code, never here: Hecate runs from that checkout."
+      : await hub.chat(task.id).then(
+          (c) => (c.busy ? c.busy : ((chat = { sessionId: c.sessionId, configDir: c.configDir, size: c.size }), null)),
+          (e) => `Hecate couldn't check the chat: ${oneLine(String(e instanceof Error ? e.message : e))}`,
+        );
+    if (why) {
+      await hub.event({ ...base, kind: "task_failed", data: { reason: why, chat: task.chat } });
+      return;
+    }
+  }
   if (isSelf) {
     try {
       project = { ...listed, path: workCopy(listed.path, task.id) };
@@ -711,6 +752,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   } finally {
     clearInterval(poll);
     conversation = null;
+    // Whatever the turn wrote to his chat is Hecate's own write, not a change from outside.
+    if (chat && !chatSeenDone) await hub.chatSeen(task.id, (chat as { size: number }).size).catch(() => {});
   }
 
   async function work(): Promise<void> {
@@ -719,11 +762,14 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     const state: TaskState = task.state?.start ? { ...task.state } : await firstState();
     state.pick ??= workerModel;
     const picksUp = !!task.state?.start && (!!state.park || state.interrupted);
-    const resumeFrom = picksUp ? await hub.resume(task.id) : { sdkSessionId: null, costTotal: 0 };
+    const resumeFrom = picksUp ? await hub.resume(task.id) : { sdkSessionId: chat?.sessionId ?? null, costTotal: 0 };
     let sdkSessionId = resumeFrom.sdkSessionId;
     let runningTotal = resumeFrom.costTotal;
+    // His chat's total so far is not known: its first turn here is costed from what that turn alone used.
+    let chatBaseUnknown = !!chat && !picksUp;
     const notes = sdkSessionId ? null : (await hub.handoff(task.id)).text;
-    let prompt = `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)${notes ? `\n\n${notes}` : ""}`;
+    // In his chat, his words are the message, as if he typed them in Claude Code.
+    let prompt = chat ? task.brief : `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)${notes ? `\n\n${notes}` : ""}`;
     let grant: { tool: string; inputHash: string } | null = null;
     // The park stays in the hub until the resumed session has acted on his answer (its first turn, or the grant
     // used), so a crash in between resumes with the answer again rather than asking him twice.
@@ -769,7 +815,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         onStoppable: (stop) => (stopSession = stop),
         isStopped: () => stoppedByOwner || !!limitHit,
         onMessage: () => (lastSign = Date.now()),
-        doneCheck: checkedBy ? doneCheck : undefined,
+        doneCheck: checkedBy && !chat ? doneCheck : undefined,
+        chat,
         grant,
         onGrantUsed: answerTaken,
         onInit: async (id) => {
@@ -779,6 +826,11 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           await hub.setSdkSession(worker.id, id);
         },
         onTurn: async (t) => {
+          if (chatBaseUnknown) {
+            chatBaseUnknown = false;
+            // Without the turn's own figure, the whole total counts: more than it cost, never less.
+            last = t.turnCostUsd === null ? 0 : t.totalCostUsd - t.turnCostUsd;
+          }
           // A total lower than the last (a crash result with zeroed values) is unknown, not a refund.
           if (last === null || t.totalCostUsd < last) return;
           await answerTaken();
@@ -839,6 +891,15 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       if (r.isError) {
         await hub.event({ ...base, kind: "task_failed", data: { reason: oneLine(r.text || r.subtype, 300) } });
+        return;
+      }
+      // His chat: a reply, as in Claude Code. No check, reviewer or commit: what to keep stays his call there.
+      if (chat) {
+        const { outside } = await hub.chatSeen(task.id, chat.size).catch(() => ({ outside: 0 }));
+        chatSeenDone = true;
+        const changed = (await changedFiles(s, project.path, start)) ?? [];
+        const note = outside ? ` (Something else wrote ${outside} line${outside > 1 ? "s" : ""} to this chat while Hecate replied: read it before going on.)` : "";
+        await hub.event({ ...base, kind: "task_done", data: { summary: (oneLine(r.text) || "Replied.") + note, chat: chat.sessionId, filesChanged: changed.length, ...(outside ? { outsideDuring: outside } : {}) } });
         return;
       }
 

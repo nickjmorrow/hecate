@@ -132,6 +132,16 @@ export function setupView(
       },
       { rule: "One task per project at a time", enforced: true, how: "The hub hands out a project's next task only when its last one has ended." },
       {
+        rule: "One writer per Claude Code chat",
+        enforced: true,
+        how: "Hecate won't continue a chat that a running Claude Code has open, or one changed outside Hecate in the last 2 minutes, and checks again right before it resumes it. It reads Claude Code's list of running sessions, which isn't documented, so the 2-minute rule is the backstop (only Hecate's own last write excuses a recent change; looking at a chat in Hecate doesn't). A chat opened elsewhere in the moment after that check can still race it; if anything else wrote to the chat while Hecate replied, the reply says so.",
+      },
+      {
+        rule: "Your chats are continued as your own",
+        enforced: true,
+        how: "Hecate resumes the same session in your own Claude Code folder, so the reply is in the chat when you go back to it. It runs in the sandbox with Hecate's credential and caps and the project's settings only (not your hooks, plugins or MCP servers), and makes no check, review or commit: what to keep stays your call.",
+      },
+      {
         rule: `The orchestrator starts nothing new while ${BACKLOG_LIMIT} things wait for you`,
         enforced: true,
         how: "The hub refuses new tasks from it until you've caught up.",

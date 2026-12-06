@@ -102,6 +102,8 @@ export interface Task {
   state: TaskState | null;
   /** The model chosen for it: "auto" (picked from the work when it runs) or a model id. */
   model: string;
+  /** A turn of one of his Claude Code chats: its session id, resumed instead of a new session. */
+  chat: string | null;
 }
 
 /** Who a task's commit is by, and how it is signed: the repo's own settings, read before the agent ran. */

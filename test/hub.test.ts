@@ -934,3 +934,80 @@ test("pictures in questions: copied from inside the project's folder, real image
     rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test("his real projects: folders with a recent Claude Code chat are made projects, and named folders too, never twice", async () => {
+  const { mkdirSync, writeFileSync, utimesSync, symlinkSync } = await import("node:fs");
+  const base = mkdtempSync(join(tmpdir(), "hecate-adopt-"));
+  const root = join(base, "Projects");
+  for (const d of ["kiln", "atlas", "orchard", ".hidden"]) mkdirSync(join(root, d), { recursive: true });
+  writeFileSync(join(root, "kiln", "package.json"), JSON.stringify({ scripts: { test: "node --test" } }));
+  symlinkSync(join(root, "kiln"), join(root, "abacus"));
+  const cc = join(base, "claude");
+  const session = (n: string, folder: string, ageDays: number) => {
+    const cwd = join(root, folder);
+    const dir = join(cc, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(dir, { recursive: true });
+    const sessionId = `00000000-0000-4000-8000-00000000000${n}`;
+    const f = join(dir, `${sessionId}.jsonl`);
+    writeFileSync(f, JSON.stringify({ type: "user", cwd, sessionId, uuid: `u${n}`, parentUuid: null, timestamp: "2026-12-01T10:00:00Z", message: { role: "user", content: "hi" } }) + "\n");
+    const t = Date.now() / 1000 - ageDays * 86_400;
+    utimesSync(f, t, t);
+  };
+  session("1", "kiln", 2);
+  session("2", "atlas", 90);
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = cc;
+  const h = await startHub({ projectsDir: root });
+  try {
+    const recent = await h.app("POST", "/v1/projects/adopt", { active: 30 });
+    assert.deepEqual(recent.body.added, [{ id: "kiln", name: "kiln" }]);
+    assert.equal(h.store.project("kiln")!.checkCommand, "npm test", "its check is detected");
+    const named = await h.app("POST", "/v1/projects/adopt", { folders: ["atlas", "kiln", ".hidden", "abacus", "../x", "nope"] });
+    assert.deepEqual(named.body.added, [{ id: "atlas", name: "atlas" }]);
+    assert.deepEqual(named.body.skipped.map((x: any) => x.why), ["already a project", "not a folder name", "no such folder (or a link)", "not a folder name", "no such folder (or a link)"]);
+    assert.equal((await h.app("POST", "/v1/projects/adopt", {})).status, 400);
+    assert.equal((await h.runner("POST", "/v1/projects/adopt", { active: 30 })).status, 403);
+  } finally {
+    await h.stop();
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = saved;
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("his chats: only Hecate's own last write excuses a recent change, lines written elsewhere during a reply are counted, and chats in Hecate's own repo are refused", async () => {
+  const { writeFileSync, appendFileSync, statSync } = await import("node:fs");
+  const { busyReason, outsideLinesSince } = await import("../src/hub/chats.ts");
+  const { OWN_REPO } = await import("../src/runner/selfrepo.ts");
+  const dir = mkdtempSync(join(tmpdir(), "hecate-chat-"));
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = dir; // no running sessions listed here
+  try {
+    const sid = "00000000-0000-4000-8000-0000000000c9";
+    const info = { sessionId: sid, lastModified: Date.now() - 10_000, fileSize: 500 };
+    assert.match(busyReason(info, null) ?? "", /Changed in the last 2 minutes/);
+    assert.match(busyReason(info, { size: 500, messages: 4, written: null }) ?? "", /Changed/, "seen is not written");
+    assert.equal(busyReason(info, { size: 0, messages: 0, written: 500 }), null, "Hecate's own write");
+    assert.equal(busyReason({ ...info, lastModified: Date.now() - 600_000 }, null), null, "settled");
+    const f = join(dir, "t.jsonl");
+    const line = (entrypoint: string) => JSON.stringify({ type: "user", sessionId: sid, entrypoint, message: { role: "user", content: "x" } }) + "\n";
+    writeFileSync(f, line("cli"));
+    const from = statSync(f).size;
+    appendFileSync(f, line("sdk-ts") + line("cli") + line("claude-desktop") + JSON.stringify({ type: "custom-title", sessionId: sid }) + "\n");
+    assert.equal(outsideLinesSince(f, sid, from), 2);
+    assert.equal(outsideLinesSince(f, sid, statSync(f).size), 0);
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/self", { name: "Hecate", path: OWN_REPO });
+    const r = await h.app("POST", "/v1/projects/self/chats/00000000-0000-4000-8000-0000000000c9/messages", { text: "hi" });
+    assert.equal(r.status, 409);
+    assert.match(r.body.error, /own repo/);
+  } finally {
+    await h.stop();
+  }
+});

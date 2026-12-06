@@ -370,3 +370,29 @@ let inboxJSON = """
         #expect(try fm.contentsOfDirectory(atPath: dir.path) == ["Hecate.app"])
     }
 #endif
+
+/// His Claude Code chats as the hub sends them (GET /v1/projects/:id/chats and /chats/:sid).
+@Test func decodesHisChatsAndSaysWhereEachStands() throws {
+    let json = """
+    {"chats":[
+     {"id":"00000000-0000-4000-8000-0000000000c1","title":"Fix the parser","lastActivity":"2026-12-06T20:00:00.000Z","branch":"main",
+      "busy":"Open in a terminal (busy): close it there first","changedOutside":false,"hecate":false,"command":"cd '/p/kiln' && claude --resume 00000000-0000-4000-8000-0000000000c1"},
+     {"id":"00000000-0000-4000-8000-0000000000c2","title":"Docs","lastActivity":"2026-12-05T20:00:00.000Z","branch":null,
+      "busy":null,"changedOutside":true,"hecate":false,"command":"cd /p/kiln && claude --resume 00000000-0000-4000-8000-0000000000c2"},
+     {"id":"00000000-0000-4000-8000-0000000000c3","title":"Tests","lastActivity":"2026-12-04T20:00:00.000Z","branch":null,
+      "busy":null,"changedOutside":false,"hecate":true,"command":"cd /p/kiln && claude --resume 00000000-0000-4000-8000-0000000000c3"}]}
+    """
+    struct List: Decodable { let chats: [ClaudeChat] }
+    let chats = try HubJSON.decoder.decode(List.self, from: Data(json.utf8)).chats
+    #expect(chats.map { ChatText.status($0) } == ["Open in a terminal (busy)", "new outside Hecate", "Hecate is replying"])
+    let detail = try HubJSON.decoder.decode(ClaudeChatDetail.self, from: Data("""
+    {"id":"c1","title":"Fix the parser","lines":[{"role":"you","text":"Fix it"},{"role":"claude","text":"Fixed."},{"role":"you","text":"From the terminal"}],
+     "count":3,"newFrom":2,"busy":"Changed in the last 2 minutes outside Hecate: it may still be open somewhere","hecate":false,"command":"cd /p && claude --resume c1"}
+    """.utf8))
+    #expect(detail.lines.map(\.fromHim) == [true, false, true])
+    #expect(detail.newFrom == 2)
+    #expect(detail.blocked?.hasPrefix("Changed in the last 2 minutes") == true)
+    var ours = detail
+    ours.hecate = true
+    #expect(ours.blocked == nil, "a turn Hecate is running takes more messages")
+}

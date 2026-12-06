@@ -9,7 +9,11 @@ import { Store, HttpError } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
 import { expand, roleFor, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
-import { orchestratorRoutes } from "./orchestrator.ts";
+import { detectCheck, idFor, orchestratorRoutes } from "./orchestrator.ts";
+import { busyReason, chatInfo, claudeDir, listChats, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
+import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import { setupView } from "./setup.ts";
 import { graphView } from "./graph.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
@@ -185,6 +189,123 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("GET", "/v1/board", ["app", "runner"], () => board(store, config.monthlyCapUsd, Date.now(), config.staleAfterHours));
 
   route("GET", "/v1/workspace", ["app"], () => workspace(expand(config.projectsDir), store.projects()));
+  /**
+   * Makes folders in his projects folder Hecate projects: the ones named, or with `active` days, every folder with a
+   * Claude Code chat in that many days. A folder already a project, hidden, a link or outside the folder is skipped.
+   */
+  route("POST", "/v1/projects/adopt", ["app"], async (_r, b) => {
+    const root = resolve(expand(config.projectsDir));
+    let names: string[];
+    if (Array.isArray(b.folders)) names = b.folders.filter((n: unknown): n is string => typeof n === "string");
+    else if (Number.isInteger(b.active) && b.active > 0 && b.active <= 365) {
+      const since = new Date(Date.now() - b.active * 86_400_000).toISOString();
+      const ws = await workspace(root, store.projects());
+      names = ws.projects.filter((f) => !f.hecateId && f.lastActivity && f.lastActivity >= since && resolve(f.path, "..") === root).map((f) => f.name);
+    } else return fail(400, "give folders (a list of folder names) or active (days, 1 to 365)");
+    const added: { id: string; name: string }[] = [];
+    const skipped: { name: string; why: string }[] = [];
+    const taken = new Set(store.projects().map((p) => p.path));
+    for (const name of names) {
+      const path = resolve(root, name);
+      const why =
+        name.startsWith(".") || basename(name) !== name ? "not a folder name"
+        : !existsSync(path) || !lstatSync(path).isDirectory() ? "no such folder (or a link)"
+        : resolve(realpathSync(path), "..") !== realpathSync(root) ? "outside the projects folder"
+        : taken.has(path) ? "already a project"
+        : !idFor(name) || store.project(idFor(name)) ? "its id is taken"
+        : null;
+      if (why) {
+        skipped.push({ name, why });
+        continue;
+      }
+      store.upsertProject({ id: idFor(name), name, path, checkCommand: detectCheck(path) });
+      taken.add(path);
+      added.push({ id: idFor(name), name });
+    }
+    return { added, skipped };
+  });
+
+  // His Claude Code chats in a project (chats.ts): listed, read, and continued one writer at a time.
+  const projectOr404 = (id: string) => store.project(id) ?? fail(404, "no such project");
+  const chatOr404 = async (path: string, sid: string) => {
+    if (!/^[0-9a-f-]{36}$/.test(sid)) fail(400, "not a session id");
+    return (await chatInfo(path, sid)) ?? fail(404, "no such chat in this project");
+  };
+  /** Hecate is the writer: a turn of this chat is queued or running here. */
+  const hecateHas = (projectId: string, sid: string) => store.openTask(projectId)?.chat === sid;
+  route("GET", "/v1/projects/:id/chats", ["app"], async (_r, _b, p) => {
+    const project = projectOr404(p.id);
+    const open = store.openTask(project.id);
+    const chats = await listChats(project.path, (sid) => store.chatSeen(sid));
+    return { chats: chats.map((c) => (open?.chat === c.id ? { ...c, busy: null, hecate: true } : { ...c, hecate: false })) };
+  });
+  route("GET", "/v1/projects/:id/chats/:sid", ["app"], async (_r, _b, p) => {
+    const project = projectOr404(p.id);
+    const info = await chatOr404(project.path, p.sid);
+    const seen = store.chatSeen(p.sid);
+    const chat = await readChat(project.path, p.sid);
+    const hecate = hecateHas(project.id, p.sid);
+    // New since Hecate last saw it: everything after the count it saw, when the transcript changed since.
+    const changed = seen !== null && seen.size !== (info.fileSize ?? 0);
+    const newFrom = changed ? Math.max(0, seen!.messages - chat.shownFrom) : null;
+    if (!hecate) store.markChatSeen(p.sid, info.fileSize ?? 0, chat.count);
+    return {
+      id: p.sid,
+      title: info.customTitle ?? info.summary,
+      lines: chat.lines,
+      count: chat.count,
+      newFrom,
+      busy: hecate ? null : busyReason(info, seen),
+      hecate,
+      command: resumeCommand(project.path, p.sid),
+    };
+  });
+  route("POST", "/v1/projects/:id/chats/:sid/messages", ["app"], async (_r, b, p) => {
+    const project = projectOr404(p.id);
+    const text = typeof b.text === "string" ? b.text.trim() : "";
+    if (!text) fail(400, "text is required");
+    if (text.length > MAX_MESSAGE) fail(400, `text is longer than ${MAX_MESSAGE} characters`);
+    if (isOwnRepo(project.path, OWN_REPO)) fail(409, "Chats in Hecate's own repo are continued in Claude Code, never here: Hecate runs from that checkout");
+    const info = await chatOr404(project.path, p.sid);
+    const open = store.openTask(project.id);
+    if (open?.chat === p.sid) {
+      store.addMessage(open, text);
+      return { taskId: open.id, started: false };
+    }
+    if (open) fail(409, "Hecate is already working in this project: wait for it, or stop it, first");
+    const busy = busyReason(info, store.chatSeen(p.sid));
+    if (busy) fail(409, busy);
+    return { taskId: store.addTask({ projectId: project.id, goalId: null, brief: text, model: given(b.model), chat: p.sid }).id, started: true };
+  });
+  /** The runner, right before it resumes a chat: where his chats live, and whether someone else has it now. */
+  route("GET", "/v1/tasks/:id/chat", ["runner"], async (_r, _b, p) => {
+    const task = store.task(p.id) ?? fail(404, "no such task");
+    if (!task.chat) fail(400, "not a chat task");
+    const project = projectOr404(task.projectId);
+    const info = await chatInfo(project.path, task.chat);
+    if (!info) return { sessionId: task.chat, configDir: claudeDir(), size: 0, busy: "The chat is no longer in Claude Code (deleted, or moved)" };
+    return { sessionId: task.chat, configDir: claudeDir(), size: info.fileSize ?? 0, busy: busyReason(info, store.chatSeen(task.chat)) };
+  });
+  /**
+   * The runner, after a chat's turn (fromSize: the transcript's size when the turn began). What the turn left is
+   * Hecate's own write. Lines someone else wrote meanwhile are counted and stay new to him.
+   */
+  route("POST", "/v1/tasks/:id/chat/seen", ["runner"], async (_r, b, p) => {
+    const task = store.task(p.id) ?? fail(404, "no such task");
+    if (!task.chat) fail(400, "not a chat task");
+    if (!Number.isInteger(b.fromSize) || b.fromSize < 0) fail(400, "fromSize must be a byte count");
+    const project = projectOr404(task.projectId);
+    const info = await chatInfo(project.path, task.chat);
+    const file = transcriptFile(task.chat);
+    if (!info || !file) return { outside: 0 };
+    const outside = outsideLinesSince(file, task.chat, b.fromSize);
+    const was = store.chatSeen(task.chat);
+    store.markChatWritten(task.chat, info.fileSize ?? 0);
+    // He had seen all of it when the turn began, and only Hecate wrote since: Hecate's reply isn't news to him.
+    if (!outside && was && was.size === b.fromSize) store.markChatSeen(task.chat, info.fileSize ?? 0, (await readChat(project.path, task.chat)).count);
+    return { outside };
+  });
+
   route("GET", "/v1/projects/:id", ["app", "runner"], (_r, _b, p) => store.project(p.id) ?? fail(404, "no such project"));
   route("PUT", "/v1/projects/:id", ["app"], (_r, b, p) => store.upsertProject({ ...b, id: p.id }));
   route("GET", "/v1/projects/:id/events", ["app", "runner"], (_r, _b, p, url) => {
