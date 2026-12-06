@@ -6,7 +6,10 @@ import SwiftUI
 struct HecateApp: App {
     @State private var store = HubStore()
 
-    init() { SharedTheme.appDefault = .hecate }
+    init() {
+        SharedTheme.appDefault = .hecate
+        Notifier.setUp()
+    }
 
     var body: some Scene {
         WindowGroup {

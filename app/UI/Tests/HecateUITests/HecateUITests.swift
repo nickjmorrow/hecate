@@ -221,6 +221,15 @@ let inboxJSON = """
         #expect(MacShortcut.project(9) == nil, "only nine projects get a number")
     }
 
+    @Test func onlyNewItemsAreAnnounced() throws {
+        let items = try HubJSON.decoder.decode([InboxItem].self, from: Data(inboxJSON.utf8))
+        #expect(Notifier.fresh(items, seen: nil).isEmpty, "what was waiting at launch is history")
+        #expect(Notifier.fresh(items, seen: []).map(\.id) == ["i1"])
+        #expect(Notifier.fresh(items, seen: ["i1"]).isEmpty, "each item once")
+        let (title, body) = Notifier.words(items[0], project: "Demo")
+        #expect(title == "Demo needs your OK" && body == "Remove the old draft")
+    }
+
     @Test func repliesAreReadWithoutMarkdown() {
         #expect(Speaker.plain("- **Demo** is `done`.\n## Next\nSee [the PR](https://example.com/1).") == "Demo is done.\nNext\nSee the PR.")
         #expect(Speaker.plain("Run:\n```sh\nnpm test\n```") == "Run:\nnpm test")
