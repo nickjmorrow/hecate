@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { gitSummary, readCheckFiles, runCheck, weakenedCheckFiles } from "../src/runner/check.ts";
+import { changedFiles, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
 
 function scratch() {
   const base = mkdtempSync(join(tmpdir(), "hecate-check-test-"));
@@ -142,6 +142,47 @@ test("the reviewer's git summary does not run what the worker put in .git/config
     assert.match(out, /\+changed/);
     assert.equal(existsSync(join(s.project, "ran")), false, "no repo hook ran");
     assert.equal(existsSync(join(s.outside, "escaped")), false);
+  } finally {
+    s.done();
+  }
+});
+
+test("changed files come from git since the task started; the brief's owned paths are enforced", async () => {
+  const s = scratch();
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: s.project, encoding: "utf8" });
+  const sb = { privatePaths: [s.priv], hubPort: 1 };
+  const write = (f: string, t: string) => writeFileSync(join(s.project, f), t);
+  try {
+    assert.deepEqual(await changedFiles(sb, s.project, await startPoint(sb, s.project)), []); // not a git repository
+    git("init", "-q");
+    for (const d of ["src", "lib"]) mkdirSync(join(s.project, d));
+    write("lib/b.ts", "b\n");
+    write("src/a.ts", "a\n");
+    // A repository with no commit yet: compared against the empty tree, so a first commit by the agent still counts.
+    const fresh = await startPoint(sb, s.project);
+    assert.deepEqual([...fresh.dirty.keys()], ["lib/b.ts", "src/a.ts"]);
+    write("notes.md", "n\n");
+    git("add", "-A");
+    git("commit", "-qm", "first");
+    assert.deepEqual(await changedFiles(sb, s.project, fresh), ["notes.md"]);
+
+    write("scratch.txt", "his own work in progress\n"); // already there when the task starts, and left alone
+    const start = await startPoint(sb, s.project);
+    write("src/a.ts", "changed\n");
+    git("commit", "-qam", "by the agent"); // committed changes count
+    write("src/c.ts", "new\n");
+    git("mv", "lib/b.ts", "src/b.ts"); // a move counts as both paths
+    const changed = await changedFiles(sb, s.project, start);
+    assert.deepEqual(changed, ["lib/b.ts", "src/a.ts", "src/b.ts", "src/c.ts"]);
+    assert.deepEqual(outsideOwned(changed!, ["src/"]), ["lib/b.ts"]);
+    assert.deepEqual(outsideOwned(changed!, ["src/*.ts", "lib/"]), []);
+    assert.deepEqual(outsideOwned(changed!, ["src"]), ["lib/b.ts"]); // a folder without the slash works too
+    assert.deepEqual(outsideOwned(["srcx/a.ts"], ["src/"]), ["srcx/a.ts"]);
+    write("scratch.txt", "changed during the task\n");
+    assert.ok((await changedFiles(sb, s.project, start))!.includes("scratch.txt"));
+
+    // The start commit is gone: git cannot say, and that is not taken for "nothing changed".
+    assert.equal(await changedFiles(sb, s.project, { commit: "0".repeat(40), dirty: new Map() }), null);
   } finally {
     s.done();
   }

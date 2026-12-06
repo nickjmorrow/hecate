@@ -8,7 +8,7 @@ import { Store, HttpError } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
 import { expand, roleFor, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
-import { EVENT_KINDS, TASK_ENDS, type Budget, type EventKind, type Option } from "../shared/types.ts";
+import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
 const MAX_MESSAGE = 20_000;
@@ -42,6 +42,8 @@ export function budgetFor(store: Store, config: Config, x: { projectId: string; 
   const held = (f: (h: { projectId: string; goalId: string | null }) => boolean) => others.filter(f).reduce((a, h) => a + h.usd, 0);
   const caps: [number, string][] = [[config.monthlyCapUsd - store.spent({ since: monthStart() }) - held(() => true), "the monthly cap"]];
   if (x.taskId) caps.push([config.perTaskCapUsd - store.spent({ taskId: x.taskId }), "the per-task cap"]);
+  const briefBudget = x.taskId ? store.task(x.taskId)?.spec?.budgetUsd : null;
+  if (x.taskId && briefBudget != null) caps.push([briefBudget - store.spent({ taskId: x.taskId }), "the brief's budget"]);
   if (project?.budgetUsd != null) caps.push([project.budgetUsd - store.spent({ projectId: x.projectId }) - held((h) => h.projectId === x.projectId), `${project.name}'s budget`]);
   const goal = x.goalId ? store.goal(x.goalId) : null;
   if (goal?.budgetUsd != null) caps.push([goal.budgetUsd - store.spent({ goalId: goal.id }) - held((h) => h.goalId === goal.id), `the goal "${goal.title}" budget`]);
@@ -49,6 +51,48 @@ export function budgetFor(store: Store, config: Config, x: { projectId: string; 
   const [remaining, reason] = caps[0];
   const rounded = Math.max(0, Math.round(remaining * 10_000) / 10_000);
   return { allowed: rounded >= 0.001, remainingUsd: rounded, reason };
+}
+
+const MAX_BRIEF = 20_000;
+const MAX_LIST = 50;
+
+/** A relative path inside the project: no way up and out of it, not git's own folder, and not "everything". */
+const insideProject = (p: string) => {
+  const parts = p.split("/");
+  return !p.startsWith("/") && !p.startsWith("~") && !parts.includes("..") && parts[0] !== ".git" && !/^[*/]+$/.test(p);
+};
+
+/** A fixed-form brief from the body, checked; the hub refuses one the runner could not hold the agent to. */
+export function checkSpec(b: any): BriefSpec {
+  if (!b || typeof b !== "object") throw new HttpError(400, "spec must be an object");
+  const text = (v: unknown, name: string, max: number) => {
+    if (typeof v !== "string" || !v.trim()) throw new HttpError(400, `spec.${name} is required`);
+    if (v.length > max) throw new HttpError(400, `spec.${name} is too long`);
+    return v.trim();
+  };
+  const list = (v: unknown, name: string) => {
+    if (v === undefined) return [];
+    if (!Array.isArray(v) || v.length > MAX_LIST || v.some((x) => typeof x !== "string" || !x.trim())) throw new HttpError(400, `spec.${name} must be a list of up to ${MAX_LIST} strings`);
+    return v.map((x: string) => x.trim());
+  };
+  const owns = list(b.owns, "owns").map((o) => o.replace(/^(\.\/)+/, ""));
+  if (!owns.length) throw new HttpError(400, "spec.owns must name what the agent may change");
+  if (!owns.every((o) => o && insideProject(o))) throw new HttpError(400, "spec.owns must be paths inside the project (not .git, not everything)");
+  const budget = b.budgetUsd ?? null;
+  if (budget !== null && (typeof budget !== "number" || !(budget > 0))) throw new HttpError(400, "spec.budgetUsd must be a positive number");
+  return { objective: text(b.objective, "objective", MAX_BRIEF), acceptance: text(b.acceptance, "acceptance", 2_000), owns, outOfScope: list(b.outOfScope, "outOfScope"), budgetUsd: budget };
+}
+
+/** The brief as the agent reads it. */
+export function briefText(spec: BriefSpec): string {
+  return [
+    spec.objective,
+    "",
+    `Done means this command passes in the project: ${spec.acceptance}`,
+    `You may change only: ${spec.owns.join(", ")}`,
+    ...(spec.outOfScope.length ? [`Out of scope: ${spec.outOfScope.join("; ")}`] : []),
+    ...(spec.budgetUsd !== null ? [`Budget: $${spec.budgetUsd.toFixed(2)}`] : []),
+  ].join("\n");
 }
 
 function checkOptions(options: unknown): Option[] {
@@ -98,6 +142,15 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   });
   route("POST", "/v1/projects/:id/tasks", ["app"], (_r, b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
+    if (b.spec !== undefined) {
+      const spec = checkSpec(b.spec);
+      if (spec.budgetUsd !== null) {
+        const left = budgetFor(store, config, { projectId: p.id, goalId: b.goalId ?? null }, holds);
+        if (config.perTaskCapUsd < left.remainingUsd) Object.assign(left, { remainingUsd: config.perTaskCapUsd, reason: "the per-task cap" });
+        if (spec.budgetUsd > left.remainingUsd) fail(400, `the brief asks for $${spec.budgetUsd} but ${left.reason} leaves $${left.remainingUsd}`);
+      }
+      return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: briefText(spec), spec });
+    }
     if (typeof b.brief !== "string" || !b.brief.trim()) fail(400, "brief is required");
     return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: b.brief.trim() });
   });
@@ -138,7 +191,13 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const task = store.task(p.id) ?? fail(404, "no such task");
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
     if (store.openTask(task.projectId)) fail(409, "another task is open for this project: stop it first");
-    return store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief });
+    return store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec });
+  });
+
+  /** A task with its brief and the result of its latest round, worked out by the runner. */
+  route("GET", "/v1/tasks/:id", ["app", "runner"], (_r, _b, p) => {
+    const task = store.task(p.id) ?? fail(404, "no such task");
+    return { ...task, ended: store.taskEnded(task.id), result: store.latestResult(task.id) };
   });
 
   route("POST", "/v1/tasks/:id/messages/return", ["runner"], (_r, b, p) => {

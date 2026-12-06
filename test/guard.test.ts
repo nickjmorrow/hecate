@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classify, describeCall } from "../src/runner/guard.ts";
-import { endsWithQuestion, parseVerdict } from "../src/runner/session.ts";
+import { endsWithQuestion, readVerdict } from "../src/runner/session.ts";
 
 const ctx = { projectPath: "/Users/me/Projects/app", hecateHome: "/Users/me/.hecate", hubPort: 8803, home: "/Users/me" };
 const bash = (command: string) => classify("Bash", { command }, ctx).action;
@@ -63,11 +63,14 @@ test("approval cards show the exact command", () => {
   assert.equal(describeCall("Write", { file_path: "/x/y" }).command, "Write /x/y");
 });
 
-test("a turn ending in a question is spotted; verdicts are parsed strictly", () => {
+test("a turn ending in a question is spotted; verdicts are read strictly", () => {
   assert.equal(endsWithQuestion("Done.\nShould I push?"), true);
   assert.equal(endsWithQuestion("Should I push? I went ahead anyway."), false);
   assert.equal(endsWithQuestion("Wrote it."), false);
-  assert.deepEqual(parseVerdict("looks fine\nVERDICT: pass — matches the brief"), { pass: true, text: "matches the brief" });
-  assert.deepEqual(parseVerdict("VERDICT: fail - the file is missing"), { pass: false, text: "the file is missing" });
-  assert.equal(parseVerdict("all good").pass, false);
+  assert.deepEqual(readVerdict({ pass: true, reasons: ["matches the brief"], checked: ["GREETING.md"] }), { pass: true, reasons: ["matches the brief"], checked: ["GREETING.md"] });
+  assert.deepEqual(readVerdict({ pass: false, reasons: [], checked: [] }), { pass: false, reasons: ["Failed."], checked: [] });
+  // No structured output, or the wrong shape: a fail, never a pass.
+  assert.equal(readVerdict(undefined).pass, false);
+  assert.equal(readVerdict("VERDICT: pass").pass, false);
+  assert.equal(readVerdict({ pass: "true" }).pass, false);
 });

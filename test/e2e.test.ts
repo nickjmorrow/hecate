@@ -3,7 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
-import { exec } from "node:child_process";
+import { exec, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -384,6 +384,49 @@ test("by default a rewritten check counts as failed and the work is sent back", 
     const events = (await t.h.app("GET", "/v1/projects/plantno/events")).body;
     const sentBack = events.find((e: any) => e.kind === "task_sent_back");
     assert.match(sentBack.data.reason, /changed the files that define the project's check/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a fixed-form brief: its acceptance command and owned paths are checked, and the result is typed", { timeout: 240_000 }, async () => {
+  const t = await setup("spec");
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: t.dir });
+  try {
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "start");
+    const run = async (owns: string[]) => {
+      const spec = { objective: `Write a greeting file. Target: ${t.dir}`, acceptance: "test -f GREETING.md", owns };
+      const task = (await t.h.app("POST", "/v1/projects/spec/tasks", { spec })).body;
+      await until(async () => {
+        for (const i of (await t.h.app("GET", "/v1/inbox")).body) {
+          if (i.projectId === "spec") await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: i.kind === "question" ? "Hello (Recommended)" : "Allow" });
+        }
+        return (await t.h.app("GET", `/v1/tasks/${task.id}`)).body.ended;
+      }, 200_000);
+      return (await t.h.app("GET", `/v1/tasks/${task.id}`)).body.result;
+    };
+
+    const ok = await run(["GREETING.md", "DRAFT.md"]);
+    assert.equal(ok.status, "passed");
+    assert.deepEqual(ok.filesChanged, ["DRAFT.md", "GREETING.md"]);
+    assert.deepEqual(ok.outsideOwned, []);
+    assert.deepEqual(ok.checks.map((c: any) => [c.name, c.command, c.ok]), [["acceptance", "test -f GREETING.md", true]]);
+    assert.equal(ok.verdict.pass, true);
+    assert.deepEqual(ok.verdict.checked, ["GREETING.md"]);
+    assert.equal((await t.row()).state, "done");
+
+    rmSync(join(t.dir, "GREETING.md"));
+    writeFileSync(join(t.dir, "DRAFT.md"), "old draft\n");
+    git("add", "-A");
+    git("commit", "-q", "--allow-empty", "-m", "back to the start");
+    const outside = await run(["docs/"]);
+    assert.equal(outside.status, "failed");
+    assert.ok(outside.outsideOwned.includes("GREETING.md"), JSON.stringify(outside));
+    assert.equal(outside.verdict.pass, false);
+    assert.match(outside.verdict.reasons[0], /Changed files the brief did not give you: .*GREETING\.md/);
+    assert.equal((await t.row()).state, "failed");
   } finally {
     await t.stop();
   }

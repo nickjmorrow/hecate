@@ -10,9 +10,11 @@ import {
   type HubEvent,
   type InboxItem,
   type InboxKind,
+  type BriefSpec,
   type Option,
   type Project,
   type Task,
+  type TaskResult,
 } from "../shared/types.ts";
 
 const kinds = EVENT_KINDS.map((k) => `'${k}'`).join(",");
@@ -52,7 +54,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   brief TEXT NOT NULL CHECK (length(brief) > 0),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   claimed_at TEXT,
-  stop_requested INTEGER NOT NULL DEFAULT 0
+  stop_requested INTEGER NOT NULL DEFAULT 0,
+  spec TEXT CHECK (spec IS NULL OR json_valid(spec))
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -186,6 +189,7 @@ function toTask(r: Row): Task {
     projectId: String(r.project_id),
     goalId: s(r.goal_id),
     brief: String(r.brief),
+    spec: r.spec == null ? null : JSON.parse(String(r.spec)),
     createdAt: String(r.created_at),
     claimedAt: s(r.claimed_at),
   };
@@ -224,6 +228,9 @@ export class Store {
     const tasks = this.db.prepare("PRAGMA table_info(tasks)").all() as Row[];
     if (tasks.length && !tasks.some((c) => c.name === "stop_requested")) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0");
+    }
+    if (tasks.length && !tasks.some((c) => c.name === "spec")) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN spec TEXT CHECK (spec IS NULL OR json_valid(spec))");
     }
   }
 
@@ -351,11 +358,13 @@ export class Store {
   // Tasks and sessions
 
   /** `fromMessages`: the brief is messages he already typed, which the conversation shows once already. */
-  addTask(t: { projectId: string; goalId?: string | null; brief: string; fromMessages?: boolean }): Task {
+  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean }): Task {
     return this.tx(() => {
       const id = randomUUID();
-      this.db.prepare("INSERT INTO tasks (id, project_id, goal_id, brief) VALUES (?, ?, ?, ?)").run(id, t.projectId, t.goalId ?? null, t.brief);
-      const data = { brief: t.brief, goalId: t.goalId ?? null, ...(t.fromMessages ? { fromMessages: true } : {}) };
+      this.db
+        .prepare("INSERT INTO tasks (id, project_id, goal_id, brief, spec) VALUES (?, ?, ?, ?, ?)")
+        .run(id, t.projectId, t.goalId ?? null, t.brief, t.spec ? JSON.stringify(t.spec) : null);
+      const data = { brief: t.brief, goalId: t.goalId ?? null, ...(t.spec ? { spec: true } : {}), ...(t.fromMessages ? { fromMessages: true } : {}) };
       this.addEvent({ projectId: t.projectId, taskId: id, kind: "task_queued", data });
       return this.task(id)!;
     });
@@ -395,6 +404,12 @@ export class Store {
       )
       .get(projectId) as Row | undefined;
     return r ? toTask(r) : null;
+  }
+
+  /** The runner's result for the task's latest round, if it has one. */
+  latestResult(taskId: string): TaskResult | null {
+    const r = this.db.prepare("SELECT data FROM events WHERE task_id = ? AND kind = 'task_result' ORDER BY seq DESC LIMIT 1").get(taskId) as Row | undefined;
+    return r ? JSON.parse(String(r.data)) : null;
   }
 
   taskEnded(taskId: string): boolean {

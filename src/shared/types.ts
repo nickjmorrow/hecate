@@ -34,6 +34,7 @@ export const EVENT_KINDS = [
   "task_stopped",
   "message_unsent",
   "check_files_changed",
+  "task_result",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -80,9 +81,46 @@ export interface Task {
   id: string;
   projectId: string;
   goalId: string | null;
+  /** What the agent is given: his own words, or the fixed-form brief written out. */
   brief: string;
+  /** The brief in fixed form, when the task came as one (from the orchestrator). */
+  spec: BriefSpec | null;
   createdAt: string;
   claimedAt: string | null;
+}
+
+/** A brief in fixed form: what to do, the command that proves it, what the agent may change, and what it may spend. */
+export interface BriefSpec {
+  objective: string;
+  /** A command that must pass in the project for the task to count as done. Runs in the sandbox. */
+  acceptance: string;
+  /** Files or folders (relative to the project) the agent may change: a folder ends in "/", others are globs. */
+  owns: string[];
+  outOfScope: string[];
+  /** The most this task may spend; the hub's caps still apply on top. */
+  budgetUsd: number | null;
+}
+
+/** The reviewer's verdict, as structured output. */
+export interface Verdict {
+  pass: boolean;
+  /** Why, one sentence each. */
+  reasons: string[];
+  /** What it looked at. */
+  checked: string[];
+}
+
+/** What one round of a task produced, put together by the runner from what it can check, not from the agent's say-so. */
+export interface TaskResult {
+  status: "passed" | "failed";
+  /** The agent's own last words, as data. */
+  summary: string;
+  /** Files changed since the task started (committed or not); empty outside a git repository. */
+  filesChanged: string[];
+  /** Changed files the brief did not give the agent. */
+  outsideOwned: string[];
+  checks: { name: "project check" | "acceptance"; command: string; ok: boolean; output: string }[];
+  verdict: Verdict | null;
 }
 
 export interface Project {

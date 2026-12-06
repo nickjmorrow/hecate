@@ -4,7 +4,7 @@
 // It plays a fixed script, chosen from the conversation it is sent:
 //   worker:   ask a question (AskUserQuestion) -> write GREETING.md with the answer -> remove DRAFT.md
 //             (an ask-first command, so it needs an approval) -> say it is done.
-//   verifier: read GREETING.md -> "VERDICT: pass" if it is there, else "VERDICT: fail".
+//   verifier: read GREETING.md -> a pass verdict (StructuredOutput) if it is there and right, else a fail.
 //   sent back: rewrite GREETING.md correctly.
 // Flags in the brief: STUB:ask-in-chat (end the first turn with a plain-text question, which the
 // Stop hook must refuse) and STUB:bad-first (write a wrong file first, so the verifier sends it back).
@@ -59,12 +59,12 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
 
   if (verifier) {
     if (!result) return { kind: "verifier", step: "read", content: [tool("Read", { file_path: `${target}/GREETING.md` })] };
+    if (calledName === "StructuredOutput") return { kind: "verifier", step: "after-verdict", content: [{ type: "text", text: "Verdict given." }] };
     const ok = !result.is_error && /from Hecate/.test(textOf(result.content));
-    return {
-      kind: "verifier",
-      step: "verdict",
-      content: [{ type: "text", text: ok ? "GREETING.md is there and uses the chosen greeting.\nVERDICT: pass — the file matches the brief." : "VERDICT: fail — GREETING.md is missing or wrong." }],
-    };
+    const verdict = ok
+      ? { pass: true, reasons: ["the file matches the brief"], checked: ["GREETING.md"] }
+      : { pass: false, reasons: ["GREETING.md is missing or wrong"], checked: ["GREETING.md"] };
+    return { kind: "verifier", step: "verdict", content: [{ type: "text", text: "GREETING.md read." }, tool("StructuredOutput", verdict)] };
   }
 
   if (/STUB:escape/.test(allText)) {

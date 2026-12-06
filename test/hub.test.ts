@@ -325,7 +325,7 @@ test("stopping a queued task ends it without a runner; retry queues the same bri
   }
 });
 
-test("a database from the last version is migrated: new event kinds and the stop column", () => {
+test("a database from the last version is migrated: new event kinds, the stop and spec columns", () => {
   const dir = mkdtempSync(join(tmpdir(), "hecate-mig-"));
   try {
     const file = join(dir, "hub.sqlite");
@@ -343,6 +343,7 @@ test("a database from the last version is migrated: new event kinds and the stop
     assert.deepEqual(store.events("p").map((e) => e.kind), ["task_queued", "user_message"]);
     store.requestStop("t");
     assert.equal(store.control("t", false).stop, true);
+    assert.equal(store.task("t")?.spec, null);
     store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -420,5 +421,51 @@ test("workspace: every project folder with its Claude Code sessions, read-only",
     if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = saved;
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a fixed-form brief: checked, written out for the agent, kept on retry, and its budget is a cap", async () => {
+  const h = await startHub({ perTaskCapUsd: 2, monthlyCapUsd: 25 });
+  try {
+    await h.app("PUT", "/v1/projects/p", { name: "P", path: "/tmp/p" });
+    const spec = { objective: "Fix the parser tests.", acceptance: "npm test", owns: ["src/parser/", "test/parser.test.ts"], outOfScope: ["the CLI"], budgetUsd: 0.5 };
+    const bad = async (s: object, why: RegExp) => {
+      const r = await h.app("POST", "/v1/projects/p/tasks", { spec: s });
+      assert.equal(r.status, 400, JSON.stringify(s));
+      assert.match(r.body.error, why);
+    };
+    await bad({ ...spec, acceptance: "" }, /acceptance is required/);
+    await bad({ ...spec, owns: [] }, /owns must name/);
+    await bad({ ...spec, owns: ["../other"] }, /inside the project/);
+    await bad({ ...spec, owns: ["/etc"] }, /inside the project/);
+    await bad({ ...spec, budgetUsd: -1 }, /positive number/);
+    await bad({ ...spec, budgetUsd: 100 }, /asks for \$100 but/);
+    await bad({ ...spec, budgetUsd: 5 }, /asks for \$5 but the per-task cap leaves \$2/);
+    await bad({ ...spec, owns: ["**"] }, /not everything/);
+    await bad({ ...spec, owns: [".git/hooks/"] }, /not \.git/);
+
+    // "./src/" is the same as "src/".
+    const dotted = (await h.app("POST", "/v1/projects/p/tasks", { spec: { ...spec, owns: ["./src/parser/", "test/parser.test.ts"] } })).body;
+    assert.deepEqual(dotted.spec.owns, ["src/parser/", "test/parser.test.ts"]);
+    await h.app("POST", `/v1/tasks/${dotted.id}/stop`);
+    const t = await h.app("POST", "/v1/projects/p/tasks", { spec });
+    assert.equal(t.status, 200);
+    assert.deepEqual(t.body.spec, spec);
+    assert.match(t.body.brief, /^Fix the parser tests\.\n\nDone means this command passes in the project: npm test\nYou may change only: src\/parser\/, test\/parser\.test\.ts\nOut of scope: the CLI\nBudget: \$0\.50$/);
+    const budget = await h.runner("GET", `/v1/budget?projectId=p&taskId=${t.body.id}`);
+    assert.equal(budget.body.remainingUsd, 0.5);
+    assert.equal(budget.body.reason, "the brief's budget");
+
+    const read = await h.app("GET", `/v1/tasks/${t.body.id}`);
+    assert.equal(read.body.result, null);
+    assert.equal(read.body.ended, false);
+    await h.app("POST", `/v1/tasks/${t.body.id}/stop`);
+    const again = await h.app("POST", `/v1/tasks/${t.body.id}/retry`);
+    assert.deepEqual(again.body.spec, spec);
+    // A plain brief, as he types one, still works.
+    await h.app("POST", `/v1/tasks/${again.body.id}/stop`);
+    assert.equal((await h.app("POST", "/v1/projects/p/tasks", { brief: "Tidy the README" })).body.spec, null);
+  } finally {
+    await h.stop();
   }
 });

@@ -106,6 +106,7 @@ public enum EventText {
         case "user_message": return ("You said", d["text"]?.string)
         case "tool_result": return ((d["isError"] == .bool(true)) ? "Tool failed" : "Tool result", d["text"]?.string)
         case "task_stopped": return ("Stopped", d["reason"]?.string)
+        case "task_result": return (d["status"]?.string == "passed" ? "Result: passed" : "Result: failed", d["summary"]?.string)
         case "check_files_changed": return ("Changed the check's own files", d["text"]?.string)
         case "message_unsent": return ("Not sent", "The task stopped before the agent read this. It is back in the message box.")
         default: return (e.kind, nil)

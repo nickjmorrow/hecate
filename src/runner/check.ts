@@ -9,9 +9,10 @@
 //     then decides whether the check still counts. This is a tripwire, not a proof: a determined worker can still
 //     write a test that passes trivially, which is what the reviewer is for.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, globSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, normalize } from "node:path";
+import { join, matchesGlob, normalize } from "node:path";
 
 /** Files that decide what the check runs: any change to them counts. Matched relative to the project folder. */
 export const RUN_FILES = [
@@ -272,4 +273,63 @@ export async function gitSummary(s: { privatePaths: string[]; hubPort: number },
   const diff = await git([...blank, "diff", "--no-ext-diff", "--no-textconv", "HEAD"], 8 << 20);
   const log = await git(["log", "--no-show-signature", "--oneline", "-5"], 1 << 20);
   return `git status --short:\n${status.stdout || "(clean)"}\n\nrecent commits:\n${log.stdout}\n\ngit diff HEAD (cut at 20,000 characters):\n${diff.stdout.slice(0, 20_000)}`;
+}
+
+/** Git's empty tree: what a repository with no commit yet is compared against. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/** Where the project stands when a task starts: its commit and the files already changed then, by content. */
+export interface StartPoint {
+  /** The commit, the empty tree for a repository with no commit; null outside git. */
+  commit: string | null;
+  /** Files already changed or new at the start, and a hash of each, so they are not taken for the agent's work. */
+  dirty: Map<string, string>;
+}
+
+const hashFile = (path: string) => {
+  try {
+    return createHash("sha256").update(readFileSync(path)).digest("hex");
+  } catch {
+    return "(gone)";
+  }
+};
+
+function gitIn(s: { privatePaths: string[]; hubPort: number }, path: string) {
+  return (args: string[], maxBuffer = 8 << 20) =>
+    sandboxedExec(["/usr/bin/git", ...SAFE_GIT, "-c", "core.quotePath=false", ...args], { projectPath: path, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 60_000, maxBuffer, env: GIT_ENV });
+}
+
+/** Files that differ from `since` (committed, staged, unstaged, new or deleted); null if git could not say. Renames count as both paths. */
+async function differing(s: { privatePaths: string[]; hubPort: number }, path: string, since: string): Promise<string[] | null> {
+  const git = gitIn(s, path);
+  const tracked = await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", since]);
+  const untracked = await git(["ls-files", "--others", "--exclude-standard"]);
+  if (!tracked.ok || !untracked.ok) return null;
+  return [...new Set([...tracked.stdout.split("\n"), ...untracked.stdout.split("\n")].map((l) => l.trim()).filter(Boolean))].sort();
+}
+
+export async function startPoint(s: { privatePaths: string[]; hubPort: number }, path: string): Promise<StartPoint> {
+  if (!existsSync(join(path, ".git"))) return { commit: null, dirty: new Map() };
+  const head = await gitIn(s, path)(["rev-parse", "--verify", "-q", "HEAD"], 1 << 16);
+  const commit = head.ok ? head.stdout.trim() : EMPTY_TREE;
+  const dirty = new Map((await differing(s, path, commit) ?? []).map((f) => [f, hashFile(join(path, f))]));
+  return { commit, dirty };
+}
+
+/**
+ * Files the task changed since it started, from git, not from the agent: anything that differs from the start commit,
+ * less files that were already changed at the start and still hold the same content. Empty outside git; null when
+ * git could not say (the start commit is gone, say), which counts as a failed check when the brief owns paths.
+ */
+export async function changedFiles(s: { privatePaths: string[]; hubPort: number }, path: string, start: StartPoint): Promise<string[] | null> {
+  if (start.commit === null) return [];
+  const now = await differing(s, path, start.commit);
+  if (now === null) return null;
+  return now.filter((f) => start.dirty.get(f) !== hashFile(join(path, f)));
+}
+
+/** Changed files no entry of `owns` covers: a folder ("src/") covers everything under it, anything else is a glob. */
+export function outsideOwned(changed: string[], owns: string[]): string[] {
+  const covers = (o: string, f: string) => (o.endsWith("/") ? f.startsWith(o) : f === o || matchesGlob(f, o) || f.startsWith(o + "/"));
+  return changed.filter((f) => !owns.some((o) => covers(o, f)));
 }
