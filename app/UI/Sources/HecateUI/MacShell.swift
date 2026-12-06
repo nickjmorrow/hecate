@@ -42,12 +42,34 @@
                 if pick != .tab(tab) { pick = .tab(tab) }
             }
             .onChange(of: store.chat, initial: true) { Speaker.shared.heard(store.chat) }
+            .focusedSceneValue(\.hecateShell, actions)
             .onChange(of: pick) {
                 switch pick {
                 case let .tab(t): if t != tab { tab = t }
                 case .project: if tab != .board { tab = .board }
                 }
             }
+        }
+    }
+
+    extension MacShell {
+        /// What the menu bar's shortcuts do here (MacShortcuts.swift).
+        var actions: ShellActions {
+            var stop: (() -> Void)?
+            var retry: (() -> Void)?
+            let hasBox = switch pick { case .tab(.orchestrator), .project: true; default: false }
+            if case let .project(id) = pick, let p = store.project(id), let task = p.taskId {
+                let open = p.state.isLive || p.state == .queued || p.state == .stuck
+                if open, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
+                if !open, p.state.canRetry, !store.sending.contains("retry-\(task)") { retry = { Task { await store.retry(task: task) } } }
+            }
+            return ShellActions(projects: store.board?.projects ?? [], go: { pick = $0 },
+                                newRequest: {
+                                    pick = .tab(.orchestrator)
+                                    draft = ""
+                                    BoxFocus.shared.ask()
+                                },
+                                focusBox: hasBox ? { BoxFocus.shared.ask() } : nil, stop: stop, retry: retry)
         }
     }
 

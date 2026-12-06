@@ -402,6 +402,7 @@
             .frame(maxWidth: .infinity)
             .pushToTalk(dictation, draft: $draft)
             .onAppear { focused = true }
+            .onChange(of: BoxFocus.shared.asks) { focused = true }
         }
     }
 #endif

@@ -212,6 +212,15 @@ let inboxJSON = """
         #expect(Speaker.toRead(answered, after: "m1").map(\.id) == ["m2"])
     }
 
+    @Test func shortcutsNeitherClashNorTakeTheSystems() {
+        let keys = MacShortcut.allCases.map(\.key) + (0..<9).compactMap { MacShortcut.project($0) }
+        let names = keys.map { "\($0.0)-\($0.1.rawValue)" }
+        #expect(Set(names).count == names.count, "two shortcuts share a key")
+        let reserved = Set(MacShortcut.reserved.map { "\($0.0)-\($0.1.rawValue)" })
+        #expect(reserved.isDisjoint(with: names), "a shortcut takes one macOS keeps")
+        #expect(MacShortcut.project(9) == nil, "only nine projects get a number")
+    }
+
     @Test func repliesAreReadWithoutMarkdown() {
         #expect(Speaker.plain("- **Demo** is `done`.\n## Next\nSee [the PR](https://example.com/1).") == "Demo is done.\nNext\nSee the PR.")
         #expect(Speaker.plain("Run:\n```sh\nnpm test\n```") == "Run:\nnpm test")

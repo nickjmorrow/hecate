@@ -22,5 +22,6 @@ struct HecateApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowBackgroundDragBehavior(.enabled)
         .defaultSize(width: 1280, height: 800)
+        .commands { HecateCommands() }
     }
 }
