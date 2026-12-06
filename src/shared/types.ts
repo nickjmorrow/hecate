@@ -38,6 +38,7 @@ export const EVENT_KINDS = [
   "task_interrupted",
   "task_waiting",
   "agent_nudged",
+  "plan_limited",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 

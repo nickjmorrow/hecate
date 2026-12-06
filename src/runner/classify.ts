@@ -3,6 +3,7 @@
 // budget of a fraction of a cent and a time limit; on any failure the next engine (the default) decides.
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { CLASSIFY_TIMEOUT_MS, type Classifier, type Family, type Kind } from "../shared/models.ts";
+import { planLimitIn, type Billing, type Credential } from "./billing.ts";
 
 /** The most one classification may cost (its time limit is CLASSIFY_TIMEOUT_MS). */
 export const CLASSIFY_BUDGET_USD = 0.005;
@@ -22,10 +23,16 @@ const SCHEMA = {
   additionalProperties: false,
 };
 
-export function haikuClassifier(o: { env: Record<string, string>; cwd: string }): Classifier {
+export function haikuClassifier(o: { billing: Billing; cwd: string }): Classifier {
   return {
     name: "haiku",
     async classify(work: { text: string; kind: Kind; owns?: number; signal?: AbortSignal }) {
+      let cred: Credential;
+      try {
+        cred = o.billing.pick();
+      } catch {
+        return null; // no credential just now: the default decides
+      }
       const abort = new AbortController();
       // Stopping the runner (or the task) ends the call at once; the default then decides.
       work.signal?.addEventListener("abort", () => abort.abort(), { once: true });
@@ -35,7 +42,7 @@ export function haikuClassifier(o: { env: Record<string, string>; cwd: string })
         prompt: `${what}${work.owns ? ` (it may change ${work.owns} files or folders)` : ""}:\n<work>\n${work.text.slice(0, CLASSIFY_TEXT_CHARS)}\n</work>`,
         options: {
           cwd: o.cwd,
-          env: o.env,
+          env: cred.env,
           model: "haiku",
           settingSources: [],
           tools: [],
@@ -51,6 +58,12 @@ export function haikuClassifier(o: { env: Record<string, string>; cwd: string })
       try {
         for await (const m of q as AsyncIterable<SDKMessage>) {
           const x = m as any;
+          const limit = cred.paidBy === "plan" ? planLimitIn(x) : null;
+          // The plan is used up: the API key pays from now on; if this call was cut short, the next engine decides.
+          if (limit) {
+            o.billing.planLimited(limit.resetsAt);
+            if (limit.cutShort) return null;
+          }
           if (x.type === "system" && x.subtype === "init" && typeof x.model === "string") model = x.model;
           if (x.type === "result") {
             const out = x.structured_output as { family?: string; why?: string } | undefined;
@@ -59,7 +72,7 @@ export function haikuClassifier(o: { env: Record<string, string>; cwd: string })
             // The orchestrator plans and routes: never the smallest model, whatever the classifier says.
             if (work.kind === "orchestrator" && family === "haiku") family = "sonnet";
             const why = String(out?.why ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "picked by Haiku";
-            return { family, why, costUsd: Number(x.total_cost_usd ?? 0), model };
+            return { family, why, costUsd: Number(x.total_cost_usd ?? 0), model, paidBy: cred.paidBy };
           }
         }
         return null;

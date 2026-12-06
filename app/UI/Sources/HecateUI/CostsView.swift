@@ -40,7 +40,7 @@ struct CostsContent: View {
                                 Text(Money.usd(spend.monthUsd)).textRole(.figureLarge).foregroundStyle(ThemeColor.text)
                                 Text("of \(Money.usd(spend.monthCapUsd))").textRole(.callout).foregroundStyle(ThemeColor.dim)
                             }
-                            Text("Estimated spend against the hard monthly cap").textRole(.fine).foregroundStyle(ThemeColor.dim)
+                            Text("Spent from your API key against the hard monthly cap").textRole(.fine).foregroundStyle(ThemeColor.dim)
                             ProgressLine(used, tone: used >= 1 ? .danger : used >= 0.8 ? .warning : .info, thickness: Space.xs, label: "Monthly cap used")
                                 .padding(.top, Space.xs)
                             HStack {
@@ -49,6 +49,21 @@ struct CostsContent: View {
                                 Text("\(Money.usd(max(spend.monthCapUsd - spend.monthUsd, 0))) left")
                             }
                             .textRole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
+                        }
+                        .cardSurface(.compact)
+                        .accessibilityElement(children: .combine)
+                    }
+
+                    let pays = PaidBy.status(spend.billing, planMonthUsd: spend.planMonthUsd)
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        SectionLabel("Who pays")
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            HStack(spacing: Space.s) {
+                                Text(pays.title).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
+                                Spacer(minLength: Space.s)
+                                if pays.limited { Chip("API key", tone: .warning) }
+                            }
+                            Text(pays.detail).textRole(.fine).foregroundStyle(ThemeColor.dim)
                         }
                         .cardSurface(.compact)
                         .accessibilityElement(children: .combine)
@@ -64,10 +79,12 @@ struct CostsContent: View {
 
                     if !spend.byModel.isEmpty {
                         let tones: [Chip.Tone] = [.info, .done, .accent, .warning]
+                        let all = spend.byModel.reduce(0) { $0 + $1.usd }
                         CostGroup(title: "By model", rows: spend.byModel.enumerated().map { i, m in
-                            CostLine(id: m.model, title: ModelName.display(m.model), dot: nil, value: Money.usd(m.usd),
+                            CostLine(id: "\(m.model)-\(m.paidBy ?? "")", title: [ModelName.display(m.model), PaidBy.words(m.paidBy)].compactMap { $0 }.joined(separator: " "),
+                                     dot: nil, value: Money.usd(m.usd),
                                      meta: "\(m.sessions) \(m.sessions == 1 ? "session" : "sessions") · \(Tokens.short(m.inputTokens)) in, \(Tokens.short(m.outputTokens)) out",
-                                     share: spend.monthUsd > 0 ? m.usd / spend.monthUsd : 0, tone: tones[i % tones.count])
+                                     share: all > 0 ? m.usd / all : 0, tone: tones[i % tones.count])
                         })
                     }
 
@@ -89,7 +106,7 @@ struct CostsContent: View {
                                      meta: Self.sessionLine(r), share: nil, tone: .info)
                         })
                     }
-                    Text("Estimates from the Agent SDK, not your bill. The runner enforces the cap.").textRole(.footnote).foregroundStyle(ThemeColor.dim)
+                    Text("Estimates from the Agent SDK, not your bill. The runner enforces the cap on the API key's spend.").textRole(.footnote).foregroundStyle(ThemeColor.dim)
                 }
     }
 
@@ -102,6 +119,7 @@ struct CostsContent: View {
     static func sessionLine(_ r: Board.SessionUse) -> String {
         var parts = [ModelName.display(r.model)]
         if r.role == "verifier" { parts.append("check") }
+        if let paid = PaidBy.words(r.paidBy) { parts.append(paid) }
         if let start = r.startedAt, r.at.timeIntervalSince(start) >= 1 { parts.append(DisplayFormat.duration(seconds: Int(r.at.timeIntervalSince(start)))) }
         parts.append(DisplayFormat.ago(r.at))
         return parts.joined(separator: " · ")

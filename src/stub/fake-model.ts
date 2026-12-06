@@ -28,6 +28,8 @@ export interface StubLog {
   requests: { kind: string; step: string }[];
   /** The first user message of each conversation it was sent (what a session was started with). */
   prompts: string[];
+  /** Which credential each /v1/messages request carried: "plan" (an OAuth bearer), "api" (an API key) or "both". */
+  credentials: string[];
 }
 
 const blocks = (m: Msg): Block[] => (typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content);
@@ -222,8 +224,15 @@ function orchestratorTurn(said: string, result: Block | undefined | null, called
   return step("done", [{ type: "text", text: "Done." }]);
 }
 
-export function startFakeModel(port = 0): Promise<{ server: Server; url: string; log: StubLog }> {
-  const log: StubLog = { requests: [], prompts: [] };
+/** How long the stand-in plan's limit lasts once reported. */
+const STUB_PLAN_RESET_S = 3600;
+
+/**
+ * `planLimited`: requests made with a plan token (an OAuth bearer) get the plan's usage limit, as Anthropic sends it
+ * (429 with the unified rate-limit headers); requests with an API key are served as usual.
+ */
+export function startFakeModel(port = 0, opts: { planLimited?: boolean } = {}): Promise<{ server: Server; url: string; log: StubLog }> {
+  const log: StubLog = { requests: [], prompts: [], credentials: [] };
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
@@ -235,6 +244,21 @@ export function startFakeModel(port = 0): Promise<{ server: Server; url: string;
     if (!(req.method === "POST" && path.endsWith("/v1/messages"))) {
       res.writeHead(404, { "content-type": "application/json" });
       return res.end(JSON.stringify({ type: "error", error: { type: "not_found_error", message: "stub: not found" } }));
+    }
+    const bearer = typeof req.headers.authorization === "string" && req.headers.authorization.startsWith("Bearer ");
+    const key = typeof req.headers["x-api-key"] === "string";
+    log.credentials.push(bearer && key ? "both" : bearer ? "plan" : key ? "api" : "none");
+    if (opts.planLimited && bearer) {
+      const reset = String(Math.floor(Date.now() / 1000) + STUB_PLAN_RESET_S);
+      res.writeHead(429, {
+        "content-type": "application/json",
+        "anthropic-ratelimit-unified-status": "rejected",
+        "anthropic-ratelimit-unified-reset": reset,
+        "anthropic-ratelimit-unified-5h-reset": reset,
+        "anthropic-ratelimit-unified-representative-claim": "five_hour",
+        "request-id": "req_stub",
+      });
+      return res.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "stub: the plan's usage limit" } }));
     }
     let body: any = {};
     try {

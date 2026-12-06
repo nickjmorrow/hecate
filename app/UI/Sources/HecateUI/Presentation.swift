@@ -71,7 +71,7 @@ public enum EventText {
     /// passes and finishes in green, failures in red.
     public static func tone(_ e: HubEvent) -> Chip.Tone {
         switch e.kind {
-        case "inbox_opened", "task_sent_back", "budget_blocked": .warning
+        case "inbox_opened", "task_sent_back", "budget_blocked", "plan_limited": .warning
         case "inbox_answered", "tool_use", "assistant_text", "session_started": .info
         case "verdict": e.data["result"]?.string == "pass" ? .done : .danger
         case "task_done": .done
@@ -82,17 +82,29 @@ public enum EventText {
         }
     }
 
-    public static func line(_ e: HubEvent) -> (title: String, detail: String?) {
+    /// A session's start (the model, why, and which credential pays) and the plan's limit.
+    static func sessionLine(_ e: HubEvent) -> (title: String, detail: String?)? {
         let d = e.data
-        let role = d["role"]?.string == "verifier" ? "Verifier" : "Agent"
         switch e.kind {
-        case "task_queued": return ("Task queued", d["brief"]?.string)
-        case "task_claimed": return ("Task started", nil)
         case "session_started":
             // The model it ran on, and for Automatic why and what decided it: "Haiku 5.5 · Haiku: a small edit (rules)".
             let why = d["why"]?.string.map { w in d["engine"]?.string.map { "\(w) (\($0))" } ?? w }
-            let model = [d["model"]?.string.map { ModelName.display($0) }, why].compactMap { $0 }.joined(separator: " · ")
+            let model = [d["model"]?.string.map { ModelName.display($0) }, why, PaidBy.words(d["paidBy"]?.string)].compactMap { $0 }.joined(separator: " · ")
             return ((d["resumed"] == .bool(true)) ? "Session resumed" : "Session started", model.isEmpty ? nil : model)
+        case "plan_limited":
+            return ("Your Claude plan reached its limit", (d["fallback"] == .bool(true)) ? "Carrying on with the API key, under your caps" : "There is no API key to carry on with")
+        default:
+            return nil
+        }
+    }
+
+    public static func line(_ e: HubEvent) -> (title: String, detail: String?) {
+        let d = e.data
+        let role = d["role"]?.string == "verifier" ? "Verifier" : "Agent"
+        if let line = sessionLine(e) { return line }
+        switch e.kind {
+        case "task_queued": return ("Task queued", d["brief"]?.string)
+        case "task_claimed": return ("Task started", nil)
         case "assistant_text": return ("\(role) said", d["text"]?.string)
         case "tool_use": return ("\(role) used \(d["name"]?.string ?? "a tool")", d["summary"]?.string)
         case "inbox_opened": return (d["kind"]?.string == "approval" ? "Asked for approval" : "Asked you", d["title"]?.string)
@@ -138,5 +150,28 @@ public enum ModelName {
         let family = parts[1].prefix(1).uppercased() + parts[1].dropFirst()
         let version = parts.dropFirst(2).filter { $0.allSatisfy(\.isNumber) && $0.count <= 2 }
         return version.isEmpty ? family : "\(family) \(version.joined(separator: "."))"
+    }
+}
+
+/// Which credential paid, in words: "on your plan", "on the API key".
+public enum PaidBy {
+    public static func words(_ paidBy: String?) -> String? {
+        switch paidBy {
+        case "plan": "on your plan"
+        case "api": "on the API key"
+        default: nil
+        }
+    }
+
+    /// What pays now, for Costs and the sidebar: a title and a line under it.
+    public static func status(_ b: Board.Billing?, planMonthUsd: Double) -> (title: String, detail: String, limited: Bool) {
+        switch b?.plan {
+        case "ready":
+            ("Your Claude plan pays first", "\(Money.usd(planMonthUsd)) of use on your plan this month, at API prices; it isn't counted against the cap. The API key takes over if the plan reaches its limit.", false)
+        case "limited":
+            ("Your Claude plan reached its limit", "The API key pays, under your caps, until \(b?.until.map { $0.formatted(date: .omitted, time: .shortened) } ?? "the plan resets"); then your plan again.", true)
+        default:
+            ("The API key pays", b?.problem.map { "Your plan token isn't used: \($0)." } ?? "No Claude plan token is saved, so every run is on the API key.", false)
+        }
     }
 }

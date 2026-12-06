@@ -47,6 +47,8 @@ export interface Decision {
   costUsd?: number;
   /** The model that engine ran on, as it reported. */
   model?: string | null;
+  /** Which credential paid for deciding ("plan" or "api"). */
+  paidBy?: string;
 }
 
 /**

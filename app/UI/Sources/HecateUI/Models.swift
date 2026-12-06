@@ -22,8 +22,12 @@ public struct Board: Codable, Equatable, Sendable {
         public var byModel: [ModelUse]
         /// The latest sessions' costs, newest first.
         public var recent: [SessionUse]
+        /// What his Claude plan covered this month, valued at API prices (never counted against the caps).
+        public var planMonthUsd: Double
+        /// Which credential pays now.
+        public var billing: Billing?
 
-        enum CodingKeys: String, CodingKey { case monthUsd, monthCapUsd, totalUsd, byModel, recent }
+        enum CodingKeys: String, CodingKey { case monthUsd, monthCapUsd, totalUsd, byModel, recent, planMonthUsd, billing }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -32,11 +36,29 @@ public struct Board: Codable, Equatable, Sendable {
             totalUsd = try c.decode(Double.self, forKey: .totalUsd)
             byModel = try c.decodeIfPresent([ModelUse].self, forKey: .byModel) ?? []
             recent = try c.decodeIfPresent([SessionUse].self, forKey: .recent) ?? []
+            planMonthUsd = try c.decodeIfPresent(Double.self, forKey: .planMonthUsd) ?? 0
+            billing = try c.decodeIfPresent(Billing.self, forKey: .billing)
+        }
+    }
+
+    /// Which credential pays: his Claude plan first ("ready"), the API key while the plan is used up ("limited", until
+    /// a time), or the API key alone ("none": no plan token saved, or one that can't be used, with why).
+    public struct Billing: Codable, Equatable, Sendable {
+        public var plan: String
+        public var until: Date?
+        public var problem: String?
+
+        public init(plan: String, until: Date? = nil, problem: String? = nil) {
+            self.plan = plan
+            self.until = until
+            self.problem = problem
         }
     }
 
     public struct ModelUse: Codable, Equatable, Sendable {
         public var model: String
+        /// "plan" or "api".
+        public var paidBy: String?
         public var usd: Double
         public var inputTokens: Int
         public var outputTokens: Int
@@ -47,6 +69,8 @@ public struct Board: Codable, Equatable, Sendable {
         public var projectId: String
         public var role: String
         public var model: String?
+        /// "plan" or "api".
+        public var paidBy: String?
         public var usd: Double
         public var inputTokens: Int
         public var outputTokens: Int

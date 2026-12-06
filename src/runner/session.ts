@@ -18,6 +18,7 @@ import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type Task, t
 import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
+import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
 import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
 
 /** How long a stopped session gets to end its turn before it is aborted. */
@@ -31,6 +32,9 @@ const EDIT_NUDGE = 6;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const PARKED =
   "Hecate has put this to the owner. This session ends now and resumes with the answer: end your turn now, without calling any more tools.";
+/** What a session that the plan's limit cut short is told when it carries on, on the API key. */
+const PLAN_LIMIT_CONTINUE =
+  "Your last turn was cut short by a usage limit; that is fixed now. Carry on with the task from where you stopped.";
 const INTERRUPTED =
   "You were interrupted: Hecate restarted in the middle of this task. Check git status and the files you were working on to see where you got to, then carry on with the task, and end with one short sentence saying what you did.";
 
@@ -40,8 +44,8 @@ export interface RunnerSettings {
   verifierModel: string;
   /** What Automatic asks, in order, to pick a task's model: the rules, then a classifier model. */
   classifiers: Classifier[];
-  /** The whole environment a session gets; built in main.ts from a short allow-list, never the shell's. */
-  env: Record<string, string>;
+  /** Which credential pays for each session (the plan first, then the API key), with the environment it runs in. */
+  billing: Billing;
   settingSources: SettingSource[];
   hecateHome: string;
   hubPort: number;
@@ -224,6 +228,9 @@ interface SessionResult {
   model: string | null;
   /** Set when the session ended to wait for his answer. */
   parked: Park | null;
+  /** Which credential paid, and whether the plan reported its limit (the session ended there). */
+  paidBy: PaidBy;
+  planLimited: boolean;
 }
 
 /** One turn's report from a session: the running cost total and the turn's tokens. */
@@ -234,6 +241,7 @@ interface Turn {
   outputTokens: number;
   /** The model the session really ran on, or null if it has not said. */
   model: string | null;
+  paidBy: PaidBy;
 }
 
 const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: reason } });
@@ -481,18 +489,27 @@ async function runSession(
     return { behavior: "deny", message: PARKED };
   };
 
+  // The plan pays while it has room (its own limit bounds it); the API key, under the caps he set.
+  const cred = s.billing.pick();
+  // The plan ran out since the budget was read, and the caps leave the API key nothing: it doesn't start.
+  if (cred.paidBy === "api" && !(opts.budgetUsd > 0)) {
+    return { sdkSessionId: opts.resume, totalCostUsd: 0, subtype: "error_max_budget_usd", isError: true, text: "The plan is at its limit and the API key's spend caps are used up.", structured: null, inputTokens: 0, outputTokens: 0, model: null, parked: null, paidBy: "api", planLimited: false };
+  }
+  // Seen: the plan said it reached its limit. planLimited: the session was cut short by it and needs carrying on.
+  let planSeen = false;
+  let planLimited = false;
   const q = query({
     prompt: opts.conversation ?? prompt,
     options: {
       cwd: project.path,
       model: ctx.model.model,
       resume: opts.resume ?? undefined,
-      env: s.env,
+      env: cred.env,
       settingSources: s.settingSources,
       permissionMode: role === "worker" ? "acceptEdits" : "dontAsk",
       allowedTools: role === "worker" ? WORKER_ALLOWED : VERIFIER_TOOLS,
       tools: role === "verifier" ? VERIFIER_TOOLS : undefined,
-      maxBudgetUsd: opts.budgetUsd,
+      maxBudgetUsd: cred.paidBy === "api" ? opts.budgetUsd : undefined,
       maxTurns: role === "worker" ? 200 : 25,
       systemPrompt: { type: "preset", preset: "claude_code", append: role === "worker" ? WORKER_APPEND : VERIFIER_APPEND },
       outputFormat: role === "verifier" ? { type: "json_schema", schema: VERDICT_SCHEMA } : undefined,
@@ -526,12 +543,18 @@ async function runSession(
     for await (const m of q as AsyncIterable<SDKMessage>) {
       opts.onMessage?.();
       const x = m as any;
+      const limit: PlanLimit | null = cred.paidBy === "plan" && !planLimited ? planLimitIn(x) : null;
+      if (limit) {
+        if (!planSeen) s.billing.planLimited(limit.resetsAt);
+        planSeen = true;
+        planLimited ||= limit.cutShort;
+      }
       if (x.type === "system" && x.subtype === "init") {
         sdkSessionId = x.session_id;
         await opts.onInit?.(x.session_id);
         if (typeof x.model === "string" && x.model) usedModel = x.model;
         if (role === "worker") {
-          const data = { sdkSessionId: x.session_id, model: x.model, chosen: ctx.model.model, why: ctx.model.why, engine: ctx.model.engine, resumed: !!opts.resume };
+          const data = { sdkSessionId: x.session_id, model: x.model, chosen: ctx.model.model, why: ctx.model.why, engine: ctx.model.engine, resumed: !!opts.resume, paidBy: cred.paidBy };
           await hub.event({ ...ids, kind: "session_started", data });
         }
       } else if (x.type === "assistant" && !x.parent_tool_use_id) {
@@ -557,6 +580,7 @@ async function runSession(
           inputTokens: Number(x.usage?.input_tokens ?? 0),
           outputTokens: Number(x.usage?.output_tokens ?? 0),
           model: usedModel,
+          paidBy: cred.paidBy,
         });
         opts.conversation?.finish();
         result = {
@@ -570,6 +594,8 @@ async function runSession(
           outputTokens,
           model: usedModel,
           parked: null,
+          paidBy: cred.paidBy,
+          planLimited,
         };
         if (x.permission_denials?.length) {
           for (const d of x.permission_denials) await hub.event({ ...ids, kind: "tool_denied", data: { role, name: d.tool_name } });
@@ -579,13 +605,14 @@ async function runSession(
   } catch (e) {
     // The SDK throws after an error result; keep the result if one arrived.
     if (!result) {
-      result = { sdkSessionId, totalCostUsd: null, subtype: "error_during_execution", isError: true, text: String(e instanceof Error ? e.message : e).slice(0, 500), structured: null, inputTokens: 0, outputTokens: 0, model: usedModel, parked: null };
+      result = { sdkSessionId, totalCostUsd: null, subtype: "error_during_execution", isError: true, text: String(e instanceof Error ? e.message : e).slice(0, 500), structured: null, inputTokens: 0, outputTokens: 0, model: usedModel, parked: null, paidBy: cred.paidBy, planLimited };
     }
   }
   opts.conversation?.close();
   // Its items stay open while it waits for him; otherwise anything still open is withdrawn.
   if (!parked || opts.isStopped?.() || opts.abort.signal.aborted) await hub.cancelOpen(hubSessionId).catch(() => {});
   else result!.parked = parked;
+  result!.planLimited = planLimited;
   return result!;
 }
 
@@ -597,7 +624,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   const checkedBy = [project.checkCommand, task.spec?.acceptance].filter((c): c is string => !!c).join(" ; ");
 
   let budget = await hub.budget(project.id, task.id, task.goalId);
-  if (!budget.allowed) {
+  // The caps limit what the API key spends: with room on his plan, the task starts anyway.
+  const planReady = () => s.billing.state().plan === "ready";
+  if (!budget.allowed && !planReady()) {
     await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Not started: ${budget.reason} is used up.` } });
     return;
   }
@@ -610,7 +639,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   else {
     const { decision, ...pick } = await pickModel(task.model, { text: task.brief, kind: "task", owns: task.spec?.owns.length, signal: abort.signal }, s.classifiers);
     workerModel = pick;
-    if (decision?.costUsd) await hub.cost({ ...base, sessionId: null, role: "worker", usd: decision.costUsd, model: decision.model ?? "haiku", final: false });
+    if (decision?.costUsd) await hub.cost({ ...base, sessionId: null, role: "worker", usd: decision.costUsd, model: decision.model ?? "haiku", paidBy: decision.paidBy, final: false });
   }
   const verifierModel = pickForVerifier(workerModel, s.verifierModel);
 
@@ -744,7 +773,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           last = runningTotal = t.totalCostUsd;
           spent += usd;
           await hub.setSdkSession(worker.id, t.sdkSessionId, t.totalCostUsd);
-          await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: t.inputTokens, outputTokens: t.outputTokens, model: t.model ?? workerModel.model, final: false });
+          await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: t.inputTokens, outputTokens: t.outputTokens, model: t.model ?? workerModel.model, paidBy: t.paidBy, final: false });
         },
       });
       // The session is over: no limit applies from here, and its work time is counted now.
@@ -754,7 +783,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       stopSession = null;
       const unread = conversation.unread();
       if (unread.length) await giveBack(unread);
-      await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd: 0, model: r.model ?? workerModel.model });
+      await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd: 0, model: r.model ?? workerModel.model, paidBy: r.paidBy });
       await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: spent, isError: r.isError } });
 
       // A limit stops the session the way his Stop does, so it is checked first.
@@ -765,6 +794,21 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);
         return;
+      }
+      // The plan ran out mid-task: the same session carries on, paid by the API key under the caps.
+      if (r.planLimited && !r.parked) {
+        const fallback = s.billing.hasApiKey();
+        await hub.event({ ...base, sessionId: worker.id, kind: "plan_limited", data: { role: "worker", until: s.billing.state().until, fallback } });
+        if (fallback) {
+          budget = await hub.budget(project.id, task.id, task.goalId);
+          if (!budget.allowed) {
+            await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Your Claude plan reached its limit and ${budget.reason} is used up.` } });
+            return;
+          }
+          prompt = PLAN_LIMIT_CONTINUE;
+          round--;
+          continue;
+        }
       }
       await answerTaken();
       if (r.parked) {
@@ -822,7 +866,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         verdict = { pass: false, reasons: [`Changed files the brief did not give you: ${result.outsideOwned.join(", ")}. Undo those changes, or say in one sentence why the brief needs them.`], checked: ["git"] };
       } else {
         budget = await hub.budget(project.id, task.id, task.goalId);
-        if (!budget.allowed) {
+        if (!budget.allowed && !planReady()) {
           await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Work finished but not checked: ${budget.reason} is used up.` } });
           return;
         }
@@ -837,9 +881,26 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           "",
           await gitSummary(s, project.path),
         ].join("\n");
-        const v = await runSession(s, { project, task, hubSessionId: reviewer.id, role: "verifier", model: verifierModel }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
-        await hub.cost({ ...base, sessionId: reviewer.id, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: v.model ?? verifierModel.model });
-        await hub.event({ ...base, sessionId: reviewer.id, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd ?? 0, isError: v.isError } });
+        const review = async (sessionId: string) => {
+          const v = await runSession(s, { project, task, hubSessionId: sessionId, role: "verifier", model: verifierModel }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
+          await hub.cost({ ...base, sessionId, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: v.model ?? verifierModel.model, paidBy: v.paidBy });
+          await hub.event({ ...base, sessionId, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd ?? 0, isError: v.isError } });
+          return v;
+        };
+        let v = await review(reviewer.id);
+        // The plan ran out during the review: it runs again from the start on the API key, under the caps.
+        if (v.planLimited && !stoppedByOwner && !abort.signal.aborted) {
+          const fallback = s.billing.hasApiKey();
+          await hub.event({ ...base, sessionId: reviewer.id, kind: "plan_limited", data: { role: "verifier", until: s.billing.state().until, fallback } });
+          if (fallback) {
+            budget = await hub.budget(project.id, task.id, task.goalId);
+            if (!budget.allowed) {
+              await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Work finished but not checked: your Claude plan reached its limit and ${budget.reason} is used up.` } });
+              return;
+            }
+            v = await review((await hub.newSession(project.id, task.id, "verifier")).id);
+          }
+        }
         if (stoppedByOwner || abort.signal.aborted) {
           await stopped(state);
           return;

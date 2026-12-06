@@ -89,6 +89,28 @@ let inboxJSON = """
     #expect(EventText.line(e).detail == "Howdy")
 }
 
+@Test func whoPays() throws {
+    let json = #"{"monthUsd":0.25,"monthCapUsd":25,"totalUsd":1,"planMonthUsd":5,"billing":{"plan":"limited","until":"2026-12-06T23:06:00.000Z","problem":null},"byModel":[{"model":"claude-sonnet-5-5","paidBy":"plan","usd":5,"inputTokens":10,"outputTokens":2,"sessions":1}],"recent":[{"projectId":"kiln","role":"worker","model":"claude-sonnet-5-5","paidBy":"plan","usd":5,"inputTokens":10,"outputTokens":2,"startedAt":null,"at":"2026-12-06T22:00:00.000Z"}]}"#
+    let spend = try HubJSON.decoder.decode(Board.Spend.self, from: Data(json.utf8))
+    #expect(spend.planMonthUsd == 5 && spend.billing?.plan == "limited" && spend.recent.first?.paidBy == "plan")
+    let limited = PaidBy.status(spend.billing, planMonthUsd: spend.planMonthUsd)
+    #expect(limited.limited && limited.title == "Your Claude plan reached its limit" && limited.detail.hasPrefix("The API key pays, under your caps, until "))
+    #expect(PaidBy.status(.init(plan: "ready"), planMonthUsd: 5).detail.hasPrefix("$5.00 of use on your plan this month"))
+    #expect(PaidBy.status(nil, planMonthUsd: 0).title == "The API key pays")
+    #expect(PaidBy.status(.init(plan: "none", problem: "the token file is readable by others (chmod 600 it)"), planMonthUsd: 0).detail.contains("readable by others"))
+    #expect(CostsContent.sessionLine(spend.recent[0]).contains("on your plan"))
+    // An older hub sends neither: the API key pays, as before.
+    let old = try HubJSON.decoder.decode(Board.Spend.self, from: Data(#"{"monthUsd":1,"monthCapUsd":25,"totalUsd":1}"#.utf8))
+    #expect(old.billing == nil && old.planMonthUsd == 0)
+
+    let started = try HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":1,"at":"2026-12-06T04:25:09.603Z","kind":"session_started","data":{"model":"claude-haiku-5-5","paidBy":"plan"}}"#.utf8))
+    #expect(EventText.line(started).detail == "Haiku 5.5 · on your plan")
+    let hit = try HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":2,"at":"2026-12-06T04:25:09.603Z","kind":"plan_limited","data":{"role":"worker","fallback":true}}"#.utf8))
+    #expect(EventText.line(hit).title == "Your Claude plan reached its limit")
+    #expect(EventText.line(hit).detail == "Carrying on with the API key, under your caps")
+    #expect(EventText.tone(hit) == .warning)
+}
+
 @Test func tabLinks() {
     #expect(AppTab(url: URL(string: "hecate://open?tab=inbox")!) == .inbox)
     #expect(AppTab(url: URL(string: "hecate://open?tab=orchestrator")!) == .orchestrator)

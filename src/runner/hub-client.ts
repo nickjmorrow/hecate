@@ -61,7 +61,7 @@ export class HubClient {
     return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/handoff`);
   }
   /** `final: false` for a turn's share while the session goes on (it is taken off the hold); the last one releases it. */
-  cost(c: { projectId: string | null; taskId: string | null; sessionId: string | null; role: "worker" | "verifier" | "orchestrator"; usd: number; inputTokens?: number; outputTokens?: number; model?: string | null; final?: boolean }) {
+  cost(c: { projectId: string | null; taskId: string | null; sessionId: string | null; role: "worker" | "verifier" | "orchestrator"; usd: number; inputTokens?: number; outputTokens?: number; model?: string | null; paidBy?: string; final?: boolean }) {
     return this.call("POST", "/v1/costs", c);
   }
   setState(taskId: string, state: TaskState) {
@@ -113,6 +113,10 @@ export class HubClient {
   /** What the orchestrator's model was for its latest wake-up, and what decided it. */
   orchestratorPicked(p: { model: string; why: string | null; engine: string }) {
     return this.call("PUT", "/v1/orchestrator/picked", p);
+  }
+  /** Which credential pays now (never the credential itself). */
+  putBilling(b: { plan: string; until: string | null; problem: string | null }) {
+    return this.call("PUT", "/v1/runner/billing", b);
   }
   putModels(models: ModelEntry[]) {
     return this.call("PUT", "/v1/runner/models", { models });

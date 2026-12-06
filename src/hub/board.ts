@@ -166,7 +166,16 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
     at: new Date(now).toISOString(),
     seq: store.lastSeq(),
     runner: { online, lastSeen: store.runnerLastSeen() },
-    spend: { monthUsd: store.spent({ since }), monthCapUsd: monthlyCapUsd, totalUsd: store.spent({}), byModel: store.usageByModel(since), recent: store.recentSessions() },
+    spend: {
+      monthUsd: store.spent({ since }),
+      monthCapUsd: monthlyCapUsd,
+      totalUsd: store.spent({}),
+      // What his Claude plan covered, valued at API prices: never counted against the caps.
+      planMonthUsd: store.spent({ since, paidBy: "plan" }),
+      byModel: store.usageByModel(since),
+      recent: store.recentSessions(),
+      billing: store.billing(),
+    },
     projects,
     goals,
   };

@@ -131,6 +131,11 @@
                         Text("Costs").font(LookA.text(12)).foregroundStyle(pick == .tab(.costs) ? LookA.ink : LookA.costs)
                         if let spend, let summary {
                             Text(summary).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.secondary)
+                            // While the plan is used up, the sidebar says the API key is paying.
+                            if spend.billing?.plan == "limited" {
+                                Text("Plan limit: the API key pays\(spend.billing?.until.map { " until \($0.formatted(date: .omitted, time: .shortened))" } ?? "")")
+                                    .font(LookA.text(12)).foregroundStyle(LookA.waiting)
+                            }
                             GeometryReader { g in
                                 ZStack(alignment: .leading) {
                                     RoundedRectangle(cornerRadius: Radius.xxs).fill(LookA.inputBorder)

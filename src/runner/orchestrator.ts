@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { createSdkMcpServer, query, tool, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { HubClient } from "./hub-client.ts";
+import { planLimitIn, type Billing, type PlanLimit } from "./billing.ts";
 
 /** Turns of tool calls it gets for one wake-up; it can ask him for more, not take them. */
 export const ORCHESTRATOR_MAX_TURNS = 20;
@@ -54,7 +55,8 @@ export interface OrchestratorSettings {
   tools: HubClient;
   /** What Automatic asks, in order, to pick the model for a wake-up. */
   classifiers: Classifier[];
-  env: Record<string, string>;
+  /** Which credential pays for each turn: the plan first, then the API key. */
+  billing: Billing;
   /** An empty folder it runs in (it reads and writes nothing there). */
   home: string;
   log: (s: string) => void;
@@ -150,7 +152,8 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
   if (!p.messages.length && !p.finished.length && !p.answers.length) return false;
   const budget = await o.hub.orchestratorBudget();
   const handled = { messages: p.messages.map((m) => m.id), answers: p.answers.map((a) => a.id), cursor: p.cursor };
-  if (!budget.allowed) {
+  // The cap limits what the API key spends: with room on his plan, the turn runs anyway.
+  if (!budget.allowed && o.billing.state().plan !== "ready") {
     // Told once per message; finished tasks and answers stay pending until there is money to read them.
     if (!p.messages.length) return false;
     await o.hub.orchestratorTurn({ messages: handled.messages, answers: [], cursor: 0, reply: `I can't work on this now: ${budget.reason} is used up.`, sdkSessionId: p.sdkSessionId });
@@ -162,24 +165,32 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
   const said = p.messages.map((m) => m.text).join("\n");
   const { decision, ...pick } = await pickModel(p.model, { text: said || "(a task ended or a question was answered)", kind: "orchestrator", signal: abort.signal }, o.classifiers);
   if (decision?.costUsd) {
-    await o.hub.cost({ projectId: null, taskId: null, sessionId: null, role: "orchestrator", usd: decision.costUsd, model: decision.model ?? "haiku" }).catch(() => {});
+    await o.hub.cost({ projectId: null, taskId: null, sessionId: null, role: "orchestrator", usd: decision.costUsd, model: decision.model ?? "haiku", paidBy: decision.paidBy }).catch(() => {});
   }
   await o.hub.orchestratorPicked({ model: pick.model, why: pick.why, engine: pick.engine }).catch(() => {});
   let usedModel: string | null = null;
+  const cred = o.billing.pick();
+  // The plan ran out since the check above, and the caps leave the API key nothing: the next wake-up says so.
+  if (cred.paidBy === "api" && !budget.allowed) return false;
+  // Seen: the plan said it reached its limit. planLimited: the session was cut short by it and needs carrying on.
+  let planSeen = false;
+  let planLimited = false;
   const q = query({
     prompt: wakePrompt(p),
     options: {
       cwd: o.home,
       model: pick.model,
       resume: p.sdkSessionId ?? undefined,
-      env: o.env,
+      env: cred.env,
       settingSources: [],
       tools: [], // no built-in tools: no shell, files or web
       mcpServers: { hecate: orchestratorTools(o.tools, p.messages.at(-1)?.id ?? null) },
       allowedTools: ORCHESTRATOR_TOOLS,
       permissionMode: "dontAsk",
       maxTurns: ORCHESTRATOR_MAX_TURNS,
-      maxBudgetUsd: budget.remainingUsd, // the hub's figure: the turn cap, or less if the month is nearly spent
+      // The hub's figure on the API key: the turn cap, or less if the month is nearly spent. The plan is bounded by its
+      // own limit.
+      maxBudgetUsd: cred.paidBy === "api" ? budget.remainingUsd : undefined,
       systemPrompt: ORCHESTRATOR_PROMPT,
       abortController: abort,
     },
@@ -193,6 +204,12 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
   try {
     for await (const m of q as AsyncIterable<SDKMessage>) {
       const x = m as any;
+      const limit: PlanLimit | null = cred.paidBy === "plan" && !planLimited ? planLimitIn(x) : null;
+      if (limit) {
+        if (!planSeen) o.billing.planLimited(limit.resetsAt);
+        planSeen = true;
+        planLimited ||= limit.cutShort;
+      }
       if (x.type === "system" && x.subtype === "init") {
         sdkSessionId = x.session_id;
         if (typeof x.model === "string" && x.model) usedModel = x.model;
@@ -215,8 +232,15 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
   }
   // Its spend is counted whatever happened; failing to record it must not lose the turn.
   await o.hub
-    .cost({ projectId: null, taskId: null, sessionId: null, role: "orchestrator", usd: cost, inputTokens, outputTokens, model: usedModel ?? pick.model })
+    .cost({ projectId: null, taskId: null, sessionId: null, role: "orchestrator", usd: cost, inputTokens, outputTokens, model: usedModel ?? pick.model, paidBy: cred.paidBy })
     .catch((e) => o.log(`orchestrator cost not recorded: ${e}`));
+  // The plan ran out mid-turn: the session is kept (it remembers what it did) and the same messages wake it again at
+  // once, on the API key.
+  if (planLimited && !abort.signal.aborted && o.billing.hasApiKey()) {
+    o.log("orchestrator: the Claude plan reached its limit; the turn carries on with the API key");
+    await o.hub.orchestratorTurn({ messages: [], answers: [], cursor: 0, reply: "", sdkSessionId }).catch(() => {});
+    return true;
+  }
   if (abort.signal.aborted) {
     // The runner is stopping: keep the session (so it remembers what it did); the same messages wake it next time.
     await o.hub.orchestratorTurn({ messages: [], answers: [], cursor: 0, reply: "", sdkSessionId }).catch(() => {});

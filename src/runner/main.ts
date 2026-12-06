@@ -1,8 +1,8 @@
 // The runner on this Mac: claims tasks from the hub, one session per project at a time, and keeps a heartbeat
 // so the board can tell a live session from a dead one.
-//   node src/runner/main.ts           real model: needs the API key file named in ~/.hecate/config.json
+//   node src/runner/main.ts           real model: his Claude plan's token first, then the API key (files named in ~/.hecate/config.json)
 //   node src/runner/main.ts --stub    the stand-in model, no key
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { expand, home, loadConfig, orchestratorToken, runnerToken } from "../hub/config.ts";
@@ -13,6 +13,7 @@ import { orchestratorHome, orchestratorTick } from "./orchestrator.ts";
 import { listModels } from "./models.ts";
 import { haikuClassifier } from "./classify.ts";
 import { RULES, type Classifier } from "../shared/models.ts";
+import { Billing } from "./billing.ts";
 
 const MODEL_LIST_TRIES = 5;
 const MODEL_LIST_RETRY_MS = 60_000;
@@ -27,7 +28,10 @@ function modelsDir(): string {
 export interface StartRunner {
   hubUrl: string;
   token: string;
+  /** The session environment, with the API key in it if there is one (sessionEnv). */
   env: Record<string, string>;
+  /** His Claude plan's token file (`claude setup-token`): read for each session, used before the API key. */
+  planTokenFile?: string | null;
   /** The reviewer's model choice ("auto" or an id); the workers' and the orchestrator's are chosen in the app. */
   verifierModel: string;
   hubPort: number;
@@ -51,14 +55,17 @@ export interface StartRunner {
   log?: (s: string) => void;
 }
 
-/** The session environment: a short allow-list from this process plus Hecate's own values. Never the shell's API key or a claude.ai login. */
-export function sessionEnv(x: { apiKey: string; baseUrl?: string; configDir: string }): Record<string, string> {
+/**
+ * The session environment: a short allow-list from this process plus Hecate's own values. Never the shell's API key
+ * or a claude.ai login; the credential is the API key given here, or his plan's token (Billing), never both.
+ */
+export function sessionEnv(x: { apiKey: string | null; baseUrl?: string; configDir: string }): Record<string, string> {
   const pick = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"];
   const env: Record<string, string> = {};
   for (const k of pick) if (process.env[k]) env[k] = process.env[k]!;
   env.HOME ??= homedir();
   env.USER ??= userInfo().username;
-  env.ANTHROPIC_API_KEY = x.apiKey;
+  if (x.apiKey) env.ANTHROPIC_API_KEY = x.apiKey;
   env.CLAUDE_CONFIG_DIR = x.configDir;
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
   env.DISABLE_AUTOUPDATER = "1";
@@ -70,12 +77,20 @@ export function sessionEnv(x: { apiKey: string; baseUrl?: string; configDir: str
 export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   const log = o.log ?? ((s: string) => console.log(s));
   const hub = new HubClient(o.hubUrl, o.token);
-  const classifiers = o.classifiers ?? [RULES, haikuClassifier({ env: o.env, cwd: modelsDir() })];
+  const billing = new Billing({
+    base: o.env,
+    apiKey: o.env.ANTHROPIC_API_KEY ?? null,
+    tokenFile: o.planTokenFile ?? null,
+    log,
+    // What the app shows: which credential pays now, and until when the plan is used up.
+    onState: (b) => void hub.putBilling(b).catch(() => {}),
+  });
+  const classifiers = o.classifiers ?? [RULES, haikuClassifier({ billing, cwd: modelsDir() })];
   const settings: RunnerSettings = {
     hub,
     classifiers,
     verifierModel: o.verifierModel,
-    env: o.env,
+    billing,
     settingSources: ["project"],
     hecateHome: home(),
     hubPort: o.hubPort,
@@ -104,6 +119,8 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
         const { released } = await hub.started();
         if (released) log(`released ${released} task(s) left half-done by the last run`);
         ready = true;
+        // The app learns which credential pays even before the first session.
+        void hub.putBilling(billing.state()).catch(() => {});
         // The pickers' list, from Claude Code itself; without it his choices are not checked against a list.
         void reportModels();
       } catch {
@@ -132,7 +149,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   /** Tells the hub the models Claude Code offers; tried again a few times if Claude Code or the hub isn't ready. */
   const reportModels = async (tries = MODEL_LIST_TRIES) => {
     try {
-      await hub.putModels(await listModels(o.env, modelsDir()));
+      await hub.putModels(await listModels(billing.pick().env, modelsDir()));
     } catch (e) {
       log(`could not list the models: ${e instanceof Error ? e.message : e}`);
       if (tries > 1 && !stopped) setTimeout(() => void reportModels(tries - 1), MODEL_LIST_RETRY_MS).unref();
@@ -146,7 +163,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   const orchPoll = orchestrator
     ? setInterval(() => {
         if (stopped || orchBusy || !ready) return;
-        orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), classifiers, env: o.env, home: orchestratorHome(home()), log }, orchAbort)
+        orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), classifiers, billing, home: orchestratorHome(home()), log }, orchAbort)
           .catch((e) => log(`orchestrator: ${e instanceof Error ? e.message : e}`))
           .finally(() => (orchBusy = null));
       }, o.pollMs ?? 1000)
@@ -172,30 +189,37 @@ if (import.meta.main) {
   const configDir = join(home(), "claude");
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
   let env: Record<string, string>;
+  let planTokenFile: string | null = expand(config.planTokenFile);
   if (stub) {
-    const fake = await startFakeModel();
-    console.log(`stand-in model on ${fake.url}`);
+    // HECATE_STUB_PLAN=limited: a stand-in plan token too, which the stand-in model answers with the plan's limit.
+    const plan = process.env.HECATE_STUB_PLAN;
+    const fake = await startFakeModel(0, { planLimited: plan === "limited" });
+    console.log(`stand-in model on ${fake.url}${plan ? ` (plan: ${plan})` : ""}`);
     env = sessionEnv({ apiKey: "stub-no-key", baseUrl: fake.url, configDir });
+    planTokenFile = plan ? join(home(), "stub-plan-token") : null;
+    if (planTokenFile) writeFileSync(planTokenFile, "stub-plan-token\n", { mode: 0o600 });
   } else {
     const keyFile = expand(config.apiKeyFile);
-    if (!existsSync(keyFile)) {
-      console.error(`No API key at ${keyFile}. Run with --stub, or save a Console key there (mode 600).`);
+    const hasKey = existsSync(keyFile);
+    if (!hasKey && !existsSync(planTokenFile)) {
+      console.error(`No API key at ${keyFile} and no Claude plan token at ${planTokenFile}. Run with --stub, or save one of them (mode 600).`);
       process.exit(2);
     }
-    if ((statSync(keyFile).mode & 0o077) !== 0) {
+    if (hasKey && (statSync(keyFile).mode & 0o077) !== 0) {
       console.error(`${keyFile} must be readable only by you (chmod 600).`);
       process.exit(2);
     }
-    env = sessionEnv({ apiKey: readFileSync(keyFile, "utf8").trim(), configDir });
+    env = sessionEnv({ apiKey: hasKey ? readFileSync(keyFile, "utf8").trim() : null, configDir });
   }
   const r = startRunner({
     hubUrl: `http://127.0.0.1:${config.port}`,
     token: runnerToken(),
     env,
+    planTokenFile,
     verifierModel: config.verifierModel,
     hubPort: config.port,
     allowedDomains: config.allowedDomains,
-    privatePaths: [expand(config.apiKeyFile)],
+    privatePaths: [expand(config.apiKeyFile), expand(config.planTokenFile)],
     runLimitMs: config.taskTimeLimitMin * 60_000,
     idleLimitMs: config.taskIdleLimitMin * 60_000,
     maxRounds: config.maxRounds,

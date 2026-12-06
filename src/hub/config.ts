@@ -6,12 +6,14 @@ import { join } from "node:path";
 
 export interface Config {
   port: number;
-  /** Hard cap on estimated spend per calendar month (UTC), all projects together. */
+  /** Hard cap on the API key's estimated spend per calendar month (UTC), all projects together; plan use is not counted. */
   monthlyCapUsd: number;
   /** Hard cap per task, worker and verifier together. */
   perTaskCapUsd: number;
   /** Private file (mode 600) holding the Anthropic Console API key. Never in a repo. */
   apiKeyFile: string;
+  /** Private file (mode 600) holding his Claude plan's token (`claude setup-token`): used first, the API key after. */
+  planTokenFile: string;
   /** The reviewer's model: "auto" (the worker's family, Sonnet at least) or a model id. Tasks' own models are chosen in the app. */
   verifierModel: string;
   /** Hosts agent sessions' shell commands may reach. Everything else, the hub included, is refused by the sandbox. */
@@ -41,6 +43,7 @@ export const DEFAULTS: Config = {
   monthlyCapUsd: 25,
   perTaskCapUsd: 2,
   apiKeyFile: "~/.hecate/anthropic-api-key",
+  planTokenFile: "~/.hecate/claude-oauth-token",
   verifierModel: "auto",
   allowedDomains: ["registry.npmjs.org"],
   projectsDir: "~/Projects",

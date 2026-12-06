@@ -150,6 +150,8 @@ CREATE TABLE IF NOT EXISTS costs (
   input_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
   model TEXT,
+  -- Which credential paid: his Claude plan, or the API key (the caps count the API key's spend only).
+  paid_by TEXT NOT NULL DEFAULT 'api' CHECK (paid_by IN ('api','plan')),
   CHECK (role = 'orchestrator' OR project_id IS NOT NULL)
 );
 
@@ -360,6 +362,11 @@ export class Store {
         DROP TABLE costs_old;
         COMMIT;`);
     }
+    // Which credential paid for each cost; earlier ones were all the API key's.
+    const costCols = this.db.prepare("PRAGMA table_info(costs)").all() as Row[];
+    if (costCols.length && !costCols.some((c) => c.name === "paid_by")) {
+      this.db.exec("ALTER TABLE costs ADD COLUMN paid_by TEXT NOT NULL DEFAULT 'api' CHECK (paid_by IN ('api','plan'))");
+    }
   }
 
   close(): void {
@@ -418,6 +425,17 @@ export class Store {
 
   setSetting(key: string, value: string): void {
     this.db.prepare("INSERT INTO orchestrator (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
+  /**
+   * Which credential pays, as the runner last reported it: whether his plan token is saved, and until when the plan
+   * is used up (past that time it is ready again).
+   */
+  billing(now = Date.now()): { plan: "none" | "ready" | "limited"; until: string | null; problem: string | null } {
+    const b = JSON.parse(this.setting("billing") ?? "null") as { plan?: string; until?: string | null; problem?: string | null } | null;
+    const plan = b?.plan === "ready" || b?.plan === "limited" ? b.plan : "none";
+    if (plan === "limited" && (!b?.until || Date.parse(b.until) <= now)) return { plan: "ready", until: null, problem: null };
+    return { plan, until: plan === "limited" ? (b?.until ?? null) : null, problem: b?.problem ?? null };
   }
 
   /** The models the Agent SDK offers, as the runner last reported them (empty until it has). */
@@ -902,34 +920,37 @@ export class Store {
     inputTokens?: number;
     outputTokens?: number;
     model?: string | null;
+    /** Which credential paid (default: the API key). */
+    paidBy?: "api" | "plan";
   }): void {
     const goalId = c.taskId ? (this.task(c.taskId)?.goalId ?? null) : null;
     this.db
-      .prepare("INSERT INTO costs (project_id, task_id, goal_id, session_id, role, usd, input_tokens, output_tokens, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(c.projectId, c.taskId ?? null, goalId, c.sessionId ?? null, c.role, c.usd, c.inputTokens ?? 0, c.outputTokens ?? 0, c.model ?? null);
+      .prepare("INSERT INTO costs (project_id, task_id, goal_id, session_id, role, usd, input_tokens, output_tokens, model, paid_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(c.projectId, c.taskId ?? null, goalId, c.sessionId ?? null, c.role, c.usd, c.inputTokens ?? 0, c.outputTokens ?? 0, c.model ?? null, c.paidBy ?? "api");
   }
 
   /** Usage by model since a time, as Claude Code's /usage shows it: spend, tokens and sessions per model. */
-  usageByModel(since: string): { model: string; usd: number; inputTokens: number; outputTokens: number; sessions: number }[] {
+  usageByModel(since: string): { model: string; paidBy: string; usd: number; inputTokens: number; outputTokens: number; sessions: number }[] {
     const rows = this.db
       .prepare(
-        "SELECT COALESCE(model, 'unknown') AS model, SUM(usd) AS usd, SUM(input_tokens) AS i, SUM(output_tokens) AS o, COUNT(DISTINCT COALESCE(session_id, id)) AS n FROM costs WHERE at >= ? GROUP BY 1 ORDER BY 2 DESC",
+        "SELECT COALESCE(model, 'unknown') AS model, paid_by AS paid, SUM(usd) AS usd, SUM(input_tokens) AS i, SUM(output_tokens) AS o, COUNT(DISTINCT COALESCE(session_id, id)) AS n FROM costs WHERE at >= ? GROUP BY 1, 2 ORDER BY 3 DESC",
       )
       .all(since) as Row[];
-    return rows.map((r) => ({ model: String(r.model), usd: Number(r.usd), inputTokens: Number(r.i), outputTokens: Number(r.o), sessions: Number(r.n) }));
+    return rows.map((r) => ({ model: String(r.model), paidBy: String(r.paid), usd: Number(r.usd), inputTokens: Number(r.i), outputTokens: Number(r.o), sessions: Number(r.n) }));
   }
 
   /** The latest sessions' costs, newest first: which project, worker or verifier, which model, how long and how much. */
-  recentSessions(limit = 10): { projectId: string; role: string; model: string | null; usd: number; inputTokens: number; outputTokens: number; startedAt: string | null; at: string }[] {
+  recentSessions(limit = 10): { projectId: string; role: string; model: string | null; paidBy: string; usd: number; inputTokens: number; outputTokens: number; startedAt: string | null; at: string }[] {
     const rows = this.db
       .prepare(
-        "SELECT COALESCE(c.project_id, '') AS p, c.role AS role, c.model AS model, c.usd AS usd, c.input_tokens AS i, c.output_tokens AS o, s.started_at AS started, c.at AS at FROM costs c LEFT JOIN sessions s ON s.id = c.session_id ORDER BY c.id DESC LIMIT ?",
+        "SELECT COALESCE(c.project_id, '') AS p, c.role AS role, c.model AS model, c.paid_by AS paid, c.usd AS usd, c.input_tokens AS i, c.output_tokens AS o, s.started_at AS started, c.at AS at FROM costs c LEFT JOIN sessions s ON s.id = c.session_id ORDER BY c.id DESC LIMIT ?",
       )
       .all(limit) as Row[];
     return rows.map((r) => ({
       projectId: String(r.p),
       role: String(r.role),
       model: r.model == null ? null : String(r.model),
+      paidBy: String(r.paid),
       usd: Number(r.usd),
       inputTokens: Number(r.i),
       outputTokens: Number(r.o),
@@ -938,9 +959,10 @@ export class Store {
     }));
   }
 
-  spent(where: { projectId?: string; goalId?: string; taskId?: string; since?: string }): number {
-    const clauses: string[] = [];
-    const args: string[] = [];
+  /** What was spent: by default the API key's money only (what the caps limit); "plan" for what his plan covered, valued at API prices. */
+  spent(where: { projectId?: string; goalId?: string; taskId?: string; since?: string; paidBy?: "api" | "plan" }): number {
+    const clauses: string[] = ["paid_by = ?"];
+    const args: string[] = [where.paidBy ?? "api"];
     if (where.projectId) (clauses.push("project_id = ?"), args.push(where.projectId));
     if (where.goalId) (clauses.push("goal_id = ?"), args.push(where.goalId));
     if (where.taskId) (clauses.push("task_id = ?"), args.push(where.taskId));

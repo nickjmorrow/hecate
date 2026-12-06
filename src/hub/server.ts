@@ -453,11 +453,16 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("POST", "/v1/costs", ["runner"], (_r, b) => {
     if (typeof b.usd !== "number" || !(b.usd >= 0)) fail(400, "usd must be a number >= 0");
+    if (b.paidBy !== undefined && b.paidBy !== "api" && b.paidBy !== "plan") fail(400, "paidBy must be api or plan");
     if (b.role === "orchestrator") b = { ...b, projectId: null, taskId: null, goalId: null };
     else if (typeof b.projectId !== "string") fail(400, "projectId is required");
     store.addCost(b);
     // A cost posted as a turn ends (final: false) is spent from the hold; the session's last one releases it.
-    if (typeof b.taskId === "string") b.final === false ? store.reduceHold(b.taskId, b.usd) : store.releaseHold(b.taskId);
+    // Plan use spends none of the API money the hold keeps back.
+    if (typeof b.taskId === "string") {
+      if (b.final !== false) store.releaseHold(b.taskId);
+      else if (b.paidBy !== "plan") store.reduceHold(b.taskId, b.usd);
+    }
     return { ok: true };
   });
 
@@ -471,6 +476,15 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   });
 
   route("POST", "/v1/runner/heartbeat", ["runner"], () => (store.runnerSeen(), { ok: true }));
+
+  // Which credential pays: the runner says when his plan token is saved and when the plan reports its limit.
+  route("PUT", "/v1/runner/billing", ["runner"], (_r, b) => {
+    if (!["none", "ready", "limited"].includes(b.plan)) fail(400, "plan must be none, ready or limited");
+    const until = typeof b.until === "string" && !Number.isNaN(Date.parse(b.until)) ? new Date(b.until).toISOString() : null;
+    const problem = typeof b.problem === "string" ? b.problem.slice(0, 160) : null;
+    store.setSetting("billing", JSON.stringify({ plan: b.plan, until, problem }));
+    return { ok: true };
+  });
 
   // Models: the list the Agent SDK offers (the runner reports it), and his choices, each "auto" or a model id.
   const choice = (v: unknown) => given(v) ?? AUTO;
