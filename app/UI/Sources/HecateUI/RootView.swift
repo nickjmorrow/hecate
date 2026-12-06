@@ -11,13 +11,11 @@ public struct RootView: View {
     public var body: some View {
         Group {
             if store.isPaired {
-                TabView(selection: $tab) {
-                    Tab("Board", systemImage: "square.grid.2x2", value: AppTab.board) { NavigationStack { BoardView() } }
-                    Tab("Inbox", systemImage: "tray", value: AppTab.inbox) { NavigationStack { InboxView() } }
-                        .badge(store.inbox.count)
-                    Tab("Costs", systemImage: "dollarsign.circle", value: AppTab.costs) { NavigationStack { CostsView() } }
-                }
-                .task { store.start() }
+                #if os(macOS)
+                    MacShell(tab: $tab).task { store.start() }
+                #else
+                    tabs.task { store.start() }
+                #endif
             } else {
                 EmptyState("Pair with your hub", systemImage: "link",
                            message: "On the Mac that runs the hub, run `bin/hecate pair <device name>` and open the hecate:// link it prints on this device.") {}
@@ -26,6 +24,16 @@ public struct RootView: View {
         .preferredColorScheme(.dark) // design B is a dark design (Look.swift)
         .onOpenURL { url in
             if let p = Pairing(url: url) { store.pair(p) } else if let t = AppTab(url: url) { tab = t }
+        }
+    }
+
+    /// iPhone: the system tab bar.
+    private var tabs: some View {
+        TabView(selection: $tab) {
+            Tab("Board", systemImage: "square.grid.2x2", value: AppTab.board) { NavigationStack { BoardView() } }
+            Tab("Inbox", systemImage: "tray", value: AppTab.inbox) { NavigationStack { InboxView() } }
+                .badge(store.inbox.count)
+            Tab("Costs", systemImage: "dollarsign.circle", value: AppTab.costs) { NavigationStack { CostsView() } }
         }
     }
 }

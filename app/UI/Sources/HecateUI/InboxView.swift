@@ -11,26 +11,7 @@ public struct InboxView: View {
     private var openQuestions: Int { store.inbox.filter { $0.kind == .question }.count }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Look.sectionGap) {
-                VStack(spacing: Look.cardGap) {
-                    ForEach(store.inbox) { InboxCard(item: $0) }
-                }
-                if !store.answered.isEmpty {
-                    VStack(alignment: .leading, spacing: Space.s) {
-                        SectionLabel("Answered")
-                        VStack(spacing: 0) {
-                            ForEach(Array(store.answered.prefix(8).enumerated()), id: \.element.id) { index, item in
-                                if index > 0 { Divider().overlay(ThemeColor.line) }
-                                AnsweredRow(item: item)
-                            }
-                        }
-                        .cardSurface(.rows)
-                    }
-                }
-            }
-            .lookScreen()
-        }
+        ScrollView { InboxList().lookScreen() }
         .screenSurface()
         .overlay {
             if store.inbox.isEmpty, store.answered.isEmpty, store.board != nil {
@@ -40,16 +21,48 @@ public struct InboxView: View {
         .navigationTitle("Inbox")
         .toolbar {
             if openQuestions > 0 {
-                ToolbarItem {
-                    Button("Use all suggestions") { Task { await store.useAllDefaults() } }
-                        .buttonStyle(.secondary(fills: false))
-                        .controlSize(.small)
-                        .disabled(store.sending.contains("all"))
-                        .accessibilityHint("Answers every open question with its suggested answer. Approvals are left for you.")
-                }
+                ToolbarItem { UseAllSuggestions() }
             }
         }
         .refreshable { await store.refresh() }
+    }
+}
+
+/// The open items, then the latest answered ones.
+struct InboxList: View {
+    @Environment(HubStore.self) private var store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Look.sectionGap) {
+            VStack(spacing: Look.cardGap) {
+                ForEach(store.inbox) { InboxCard(item: $0) }
+            }
+            if !store.answered.isEmpty {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    SectionLabel("Answered")
+                    VStack(spacing: 0) {
+                        ForEach(Array(store.answered.prefix(8).enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { Divider().overlay(ThemeColor.line) }
+                            AnsweredRow(item: item)
+                        }
+                    }
+                    .cardSurface(.rows)
+                }
+            }
+        }
+    }
+}
+
+/// "Use all suggestions": answers the open questions only, never an approval.
+struct UseAllSuggestions: View {
+    @Environment(HubStore.self) private var store
+
+    var body: some View {
+        Button("Use all suggestions") { Task { await store.useAllDefaults() } }
+            .buttonStyle(.secondary(fills: false))
+            .controlSize(.small)
+            .disabled(store.sending.contains("all"))
+            .accessibilityHint("Answers every open question with its suggested answer. Approvals are left for you.")
     }
 }
 
@@ -80,6 +93,11 @@ struct InboxCard: View {
     private var selected: String { choice ?? item.defaultLabel }
     private var busy: Bool { store.sending.contains(item.id) }
     private var isApproval: Bool { item.kind == .approval }
+    #if os(macOS)
+        private static let buttonWidth: CGFloat? = nil
+    #else
+        private static let buttonWidth: CGFloat? = .infinity
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s + Space.xxs) {
@@ -113,15 +131,19 @@ struct InboxCard: View {
                 }
             }
 
+            // iPhone: the two buttons share the card's width. Mac (B1 Mac): compact, at the start of the line.
             HStack(spacing: Space.s) {
-                Button { Task { await store.answer(item, with: selected) } } label: { Text("Answer").frame(maxWidth: .infinity) }
+                Button { Task { await store.answer(item, with: selected) } } label: { Text("Answer").frame(maxWidth: Self.buttonWidth) }
                     .buttonStyle(.primary(compact: true))
                     .disabled(busy)
                     .accessibilityHint("Sends \(selected)")
-                Button { Task { await store.useDefault(item) } } label: { Text("Use suggestion").frame(maxWidth: .infinity) }
+                Button { Task { await store.useDefault(item) } } label: { Text("Use suggestion").frame(maxWidth: Self.buttonWidth) }
                     .buttonStyle(.secondary(fills: false))
                     .disabled(busy)
                     .accessibilityHint("Sends \(item.defaultLabel)")
+                #if os(macOS)
+                    Spacer(minLength: 0)
+                #endif
             }
         }
         .cardSurface(.compact)

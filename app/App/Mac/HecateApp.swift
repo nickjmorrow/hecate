@@ -13,10 +13,14 @@ struct HecateApp: App {
             RootView()
                 .environment(store)
                 .sharedTheme(.hecate)
-                .frame(minWidth: 520, minHeight: 480)
+                .frame(minWidth: 960, minHeight: 600)
                 // hecate:// links go to the open window instead of opening another one.
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .handlesExternalEvents(matching: ["*"])
+        // B1 Mac: no title bar; the sidebar holds the window controls and each pane draws its own toolbar line.
+        .windowStyle(.hiddenTitleBar)
+        .windowBackgroundDragBehavior(.enabled)
+        .defaultSize(width: 1280, height: 800)
     }
 }

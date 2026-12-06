@@ -11,7 +11,21 @@ public struct CostsView: View {
 
     public var body: some View {
         ScrollView {
-            if let board = store.board {
+            if let board = store.board { CostsContent(board: board).lookScreen() }
+        }
+        .screenSurface()
+        .overlay { if store.board == nil { LoadingOrError() } }
+        .navigationTitle("Costs")
+        .refreshable { await store.refresh() }
+    }
+}
+
+/// This month against the cap, all time, then by model, project and goal, and the latest sessions.
+struct CostsContent: View {
+    @Environment(HubStore.self) private var store
+    let board: Board
+
+    var body: some View {
                 let spend = board.spend
                 let used = spend.monthCapUsd > 0 ? min(spend.monthUsd / spend.monthCapUsd, 1) : 0
                 VStack(alignment: .leading, spacing: Look.sectionGap) {
@@ -77,13 +91,6 @@ public struct CostsView: View {
                     }
                     Text("Estimates from the Agent SDK, not your bill. The runner enforces the cap.").textRole(.footnote).foregroundStyle(ThemeColor.dim)
                 }
-                .lookScreen()
-            }
-        }
-        .screenSurface()
-        .overlay { if store.board == nil { LoadingOrError() } }
-        .navigationTitle("Costs")
-        .refreshable { await store.refresh() }
     }
 
     static func share(_ cost: Double, cap: Double?, top: Double) -> Double {

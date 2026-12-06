@@ -85,5 +85,5 @@ let inboxJSON = """
     let json = #"{"monthUsd":0.5,"monthCapUsd":25,"totalUsd":0.5,"byModel":[{"model":"claude-sonnet-5-5","usd":0.3,"inputTokens":1200,"outputTokens":300,"sessions":1}],"recent":[{"projectId":"demo","role":"worker","model":"claude-sonnet-5-5","usd":0.3,"inputTokens":1200,"outputTokens":300,"startedAt":"2026-12-06T04:25:09.603Z","at":"2026-12-06T04:29:09.603Z"}]}"#
     let spend = try HubJSON.decoder.decode(Board.Spend.self, from: Data(json.utf8))
     #expect(spend.byModel.first?.sessions == 1)
-    #expect(CostsView.sessionLine(spend.recent[0]).hasPrefix("Sonnet 5.5 · 4"))
+    #expect(CostsContent.sessionLine(spend.recent[0]).hasPrefix("Sonnet 5.5 · 4"))
 }

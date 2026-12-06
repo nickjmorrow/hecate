@@ -1,6 +1,6 @@
 # Hecate app
 
-SwiftUI app for Mac and iPhone (macOS 15, iOS 18) on [SharedUI](https://github.com/nickjmorrow/shared-ui) with its `.hecate` system theme.
+SwiftUI app for Mac and iPhone (macOS 15, iOS 18) on [SharedUI](https://github.com/nickjmorrow/shared-ui) with its `.hecate` system theme. The Mac app is a sidebar shell (`MacShell.swift`); the iPhone app uses tabs.
 
 - **Board:** every project with its state (worked out by the hub from events), what it is doing now, its last change and when, its verdict and cost. A "Live" chip shows the hub's stream is open. Tap a project for its activity as it happens.
 - **Inbox:** every question and approval from every project. Each shows its options with the suggested answer selected; approvals show the exact command and suggest Deny. "Use all suggestions" answers questions only, never approvals.

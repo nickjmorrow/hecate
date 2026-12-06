@@ -10,7 +10,7 @@ A personal orchestration app for Claude agents: a hub and a runner on one Mac st
 - **Usage like Claude Code's**: Costs shows this month against the cap with what is left, all time, spend and tokens by model, by project and by goal, and the latest sessions with model and duration.
 - **Hard spend caps**: per month (default $25), per task ($2), per project and per goal. The runner checks them before each session and passes what is left as the session's budget; running tasks hold their share so two tasks cannot both spend the last dollars.
 - **Sandboxed sessions**: shell commands run inside the macOS sandbox (Seatbelt) with no opt-out. They cannot read Hecate's tokens or the API key, cannot reach the hub, and reach only the hosts on an allowlist (default: the npm registry).
-- **Live apps**: the Mac and iPhone apps refresh whenever the hub's event stream says something changed. Each install has its own token.
+- **Live apps**: the Mac and iPhone apps refresh whenever the hub's event stream says something changed. Each install has its own token. On the Mac, a sidebar (Board, Inbox with its count, Costs) and the board's project list beside the picked project's page; on iPhone, tabs.
 - **A stand-in model**: a local fake of the Anthropic Messages API runs the whole path (the real SDK, real hooks) with no key and no cost.
 
 ## How it works
@@ -87,7 +87,7 @@ First version, run on one Mac. Checked: the full path on the stand-in model; one
 
 ## Design
 
-Every screen's look comes from [Juice](https://tryjuice.ai), not from scratch: a short brief with real content, two to four directions, the owner picks one, and the SwiftUI screens are built 1:1 from it on SharedUI. The directions and the pick are in `design/`.
+Every screen's look comes from [Juice](https://tryjuice.ai), not from scratch: a short brief with real content, two to four directions, the owner picks one, and the SwiftUI screens are built 1:1 from it on SharedUI. The directions, the pick (B1, and B1 laid out for the Mac) and screenshots of the built apps are in `design/`.
 
 ## Project layout
 

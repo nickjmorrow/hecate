@@ -9,6 +9,8 @@ The app's look comes from Juice (see the design rule in the top-level README).
 | `c.html`, `hecate-c.jpg` | Direction C, "Light with ink" |
 | `juice/b1.html`, `hecate-b1.jpg` | B taken further with the owner's note (polished, Apple-like, minimal, tasteful colour): tinted state pills, coloured activity dots, usage by model and session. The one built |
 | `juice/b2.html`, `hecate-b2.jpg` | The same round, plainer: coloured state words, a two-column summary on the project page |
-| `built-mac-*.png`, `built-iphone-*.png` | The apps as built from B1, on the stand-in model |
+| `juice/b1-mac.html`, `hecate-b1-mac.png` | B1 laid out for the Mac: a sidebar, Board as a list beside the picked project's page, Inbox as a centred column. The Mac app is built from it |
+| `built-mac-board.png`, `built-mac-inbox.png`, `built-mac-costs.png` | The Mac app as built from B1 Mac, on stand-in data |
+| `built-iphone-*.png` | The iPhone app as built from B1, on the stand-in model |
 
-Built from B1 on SharedUI's tokens, with two deliberate differences: B1's blue selection is the `.hecate` violet accent, and the tab bar is the system one. Everything specific to B1 sits in `app/UI/Sources/HecateUI/Look.swift`, so building another direction means changing that file and the screens' bodies.
+Built from B1 (iPhone) and B1 Mac on SharedUI's tokens, with these deliberate differences: B1's blue selection is the `.hecate` violet accent, the primary button is SharedUI's (violet) rather than white, the greys are the system's, and the iPhone tab bar is the system one. Juice drew no Mac Costs, so the Mac's Costs is the iPhone B1 Costs in the same sidebar shell. Everything specific to B1 sits in `app/UI/Sources/HecateUI/Look.swift`, so building another direction means changing that file and the screens' bodies.

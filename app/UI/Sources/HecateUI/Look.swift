@@ -15,12 +15,26 @@ import SwiftUI
 // - the check as a tinted green note; activity as a dotted list   -> Notice(tone: .done), TimelineRow
 // Deliberate differences: B1's blue selection is the .hecate violet accent (shared design package); the tab bar is
 // the system one.
+//
+// On the Mac (design/juice/b1-mac.html, the owner's pick for the Mac): a sidebar (Board, Inbox with its count, Costs;
+// "Hub" and the Live pill at the foot) in place of tabs; Board as two panes, the list beside the picked project's
+// page; Inbox and Costs as a centred column. See MacShell.swift. Juice drew no Mac Costs: it is the iPhone B1 Costs
+// in the same shell. The primary button is SharedUI's (the violet accent), not B1's white one.
 
 enum Look {
     static let cardGap = Space.s + Space.xxs
     static let sectionGap = Space.l
     /// B1's state dot.
     static let dot = Space.s
+    /// B1 Mac: the sidebar, the board's list pane, a pane's toolbar, and the inbox column.
+    static let sidebarWidth: CGFloat = 224
+    static let listWidth: CGFloat = 388
+    static let toolbarHeight: CGFloat = 54
+    static let columnWidth: CGFloat = 680
+    /// The traffic lights' room above the sidebar's rows.
+    static let titleBarRoom: CGFloat = 52
+    /// A tinted note's fill over its tone.
+    static let tintFill = 0.1
 }
 
 extension View {
@@ -30,8 +44,8 @@ extension View {
     }
 
     /// A screen of design B: a scrolling column of cards on the system background.
-    func lookScreen() -> some View {
-        frame(maxWidth: 640)
+    func lookScreen(maxWidth: CGFloat = 640) -> some View {
+        frame(maxWidth: maxWidth)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, Space.l)
             .padding(.vertical, Space.s)
@@ -102,6 +116,30 @@ struct TimelineRow: View {
         }
         .padding(.horizontal, Space.l)
         .padding(.vertical, Space.s + Space.xxs)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// B1 Mac's independent check: a tinted card with the verdict and its time on one line and the verifier's words below.
+struct CheckNote: View {
+    let verdict: Verdict
+
+    var body: some View {
+        let tint = verdict.passed ? ThemeColor.done : ThemeColor.danger
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+        VStack(alignment: .leading, spacing: Space.xs + Space.xxs) {
+            HStack(spacing: Space.s) {
+                Label(verdict.passed ? "Check passed" : "Check failed", systemImage: verdict.passed ? "checkmark.circle" : "xmark.circle")
+                    .textRole(.callout, weight: .semibold).foregroundStyle(tint)
+                Spacer(minLength: Space.s)
+                Text(DisplayFormat.ago(verdict.at)).textRole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
+            }
+            Text("\u{201C}\(verdict.text)\u{201D}").textRole(.callout).foregroundStyle(ThemeColor.text)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Space.l)
+        .background(tint.opacity(Look.tintFill), in: shape)
+        .overlay(shape.strokeBorder(tint.opacity(Notice.outlineOpacity)))
         .accessibilityElement(children: .combine)
     }
 }
