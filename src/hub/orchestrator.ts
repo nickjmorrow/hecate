@@ -210,7 +210,61 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       usedDefault: Number(r.used_default) === 1,
     }));
     const model = get("orchestratorModel") ?? config.orchestratorModel;
-    return { messages, finished, answers, cursor: rows.reduce((a, r) => Math.max(a, Number(r.seq)), cursor), sdkSessionId: get("sdk_session_id"), model };
+    // A fresh start waits on a handoff note: no session to resume, the note goes first in its prompt.
+    const handoff = get("handoff");
+    return {
+      messages,
+      finished,
+      answers,
+      cursor: rows.reduce((a, r) => Math.max(a, Number(r.seq)), cursor),
+      sdkSessionId: handoff ? null : get("sdk_session_id"),
+      model,
+      handoff,
+      compactions: Number(get("compactions") ?? 0),
+    };
+  });
+  /**
+   * The record its conversation is checked against: what it started and asked that is still open, his last requests
+   * and the decisions he made on its questions. Read after each compaction and for a handoff note; short by design.
+   */
+  route("GET", "/v1/orchestrator/state", ["runner"], () => ({
+    openTasks: (db.prepare("SELECT id, project_id, brief, claimed_at FROM tasks WHERE origin = 'orchestrator' ORDER BY created_at DESC, rowid DESC LIMIT 200").all() as Row[])
+      .filter((r) => !store.taskEnded(String(r.id)))
+      .slice(0, 20)
+      .map((r) => ({ id: String(r.id), projectId: String(r.project_id), project: nameOf(String(r.project_id)), what: String(r.brief).split("\n")[0].slice(0, 200), running: r.claimed_at != null })),
+    openQuestions: (db.prepare("SELECT id, project_id, title FROM inbox WHERE asked_by = 'orchestrator' AND status = 'open' ORDER BY rowid LIMIT 20").all() as Row[]).map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      question: String(r.title).slice(0, 300),
+    })),
+    decisions: (db.prepare("SELECT id, project_id, title, answer FROM inbox WHERE asked_by = 'orchestrator' AND status = 'answered' ORDER BY answered_at DESC LIMIT 10").all() as Row[]).map((r) => ({
+      id: String(r.id),
+      projectId: String(r.project_id),
+      question: String(r.title).slice(0, 200),
+      answer: String(r.answer).slice(0, 200),
+    })),
+    requests: (db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' ORDER BY rowid DESC LIMIT 5").all() as Row[]).map((r) => ({ id: String(r.id), text: String(r.text).slice(0, 300), at: String(r.at) })),
+    compactions: Number(get("compactions") ?? 0),
+  }));
+  /**
+   * What the runner did to its memory. compacted: one more compaction since the last fresh start. reoriented: what the re-orient step
+   * found the summary had dropped. restarted: the session is let go and the next wake-up starts from the note.
+   */
+  route("POST", "/v1/orchestrator/memory", ["runner"], (_r, b) => {
+    const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+    if (b.event === "compacted") {
+      set("compactions", String(Number(get("compactions") ?? 0) + 1));
+      step("Summarised its conversation", text(b.detail, 400) || null);
+    } else if (b.event === "reoriented") {
+      const dropped = Array.isArray(b.dropped) ? b.dropped.filter((x: unknown) => typeof x === "string").slice(0, 50) : fail(400, "dropped must be a list");
+      step(dropped.length ? `Re-read the record: the summary had dropped ${dropped.length}` : "Re-read the record: nothing was dropped", text(b.detail, 1500) || null);
+    } else if (b.event === "restarted") {
+      const note = text(b.handoff, 20_000) || fail(400, "handoff is required");
+      set("handoff", note);
+      set("compactions", "0");
+      step("Started afresh from a handoff note", note.slice(0, 1500));
+    } else fail(400, "event must be compacted, reoriented or restarted");
+    return { ok: true };
   });
   route("POST", "/v1/orchestrator/turn", ["runner"], (_r, b) => {
     const ids = (v: unknown): string[] => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v : fail(400, "ids must be a list of strings"));
@@ -222,7 +276,11 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       for (const id of messages) db.prepare("UPDATE chat SET handled = 1 WHERE id = ? AND sender = 'owner'").run(id);
       for (const id of answers) db.prepare("UPDATE inbox SET seen = 1 WHERE id = ? AND asked_by = 'orchestrator'").run(id);
       if (b.cursor > Number(get("cursor") ?? 0)) set("cursor", String(b.cursor));
-      if (typeof b.sdkSessionId === "string" && b.sdkSessionId) set("sdk_session_id", b.sdkSessionId);
+      if (typeof b.sdkSessionId === "string" && b.sdkSessionId) {
+        // A new session after a handoff: the note has been read.
+        if (get("handoff") && b.sdkSessionId !== get("sdk_session_id")) db.prepare("DELETE FROM orchestrator WHERE key = 'handoff'").run();
+        set("sdk_session_id", b.sdkSessionId);
+      }
       if (typeof b.reply === "string" && b.reply.trim()) say("orchestrator", b.reply.trim().slice(0, MAX_CHAT));
       db.exec("COMMIT");
     } catch (e) {

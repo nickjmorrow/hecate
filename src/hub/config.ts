@@ -32,6 +32,17 @@ export interface Config {
   orchestratorModel: string;
   orchestratorTurnCapUsd: number;
   /**
+   * The orchestrator's memory. Its conversation is disposable: the hub keeps the record (tasks, questions, his
+   * decisions, his requests). Between turns, once its context reaches orchestratorCompactAtTokens, Hecate compacts it
+   * with orchestratorCompactInstructions, then re-orients it from the record; instead of the
+   * orchestratorFreshStartAfter-th compaction since its last fresh start it starts afresh from a handoff note written from the record.
+   * orchestratorAutoCompactWindow is Claude Code's own window (at least 100000), a backstop that should not fire.
+   */
+  orchestratorCompactAtTokens: number;
+  orchestratorAutoCompactWindow: number;
+  orchestratorFreshStartAfter: number;
+  orchestratorCompactInstructions: string;
+  /**
    * Off (null) by default: a passed task is committed as the repo's own git identity, signed as the repo signs. Set
    * { name, email } to commit as a separate agent identity instead; those commits are unsigned.
    */
@@ -53,6 +64,20 @@ export const DEFAULTS: Config = {
   staleAfterHours: 72,
   orchestratorModel: "auto",
   orchestratorTurnCapUsd: 0.5,
+  orchestratorCompactAtTokens: 200_000,
+  orchestratorAutoCompactWindow: 250_000,
+  orchestratorFreshStartAfter: 3,
+  orchestratorCompactInstructions: [
+    "Write the summary that replaces this conversation for Hecate's orchestrator, who carries on from it alone.",
+    "Hecate's hub holds the record (tasks, questions, his decisions and requests) and is re-read straight after this summary, so keep what the record cannot say and anything owed. Keep, word for word where they are ids:",
+    "1. Every open commitment: what you told the owner you would do, or are waiting on, and for whom.",
+    "2. Every task you started that has not ended: its task id, project id and what it was asked to do.",
+    "3. Every question you asked the owner that he has not answered: its item id and what hangs on it.",
+    "4. Decisions he made or you made, with the reason, one line each.",
+    "5. The owner's standing preferences stated in this conversation.",
+    "6. The next step you meant to take.",
+    "Drop status chatter, tool output already in the hub, retries and anything the board shows. Mark anything you are unsure of UNVERIFIED.",
+  ].join("\n"),
   agentCommitIdentity: null,
 };
 
@@ -80,6 +105,11 @@ export function loadConfig(): Config {
     if (typeof config[k] !== "number" || !(config[k] > 0)) throw new Error(`${file}: ${k} must be a number above 0`);
   }
   if (!Number.isInteger(config.maxRounds)) throw new Error(`${file}: maxRounds must be a whole number`);
+  if (!(Number.isInteger(config.orchestratorCompactAtTokens) && config.orchestratorCompactAtTokens > 0)) throw new Error(`${file}: orchestratorCompactAtTokens must be a whole number above 0`);
+  if (!(Number.isInteger(config.orchestratorAutoCompactWindow) && config.orchestratorAutoCompactWindow >= 100_000)) throw new Error(`${file}: orchestratorAutoCompactWindow must be a whole number of 100000 or more`);
+  if (config.orchestratorCompactAtTokens >= config.orchestratorAutoCompactWindow) throw new Error(`${file}: orchestratorCompactAtTokens must be below orchestratorAutoCompactWindow, or Claude Code's backstop summarises first`);
+  if (!(Number.isInteger(config.orchestratorFreshStartAfter) && config.orchestratorFreshStartAfter >= 1)) throw new Error(`${file}: orchestratorFreshStartAfter must be a whole number, 1 or more`);
+  if (typeof config.orchestratorCompactInstructions !== "string" || !config.orchestratorCompactInstructions.trim()) throw new Error(`${file}: orchestratorCompactInstructions must be text`);
   const agent = config.agentCommitIdentity;
   if (agent !== null && !(typeof agent?.name === "string" && agent.name.trim() && typeof agent?.email === "string" && agent.email.includes("@"))) {
     throw new Error(`${file}: agentCommitIdentity must be null or { "name": "…", "email": "…@…" }`);

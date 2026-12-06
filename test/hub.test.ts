@@ -759,6 +759,8 @@ test("the orchestrator is woken by his messages, by the end of a task it started
     assert.ok(setup.loop.length >= 6 && setup.loop.every((l: any) => l.title && l.what));
     assert.ok(setup.harness.some((r: any) => r.enforced) && setup.harness.some((r: any) => !r.enforced));
     assert.ok(setup.harness.some((r: any) => /\$10\.00 a month/.test(r.rule)), "live caps");
+    assert.ok(setup.harness.some((r: any) => r.rule === "The orchestrator is summarised between turns from 200,000 tokens" && r.enforced), "its memory settings");
+    assert.ok(setup.harness.some((r: any) => /summary number 3 since the last fresh start/.test(r.rule)));
     assert.ok(setup.models.worker && setup.models.verifier && setup.models.orchestrator, "the models each agent runs on");
     assert.equal((await h.orch("GET", "/v1/setup")).status, 403);
   } finally {

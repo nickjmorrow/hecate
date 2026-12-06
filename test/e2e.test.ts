@@ -2,6 +2,7 @@
 // hub + runner + session, a question and an approval through the inbox, the verifier, the caps.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import type { MemorySettings } from "../src/runner/memory.ts";
 import { RULES } from "../src/shared/models.ts";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { exec, execFileSync, spawn } from "node:child_process";
@@ -24,7 +25,7 @@ after(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; ownRepo?: string } = {}) {
+async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; ownRepo?: string; orchestratorMemory?: MemorySettings } = {}) {
   const h = await startHub(config);
   const dir = join(scratch, `project ${name}`); // a space in the path, like Application Support
   mkdirSync(dir, { recursive: true });
@@ -658,6 +659,50 @@ test("a fixed-form brief: its acceptance command and owned paths are checked, an
   }
 });
 
+test("the orchestrator's memory: past its threshold it is summarised and re-oriented from the hub's record, and started afresh from a handoff note instead of the second summary in a row", { timeout: 240_000 }, async () => {
+  // Each stand-in request reports 1,200 tokens of context, so every turn is past a 1,000-token threshold.
+  const t = await setup("mem", {}, { orchestratorMemory: { compactAtTokens: 1000, autoCompactWindow: 100_000, freshStartAfter: 2, instructions: "Keep every id." } });
+  try {
+    const kv = (key: string) => (t.h.store.db.prepare("SELECT value FROM orchestrator WHERE key = ?").get(key) as { value?: string } | undefined)?.value ?? null;
+    const steps = () => (t.h.store.db.prepare("SELECT text, detail FROM steps ORDER BY n").all() as { text: string; detail: string | null }[]);
+    const replies = async () => (await t.h.app("GET", "/v1/chat")).body.filter((m: any) => m.from === "orchestrator");
+
+    // 1. It asks him something (an open item in the record), then its conversation is summarised and re-oriented.
+    await t.h.app("POST", "/v1/chat", { text: "Ask me something. STUB:orch ask mem" });
+    await until(async () => (await replies()).length >= 1, 60_000);
+    const question = (await t.h.app("GET", "/v1/inbox")).body.find((i: any) => i.projectId === "mem");
+    assert.ok(question, "its question is open");
+    const reoriented = await until(async () => steps().find((x) => x.text.startsWith("Re-read the record")), 60_000);
+    assert.ok(steps().some((x) => x.text === "Summarised its conversation"));
+    assert.equal(kv("compactions"), "1");
+    // The stand-in's summary names nothing, so the open question is found missing from it, and restated.
+    assert.match(reoriented.text, /dropped 1/);
+    assert.match(reoriented.detail ?? "", new RegExp(`Open items restated: ${question.id}`));
+    // The re-orient turn has no tools: it can't start, stop or ask anything.
+    assert.match(reoriented.detail ?? "", /No tools\./);
+    const firstSession = kv("sdk_session_id");
+    assert.ok(firstSession);
+    // His reply is the only thing he was sent: the re-orient turn is a step, not a message.
+    assert.equal((await replies()).length, 1);
+
+    // 2. The next turn would be the second summary in a row: it is let go, with a handoff note from the record.
+    await t.h.app("POST", "/v1/chat", { text: "Anything new?" });
+    await until(async () => steps().find((x) => x.text === "Started afresh from a handoff note"), 60_000);
+    assert.equal(kv("compactions"), "0");
+    assert.match(kv("handoff") ?? "", new RegExp(`question ${question.id}`));
+    assert.equal((await t.h.runner("GET", "/v1/orchestrator/pending")).body.sdkSessionId, null);
+
+    // 3. The next wake-up starts a new session from the note, which is then spent.
+    await t.h.app("POST", "/v1/chat", { text: "And now?" });
+    await until(async () => (await replies()).length >= 3, 60_000);
+    await until(async () => (kv("handoff") === null ? true : null), 30_000);
+    assert.notEqual(kv("sdk_session_id"), firstSession, "a new session");
+    assert.ok(fake.log.prompts.some((p) => p.startsWith("Hecate started you afresh") && p.includes(question.id) && p.includes("The owner says:\nAnd now?")));
+  } finally {
+    await t.stop();
+  }
+});
+
 test("he asks the orchestrator: it starts a task with a checked brief, the task runs, and it reports the result back", { timeout: 240_000 }, async () => {
   const t = await setup("orch");
   try {
@@ -678,6 +723,8 @@ test("he asks the orchestrator: it starts a task with a checked brief, the task 
     // Nothing more wakes it.
     const p = (await t.h.runner("GET", "/v1/orchestrator/pending")).body;
     assert.deepEqual([p.messages.length, p.finished.length, p.answers.length], [0, 0, 0]);
+    // Far below the default threshold: its conversation is never summarised.
+    assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM steps WHERE text LIKE 'Summarised%' OR text LIKE 'Started afresh%'").get() as any).n, 0);
   } finally {
     await t.stop();
   }

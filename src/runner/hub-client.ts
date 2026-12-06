@@ -3,6 +3,7 @@
 import type { ModelEntry } from "../shared/models.ts";
 import type { Budget, EventKind, InboxItem, Option, Project, Task, TaskState } from "../shared/types.ts";
 import type { Pending } from "./orchestrator.ts";
+import type { OrchestratorRecord } from "./memory.ts";
 
 export class HubClient {
   readonly url: string;
@@ -126,6 +127,12 @@ export class HubClient {
   }
   orchestratorTurn(t: { messages: string[]; answers: string[]; cursor: number; reply: string; sdkSessionId: string | null }) {
     return this.call("POST", "/v1/orchestrator/turn", t);
+  }
+  orchestratorState(): Promise<OrchestratorRecord> {
+    return this.call("GET", "/v1/orchestrator/state");
+  }
+  orchestratorMemory(m: { event: "compacted" | "reoriented" | "restarted"; detail?: string; dropped?: string[]; handoff?: string }) {
+    return this.call("POST", "/v1/orchestrator/memory", m);
   }
   // ...and its tools (orchestrator token).
   orchestratorBoard() {

@@ -95,6 +95,41 @@ export function setupView(
         enforced: true,
         how: "It runs in a clone of the repo; the sandbox lets it write only there and signal nothing outside it. Its commit comes back as a branch, merged only into a clean checkout; nothing restarts the hub or installs the app, and a new app build waits beside the running one until you restart it.",
       },
+      {
+        rule: "The hub is the orchestrator's record; its conversation can be let go",
+        enforced: true,
+        how: "Tasks, its questions, your answers and your requests live in the hub. After a summary or a fresh start it is re-read from there, so nothing owed lives only in the chat.",
+      },
+      {
+        rule: `The orchestrator is summarised between turns from ${config.orchestratorCompactAtTokens.toLocaleString("en-US")} tokens`,
+        enforced: true,
+        how: `Hecate compacts it right after a turn, while the prompt cache is warm, not in the middle of one. Claude Code's own window (${config.orchestratorAutoCompactWindow.toLocaleString("en-US")} tokens) is a backstop: if a single turn grows past it, or a summary was skipped because no credential was left, Claude Code summarises mid-turn, and Hecate re-checks that summary the same way.`,
+      },
+      {
+        rule: "A summary keeps open commitments, ids, decisions and the next step",
+        enforced: false,
+        how: "Hecate's full instructions go with every summary it runs (orchestratorCompactInstructions). Claude Code's docs don't say whether they replace its own summary prompt or add to it, so the re-check below is what holds.",
+      },
+      {
+        rule: "Each summary is checked against the record",
+        enforced: true,
+        how: "Right after a summary, Hecate re-reads the record, finds the open tasks and questions the summary doesn't name, and has the orchestrator restate them in a turn with no tools, so it can't start, stop or ask anything there. It shows as a step in its chat. Each of these turns may spend at most $1 of API credit.",
+      },
+      {
+        rule: `A fresh start from a handoff note instead of summary number ${config.orchestratorFreshStartAfter} since the last fresh start`,
+        enforced: true,
+        how: "Summaries of summaries lose detail, so Hecate counts every one (its own and Claude Code's), then lets the old conversation go and starts a new one from a note written from the record.",
+      },
+      {
+        rule: "No recurring checks in the orchestrator's conversation",
+        enforced: true,
+        how: "It wakes only when you write, a task it started ends or you answer it. Code watches the hub, never a timer, so nothing wakes it just past the prompt cache (by Claude Code's docs, an hour on your plan and five minutes on the API key).",
+      },
+      {
+        rule: "The orchestrator reads digests, never files or transcripts",
+        enforced: true,
+        how: "It has no files, shell, web or sub-agents. Its tools return the board and a project's last 30 events cut to short facts; the reading itself happens in the tasks it starts, whose results come back as short reports. A brief or result it reads is not cut.",
+      },
       { rule: "One task per project at a time", enforced: true, how: "The hub hands out a project's next task only when its last one has ended." },
       {
         rule: `The orchestrator starts nothing new while ${BACKLOG_LIMIT} things wait for you`,

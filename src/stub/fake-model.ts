@@ -49,6 +49,12 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   const system = textOf(body.system);
   const allText = system + "\n" + msgs.map((m) => blocks(m).map((b) => (b.type === "text" ? b.text : textOf(b.content))).join("\n")).join("\n");
   const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+  // Re-oriented after a summary: it restates the open items Hecate listed, and says whether it was given tools.
+  const lastText = [...msgs].reverse().map((m) => (m.role === "user" ? blocks(m).filter((b) => b.type === "text").map((b) => b.text).join("\n") : "")).find((t) => t.trim()) ?? "";
+  if (/HECATE-ORCHESTRATOR/.test(system) && /HECATE-REORIENT/.test(lastText)) {
+    const ids = [...lastText.matchAll(/^- (task|question) (\S+)/gm)].map((m) => m[2]).join(", ") || "none";
+    return { kind: "orchestrator", step: "reorient", content: [{ type: "text", text: `Open items restated: ${ids}. ${hasTools ? `Tools offered: ${body.tools.length}.` : "No tools."}` }] };
+  }
   if (!hasTools) return { kind: "utility", step: "text", content: [{ type: "text", text: "Stub reply." }] };
 
   // To the end of the line (paths may hold spaces); the longest, since Hecate's note quotes an older brief cut short.
@@ -74,7 +80,7 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
 
   if (/HECATE-ORCHESTRATOR/.test(system)) {
     // What woke it: the last user message with text in it (later ones in this turn are tool results).
-    const wake = [...msgs].reverse().map((m) => (m.role === "user" ? blocks(m).filter((b) => b.type === "text").map((b) => b.text).join("\n") : "")).find((t) => /The owner says:|A task you started has ended|The owner answered your question/.test(t)) ?? "";
+    const wake = [...msgs].reverse().map((m) => (m.role === "user" ? blocks(m).filter((b) => b.type === "text").map((b) => b.text).join("\n") : "")).find((t) => /The owner says:|A task you started has ended|The owner answered your question|HECATE-REORIENT/.test(t)) ?? "";
     return orchestratorTurn(wake, result, calledName, tool);
   }
 

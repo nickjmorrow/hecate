@@ -5,7 +5,8 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
-import { expand, home, loadConfig, orchestratorToken, runnerToken } from "../hub/config.ts";
+import { DEFAULTS, expand, home, loadConfig, orchestratorToken, runnerToken, type Config } from "../hub/config.ts";
+import type { MemorySettings } from "./memory.ts";
 import { startFakeModel } from "../stub/fake-model.ts";
 import { HubClient } from "./hub-client.ts";
 import { runTask, type RunnerSettings } from "./session.ts";
@@ -54,6 +55,8 @@ export interface StartRunner {
   ownRepo?: string | null;
   /** The orchestrator agent: its token (for its tools only). Left out, it does not run. */
   orchestrator?: { token: string };
+  /** When the orchestrator's conversation is summarised or started afresh (default: the config's defaults). */
+  orchestratorMemory?: MemorySettings;
   log?: (s: string) => void;
 }
 
@@ -166,7 +169,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   const orchPoll = orchestrator
     ? setInterval(() => {
         if (stopped || orchBusy || !ready) return;
-        orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), classifiers, billing, home: orchestratorHome(home()), log }, orchAbort)
+        orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), classifiers, billing, home: orchestratorHome(home()), memory: o.orchestratorMemory ?? memorySettings(DEFAULTS), log }, orchAbort)
           .catch((e) => log(`orchestrator: ${e instanceof Error ? e.message : e}`))
           .finally(() => (orchBusy = null));
       }, o.pollMs ?? 1000)
@@ -228,6 +231,7 @@ if (import.meta.main) {
     maxRounds: config.maxRounds,
     agentCommitIdentity: config.agentCommitIdentity,
     orchestrator: { token: orchestratorToken() },
+    orchestratorMemory: memorySettings(config),
     // The stand-in model plays scripted sessions: a classifier call would take one of their turns.
     classifiers: stub ? [RULES] : undefined,
   });
@@ -238,4 +242,9 @@ if (import.meta.main) {
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+}
+
+/** The orchestrator's memory settings, from the config. */
+export function memorySettings(c: Config): MemorySettings {
+  return { compactAtTokens: c.orchestratorCompactAtTokens, autoCompactWindow: c.orchestratorAutoCompactWindow, freshStartAfter: c.orchestratorFreshStartAfter, instructions: c.orchestratorCompactInstructions };
 }
