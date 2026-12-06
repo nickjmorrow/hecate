@@ -116,7 +116,10 @@ public enum EventText {
         case "verify_started": return ("Independent check started", nil)
         case "verdict": return (d["result"]?.string == "pass" ? "Check passed" : "Check failed", d["text"]?.string)
         case "task_sent_back": return ("Sent back", d["reason"]?.string)
-        case "task_done": return ("Done", d["summary"]?.string)
+        // A task on Hecate's own code also says where its work went (merged, or waiting on a branch).
+        case "task_done":
+            let said = [d["summary"]?.string, d["landNote"]?.string].compactMap(\.self)
+            return ("Done", said.isEmpty ? nil : said.joined(separator: "\n"))
         case "task_failed": return ("Failed", d["reason"]?.string)
         case "budget_blocked": return ("Stopped by the spend cap", d["reason"]?.string)
         case "user_message": return ("You said", d["text"]?.string)

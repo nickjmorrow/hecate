@@ -1,0 +1,130 @@
+// Work on Hecate's own code. The hub and runner run from this checkout, so a task here must never edit it in place:
+// it gets its own clone under .worktrees/ (ignored by git), works and is checked there like any task, and its
+// commit comes back to this repo as a branch, fast-forwarded only when this checkout is clean. Nothing here restarts
+// the hub or runner, builds or installs; the sandbox keeps the agent from signalling them or writing outside its
+// clone. A clone and not a git worktree: everything git writes for the task stays inside the clone, and the clone's
+// .git (which the agent can write) is never read by git running outside the sandbox.
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { SAFE_GIT, sandboxedExec } from "./check.ts";
+
+/** This checkout: the one the running hub and runner were started from. */
+export const OWN_REPO = resolve(import.meta.dirname, "..", "..");
+
+const real = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
+export function isOwnRepo(path: string, own: string): boolean {
+  return real(path) === real(own);
+}
+
+/** The task's branch name, here and in its clone. */
+export const branchFor = (taskId: string) => `hecate/${taskId.slice(0, 8)}`;
+
+/** Where the task's clone lives. */
+export const copyFor = (own: string, taskId: string) => join(own, ".worktrees", taskId.slice(0, 8));
+
+/** git in this (trusted) repo, with its own config and hooks. */
+const gitHere = (own: string, args: string[]) => execFileSync("/usr/bin/git", ["-C", own, ...args], { encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+/**
+ * The task's clone, made from this repo's HEAD the first time (a resumed task keeps its own). The commit identity
+ * and signing settings are copied into it, as they come from his global config, which tasks' git doesn't read.
+ */
+export function workCopy(own: string, taskId: string): string {
+  const copy = copyFor(real(own), taskId);
+  if (existsSync(join(copy, ".git"))) return copy;
+  removeCopy(copy);
+  mkdirSync(join(own, ".worktrees"), { recursive: true });
+  // No hardlinks: the agent may write anything in its clone, and a shared object file would reach this repo.
+  execFileSync("/usr/bin/git", [...SAFE_GIT, "clone", "--quiet", "--no-hardlinks", "--no-local", own, copy], { timeout: 120_000, stdio: "ignore" });
+  const g = (args: string[]) => execFileSync("/usr/bin/git", ["-C", copy, ...args], { timeout: 60_000, stdio: "ignore" });
+  g(["checkout", "--quiet", "-B", branchFor(taskId)]);
+  for (const key of ["user.name", "user.email", "commit.gpgsign", "gpg.format", "user.signingkey", "gpg.ssh.program", "gpg.program"]) {
+    let value = "";
+    try {
+      value = gitHere(own, ["config", "--get", key]);
+    } catch {
+      continue; // not set
+    }
+    if (value) g(["config", key, value]);
+  }
+  // Its packages are this checkout's (read-only to the agent: the sandbox writes only inside the clone). The link is
+  // never committed: excluded here, and a branch holding node_modules is never merged.
+  if (existsSync(join(own, "node_modules")) && !existsSync(join(copy, "node_modules"))) {
+    symlinkSync(join(own, "node_modules"), join(copy, "node_modules"));
+    appendFileSync(join(copy, ".git", "info", "exclude"), "\nnode_modules\n");
+  }
+  return copy;
+}
+
+export interface Landed {
+  branch: string;
+  /** Fast-forwarded into this checkout. */
+  merged: boolean;
+  /** What he needs to know, in words. */
+  note: string;
+}
+
+/**
+ * Brings a passed task's commits back from its clone as branch hecate/<id>. git in the clone runs in the sandbox
+ * (as every git call on an agent's folder does) and only writes a bundle; this repo reads that file, so nothing in
+ * the clone's config ever runs out here. This checkout is fast-forwarded only when it is on that branch's base,
+ * with nothing uncommitted; otherwise the branch waits for him. The clone is removed once the branch is here.
+ */
+export async function land(own: string, copy: string, taskId: string, base: string, s: { privatePaths: string[]; hubPort: number }): Promise<Landed> {
+  const branch = branchFor(taskId);
+  const bundle = join(copy, ".hecate-land.bundle");
+  const made = await sandboxedExec(["/usr/bin/git", ...SAFE_GIT, "bundle", "create", bundle, "HEAD", `^${base}`], {
+    projectPath: copy,
+    privatePaths: s.privatePaths,
+    hubPort: s.hubPort,
+    timeoutMs: 60_000,
+    maxBuffer: 1 << 16,
+    env: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+  });
+  if (!made.ok) return { branch, merged: false, note: `Its work is in ${copy}, which couldn't be bundled back into the repo.` };
+  try {
+    // fsck: malformed trees (path or symlink tricks) are refused before they reach this repo.
+    gitHere(own, [...SAFE_GIT, "-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", bundle, `+HEAD:refs/heads/${branch}`]);
+  } catch {
+    return { branch, merged: false, note: `Its work is in ${copy}; fetching it back into the repo failed.` };
+  }
+  removeCopy(copy);
+  // node_modules (the link to this checkout's packages) committed by the agent would replace the real one.
+  if (gitHere(own, ["ls-tree", "--name-only", branch, "node_modules"]) !== "") {
+    return { branch, merged: false, note: `On branch ${branch}: it commits node_modules, so it was not merged. Look at it before merging.` };
+  }
+  const head = gitHere(own, ["rev-parse", "HEAD"]);
+  const clean = gitHere(own, ["status", "--porcelain"]) === "";
+  const onBase = head === gitHere(own, ["rev-parse", base]);
+  if (!clean || !onBase) {
+    return { branch, merged: false, note: `On branch ${branch}: the checkout ${clean ? "has moved on since the task started" : "has uncommitted changes"}, so it was left for you to merge.` };
+  }
+  try {
+    gitHere(own, ["merge", "--quiet", "--ff-only", branch]);
+  } catch {
+    return { branch, merged: false, note: `On branch ${branch}: it couldn't be fast-forwarded, so it was left for you to merge.` };
+  }
+  return { branch, merged: true, note: `Merged into the checkout from ${branch}. The hub and runner load it when they're next restarted; app changes need a build, which stages beside the running app.` };
+}
+
+/** Removes a task's clone; one the agent made hard to remove (a read-only folder) is left, never an error. */
+export function removeCopy(copy: string): void {
+  try {
+    rmSync(copy, { recursive: true, force: true });
+  } catch {
+    try {
+      execFileSync("/bin/chmod", ["-R", "u+w", copy], { stdio: "ignore", timeout: 30_000 });
+      rmSync(copy, { recursive: true, force: true });
+    } catch {
+      // left in .worktrees/ (ignored by git)
+    }
+  }
+}

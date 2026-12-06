@@ -126,6 +126,16 @@
                     .padding(.horizontal, 10).padding(.bottom, 10)
                     .accessibilityElement(children: .combine)
                 }
+                if AppUpdate.shared.ready {
+                    Button { AppUpdate.shared.restartNow() } label: {
+                        Text(AppUpdate.line).font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10).padding(.bottom, 10)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Quits Hecate and opens the new version")
+                }
                 Button { pick = .tab(.costs) } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Costs").font(LookA.text(12)).foregroundStyle(pick == .tab(.costs) ? LookA.ink : LookA.costs)

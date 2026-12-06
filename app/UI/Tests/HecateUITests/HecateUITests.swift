@@ -338,3 +338,35 @@ let inboxJSON = """
         #expect(!PushToTalk.rightOptionDown(leftHeld), "the left ⌥ still held doesn't hide the right one's release")
     }
 #endif
+
+#if os(macOS)
+    /// A staged build goes in only when whole, and a swap leaves the new copy in place and nothing behind.
+    @Test func stagedBuildSwapsIn() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("hecate-update-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        func bundle(_ url: URL, _ mark: String, executable: Bool = true) throws {
+            try fm.createDirectory(at: url.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+            try Data(mark.utf8).write(to: url.appendingPathComponent("Contents/Info.plist"))
+            if executable {
+                let exe = url.appendingPathComponent("Contents/MacOS/Hecate")
+                try Data("#!/bin/sh\n".utf8).write(to: exe)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+            }
+        }
+        let app = dir.appendingPathComponent("Hecate.app")
+        let staged = AppUpdate.staged(for: app)
+        #expect(staged.lastPathComponent == ".Hecate.app.staged")
+        try bundle(app, "old")
+        #expect(!AppUpdate.swapIn(app))  // nothing staged
+        try bundle(staged, "new", executable: false)
+        #expect(!AppUpdate.isComplete(staged))
+        #expect(!AppUpdate.swapIn(app))  // half a bundle is left alone
+        try fm.removeItem(at: staged)
+        try bundle(staged, "new")
+        #expect(AppUpdate.swapIn(app))
+        #expect(try String(contentsOf: app.appendingPathComponent("Contents/Info.plist"), encoding: .utf8) == "new")
+        #expect(!fm.fileExists(atPath: staged.path))
+        #expect(try fm.contentsOfDirectory(atPath: dir.path) == ["Hecate.app"])
+    }
+#endif

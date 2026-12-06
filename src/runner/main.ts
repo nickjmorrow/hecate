@@ -50,6 +50,8 @@ export interface StartRunner {
   agentCommitIdentity?: { name: string; email: string } | null;
   /** What Automatic asks, in order (default: the rules, then Haiku). The stand-in model uses the rules only. */
   classifiers?: Classifier[];
+  /** Hecate's own checkout, whose tasks work in a clone (default: the one this runs from). */
+  ownRepo?: string | null;
   /** The orchestrator agent: its token (for its tools only). Left out, it does not run. */
   orchestrator?: { token: string };
   log?: (s: string) => void;
@@ -99,6 +101,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
     privatePaths: [home(), join(homedir(), ".hecate"), ...(o.privatePaths ?? [])],
     maxSendBacks: (o.maxRounds ?? 3) - 1,
     agentCommitIdentity: o.agentCommitIdentity ?? null,
+    ownRepo: o.ownRepo,
     runLimitMs: o.runLimitMs ?? 60 * 60_000,
     idleLimitMs: o.idleLimitMs ?? 20 * 60_000,
     controlMs: o.pollMs ?? 1000,

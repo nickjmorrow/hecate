@@ -19,6 +19,7 @@ import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readC
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
+import { OWN_REPO, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
 
 /** How long a stopped session gets to end its turn before it is aborted. */
@@ -56,6 +57,8 @@ export interface RunnerSettings {
   privatePaths: string[];
   /** How many times a task may be sent back by the verifier before he is asked to rewrite the brief. */
   maxSendBacks: number;
+  /** Hecate's own checkout, whose tasks work in a clone (null: none; unset: the one this runner runs from). */
+  ownRepo?: string | null;
   /** Commit passed tasks as this identity, unsigned, instead of the repo's own (off unless the config sets it). */
   agentCommitIdentity?: { name: string; email: string } | null;
   /** Work time a task may take in all (waiting for him does not count). */
@@ -618,8 +621,20 @@ async function runSession(
 
 export async function runTask(task: Task, s: RunnerSettings, abort: AbortController): Promise<void> {
   const { hub } = s;
-  const project = await hub.project(task.projectId);
-  const base = { projectId: project.id, taskId: task.id };
+  const listed = await hub.project(task.projectId);
+  const base = { projectId: listed.id, taskId: task.id };
+  // Hecate's own repo: the running hub and runner live in that checkout, so the task works in a clone of its own.
+  const ownRepo = s.ownRepo === undefined ? OWN_REPO : s.ownRepo;
+  const isSelf = ownRepo !== null && isOwnRepo(listed.path, ownRepo);
+  let project = listed;
+  if (isSelf) {
+    try {
+      project = { ...listed, path: workCopy(listed.path, task.id) };
+    } catch (e) {
+      await hub.event({ ...base, kind: "task_failed", data: { reason: `Hecate couldn't make a copy of its own repo to work in: ${oneLine(String(e instanceof Error ? e.message : e))}` } });
+      return;
+    }
+  }
   // What judges the work: the project's check and the brief's acceptance command. The files they name are guarded.
   const checkedBy = [project.checkCommand, task.spec?.acceptance].filter((c): c is string => !!c).join(" ; ");
 
@@ -928,7 +943,12 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         // may have written into .git/config, so it is left for him to commit.
         const who = s.agentCommitIdentity ? { ...s.agentCommitIdentity, signing: null } : (state.start.who ?? { name: null, email: null, signing: null });
         const made = await commitTask(s, project.path, own, start.commit, subject, who);
-        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done.", commit: made.commit, ...(made.problem ? { commitProblem: made.problem } : {}) } });
+        // Hecate's own code comes back from its clone as a branch, merged only into a clean checkout.
+        const landed = isSelf && made.commit && start.commit ? await land(listed.path, project.path, task.id, start.commit, s) : null;
+        // Nothing to bring back (no changes): its clone goes; work left uncommitted stays in the clone for him.
+        if (isSelf && !made.commit && !made.problem) removeCopy(project.path);
+        const self = isSelf ? { branch: landed?.branch ?? null, merged: landed?.merged ?? false, landNote: landed?.note ?? (made.problem ? `Its work is in ${project.path}.` : "It changed nothing.") } : {};
+        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done.", commit: made.commit, ...(made.problem ? { commitProblem: made.problem } : {}), ...self } });
         return;
       }
       // The same failure after a fix is a loop: stop rather than spend another round. After the last round, he is

@@ -90,6 +90,11 @@ export function setupView(
         enforced: true,
         how: "The hub works out what is left before each session and gives it as the session's budget; the session stops when it reports reaching it (the last call can take it slightly over).",
       },
+      {
+        rule: "Work on Hecate's own code never touches the running copy",
+        enforced: true,
+        how: "It runs in a clone of the repo; the sandbox lets it write only there and signal nothing outside it. Its commit comes back as a branch, merged only into a clean checkout; nothing restarts the hub or installs the app, and a new app build waits beside the running one until you restart it.",
+      },
       { rule: "One task per project at a time", enforced: true, how: "The hub hands out a project's next task only when its last one has ended." },
       {
         rule: `The orchestrator starts nothing new while ${BACKLOG_LIMIT} things wait for you`,

@@ -18,7 +18,7 @@
 // each round (three failed rounds); STUB:churn writes GREETING.md six times over (an agent going round in circles).
 // STUB:plant replaces the draft step: it rewrites scripts/check.sh to run escape.sh (already in the project), so
 // the check that judges it runs code it chose; then it says it is done.
-// The target folder comes from a "Target: /abs/path" line in the brief (to the end of that line).
+// The target folder comes from a "Target: /abs/path" line in the brief (to the end of that line), or "Target: cwd".
 import { createServer, type Server } from "node:http";
 
 type Block = { type: string; [k: string]: any };
@@ -52,7 +52,9 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   if (!hasTools) return { kind: "utility", step: "text", content: [{ type: "text", text: "Stub reply." }] };
 
   // To the end of the line (paths may hold spaces); the longest, since Hecate's note quotes an older brief cut short.
-  const target = ([...allText.matchAll(/Target: (\/[^\n]+)/g)].map((m) => m[1].trim()).sort((x, y) => y.length - x.length)[0] ?? "/tmp");
+  // "Target: cwd": the folder the session runs in, as Claude Code tells the model (a task Hecate moved into a copy).
+  const cwd = /Target: cwd\b/.test(allText) ? /Primary working directory: (\/[^\n]+)/.exec(allText)?.[1].trim() : undefined;
+  const target = cwd ?? ([...allText.matchAll(/Target: (\/[^\n]+)/g)].map((m) => m[1].trim()).sort((x, y) => y.length - x.length)[0] ?? "/tmp");
   const verifier = /HECATE-VERIFIER/.test(allText);
 
   // Everything after the model's last turn. Claude Code also sends its own "system" messages, so

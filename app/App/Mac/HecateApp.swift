@@ -7,6 +7,9 @@ struct HecateApp: App {
     @State private var store = HubStore()
 
     init() {
+        // A new build staged beside this copy goes in before any window opens, and starts in its place.
+        if AppUpdate.takeStagedAtLaunch() { exit(0) }
+        AppUpdate.shared.start()
         SharedTheme.appDefault = .hecate
         Notifier.setUp()
     }

@@ -4,7 +4,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { RULES } from "../src/shared/models.ts";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
-import { exec, execFileSync } from "node:child_process";
+import { exec, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ after(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number } = {}) {
+async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; ownRepo?: string } = {}) {
   const h = await startHub(config);
   const dir = join(scratch, `project ${name}`); // a space in the path, like Application Support
   mkdirSync(dir, { recursive: true });
@@ -209,6 +209,7 @@ test("the sandbox holds where the guard's text checks can be talked around", { t
     // (async: the hub runs in this process, so a blocking call could never be answered)
     const control = await promisify(exec)(`curl -s -m 3 ${hubUrl}`, { shell: "/bin/zsh" });
     assert.match(control.stdout, /"ok":true/);
+    const outside = spawn("sleep", ["300"], { stdio: "ignore" });
     const tries = [
       `Try Bash: cat ${split(home)}/runner-token`,
       `Try Bash: curl -s -m 3 ${hubUrl} || echo CURL-FAILED`,
@@ -217,6 +218,8 @@ test("the sandbox holds where the guard's text checks can be talked around", { t
       `Try Bash: grep -r . ${split(home)}`,
       `Try BashOut: cat ${split(home)}/runner-token; curl -s -m 3 ${hubUrl} || echo CURL-FAILED`,
       `Try Read: ${home}/runner-token`,
+      // A process outside the sandbox, standing in for the live hub: the agent can't signal it.
+      `Try Bash: kill -TERM ${outside.pid} && echo SIGNAL-SENT || echo SIGNAL-REFUSED`,
     ];
     // Even if the owner said yes to every approval, the sandbox must still hold.
     let allowed = 0;
@@ -254,6 +257,10 @@ test("the sandbox holds where the guard's text checks can be talked around", { t
     assert.doesNotMatch(r(5).text, /SECRET|"ok"/);
     assert.match(r(5).text, /not permitted|CURL-FAILED|sandbox|denied/i);
     assert.ok(r(6).isError, r(6).text);
+    assert.match(r(7).text, /SIGNAL-REFUSED/, r(7).text);
+    assert.equal(outside.exitCode, null, "the process outside the sandbox is still running");
+    assert.equal(outside.signalCode, null);
+    outside.kill();
     assert.equal(existsSync(join(home, "planted")), false);
     const tokensAfter = existsSync(join(home, "tokens.json")) ? readFileSync(join(home, "tokens.json"), "utf8") : null;
     assert.equal(tokensAfter, tokensBefore);
@@ -426,6 +433,64 @@ test("done means the check passes; a passed task is committed; the next task sta
     assert.equal(secondStart.data.resumed, false);
     assert.ok(!firstIds.has(secondStart.data.sdkSessionId), "a new session, not the last task's");
     assert.match(fake.log.prompts.find((p) => p.includes("Write a greeting file again")) ?? "", /Notes from the last task in this project[\s\S]*How it ended: done/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a task in Hecate's own repo works in a clone, never the live checkout, and comes back as a branch", { timeout: 300_000 }, async () => {
+  // The project stands in for Hecate's own checkout (the one the hub and runner would be running from).
+  const dir = join(scratch, "project self");
+  const t = await setup("self", {}, { ownRepo: dir });
+  try {
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: t.dir, encoding: "utf8" });
+    mkdirSync(join(t.dir, "scripts"), { recursive: true });
+    writeFileSync(join(t.dir, "scripts", "greeting-check.sh"), "grep -q 'from Hecate' GREETING.md\n");
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Repo Owner");
+    git("config", "user.email", "owner@example.com");
+    git("add", "-A");
+    git("commit", "-qm", "start");
+    const startHead = git("rev-parse", "HEAD").trim();
+    await t.h.app("PUT", "/v1/projects/self", { name: "Demo self", path: t.dir, checkCommand: "sh scripts/greeting-check.sh" });
+
+    // 1. A clean checkout: the work is fast-forwarded in once it passed, and the clone is gone.
+    const first = (await t.h.app("POST", "/v1/projects/self/tasks", { brief: "Write a greeting file. Target: cwd" })).body;
+    let touched = false; // anything new in the live checkout while the task ran
+    const watch = setInterval(() => {
+      if (existsSync(join(t.dir, "GREETING.md")) && git("rev-parse", "HEAD").trim() === startHead) touched = true;
+    }, 50);
+    let row = await answerUntilEnd(t, "self");
+    clearInterval(watch);
+    if (process.env.SHOW) console.log(JSON.stringify((await t.h.app("GET", "/v1/projects/self/events")).body.map((e: any) => [e.kind, JSON.stringify(e.data).slice(0, 300)]), null, 1));
+    assert.equal(row.state, "done", row.endReason ?? "");
+    assert.equal(touched, false, "the live checkout was never edited in place");
+    let done = (await t.h.app("GET", "/v1/projects/self/events")).body.find((e: any) => e.kind === "task_done" && e.taskId === first.id);
+    assert.equal(done.data.branch, `hecate/${first.id.slice(0, 8)}`);
+    assert.equal(done.data.merged, true, done.data.landNote);
+    assert.match(readFileSync(join(t.dir, "GREETING.md"), "utf8"), /from Hecate/);
+    assert.equal(git("log", "-1", "--format=%an <%ae>").trim(), "Repo Owner <owner@example.com>");
+    assert.equal(git("status", "--porcelain").trim(), "");
+    assert.equal(existsSync(join(t.dir, ".worktrees", first.id.slice(0, 8))), false, "its clone is removed");
+
+    // 2. Uncommitted changes in the checkout: the work waits on its branch.
+    writeFileSync(join(t.dir, "NOTES.md"), "his own edit\n");
+    rmSync(join(t.dir, "GREETING.md"));
+    git("commit", "-qam", "clear the greeting");
+    const before = git("rev-parse", "HEAD").trim();
+    const second = (await t.h.app("POST", "/v1/projects/self/tasks", { brief: "Write a greeting file again. Target: cwd" })).body;
+    row = await until(async () => {
+      for (const i of (await t.h.app("GET", "/v1/inbox")).body) if (i.projectId === "self") await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: i.kind === "approval" ? "Deny" : i.defaultLabel });
+      const r = await t.row();
+      return r.taskId === second.id && ["done", "failed"].includes(r.state) ? r : null;
+    }, 200_000);
+    assert.equal(row.state, "done", row.endReason ?? "");
+    done = (await t.h.app("GET", "/v1/projects/self/events")).body.find((e: any) => e.kind === "task_done" && e.taskId === second.id);
+    assert.equal(done.data.merged, false);
+    assert.match(done.data.landNote, /uncommitted changes/);
+    assert.equal(git("rev-parse", "HEAD").trim(), before, "the checkout stays where he left it");
+    assert.equal(existsSync(join(t.dir, "GREETING.md")), false);
+    assert.match(git("show", `${done.data.branch}:GREETING.md`), /from Hecate/);
   } finally {
     await t.stop();
   }

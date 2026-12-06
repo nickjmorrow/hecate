@@ -32,6 +32,9 @@
 
         public var body: some View {
             Text(MenuBarText.summary(waiting: store.inbox.count, live: store.live))
+            if AppUpdate.shared.ready {
+                Button(AppUpdate.line) { AppUpdate.shared.restartNow() }
+            }
             if !store.inbox.isEmpty {
                 Divider()
                 ForEach(store.inbox.prefix(MenuBarText.most)) { item in
