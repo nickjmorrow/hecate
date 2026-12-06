@@ -17,7 +17,7 @@ A personal orchestration app for Claude agents: a hub and a runner on one Mac st
 - **Talk instead of typing (Mac)**: hold the right ⌥ key, or click the microphone beside a message box, and what you say appears in the box as you speak, for you to edit and send. Recognition is Apple's speech recogniser with on-device recognition required, so nothing you say leaves the Mac; macOS asks once for the microphone and speech recognition. Typing, editing or sending while it listens stops it and keeps your text. A short tap of ⌥, or ⌥ used to type a character, doesn't start it, and leaving the app stops it.
 - **The work as a graph**: the Work screen shows each thing you asked the orchestrator for, the tasks it started for it (a retry stays with its request), and each task's line through the loop: brief, work, check, done, with its round, cost and the latest note (waiting for you, sent back and why, the commit). Stop a running task or retry a project's last failed one in place, or tell the orchestrator to change the plan for a request. Tasks it started on its own and tasks you started yourself are listed under it. Worked out from events, like the board.
 - **How it works, in the app**: a screen of the loop every task goes round (with your current limits) and the harness around it, each rule marked as enforced by code or guidance only.
-- **Live apps**: the Mac and iPhone apps refresh whenever the hub's event stream says something changed. Each install has its own token. On the Mac, a sidebar (Orchestrator, Work, Board, Inbox with its count, Costs, How it works) and the board's project list beside the picked project's page; on iPhone, tabs.
+- **Live apps**: the Mac and iPhone apps refresh whenever the hub's event stream says something changed. Each install has its own token. On the Mac, look A: a sidebar with the orchestrator, every project and its state, Inbox with its count, Work, Board and How it works, and the month's costs at the foot; the orchestrator's chat shows the tasks it started under each request, and their approvals answered in place; on iPhone, tabs.
 - **A stand-in model**: a local fake of the Anthropic Messages API runs the whole path (the real SDK, real hooks) with no key and no cost.
 
 ## How it works
@@ -103,7 +103,7 @@ First version, run on one Mac. Checked: the full path on the stand-in model; one
 
 ## Design
 
-Every screen's look comes from [Juice](https://tryjuice.ai), not from scratch: a short brief with real content, two to four directions, the owner picks one, and the SwiftUI screens are built 1:1 from it on SharedUI. The directions, the pick (B1, and B1 laid out for the Mac) and screenshots of the built apps are in `design/`.
+Every screen's look comes from [Juice](https://tryjuice.ai), not from scratch: a short brief with real content, two to four directions, the owner picks one, and the SwiftUI screens are built 1:1 from it on SharedUI. The directions, the picks (B1 for iPhone, look A for the Mac) and screenshots of the built apps are in `design/`.
 
 ## Project layout
 

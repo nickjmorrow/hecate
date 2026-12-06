@@ -2,10 +2,11 @@
     import SharedUI
     import SwiftUI
 
-    /// One agent's conversation, as in B1 Mac's talk design (design/juice/b1-mac-talk.html): a header with its state,
-    /// cost and model, and Stop while it runs; the transcript; and a message box. Typing to a running agent hands it
-    /// the message; with no task open, the text starts a new one. Questions and approvals are answered in place, through
-    /// the same inbox as everywhere else: a typed message is only text to the agent and approves nothing.
+    /// One agent's conversation in look A (design/juice/orch-a.html, a project's view): A's header with the project's
+    /// state, cost and model, and Stop or Retry; the transcript (his messages as bubbles, the agent's words flat, each
+    /// tool call as a collapsible row, questions and approvals as A's amber-edged card); and A's message box. Typing to a
+    /// running agent hands it the message; with no task open, the text starts a new one. Answers go through the inbox,
+    /// as everywhere else: a typed message is only text to the agent and approves nothing.
     struct ConversationPane: View {
         @Environment(HubStore.self) private var store
         let projectID: String
@@ -13,10 +14,6 @@
         @State private var draft = ""
         /// Set when the draft holds a message the agent never read (the task stopped first).
         @State private var returned = false
-        @FocusState private var typing: Bool
-        #if os(macOS)
-            @State private var dictation = Dictation()
-        #endif
 
         private static let shown = 300
 
@@ -25,46 +22,36 @@
                 if let p = store.project(projectID) {
                     header(p)
                     transcript(p)
-                    Divider().overlay(ThemeColor.line)
                     composer(p)
                 }
             }
+            .background(LookA.window)
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)") {
                 if let client = store.client, let e = try? await client.latestEvents(project: projectID, count: Self.shown) {
                     events = e
                     putBackUnsent()
                 }
             }
-            .onAppear { typing = true }
         }
+
+        private func taskOpen(_ p: ProjectRow) -> Bool { p.state.isLive || p.state == .queued || p.state == .stuck }
 
         // MARK: Header
 
         private func header(_ p: ProjectRow) -> some View {
-            PaneBar {
-                HStack(spacing: Space.s) {
-                    Text("Board / \(p.name)").textRole(.caption).foregroundStyle(ThemeColor.dim)
-                    Chip(p.state.label, tone: p.state.tone)
-                }
-            } trailing: {
-                HStack(spacing: Space.m) {
-                    Text([Money.usd(p.costUsd), model].compactMap { $0 }.joined(separator: " · "))
-                        .textRole(.caption).monospacedDigit().foregroundStyle(ThemeColor.dim)
-                    if let task = p.taskId, p.state.isLive || p.state == .queued || p.state == .stuck {
-                        Button { Task { await store.stop(task: task) } } label: {
-                            HStack(spacing: Space.xs + Space.xxs) {
-                                RoundedRectangle(cornerRadius: Space.xxs, style: .continuous).fill(ThemeColor.danger)
-                                    .frame(width: Look.dot, height: Look.dot).accessibilityHidden(true)
-                                Text("Stop")
+            HeaderA(title: p.name, subtitle: p.state.label.lowercased(), dot: LookA.color(p.state), live: p.state.isLive) {
+                HStack(spacing: 14) {
+                    Text([Money.usd(p.costUsd), model].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
+                    if let task = p.taskId, !taskOpen(p), p.state.canRetry {
+                        Button { Task { await store.retry(task: task) } } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.clockwise").font(LookA.icon(10, .bold))
+                                Text("Retry")
                             }
                         }
-                        .buttonStyle(CompactButtonStyle(primary: false, small: true))
-                            .disabled(store.sending.contains("stop-\(task)"))
-                            .help("Stop this task (Esc)")
-                    } else if let task = p.taskId, p.state.canRetry {
-                        Button { Task { await store.retry(task: task) } } label: { Label("Retry", systemImage: "arrow.clockwise") }
-                            .buttonStyle(CompactButtonStyle(primary: false, small: true))
-                            .disabled(store.sending.contains("retry-\(task)"))
+                        .buttonStyle(ActionButtonA(kind: .stop))
+                        .disabled(store.sending.contains("retry-\(task)"))
+                        .help("Queue the last brief again")
                     }
                 }
             }
@@ -81,21 +68,27 @@
             let items = Transcript.items(events)
             return ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Space.l) {
-                        ForEach(items) { TranscriptRow(item: $0) }
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ForEach(items) { TranscriptRow(item: $0, project: p.name) }
                         if p.state.isLive {
-                            Label(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…", systemImage: p.state.symbol)
-                                .textRole(.fine).foregroundStyle(p.state.tint)
+                            HStack(spacing: 8) {
+                                DotA(color: LookA.color(p.state), live: true)
+                                Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
+                            }
+                            .font(LookA.text(12)).foregroundStyle(LookA.muted)
                         }
                         Color.clear.frame(height: 0).id(Self.end)
                     }
-                    .padding(.horizontal, Space.xxl - Space.xxs)
-                    .padding(.vertical, Space.xl)
+                    .frame(maxWidth: LookA.column)
+                    .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
+                    .frame(maxWidth: .infinity)
                 }
                 .overlay {
                     if items.isEmpty {
-                        EmptyState("No conversation yet", systemImage: "bubble.left.and.text.bubble.right",
-                                   message: "Type below to give \(p.name) a task.") {}
+                        VStack(spacing: 8) {
+                            Text("No conversation yet").font(LookA.text(15, .medium)).foregroundStyle(LookA.ink)
+                            Text("Type below to give \(p.name) a task.").font(LookA.text(14)).foregroundStyle(LookA.muted)
+                        }
                     }
                 }
                 .onChange(of: items.count) { proxy.scrollTo(Self.end, anchor: .bottom) }
@@ -108,61 +101,21 @@
         // MARK: Composer
 
         private func composer(_ p: ProjectRow) -> some View {
-            let taskOpen = p.state.isLive || p.state == .queued || p.state == .stuck
-            let busy = store.sending.contains("message-\(projectID)")
-            return VStack(alignment: .leading, spacing: Space.xs) {
-                HStack(alignment: .bottom, spacing: Space.s) {
-                    // The title names the field for VoiceOver; the prompt is what shows. (An accessibilityLabel on this
-                    // field crashed the app in AppKit's accessibility code, so the name comes from the field itself.)
-                    TextField(taskOpen ? "Message to \(p.name)" : "New task for \(p.name)", text: $draft,
-                              prompt: Text(taskOpen ? "Message \(p.name)…" : "New task for \(p.name)…"), axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .textRole(.callout)
-                        .lineLimit(1...8)
-                        .focused($typing)
-                        .onKeyPress(.return, phases: .down) { press in
-                            if press.modifiers.contains(.shift) { return .ignored }
-                            send()
-                            return .handled
-                        }
-                        .onExitCommand {
-                            if let task = p.taskId, taskOpen { Task { await store.stop(task: task) } }
-                        }
-                    #if os(macOS)
-                        DictationButton(dictation: dictation, draft: $draft)
-                    #endif
-                    Button(action: send) {
-                        Image(systemName: "arrow.up").textRole(.callout, weight: .bold)
-                            .frame(width: Space.xl, height: Space.xl)
-                            .foregroundStyle(ThemeColor.onAccent)
-                            .background(ThemeColor.accent, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
-                    }
-                    .buttonStyle(.pressable)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
-                    .accessibilityLabel(taskOpen ? "Send" : "Start task")
-                }
-                .padding(.leading, Space.m)
-                .padding(.trailing, Space.s)
-                .padding(.vertical, Space.s)
-                .background(ThemeColor.field, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(ThemeColor.line))
-                if returned {
-                    Label("Not sent: the task stopped before the agent read it. Send it again, or edit it first.", systemImage: "arrow.uturn.backward.circle")
-                        .textRole(.fine).foregroundStyle(ThemeColor.warning)
-                        .padding(.leading, Space.xs)
-                }
-                #if os(macOS)
-                    DictationStatus(dictation: dictation).padding(.leading, Space.xs)
-                #endif
-                Text(taskOpen ? "↩ to send · ⇧↩ new line · Esc to stop · hold right ⌥ to talk" : "↩ to start a task · ⇧↩ new line · hold right ⌥ to talk")
-                    .textRole(.fine).foregroundStyle(ThemeColor.dim)
-                    .padding(.leading, Space.xs)
+            let open = taskOpen(p)
+            var stop: (() -> Void)?
+            if open, let task = p.taskId, !store.sending.contains("stop-\(task)") {
+                stop = { Task { await store.stop(task: task) } }
             }
-            .padding(.horizontal, Space.xl)
-            .padding(.vertical, Space.m)
-            #if os(macOS)
-                .pushToTalk(dictation, draft: $draft)
-            #endif
+            return ComposerA(draft: $draft,
+                             placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
+                             fieldName: open ? "Message to \(p.name)" : "New task for \(p.name)",
+                             model: model,
+                             stop: stop,
+                             busy: store.sending.contains("message-\(projectID)"),
+                             hints: open ? "Esc to stop · hold right ⌥ to talk" : "Starts a task · hold right ⌥ to talk",
+                             send: send,
+                             onEscape: stop,
+                             warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
         }
 
         /// A message the agent never read comes back into the box, once, ahead of anything he has typed since.
@@ -187,140 +140,48 @@
         }
     }
 
-    /// One line of the conversation.
+    /// One line of the conversation, drawn as look A draws it.
     private struct TranscriptRow: View {
         @Environment(HubStore.self) private var store
+        @Environment(\.self) private var environment
         let item: TranscriptItem
+        let project: String
 
         var body: some View {
             switch item {
             case let .owner(_, text):
-                // Named on a plain container element: a label set on selectable text is what AppKit's accessibility
-                // code is suspected of looping on.
-                HStack {
-                    Spacer(minLength: Space.xxl * 2)
-                    Text(text).textRole(.callout).foregroundStyle(ThemeColor.text).textSelection(.enabled)
-                        .padding(.horizontal, Space.m + Space.xxs)
-                        .padding(.vertical, Space.s + Space.xxs)
-                        .background(ThemeColor.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(ThemeColor.line))
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("You: \(text)")
+                UserBubbleA(text: text)
             case let .agent(_, text):
-                Text(codeSpans(Transcript.styled(text))).textRole(.callout).foregroundStyle(ThemeColor.text).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                AgentTextA(text: codeSpans(Transcript.styled(text)))
             case let .tool(_, title, result, failed):
-                StepRow(symbol: result == nil ? "circle.dotted" : failed ? "xmark.circle" : Self.symbol(title),
-                        tint: result == nil ? ThemeColor.dim : failed ? ThemeColor.danger : ThemeColor.done,
-                        title: title, detail: result)
+                ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : Self.symbol(title), title: title, detail: result)
             case let .asked(_, itemId, approval, title, answer):
                 if answer == nil, let open = store.inbox.first(where: { $0.id == itemId }) {
-                    AskCard(item: open)
+                    InboxCardA(item: open, source: project)
                 } else {
-                    StepRow(symbol: approval ? "hand.raised" : "questionmark.circle", tint: ThemeColor.info,
-                            title: "\(approval ? "Approval" : "Asked you") — \(title)",
-                            detail: answer.map { approval ? "You chose \($0)" : "You answered \u{201C}\($0)\u{201D}" } ?? "Withdrawn")
+                    ToolRowA(symbol: approval ? "hand.raised" : "questionmark",
+                             title: "\(approval ? "Approval" : "Asked you") — \(title)",
+                             detail: answer.map { approval ? "You chose \($0)" : "You answered \u{201C}\($0)\u{201D}" } ?? "Withdrawn")
                 }
-            case let .verdict(_, passed, text, at):
-                CheckNote(verdict: Verdict(result: passed ? "pass" : "fail", text: text, at: at))
+            case let .verdict(_, passed, text, _):
+                ToolRowA(symbol: passed ? "checkmark.seal" : "xmark.seal", title: passed ? "Check passed" : "Check failed", detail: text)
             case let .note(_, title, detail, kind):
-                let tint: ThemeColor = kind == "task_stopped" ? ThemeColor.dim : kind == "task_failed" || kind == "tool_denied" ? ThemeColor.danger : ThemeColor.warning
-                StepRow(symbol: kind == "task_stopped" ? "stop.circle" : "exclamationmark.circle", tint: tint, title: title, detail: detail)
+                ToolRowA(symbol: kind == "task_stopped" ? "stop" : kind == "task_done" ? "checkmark" : "exclamationmark.triangle", title: title, detail: detail)
             }
         }
 
-        @Environment(\.self) private var environment
-
-        /// Inline code as Juice drew it: monospaced, a size down, on the card color.
+        /// Inline code as A draws it: monospaced, a size down, on the tool row's colour.
         private func codeSpans(_ text: AttributedString) -> AttributedString {
             var out = text
             for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
-                out[run.range].font = .system(.caption, design: .monospaced)
-                out[run.range].backgroundColor = ThemeColor.card.resolve(in: environment)
+                out[run.range].font = LookA.mono(13)
+                out[run.range].backgroundColor = LookA.tool.resolve(in: environment)
             }
             return out
         }
 
         private static func symbol(_ title: String) -> String {
-            title.hasPrefix("Edit") || title.hasPrefix("Write") ? "pencil" : "checkmark.circle"
-        }
-    }
-
-    /// A tool call or a step: an icon, what happened, and a line under it, set off by a rule on the left.
-    private struct StepRow: View {
-        let symbol: String
-        let tint: ThemeColor
-        let title: String
-        let detail: String?
-
-        var body: some View {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                Image(systemName: symbol).textRole(.fine, weight: .semibold).foregroundStyle(tint).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text(title).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
-                    if let detail, !detail.isEmpty { Text(detail).textRole(.fine).foregroundStyle(ThemeColor.dim).lineLimit(2) }
-                }
-            }
-            .padding(.leading, Space.m)
-            .overlay(alignment: .leading) { Rectangle().fill(ThemeColor.line).frame(width: 1) }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-        }
-    }
-
-    /// An open question or approval in the conversation: its title, the exact command, and one button per answer,
-    /// the suggested one marked. Answers go through the inbox, as anywhere else.
-    private struct AskCard: View {
-        @Environment(HubStore.self) private var store
-        let item: InboxItem
-
-        private var approval: Bool { item.kind == .approval }
-
-        var body: some View {
-            VStack(alignment: .leading, spacing: Space.s + Space.xxs) {
-                HStack(spacing: Space.s) {
-                    Text(item.title).textRole(.headline, weight: .semibold).foregroundStyle(ThemeColor.text)
-                    Spacer(minLength: Space.s)
-                    Chip(approval ? "Approval" : "Question", tone: approval ? .danger : .info)
-                }
-                if let command = item.command {
-                    Text(command).mono(.caption).foregroundStyle(ThemeColor.text).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .insetSurface(compact: true)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Exact command")
-                        .accessibilityValue(command)
-                }
-                HStack(spacing: Space.s) {
-                    ForEach(item.options, id: \.label) { option in
-                        let suggested = option.label == item.defaultLabel
-                        Button { Task { await store.answer(item, with: option.label) } } label: {
-                            let ink = suggested ? (approval ? ThemeColor.danger : ThemeColor.accent) : ThemeColor.text
-                            HStack(spacing: Space.xs + Space.xxs) {
-                                Text(option.label).foregroundStyle(ink)
-                                if suggested { Text("Suggested").textRole(.fine).foregroundStyle(ink) }
-                            }
-                        }
-                        .buttonStyle(CompactButtonStyle(primary: false))
-                        .overlay {
-                            if suggested {
-                                RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-                                    .strokeBorder(approval ? ThemeColor.danger : ThemeColor.accent)
-                            }
-                        }
-                        .disabled(store.sending.contains(item.id))
-                        .help(option.text)
-                        .accessibilityHint(suggested ? "Suggested answer" : "")
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardSurface(.compact)
-            .overlay {
-                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-                    .strokeBorder((approval ? ThemeColor.danger : ThemeColor.info).opacity(Notice.outlineOpacity))
-            }
+            title.hasPrefix("Edit") || title.hasPrefix("Write") ? "pencil" : title.hasPrefix("Ran") || title.hasPrefix("Bash") ? "apple.terminal" : "checkmark"
         }
     }
 #endif

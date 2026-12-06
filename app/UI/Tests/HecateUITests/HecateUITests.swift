@@ -173,6 +173,9 @@ let inboxJSON = """
     let s = try HubJSON.decoder.decode(Setup.self, from: Data(setup.utf8))
     #expect(s.loop.map(\.value) == [nil, "60 min"])
     #expect(s.harness.map(\.enforced) == [true, false])
+    #expect(s.models == nil, "an older hub sends no models")
+    let withModels = #"{"loop":[],"harness":[],"models":{"worker":"claude-sonnet-5-5","verifier":"claude-sonnet-5-5","orchestrator":"claude-opus-5-5"}}"#
+    #expect(try HubJSON.decoder.decode(Setup.self, from: Data(withModels.utf8)).models?.orchestrator == "claude-opus-5-5")
 }
 
 #if os(macOS)

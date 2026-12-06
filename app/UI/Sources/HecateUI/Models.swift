@@ -172,6 +172,14 @@ public struct ChatMessage: Codable, Equatable, Sendable, Identifiable {
 public struct Setup: Codable, Equatable, Sendable {
     public var loop: [LoopStep]
     public var harness: [HarnessRule]
+    /// The models each kind of agent runs on (missing from an older hub).
+    public var models: Models?
+
+    public struct Models: Codable, Equatable, Sendable {
+        public var worker: String?
+        public var verifier: String?
+        public var orchestrator: String?
+    }
 
     public struct LoopStep: Codable, Equatable, Sendable {
         public var title: String

@@ -22,9 +22,10 @@ export interface HarnessRule {
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const minutes = (n: number) => (n >= 60 && n % 60 === 0 ? `${n / 60} h` : `${n} min`);
 
-export function setupView(config: Config): { loop: LoopStep[]; harness: HarnessRule[] } {
+export function setupView(config: Config): { loop: LoopStep[]; harness: HarnessRule[]; models: { worker: string; verifier: string; orchestrator: string } } {
   const rounds = config.maxRounds;
   return {
+    models: { worker: config.model, verifier: config.verifierModel, orchestrator: config.orchestratorModel },
     loop: [
       {
         title: "You ask",

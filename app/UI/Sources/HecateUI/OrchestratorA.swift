@@ -1,0 +1,182 @@
+#if os(macOS)
+    import SharedUI
+    import SwiftUI
+
+    /// The orchestrator in look A (design/juice/orch-a.html): the header with its open tasks and model; his messages as
+    /// bubbles and its replies as flat text; under each request, the tasks it started for it (a tap opens the project)
+    /// and any of their approvals, answered in place; and A's message box.
+    struct OrchestratorA: View {
+        @Environment(HubStore.self) private var store
+        @Binding var pick: MacPick
+        @Binding var draft: String
+
+        private var thinking: Bool { store.chat.last?.isOwner ?? false }
+
+        private var open: Int {
+            let all = (store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])
+            return all.filter { !$0.ended }.count
+        }
+
+        var body: some View {
+            VStack(spacing: 0) {
+                HeaderA(title: "Orchestrator", subtitle: open == 0 ? nil : open == 1 ? "1 active task" : "\(open) active tasks",
+                        dot: thinking || open > 0 ? LookA.working : LookA.stopped, live: thinking || open > 0) {
+                    if let model = store.setup?.models?.orchestrator { Text(ModelName.display(model)) }
+                }
+                transcript
+                ComposerA(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
+                          model: store.setup?.models?.orchestrator.map(ModelName.display),
+                          busy: store.sending.contains("chat"), hints: "Hold right ⌥ to talk · ⇧↩ new line", send: send)
+            }
+            .background(LookA.window)
+            .task {
+                store.graphWatchers += 1
+                await store.loadGraph()
+                await store.loadSetup()
+            }
+            .onDisappear { store.graphWatchers -= 1 }
+        }
+
+        private var transcript: some View {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        ForEach(turns) { turn in
+                            switch turn {
+                            case let .owner(m): UserBubbleA(text: m.text, time: m.at)
+                            case let .reply(m): AgentTextA(text: Transcript.styled(m.text))
+                            case let .tasks(_, tasks): TasksForRequest(tasks: tasks, pick: $pick)
+                            }
+                        }
+                        if thinking {
+                            Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
+                                  systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
+                                .font(LookA.text(12)).foregroundStyle(LookA.muted)
+                        }
+                        Color.clear.frame(height: 0).id("end")
+                    }
+                    .frame(maxWidth: LookA.column)
+                    .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
+                    .frame(maxWidth: .infinity)
+                }
+                .overlay {
+                    if store.chat.isEmpty {
+                        VStack(spacing: 8) {
+                            Text("Ask for anything").font(LookA.text(15, .medium)).foregroundStyle(LookA.ink)
+                            Text("Say what you want done. The orchestrator picks the projects, writes the briefs, starts the agents and tells you how it went.")
+                                .font(LookA.text(14)).foregroundStyle(LookA.muted).multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: 420)
+                    }
+                }
+                .onChange(of: store.chat.count) { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: turns.count) { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: store.inbox.count) { proxy.scrollTo("end", anchor: .bottom) }
+                .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+            }
+        }
+
+        /// The conversation with each request's tasks placed after its replies, before his next message.
+        private var turns: [Turn] {
+            let byRequest = Dictionary((store.graph?.requests ?? []).map { ($0.id, $0.tasks) }, uniquingKeysWith: { a, _ in a })
+            var out: [Turn] = []
+            var request: String?
+            func close() {
+                if let request, let tasks = byRequest[request], !tasks.isEmpty { out.append(.tasks(request, tasks)) }
+            }
+            for m in store.chat {
+                if m.isOwner {
+                    close()
+                    request = m.id
+                    out.append(.owner(m))
+                } else {
+                    out.append(.reply(m))
+                }
+            }
+            close()
+            return out
+        }
+
+        private enum Turn: Identifiable {
+            case owner(ChatMessage)
+            case reply(ChatMessage)
+            case tasks(String, [GraphTask])
+
+            var id: String {
+                switch self {
+                case let .owner(m), let .reply(m): m.id
+                case let .tasks(r, _): "tasks-\(r)"
+                }
+            }
+        }
+
+        private func send() {
+            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            draft = ""
+            Task { if await !store.say(text) { draft = text } }
+        }
+    }
+
+    /// The tasks started for one request as A's task list, then any approvals or questions they wait on.
+    private struct TasksForRequest: View {
+        @Environment(HubStore.self) private var store
+        let tasks: [GraphTask]
+        @Binding var pick: MacPick
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 14) {
+                TaskListA(rows: tasks.map(row), open: { id in
+                    if let t = tasks.first(where: { $0.id == id }) { pick = .project(t.projectId) }
+                })
+                // A project has one open task at a time, so an open item of a project whose task here is open is that task's.
+                ForEach(store.inbox.filter { item in tasks.contains { !$0.ended && $0.projectId == item.projectId } }) { item in
+                    InboxCardA(item: item, source: tasks.first { $0.projectId == item.projectId }?.project)
+                }
+            }
+        }
+
+        private func row(_ t: GraphTask) -> TaskListA.Row {
+            let stage = t.current
+            let (word, color, live): (String, ThemeExtra, Bool) = switch (stage?.key, stage?.status) {
+            case (_, .waiting?): ("waiting on you", LookA.waiting, false)
+            case (.done?, .done?): ("done", LookA.done, false)
+            case (_, .failed?): ("failed", LookA.failed, false)
+            case (_, .halted?): ("stopped", LookA.stopped, false)
+            case (.check?, _): ("checking", LookA.working, true)
+            case (.work?, .active?): ("working", LookA.working, true)
+            default: ("queued", LookA.stopped, false)
+            }
+            var meta = [word]
+            if t.round > 1 { meta.append("round \(t.round)") }
+            meta.append(Money.usd(t.costUsd))
+            return .init(id: t.id, dot: color, live: live, project: t.project, what: t.objective,
+                         meta: meta.joined(separator: " · "), quiet: word == "queued")
+        }
+    }
+
+    /// An open question or approval in A's approval card: the suggested answer first and filled ("Deny (suggested)").
+    struct InboxCardA: View {
+        @Environment(HubStore.self) private var store
+        let item: InboxItem
+        let source: String?
+
+        var body: some View {
+            ApprovalCardA(title: item.title, source: source, command: item.command) {
+                ForEach(ordered, id: \.label) { option in
+                    let suggested = option.label == item.defaultLabel
+                    Button(suggested ? "\(option.label) (suggested)" : option.label) {
+                        Task { await store.answer(item, with: option.label) }
+                    }
+                    .buttonStyle(ApprovalButtonA(suggested: suggested))
+                    .disabled(store.sending.contains(item.id))
+                    .help(option.text)
+                }
+            }
+        }
+
+        private var ordered: [Option] {
+            item.options.filter { $0.label == item.defaultLabel } + item.options.filter { $0.label != item.defaultLabel }
+        }
+    }
+#endif

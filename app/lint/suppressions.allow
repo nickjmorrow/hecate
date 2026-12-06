@@ -3,3 +3,4 @@
 # A file the SharedUI rules cannot apply to: file | exclude | reason   (no comment in the code)
 # lint/shared-ui/shared-ui-lint fails on any swiftlint:disable or swiftformat:disable in app code that is not listed here,
 # and on any line here that is no longer in the code.
+UI/Sources/HecateUI/LookAType.swift | exclude | wraps the font API: look A's fixed sizes, copied 1:1 from its drawing, for the Mac, which has no Dynamic Type

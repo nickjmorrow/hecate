@@ -16,23 +16,17 @@ import SwiftUI
 // Deliberate differences: B1's blue selection is the .hecate violet accent (shared design package); the tab bar is
 // the system one.
 //
-// On the Mac (design/juice/b1-mac.html, the owner's pick for the Mac): a sidebar (Board, Inbox with its count, Costs;
-// "Hub" and the Live pill at the foot) in place of tabs; Board as two panes, the list beside the picked project's
-// page; Inbox and Costs as a centred column. See MacShell.swift. Juice drew no Mac Costs: it is the iPhone B1 Costs
-// in the same shell. The primary button is SharedUI's (the violet accent), not B1's white one.
+// On the Mac the shell, the orchestrator, a project's conversation and the message box are look A (LookA.swift,
+// design/juice/orch-a.html); Work, Board, Inbox, Costs and How it works keep B1's cards as a centred column under A's
+// header. The primary button is SharedUI's (the violet accent), not B1's white one.
 
 enum Look {
     static let cardGap = Space.s + Space.xxs
     static let sectionGap = Space.l
     /// B1's state dot.
     static let dot = Space.s
-    /// B1 Mac: the sidebar, the board's list pane, a pane's toolbar, and the inbox column.
-    static let sidebarWidth: CGFloat = 224
-    static let listWidth: CGFloat = 388
-    static let toolbarHeight: CGFloat = 54
+    /// The Mac's centred column (Work, Inbox, Costs, How it works).
     static let columnWidth: CGFloat = 680
-    /// The traffic lights' room above the sidebar's rows.
-    static let titleBarRoom: CGFloat = 52
     /// A tinted note's fill over its tone.
     static let tintFill = 0.1
     static let pressedOpacity = 0.8
