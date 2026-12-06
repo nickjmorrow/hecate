@@ -30,6 +30,15 @@ let inboxJSON = """
     #expect(board.spend.monthCapUsd == 25)
 }
 
+@Test func decodesTheWorkspace() throws {
+    let json = #"{"root":"/x","projects":[{"name":"alpha","path":"/x/alpha","hecateId":null,"sessionCount":2,"lastActivity":"2026-12-01T10:00:00.000Z","recent":[{"id":"s1","title":"Parser fix","lastActivity":"2026-12-01T10:00:00.000Z","branch":"main"}]},{"name":"gamma","path":"/x/gamma","hecateId":"g","sessionCount":0,"lastActivity":null,"recent":[]}],"problems":[]}"#
+    let w = try HubJSON.decoder.decode(Workspace.self, from: Data(json.utf8))
+    #expect(w.projects.map(\.name) == ["alpha", "gamma"])
+    #expect(w.projects[0].recent.first?.branch == "main")
+    #expect(w.projects[1].lastActivity == nil)
+    #expect(w.projects[1].hecateId == "g")
+}
+
 @Test func decodesInboxItems() throws {
     let items = try HubJSON.decoder.decode([InboxItem].self, from: Data(inboxJSON.utf8))
     #expect(items.first?.kind == .approval)

@@ -16,6 +16,8 @@ export interface Config {
   verifierModel: string;
   /** Hosts agent sessions' shell commands may reach. Everything else, the hub included, is refused by the sandbox. */
   allowedDomains: string[];
+  /** His projects folder: each folder in it is listed with its Claude Code sessions. */
+  projectsDir: string;
 }
 
 export const DEFAULTS: Config = {
@@ -26,6 +28,7 @@ export const DEFAULTS: Config = {
   model: "claude-sonnet-5-5",
   verifierModel: "claude-sonnet-5-5",
   allowedDomains: ["registry.npmjs.org"],
+  projectsDir: "~/Projects",
 };
 
 export function home(): string {

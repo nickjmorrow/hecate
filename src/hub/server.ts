@@ -6,7 +6,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Store, HttpError } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
-import { roleFor, type Config, type Role } from "./config.ts";
+import { expand, roleFor, type Config, type Role } from "./config.ts";
+import { workspace } from "./workspace.ts";
 import { EVENT_KINDS, TASK_ENDS, type Budget, type EventKind, type Option } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
@@ -85,6 +86,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("GET", "/v1/board", ["app", "runner"], () => board(store, config.monthlyCapUsd));
 
+  route("GET", "/v1/workspace", ["app"], () => workspace(expand(config.projectsDir), store.projects()));
   route("GET", "/v1/projects/:id", ["app", "runner"], (_r, _b, p) => store.project(p.id) ?? fail(404, "no such project"));
   route("PUT", "/v1/projects/:id", ["app"], (_r, b, p) => store.upsertProject({ ...b, id: p.id }));
   route("GET", "/v1/projects/:id/events", ["app", "runner"], (_r, _b, p, url) => {

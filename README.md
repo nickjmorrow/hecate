@@ -26,7 +26,7 @@ A personal orchestration app for Claude agents: a hub and a runner on one Mac st
                                  └─ verifier session (read-only)
 ```
 
-- **Hub** (`src/hub`): one SQLite file of projects, tasks, events, inbox items, goals and costs, behind a small HTTP API. Listens on `127.0.0.1` only and checks a bearer token on every call; tokens are stored as SHA-256 hashes. App tokens can read the board, answer the inbox, send messages and stop or retry tasks; only the runner token can post events and costs.
+- **Hub** (`src/hub`): one SQLite file of projects, tasks, events, inbox items, goals and costs, behind a small HTTP API. Listens on `127.0.0.1` only and checks a bearer token on every call; tokens are stored as SHA-256 hashes. App tokens can read the board, list every project folder with its Claude Code sessions (read through the Agent SDK's `listSessions`, never written), answer the inbox, send messages and stop or retry tasks; only the runner token can post events and costs.
 - **Runner** (`src/runner`): claims tasks, starts or resumes the project's session, turns each SDK message into a hub event, and holds questions and approvals in the PreToolUse hook until the inbox answers. `guard.ts` decides which calls need the owner's yes (deletes, pushes, `sudo`, system settings); it reads command text, so it is not the boundary. The sandbox is.
 - **Stand-in model** (`src/stub`): plays scripted sessions, including one that tries the known ways out of the sandbox, so the tests prove the boundary holds.
 - **App** (`app/`): a Swift package of screens (`app/UI`) and an XcodeGen project for the Mac and iPhone apps (`app/App`). It holds no state of its own. See [app/README.md](app/README.md).
@@ -59,6 +59,7 @@ Hub data lives in `~/.hecate/` (database, token hashes). Settings go in `~/.heca
 | `apiKeyFile` | File holding the Anthropic API key (mode 600) | `~/.hecate/anthropic-api-key` |
 | `model`, `verifierModel` | Models for the work and the check: a full model ID or a Claude Code alias (`sonnet`, `opus`, `haiku`) | `claude-sonnet-5-5` |
 | `allowedDomains` | Hosts sandboxed shell commands may reach | `["registry.npmjs.org"]` |
+| `projectsDir` | Folder whose subfolders are listed as projects, with their Claude Code sessions | `~/Projects` |
 
 `HECATE_HOME` moves `~/.hecate`. The hub has no accounts and no TLS of its own: keep it on localhost, or put it behind a private network (for example `tailscale serve`, never a public tunnel) so only your devices reach it.
 
@@ -75,12 +76,12 @@ To build it yourself, change `bundleIdPrefix` in `app/App/project.yml` and set y
 ## Tests
 
 ```sh
-npm test                                # node:test: 27 tests in 3 files
+npm test                                # node:test: 28 tests in 3 files
 npm run typecheck
-app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 10 Swift tests
+app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 11 Swift tests
 ```
 
-The Node tests cover the hub API and token roles, caps and spend holds, releasing half-done tasks when the runner restarts, the guard's decisions, and end-to-end runs on the stand-in model: a question answered from the inbox, an approval, the verifier's verdict, the cap stopping a session, a message typed to a running agent, stopping and retrying a task, and a session trying seven ways out of the sandbox (reading the runner token, calling the hub, writing outside the project, asking to run unsandboxed) while the same call from outside the sandbox succeeds. The Swift tests decode the hub's JSON (board, inbox, usage) and check pairing links, money, model names, token counts, event text and the conversation transcript built from events.
+The Node tests cover the hub API and token roles, the project listing (on stand-in Claude Code transcripts, checked unchanged after), caps and spend holds, releasing half-done tasks when the runner restarts, the guard's decisions, and end-to-end runs on the stand-in model: a question answered from the inbox, an approval, the verifier's verdict, the cap stopping a session, a message typed to a running agent, stopping and retrying a task, and a session trying seven ways out of the sandbox (reading the runner token, calling the hub, writing outside the project, asking to run unsandboxed) while the same call from outside the sandbox succeeds. The Swift tests decode the hub's JSON (board, inbox, usage, project listing) and check pairing links, money, model names, token counts, event text and the conversation transcript built from events.
 
 ## Status
 

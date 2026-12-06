@@ -176,3 +176,29 @@ public enum HubJSON {
         return ISO8601DateFormatter().date(from: s)
     }
 }
+
+/// All his projects: each folder in his projects folder with the Claude Code sessions run in it, read-only.
+public struct Workspace: Codable, Equatable, Sendable {
+    public var root: String
+    public var projects: [Project]
+    /// What the hub could not read, so an empty list is not mistaken for none.
+    public var problems: [String]
+
+    public struct Project: Codable, Equatable, Sendable, Identifiable {
+        public var name: String
+        public var path: String
+        /// The hub's project at this path, when there is one.
+        public var hecateId: String?
+        public var sessionCount: Int
+        public var lastActivity: Date?
+        public var recent: [Session]
+        public var id: String { path }
+    }
+
+    public struct Session: Codable, Equatable, Sendable, Identifiable {
+        public var id: String
+        public var title: String
+        public var lastActivity: Date
+        public var branch: String?
+    }
+}

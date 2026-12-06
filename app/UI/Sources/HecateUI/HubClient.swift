@@ -43,6 +43,8 @@ public struct HubClient: Sendable {
     }
 
     public func board() async throws -> Board { try await send(request("GET", "/v1/board"), as: Board.self) }
+    /// Every project folder with its Claude Code sessions.
+    public func workspace() async throws -> Workspace { try await send(request("GET", "/v1/workspace"), as: Workspace.self) }
     public func inbox(status: String = "open") async throws -> [InboxItem] {
         var r = request("GET", "/v1/inbox")
         r.url = r.url?.appending(queryItems: [URLQueryItem(name: "status", value: status)])

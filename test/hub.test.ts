@@ -348,3 +348,77 @@ test("a database from the last version is migrated: new event kinds and the stop
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("workspace: every project folder with its Claude Code sessions, read-only", async () => {
+  const { mkdirSync, writeFileSync, utimesSync, readdirSync, statSync } = await import("node:fs");
+  const base = mkdtempSync(join(tmpdir(), "hecate-ws-"));
+  const root = join(base, "Projects");
+  for (const d of ["alpha", "beta", "gamma", ".hidden", "alpha/.claude/worktrees/w1"]) mkdirSync(join(root, d), { recursive: true });
+  mkdirSync(join(base, "elsewhere"));
+  const cc = join(base, "claude");
+  const line = (o: object) => JSON.stringify(o) + "\n";
+  const session = (id: string, cwd: string, title: string | null, prompt: string, mtime: number) => {
+    const dir = join(cc, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(dir, { recursive: true });
+    const sessionId = `00000000-0000-4000-8000-00000000000${id}`;
+    const f = join(dir, `${sessionId}.jsonl`);
+    let body = line({ type: "user", cwd, sessionId, uuid: `u${id}`, parentUuid: null, timestamp: "2026-12-01T10:00:00Z", message: { role: "user", content: prompt } });
+    if (title) body += line({ type: "custom-title", customTitle: title, sessionId });
+    writeFileSync(f, body);
+    utimesSync(f, mtime, mtime);
+  };
+  session("1", join(root, "alpha"), "Parser fix", "Fix the parser", 1_000_000);
+  session("2", join(root, "alpha/.claude/worktrees/w1"), null, "Add a flag", 3_000_000);
+  session("3", join(root, "beta"), "Docs pass", "Write docs", 2_000_000);
+  session("4", join(base, "elsewhere"), "Outside", "Something else", 500_000);
+  session("5", join(base, "gone"), "Deleted folder", "Old", 400_000);
+  session("6", join(root, ".hidden"), "Hidden", "In a dot-folder", 4_000_000);
+  session("7", base, "Home", "From the folder above", 4_000_000);
+  mkdirSync(join(base, "side/sub"), { recursive: true });
+  session("8", join(base, "side/sub"), "Side work", "In a hub project outside root", 600_000);
+  const { readFileSync } = await import("node:fs");
+  const snapshot = () =>
+    readdirSync(cc, { recursive: true })
+      .map((p) => {
+        const f = join(cc, String(p));
+        const st = statSync(f);
+        return `${p}:${st.mtimeMs}:${st.isFile() ? readFileSync(f, "utf8") : "dir"}`;
+      })
+      .sort()
+      .join("|");
+  const before = snapshot();
+
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = cc;
+  const h = await startHub({ projectsDir: root });
+  try {
+    await h.app("PUT", "/v1/projects/b", { name: "Beta", path: join(root, "beta") });
+    await h.app("PUT", "/v1/projects/s", { name: "Side", path: join(base, "side") });
+    const r = await h.app("GET", "/v1/workspace");
+    assert.equal(r.status, 200);
+    const names = r.body.projects.map((p: any) => p.name);
+    // Latest activity first; the worktree counts for alpha; a hub project outside root is in, with its subfolder's
+    // session; other folders outside root, deleted folders and dot-folders are left out.
+    assert.deepEqual(names, ["alpha", "beta", "side", "gamma"]);
+    assert.deepEqual(r.body.problems, []);
+    const alpha = r.body.projects[0];
+    assert.equal(alpha.sessionCount, 2);
+    assert.deepEqual(alpha.recent.map((s: any) => s.title), ["Add a flag", "Parser fix"]); // no title: the first prompt
+    assert.equal(alpha.hecateId, null);
+    assert.equal(r.body.projects[1].hecateId, "b");
+    assert.equal(r.body.projects[2].hecateId, "s");
+    assert.equal(r.body.projects[2].sessionCount, 1);
+    assert.equal(r.body.projects[3].sessionCount, 0);
+    assert.equal(r.body.projects[3].lastActivity, null);
+    assert.equal((await h.runner("GET", "/v1/workspace")).status, 403);
+    assert.equal(snapshot(), before, "Claude Code's files are untouched");
+    rmSync(root, { recursive: true });
+    const gone = await h.app("GET", "/v1/workspace");
+    assert.match(gone.body.problems[0], /Could not read the projects folder/); // said, not shown as an empty list
+  } finally {
+    await h.stop();
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = saved;
+    rmSync(base, { recursive: true, force: true });
+  }
+});
