@@ -6,6 +6,7 @@
     /// Inbox, Work, Board and How it works, and the month's costs at the foot) and the picked screen beside it. The
     /// window has no title bar; each screen draws A's header line.
     struct MacShell: View {
+        @Environment(HubStore.self) private var store
         @Binding var tab: AppTab
         @State private var pick: MacPick = .tab(.orchestrator)
         /// What he is writing to the orchestrator, kept while he looks at other screens.
@@ -40,6 +41,7 @@
                 if case .project = pick, tab == .board { return }
                 if pick != .tab(tab) { pick = .tab(tab) }
             }
+            .onChange(of: store.chat, initial: true) { Speaker.shared.heard(store.chat) }
             .onChange(of: pick) {
                 switch pick {
                 case let .tab(t): if t != tab { tab = t }

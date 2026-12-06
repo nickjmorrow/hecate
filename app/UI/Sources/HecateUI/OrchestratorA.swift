@@ -21,12 +21,16 @@
             VStack(spacing: 0) {
                 HeaderA(title: "Orchestrator", subtitle: open == 0 ? nil : open == 1 ? "1 active task" : "\(open) active tasks",
                         dot: thinking || open > 0 ? LookA.working : LookA.stopped, live: thinking || open > 0) {
-                    if let model = store.setup?.models?.orchestrator { Text(ModelName.display(model)) }
+                    HStack(spacing: 14) {
+                        SpeakerToggle()
+                        if let model = store.setup?.models?.orchestrator { Text(ModelName.display(model)) }
+                    }
                 }
                 transcript
                 ComposerA(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
                           model: store.setup?.models?.orchestrator.map(ModelName.display),
-                          busy: store.sending.contains("chat"), hints: "Hold right ⌥ to talk · ⇧↩ new line", send: send)
+                          busy: store.sending.contains("chat"), hints: "Hold right ⌥ to talk · ⇧↩ new line", send: send,
+                          onEscape: { Speaker.shared.stop() })
             }
             .background(LookA.window)
             .task {
@@ -114,6 +118,7 @@
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
             draft = ""
+            Speaker.shared.stop()
             Task { if await !store.say(text) { draft = text } }
         }
     }

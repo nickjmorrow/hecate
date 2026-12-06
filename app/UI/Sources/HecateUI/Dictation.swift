@@ -59,6 +59,7 @@
 
         /// Starts listening. `read` gives the box's text now; `write` replaces it.
         public func start(read: @escaping () -> String, write: @escaping (String) -> Void) async {
+            Speaker.shared.stop() // the microphone would hear it
             // A new press while the last take is finishing: keep what it heard and start afresh.
             if state == .finishing {
                 task?.cancel()

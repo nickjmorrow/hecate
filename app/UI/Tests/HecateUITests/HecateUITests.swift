@@ -181,6 +181,21 @@ let inboxJSON = """
 #if os(macOS)
     import AppKit
 
+    @Test func onlyNewRepliesAreReadAloud() {
+        let at = Date(timeIntervalSince1970: 0)
+        let chat = [ChatMessage(id: "1", at: at, from: "owner", text: "Hi"), ChatMessage(id: "2", at: at, from: "orchestrator", text: "Old reply"),
+                    ChatMessage(id: "3", at: at, from: "owner", text: "Next"), ChatMessage(id: "4", at: at, from: "orchestrator", text: "New reply")]
+        #expect(Speaker.toRead(chat, after: nil).isEmpty, "what was there when the app opened is history")
+        #expect(Speaker.toRead(chat, after: "2").map(\.id) == ["4"], "his own messages are never read")
+        #expect(Speaker.toRead(chat, after: "4").isEmpty)
+        #expect(Speaker.toRead(chat, after: "gone").isEmpty)
+    }
+
+    @Test func repliesAreReadWithoutMarkdown() {
+        #expect(Speaker.plain("- **Demo** is `done`.\n## Next\nSee [the PR](https://example.com/1).") == "Demo is done.\nNext\nSee the PR.")
+        #expect(Speaker.plain("Run:\n```sh\nnpm test\n```") == "Run:\nnpm test")
+    }
+
     @Test func speechGoesAfterWhatIsInTheBox() {
         #expect(Dictation.merge("", " Add a footer. ") == "Add a footer.")
         #expect(Dictation.merge("Fix the build", "and run the tests") == "Fix the build and run the tests")
