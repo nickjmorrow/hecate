@@ -14,6 +14,9 @@
         /// Set when the draft holds a message the agent never read (the task stopped first).
         @State private var returned = false
         @FocusState private var typing: Bool
+        #if os(macOS)
+            @State private var dictation = Dictation()
+        #endif
 
         private static let shown = 300
 
@@ -125,6 +128,9 @@
                         .onExitCommand {
                             if let task = p.taskId, taskOpen { Task { await store.stop(task: task) } }
                         }
+                    #if os(macOS)
+                        DictationButton(dictation: dictation, draft: $draft)
+                    #endif
                     Button(action: send) {
                         Image(systemName: "arrow.up").textRole(.callout, weight: .bold)
                             .frame(width: Space.xl, height: Space.xl)
@@ -145,12 +151,18 @@
                         .textRole(.fine).foregroundStyle(ThemeColor.warning)
                         .padding(.leading, Space.xs)
                 }
-                Text(taskOpen ? "↩ to send · ⇧↩ new line · Esc to stop" : "↩ to start a task · ⇧↩ new line")
+                #if os(macOS)
+                    DictationStatus(dictation: dictation).padding(.leading, Space.xs)
+                #endif
+                Text(taskOpen ? "↩ to send · ⇧↩ new line · Esc to stop · hold right ⌥ to talk" : "↩ to start a task · ⇧↩ new line · hold right ⌥ to talk")
                     .textRole(.fine).foregroundStyle(ThemeColor.dim)
                     .padding(.leading, Space.xs)
             }
             .padding(.horizontal, Space.xl)
             .padding(.vertical, Space.m)
+            #if os(macOS)
+                .pushToTalk(dictation, draft: $draft)
+            #endif
         }
 
         /// A message the agent never read comes back into the box, once, ahead of anything he has typed since.

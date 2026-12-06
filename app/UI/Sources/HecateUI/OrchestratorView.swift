@@ -20,6 +20,9 @@ struct OrchestratorChat: View {
     @Environment(HubStore.self) private var store
     @State private var draft = ""
     @FocusState private var typing: Bool
+    #if os(macOS)
+        @State private var dictation = Dictation()
+    #endif
 
     /// He wrote last and it hasn't answered yet.
     private var thinking: Bool { store.chat.last?.isOwner ?? false }
@@ -71,6 +74,9 @@ struct OrchestratorChat: View {
                         send()
                         return .handled
                     }
+                #if os(macOS)
+                    DictationButton(dictation: dictation, draft: $draft)
+                #endif
                 Button(action: send) {
                     Image(systemName: "arrow.up").textRole(.callout, weight: .bold)
                         .frame(width: Space.xl, height: Space.xl)
@@ -87,11 +93,15 @@ struct OrchestratorChat: View {
             .background(ThemeColor.field, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(ThemeColor.line))
             #if os(macOS)
-                Text("↩ to send · ⇧↩ new line").textRole(.fine).foregroundStyle(ThemeColor.dim).padding(.leading, Space.xs)
+                DictationStatus(dictation: dictation).padding(.leading, Space.xs)
+                Text("↩ to send · ⇧↩ new line · hold right ⌥ to talk").textRole(.fine).foregroundStyle(ThemeColor.dim).padding(.leading, Space.xs)
             #endif
         }
         .padding(.horizontal, Space.xl)
         .padding(.vertical, Space.m)
+        #if os(macOS)
+            .pushToTalk(dictation, draft: $draft)
+        #endif
     }
 
     private func send() {

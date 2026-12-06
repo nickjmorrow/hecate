@@ -33,6 +33,9 @@ targets:
         # The hub is reached over Tailscale (or on this Mac) by plain HTTP; App Transport Security would refuse that.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        # Talking into a message box: recognised on this Mac only (requiresOnDeviceRecognition), never sent anywhere.
+        NSMicrophoneUsageDescription: Hecate listens while you hold the talk key, to type what you say into the message box.
+        NSSpeechRecognitionUsageDescription: Hecate turns what you say into text on this Mac; nothing you say leaves it.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nicholai.hecate

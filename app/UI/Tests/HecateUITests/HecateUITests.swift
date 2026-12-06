@@ -162,3 +162,28 @@ let inboxJSON = """
     #expect(s.loop.map(\.value) == [nil, "60 min"])
     #expect(s.harness.map(\.enforced) == [true, false])
 }
+
+#if os(macOS)
+    import AppKit
+
+    @Test func speechGoesAfterWhatIsInTheBox() {
+        #expect(Dictation.merge("", " Add a footer. ") == "Add a footer.")
+        #expect(Dictation.merge("Fix the build", "and run the tests") == "Fix the build and run the tests")
+        #expect(Dictation.merge("First line\n", "second") == "First line\nsecond")
+        #expect(Dictation.merge("Keep this", "   ") == "Keep this", "nothing heard leaves the box as it was")
+    }
+
+    @Test func speechNeverOverwritesWhatHeTyped() {
+        #expect(Dictation.next(box: "Fix it", written: "Fix it", base: "Fix it", words: "now") == "Fix it now")
+        #expect(Dictation.next(box: "Fix it now", written: "Fix it now", base: "Fix it", words: "now please") == "Fix it now please")
+        #expect(Dictation.next(box: "", written: "Fix it now", base: "Fix it", words: "now please") == nil, "sent while finishing: it doesn't come back")
+        #expect(Dictation.next(box: "Fix it now!", written: "Fix it now", base: "Fix it", words: "now please") == nil, "his edit stands")
+    }
+
+    @Test func rightOptionIsReadFromItsOwnBit() {
+        let rightHeld = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | 0x40)
+        let leftHeld = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | 0x20)
+        #expect(PushToTalk.rightOptionDown(rightHeld))
+        #expect(!PushToTalk.rightOptionDown(leftHeld), "the left ⌥ still held doesn't hide the right one's release")
+    }
+#endif

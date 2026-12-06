@@ -36,5 +36,9 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Hecate listens while you hold the talk key, to type what you say into the message box.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Hecate turns what you say into text on this Mac; nothing you say leaves it.</string>
 </dict>
 </plist>
