@@ -10,6 +10,7 @@ import { expand, roleFor, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
 import { orchestratorRoutes } from "./orchestrator.ts";
 import { setupView } from "./setup.ts";
+import { graphView } from "./graph.ts";
 import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
@@ -245,7 +246,10 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const task = store.task(p.id) ?? fail(404, "no such task");
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
     if (store.openTask(task.projectId)) fail(409, "another task is open for this project: stop it first");
-    return store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec });
+    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec });
+    // A retry of the orchestrator's task stays its own (it is told when it ends) and stays with the same request.
+    store.db.prepare("UPDATE tasks SET origin = (SELECT origin FROM tasks WHERE id = ?), request_id = (SELECT request_id FROM tasks WHERE id = ?) WHERE id = ?").run(task.id, task.id, again.id);
+    return again;
   });
 
   /** A task with its brief and the result of its latest round, worked out by the runner. */
@@ -433,6 +437,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
   route("GET", "/v1/setup", ["app"], () => setupView(config));
+  route("GET", "/v1/graph", ["app"], () => graphView(store));
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://hub");

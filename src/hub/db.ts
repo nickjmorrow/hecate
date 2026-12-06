@@ -62,7 +62,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   spec TEXT CHECK (spec IS NULL OR json_valid(spec)),
   state TEXT CHECK (state IS NULL OR json_valid(state)),
   -- Who started it: he did, or the orchestrator agent (whose tasks wake it when they end).
-  origin TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner','orchestrator'))
+  origin TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner','orchestrator')),
+  -- For the orchestrator's tasks: his chat message it was working on when it started the task (the graph's rows).
+  request_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -152,6 +154,11 @@ CREATE TABLE IF NOT EXISTS holds (
   goal_id TEXT,
   usd REAL NOT NULL CHECK (usd >= 0)
 );
+
+-- The graph reads a task's events and its requests' tasks.
+CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id, seq);
+CREATE INDEX IF NOT EXISTS tasks_by_request ON tasks(request_id);
+CREATE INDEX IF NOT EXISTS costs_by_task ON costs(task_id);
 
 -- His conversation with the orchestrator agent. An owner message is handled once a turn has read it.
 CREATE TABLE IF NOT EXISTS chat (
@@ -283,6 +290,9 @@ export class Store {
     }
     if (tasks.length && !tasks.some((c) => c.name === "origin")) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN origin TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner','orchestrator'))");
+    }
+    if (tasks.length && !tasks.some((c) => c.name === "request_id")) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN request_id TEXT");
     }
     if (inbox.length && !inbox.some((c) => c.name === "asked_by")) {
       this.db.exec(`ALTER TABLE inbox ADD COLUMN asked_by TEXT CHECK (asked_by IS NULL OR asked_by = 'orchestrator');

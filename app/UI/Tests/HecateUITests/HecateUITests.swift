@@ -83,6 +83,7 @@ let inboxJSON = """
     #expect(AppTab(url: URL(string: "hecate://open?tab=inbox")!) == .inbox)
     #expect(AppTab(url: URL(string: "hecate://open?tab=orchestrator")!) == .orchestrator)
     #expect(AppTab(url: URL(string: "hecate://open?tab=how")!) == .how)
+    #expect(AppTab(url: URL(string: "hecate://open?tab=graph")!) == .graph)
     #expect(AppTab(url: URL(string: "hecate://open?tab=nope")!) == nil)
 }
 
@@ -150,6 +151,17 @@ let inboxJSON = """
     let styled = Transcript.styled("Fixing `src/parse.ts` now")
     #expect(String(styled.characters) == "Fixing src/parse.ts now")
     #expect(styled.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+}
+
+@Test func decodesTheGraph() throws {
+    let json = #"{"requests":[{"id":"m1","at":"2026-12-06T16:40:00.000Z","text":"Add footers.","tasks":[{"id":"t1","projectId":"demo","project":"Demo","objective":"Add a footer.","origin":"orchestrator","createdAt":"2026-12-06T16:40:01.000Z","ended":false,"round":2,"stages":[{"key":"brief","status":"done","note":null},{"key":"work","status":"active","note":"Sent back: no footer"},{"key":"check","status":"pending","note":null},{"key":"done","status":"pending","note":null}],"costUsd":0.04}]}],"unprompted":[],"yours":[]}"#
+    let g = try HubJSON.decoder.decode(Graph.self, from: Data(json.utf8))
+    #expect(!g.isEmpty)
+    let t = g.requests[0].tasks[0]
+    #expect(t.current?.key == .work, "where it is now: the last stage that has started")
+    #expect(t.current?.note == "Sent back: no footer")
+    let empty = try HubJSON.decoder.decode(Graph.self, from: Data(#"{"requests":[{"id":"m","at":"2026-12-06T16:40:00.000Z","text":"Hi","tasks":[]}],"unprompted":[],"yours":[]}"#.utf8))
+    #expect(empty.isEmpty, "a request with no tasks yet doesn't count as work")
 }
 
 @Test func decodesTheChatAndTheSetup() throws {

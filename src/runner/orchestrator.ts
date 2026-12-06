@@ -71,7 +71,8 @@ const text = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof 
 const refused = (e: unknown) => ({ content: [{ type: "text" as const, text: `Hecate refused: ${e instanceof Error ? e.message : String(e)}` }], isError: true });
 
 /** Its tools: each one hub call with the orchestrator token. */
-export function orchestratorTools(hub: HubClient) {
+/** `requestId`: his newest message this turn is answering (null when woken by a task's end or an answer). */
+export function orchestratorTools(hub: HubClient, requestId: string | null = null) {
   const call = async (f: () => Promise<unknown>) => {
     try {
       return text(await f());
@@ -104,7 +105,7 @@ export function orchestratorTools(hub: HubClient) {
           outOfScope: z.array(z.string()).default([]),
           budgetUsd: z.number().optional().describe("Dollars asked for; the hub grants it or refuses."),
         },
-        (a) => call(() => hub.orchestratorStart(a)),
+        (a) => call(() => hub.orchestratorStart({ ...a, requestId })),
       ),
       tool("message_task", "Type a message to a project's running task, as he can.", { projectId: z.string(), text: z.string() }, (a) =>
         call(() => hub.orchestratorMessage(a.projectId, a.text)),
@@ -150,7 +151,7 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
       env: o.env,
       settingSources: [],
       tools: [], // no built-in tools: no shell, files or web
-      mcpServers: { hecate: orchestratorTools(o.tools) },
+      mcpServers: { hecate: orchestratorTools(o.tools, p.messages.at(-1)?.id ?? null) },
       allowedTools: ORCHESTRATOR_TOOLS,
       permissionMode: "dontAsk",
       maxTurns: ORCHESTRATOR_MAX_TURNS,

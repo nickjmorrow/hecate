@@ -187,6 +187,48 @@ public struct Setup: Codable, Equatable, Sendable {
     }
 }
 
+/// The graph of work: his requests to the orchestrator, the tasks started for each, and each task's place in the loop.
+public struct Graph: Codable, Equatable, Sendable {
+    public var requests: [Request]
+    /// Tasks the orchestrator started on its own (after a task ended, or for an answer he gave).
+    public var unprompted: [GraphTask]
+    /// Tasks he started himself from a project's page.
+    public var yours: [GraphTask]
+
+    public struct Request: Codable, Equatable, Sendable, Identifiable {
+        public var id: String
+        public var at: Date
+        public var text: String
+        public var tasks: [GraphTask]
+    }
+
+    public var isEmpty: Bool { requests.allSatisfy(\.tasks.isEmpty) && unprompted.isEmpty && yours.isEmpty }
+}
+
+public struct GraphTask: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var projectId: String
+    public var project: String
+    public var objective: String
+    public var origin: String
+    public var createdAt: Date
+    public var ended: Bool
+    public var round: Int
+    public var stages: [Stage]
+    public var costUsd: Double
+
+    public struct Stage: Codable, Equatable, Sendable {
+        public enum Key: String, Codable, Sendable { case brief, work, check, done }
+        public enum Status: String, Codable, Sendable { case pending, active, waiting, done, failed, halted }
+        public var key: Key
+        public var status: Status
+        public var note: String?
+    }
+
+    /// The last stage that has started: where the task is now, or where it ended.
+    public var current: Stage? { stages.last { $0.status != .pending } }
+}
+
 public enum HubJSON {
     /// The hub writes ISO 8601 times with milliseconds.
     public static let decoder: JSONDecoder = {

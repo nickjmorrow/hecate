@@ -90,6 +90,7 @@ public struct HubClient: Sendable {
         try await send(request("POST", "/v1/chat", body: ["text": text]), as: ChatMessage.self)
     }
     public func setup() async throws -> Setup { try await send(request("GET", "/v1/setup"), as: Setup.self) }
+    public func graph() async throws -> Graph { try await send(request("GET", "/v1/graph"), as: Graph.self) }
 
     /// Calls `onChange` each time the hub says something changed, until the task is cancelled or the stream drops.
     public func stream(onChange: @Sendable () async -> Void) async throws {

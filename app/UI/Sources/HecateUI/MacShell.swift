@@ -2,7 +2,7 @@
     import SharedUI
     import SwiftUI
 
-    /// The Mac app as in B1 Mac (design/juice/b1-mac.html): a sidebar of the Orchestrator, Board, Inbox, Costs and How it works with the hub's state at
+    /// The Mac app as in B1 Mac (design/juice/b1-mac.html): a sidebar of the Orchestrator, Work (its graph), Board, Inbox, Costs and How it works with the hub's state at
     /// its foot, and the picked screen beside it. The window has no title bar; each pane draws its own toolbar line.
     struct MacShell: View {
         @Binding var tab: AppTab
@@ -14,6 +14,7 @@
                 Group {
                     switch tab {
                     case .orchestrator: MacOrchestrator()
+                    case .graph: MacGraph()
                     case .board: MacBoard()
                     case .inbox: MacInbox()
                     case .costs: MacCosts()
@@ -36,6 +37,7 @@
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: Space.xxs) {
                     row(.orchestrator, "Orchestrator", "sparkles")
+                    row(.graph, "Work", "flowchart")
                     row(.board, "Board", "square.grid.2x2")
                     row(.inbox, "Inbox", "tray", badge: store.inbox.count)
                     row(.costs, "Costs", "dollarsign")
@@ -193,6 +195,20 @@
                     Text("Starts and checks your project agents; approvals stay yours").textRole(.caption).foregroundStyle(ThemeColor.dim)
                 }
                 OrchestratorChat().frame(maxWidth: Look.columnWidth + Space.xxl * 2).frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    /// The graph of work, as a centred column.
+    private struct MacGraph: View {
+        @Environment(HubStore.self) private var store
+
+        var body: some View {
+            VStack(spacing: 0) {
+                PaneBar { PaneTitle("Work") } trailing: {
+                    Text("What you asked for, and where each task is").textRole(.caption).foregroundStyle(ThemeColor.dim)
+                }
+                ScrollView { GraphContent().lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l) }
             }
         }
     }

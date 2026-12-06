@@ -94,7 +94,12 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     db.prepare("INSERT INTO chat (id, sender, text, handled) VALUES (?, ?, ?, ?)").run(randomUUID(), from, text, from === "owner" ? 0 : 1);
     return chat(1)[0];
   };
-  const markStarted = (taskId: string) => db.prepare("UPDATE tasks SET origin = 'orchestrator' WHERE id = ?").run(taskId);
+  /** Marks a task as the orchestrator's, tied to the request it came from (for the graph). */
+  const markStarted = (taskId: string, requestId: string | null) =>
+    db.prepare("UPDATE tasks SET origin = 'orchestrator', request_id = ? WHERE id = ?").run(requestId, taskId);
+  /** The message of his a turn says it is answering, if it is one of his: what a task it starts is for. */
+  const requestFrom = (v: unknown) =>
+    typeof v === "string" && db.prepare("SELECT 1 FROM chat WHERE id = ? AND sender = 'owner'").get(v) ? v : null;
   const openStarted = () =>
     Number(
       (db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE origin = 'orchestrator' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))`).get() as Row).n,
@@ -237,7 +242,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     checkBudget(projectId, spec.budgetUsd);
     if (folder) store.upsertProject({ id: folder.id, name: given, path: folder.path, checkCommand: detectCheck(folder.path) });
     const task = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec });
-    markStarted(task.id);
+    markStarted(task.id, requestFrom(b.requestId));
     return { taskId: task.id, projectId };
   });
   route("POST", "/v1/orchestrator/projects/:id/messages", ["orchestrator"], (_r, b, p) => {
@@ -261,7 +266,9 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     canStart(task.projectId);
     checkBudget(task.projectId, task.spec?.budgetUsd ?? null);
     const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec });
-    markStarted(again.id);
+    // A retry belongs to the same request as the task it repeats.
+    const was = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
+    markStarted(again.id, typeof was === "string" ? was : null);
     return { taskId: again.id };
   });
   route("POST", "/v1/orchestrator/ask", ["orchestrator"], (_r, b) => {

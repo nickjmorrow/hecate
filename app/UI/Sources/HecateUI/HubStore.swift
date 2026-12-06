@@ -12,6 +12,9 @@ public final class HubStore {
     /// His conversation with the orchestrator.
     public private(set) var chat: [ChatMessage] = []
     public private(set) var setup: Setup?
+    public private(set) var graph: Graph?
+    /// How many screens showing the graph are open: while any is, it is refreshed with everything else.
+    var graphWatchers = 0
     public private(set) var live = false
     public private(set) var lastError: String?
     public private(set) var sending: Set<String> = []
@@ -79,6 +82,8 @@ public final class HubStore {
             let recent = Array(answered.prefix(20))
             if recent != self.answered { self.answered = recent }
             lastError = nil
+            // After the board, so a task's Retry is judged against the same refresh.
+            if graphWatchers > 0, let g = try? await client.graph(), g != graph { graph = g }
         } catch {
             lastError = error.localizedDescription
         }
@@ -106,6 +111,11 @@ public final class HubStore {
     public func loadSetup() async {
         guard let client else { return }
         if let s = try? await client.setup(), s != setup { setup = s }
+    }
+
+    public func loadGraph() async {
+        guard let client else { return }
+        if let g = try? await client.graph(), g != graph { graph = g }
     }
 
     public func stop(task: String) async {

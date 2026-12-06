@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { derive } from "../src/hub/board.ts";
+import { graphView, stagesFor } from "../src/hub/graph.ts";
 import type { HubEvent } from "../src/shared/types.ts";
 import { startHub } from "./helpers.ts";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -482,6 +483,8 @@ test("a database from the last version is migrated: new event kinds, the stop, s
     store.addCost({ projectId: null, role: "orchestrator", usd: 0.5 });
     assert.equal(store.spent({}), 0.75);
     assert.equal(store.task("t")?.id, "t");
+    // The graph's column and indexes are there, and an old task shows as his.
+    assert.deepEqual(graphView(store).yours.map((t) => [t.id, t.origin]), [["t", "owner"]]);
     store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -746,6 +749,81 @@ test("the orchestrator is woken by his messages, by the end of a task it started
     assert.ok(setup.harness.some((r: any) => r.enforced) && setup.harness.some((r: any) => !r.enforced));
     assert.ok(setup.harness.some((r: any) => /\$10\.00 a month/.test(r.rule)), "live caps");
     assert.equal((await h.orch("GET", "/v1/setup")).status, 403);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("graph stages: a task's place in the loop, rounds and how it ended, from its events", () => {
+  const view = (events: HubEvent[]) => {
+    const g = stagesFor(events);
+    return { round: g.round, stages: g.stages.map((s) => `${s.key}:${s.status}`).join(" ") };
+  };
+  assert.deepEqual(view([ev(1, "task_queued")]), { round: 1, stages: "brief:done work:pending check:pending done:pending" });
+  assert.deepEqual(view([ev(1, "task_queued"), ev(2, "task_claimed"), ev(3, "inbox_opened")]).stages, "brief:done work:waiting check:pending done:pending");
+  const sentBack = [ev(1, "task_queued"), ev(2, "task_claimed"), ev(3, "verify_started"), ev(4, "verdict", { result: "fail", text: "No footer." }), ev(5, "task_sent_back", { reason: "No footer." })];
+  assert.deepEqual(view(sentBack), { round: 2, stages: "brief:done work:active check:pending done:pending" });
+  const passed = stagesFor([...sentBack, ev(6, "verify_started"), ev(7, "verdict", { result: "pass", text: "Footer is there." }), ev(8, "task_done", { commit: "abc1234def" })]);
+  assert.equal(passed.stages.map((s) => s.status).join(" "), "done done done done");
+  assert.equal(passed.stages[3].note, "Committed abc1234");
+  const stopped = stagesFor([ev(1, "task_queued"), ev(2, "task_claimed"), ev(3, "task_stopped")]);
+  assert.equal(stopped.stages.map((s) => s.status).join(" "), "done halted pending halted");
+  assert.equal(stagesFor([ev(1, "task_queued"), ev(2, "task_claimed"), ev(3, "task_failed", { reason: "Out of time" })]).stages[3].note, "Out of time");
+  // Two questions open: answering one still leaves it waiting on him.
+  assert.equal(view([ev(1, "task_claimed"), ev(2, "inbox_opened"), ev(3, "inbox_opened"), ev(4, "inbox_answered")]).stages, "brief:done work:waiting check:pending done:pending");
+  assert.equal(view([ev(1, "task_claimed"), ev(2, "inbox_opened"), ev(3, "inbox_answered")]).stages, "brief:done work:active check:pending done:pending");
+  // Interrupted: shown in work with its note, not as never started.
+  const cut = stagesFor([ev(1, "task_claimed"), ev(2, "task_interrupted")]);
+  assert.equal(cut.stages[1].status, "active");
+  assert.match(String(cut.stages[1].note), /runner stopped/);
+  // The first ending stands.
+  assert.equal(stagesFor([ev(1, "task_claimed"), ev(2, "task_stopped"), ev(3, "task_done")]).stages[3].status, "halted");
+});
+
+test("the graph: his requests with the tasks the orchestrator started for each, its own, and his", async () => {
+  const h = await startHub({ monthlyCapUsd: 10, orchestratorTurnCapUsd: 0.5 });
+  try {
+    for (const id of ["a", "b"]) await h.app("PUT", `/v1/projects/${id}`, { name: `Demo ${id}`, path: `/tmp/${id}` });
+    assert.equal((await h.runner("GET", "/v1/graph")).status, 403);
+    assert.equal((await h.orch("GET", "/v1/graph")).status, 403);
+    const m = (await h.app("POST", "/v1/chat", { text: "Add footers to a and b." })).body;
+    const brief = (projectId: string, requestId: string | null = m.id) => ({ projectId, objective: `Footer for ${projectId}.`, acceptance: "true", owns: ["x"], requestId });
+    // A second message arrives mid-turn: the tasks still belong to the one the turn is answering.
+    const later = (await h.app("POST", "/v1/chat", { text: "Also, no rush." })).body;
+    const ta = (await h.orch("POST", "/v1/orchestrator/tasks", brief("a"))).body;
+    const tb = (await h.orch("POST", "/v1/orchestrator/tasks", brief("b"))).body;
+    const p = (await h.runner("GET", "/v1/orchestrator/pending")).body;
+    await h.runner("POST", "/v1/orchestrator/turn", { messages: [m.id, later.id], answers: [], cursor: p.cursor, reply: "Started two.", sdkSessionId: "s" });
+    await h.runner("POST", "/v1/events", { projectId: "a", taskId: ta.taskId, kind: "task_claimed" });
+    await h.runner("POST", "/v1/events", { projectId: "b", taskId: tb.taskId, kind: "task_failed", data: { reason: "Broke the build" } });
+
+    // Retried after his message was handled: still part of the same request. Started with nothing pending: its own.
+    const again = (await h.orch("POST", `/v1/orchestrator/tasks/${tb.taskId}/retry`, {})).body;
+    await h.runner("POST", "/v1/events", { projectId: "b", taskId: again.taskId, kind: "task_stopped" });
+    // A request id that isn't one of his messages links nothing.
+    const own = (await h.orch("POST", "/v1/orchestrator/tasks", brief("b", "made-up"))).body;
+    await h.runner("POST", "/v1/events", { projectId: "b", taskId: own.taskId, kind: "task_failed", data: { reason: "x" } });
+    // His retry from the app keeps the orchestrator's task its own and in its request's row.
+    await h.runner("POST", "/v1/events", { projectId: "a", taskId: ta.taskId, kind: "task_failed", data: { reason: "x" } });
+    const mine = (await h.app("POST", `/v1/tasks/${ta.taskId}/retry`, {})).body;
+    const his = (await h.app("POST", "/v1/projects/b/tasks", { brief: "his own" })).body;
+
+    const g = (await h.app("GET", "/v1/graph")).body;
+    const asked = g.requests.find((r: any) => r.id === m.id);
+    assert.equal(asked.text, "Add footers to a and b.");
+    assert.deepEqual(g.requests.find((r: any) => r.id === later.id).tasks, []);
+    assert.deepEqual(
+      asked.tasks.map((t: any) => [t.project, t.objective, t.ended, t.stages[1].status, t.stages[3].status, t.origin]),
+      [
+        ["Demo a", "Footer for a.", true, "halted", "failed", "orchestrator"],
+        ["Demo b", "Footer for b.", true, "pending", "failed", "orchestrator"],
+        ["Demo b", "Footer for b.", true, "pending", "halted", "orchestrator"],
+        ["Demo a", "Footer for a.", false, "pending", "pending", "orchestrator"],
+      ],
+    );
+    assert.equal(asked.tasks[3].id, mine.id);
+    assert.deepEqual(g.unprompted.map((t: any) => t.id), [own.taskId]);
+    assert.deepEqual(g.yours.map((t: any) => [t.id, t.objective, t.origin]), [[his.id, "his own", "owner"]]);
   } finally {
     await h.stop();
   }
