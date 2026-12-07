@@ -1,0 +1,2671 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hecate — Task Result, Ship Recipe &amp; iPhone</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-page: #101212;
+      --bg-window: #0b0e0d;
+      --bg-sidebar: #1b1d1e;
+      --bg-new-btn: #191b1b;
+      --bg-bubble: #1c1d1e;
+      --bg-input: #1c1e1d;
+      --bg-tool: #1b1d1e;
+      --bg-card: #111312;
+      --bg-active-row: #000000;
+      --bg-hover-row: rgba(255, 255, 255, 0.04);
+
+      --border-window: #242524;
+      --border-rule: #242424;
+      --border-input: #242625;
+      --border-subtle: #1e201f;
+
+      --ink-primary: #eeeeee;
+      --ink-white: #ffffff;
+      --ink-row: #c4c4c4;
+      --ink-secondary: #999999;
+      --ink-label: #929292;
+      --ink-header: #8e8e8e;
+      --ink-costs: #8a8a8a;
+      --ink-placeholder: #858585;
+      --ink-time: #7b7b7b;
+      --ink-muted: #777777;
+
+      --status-working: #0098d6;
+      --status-waiting: #d4a72c;
+      --status-done: #00875a;
+      --status-failed: #d63039;
+      --status-stopped: #777777;
+
+      --diff-add-bg: rgba(0, 135, 90, 0.14);
+      --diff-add-ink: #6ee7b7;
+      --diff-del-bg: rgba(214, 48, 57, 0.14);
+      --diff-del-ink: #fca5a5;
+
+      --radius-window: 20px;
+      --radius-bubble: 14px;
+      --radius-input: 10px;
+      --radius-btn: 8px;
+      --radius-row: 5px;
+      --radius-tool: 4px;
+
+      --shadow-window: 0 30px 60px rgba(0, 0, 0, 0.65);
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      min-height: 100%;
+      background: var(--bg-page);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      padding: 36px 24px 64px 24px;
+    }
+
+    .canvas {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 48px;
+    }
+
+    .screen-block {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .screen-label {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--ink-label);
+      letter-spacing: 0.01em;
+    }
+
+    .screen-label-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      background: #171918;
+      border: 1px solid var(--border-input);
+      border-radius: 4px;
+      padding: 1px 6px;
+    }
+
+    .bottom-pair {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 36px;
+      flex-wrap: wrap;
+    }
+
+    .bottom-pair > .screen-block:first-child {
+      flex: 1 1 520px;
+      min-width: 0;
+    }
+
+    .bottom-pair > .screen-block:last-child {
+      flex: 0 0 auto;
+    }
+
+    /* =============================================
+       SHARED MAC WINDOW CHROME & SIDEBAR
+       ============================================= */
+    .app-window {
+      width: 100%;
+      background: var(--bg-window);
+      border: 1px solid var(--border-window);
+      border-radius: var(--radius-window);
+      box-shadow: var(--shadow-window);
+      display: flex;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .sidebar {
+      width: 232px;
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border-rule);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 14px;
+      user-select: none;
+    }
+
+    .window-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+      padding: 0 2px;
+    }
+
+    .traffic-lights {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .traffic-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #2c2e2f;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      transition: background 150ms ease;
+    }
+
+    .app-window:hover .traffic-dot.close,
+    .settings-window:hover .traffic-dot.close { background: #5a3434; }
+    .app-window:hover .traffic-dot.min,
+    .settings-window:hover .traffic-dot.min { background: #594e32; }
+    .app-window:hover .traffic-dot.max,
+    .settings-window:hover .traffic-dot.max { background: #2d4c3b; }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-muted);
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: -0.2px;
+    }
+
+    .brand-mark svg {
+      width: 14px;
+      height: 16px;
+      color: var(--ink-secondary);
+    }
+
+    .btn-new {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-new-btn);
+      border: 1px solid var(--border-rule);
+      border-radius: var(--radius-btn);
+      padding: 7px 10px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      cursor: pointer;
+      transition: border-color 150ms ease, background 150ms ease;
+    }
+
+    .btn-new:hover {
+      border-color: #353736;
+      background: #202222;
+    }
+
+    .btn-new svg {
+      width: 15px;
+      height: 15px;
+      color: var(--ink-secondary);
+    }
+
+    .sidebar-nav {
+      flex: 1;
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .nav-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius-row);
+      border: none;
+      background: transparent;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .nav-row:hover {
+      background: var(--bg-hover-row);
+      color: var(--ink-primary);
+    }
+
+    .nav-row.active {
+      background: var(--bg-active-row);
+      color: var(--ink-primary);
+    }
+
+    .nav-row-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .nav-row-name {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-row-meta {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-time);
+      flex-shrink: 0;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .dot-working { background: var(--status-working); }
+    .dot-waiting { background: var(--status-waiting); }
+    .dot-done    { background: var(--status-done); }
+    .dot-failed  { background: var(--status-failed); }
+    .dot-queued  { background: var(--status-stopped); }
+
+    @keyframes pulse-working {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    .dot-working.live {
+      animation: pulse-working 2.2s ease-in-out infinite;
+    }
+
+    .sidebar-section-label {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-label);
+      padding: 14px 10px 6px 10px;
+    }
+
+    .inbox-row {
+      margin-top: 10px;
+      border-top: 1px solid var(--border-rule);
+      padding-top: 10px;
+    }
+
+    .inbox-icon {
+      width: 15px;
+      height: 15px;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+
+    .inbox-badge {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--status-waiting);
+      background: rgba(212, 167, 44, 0.12);
+      padding: 1px 7px;
+      border-radius: 10px;
+    }
+
+    .sidebar-footer {
+      padding: 14px 10px 2px 10px;
+      border-top: 1px solid var(--border-rule);
+      margin-top: 10px;
+    }
+
+    .costs-label {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-costs);
+      margin-bottom: 2px;
+    }
+
+    .costs-value {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .costs-bar {
+      height: 3px;
+      background: #242625;
+      border-radius: 2px;
+      margin-top: 8px;
+      overflow: hidden;
+    }
+
+    .costs-bar-fill {
+      width: 16.5%;
+      height: 100%;
+      background: var(--ink-secondary);
+      border-radius: 2px;
+    }
+
+    /* =============================================
+       SCREEN 1: MAC TASK RESULT PAGE
+       ============================================= */
+    .result-column {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-window);
+    }
+
+    .result-header {
+      padding: 16px 28px;
+      border-bottom: 1px solid #161817;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    .result-header-left {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .result-title {
+      font-size: 16px;
+      line-height: 22px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      letter-spacing: -0.01em;
+    }
+
+    .result-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-header);
+    }
+
+    .meta-project {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-row);
+      font-weight: 500;
+    }
+
+    .meta-sep {
+      color: #444746;
+    }
+
+    .mono-sha {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-primary);
+      background: #171918;
+      border: 1px solid var(--border-input);
+      border-radius: 4px;
+      padding: 1px 6px;
+    }
+
+    .result-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      padding: 7px 14px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .btn-primary {
+      background: var(--ink-primary);
+      border: 1px solid var(--ink-primary);
+      color: #0b0e0d;
+      font-weight: 600;
+    }
+
+    .btn-primary:hover {
+      background: var(--ink-white);
+    }
+
+    .btn-secondary {
+      background: #1c1e1d;
+      border: 1px solid #353837;
+      color: var(--ink-primary);
+    }
+
+    .btn-secondary:hover {
+      background: #252827;
+      border-color: #4f5251;
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border: 1px solid var(--border-input);
+      color: var(--ink-secondary);
+    }
+
+    .btn-ghost:hover {
+      border-color: #3a3d3c;
+      color: var(--ink-primary);
+    }
+
+    .result-body {
+      padding: 24px 28px 32px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    .result-section {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .section-title {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--ink-label);
+      text-transform: none;
+    }
+
+    .section-sub {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Verdict Card */
+    .verdict-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-input);
+      border-left: 2px solid var(--status-done);
+      border-radius: var(--radius-input);
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .verdict-top {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .verdict-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 600;
+      color: #4ade80;
+      background: rgba(0, 135, 90, 0.16);
+      border: 1px solid rgba(0, 135, 90, 0.35);
+      padding: 2px 9px;
+      border-radius: 99px;
+    }
+
+    .verdict-badge svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    .verdict-reasons {
+      font-size: 14px;
+      line-height: 22px;
+      color: var(--ink-primary);
+    }
+
+    .checked-block {
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .checked-label {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-label);
+    }
+
+    .checked-list {
+      list-style: none;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px 16px;
+    }
+
+    .checked-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 13px;
+      line-height: 19px;
+      color: var(--ink-row);
+    }
+
+    .check-icon {
+      width: 15px;
+      height: 15px;
+      color: var(--status-done);
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    /* Folded Check Rows */
+    .fold-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .fold-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .fold-trigger {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      background: transparent;
+      border: none;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 18px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 140ms ease;
+    }
+
+    .fold-trigger:hover {
+      background: rgba(255, 255, 255, 0.03);
+    }
+
+    .fold-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .fold-cmd {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--ink-primary);
+    }
+
+    .fold-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .pill-pass {
+      font-size: 11px;
+      line-height: 16px;
+      font-weight: 500;
+      color: #4ade80;
+    }
+
+    .pill-fail {
+      font-size: 11px;
+      line-height: 16px;
+      font-weight: 500;
+      color: #f87171;
+    }
+
+    .fold-time {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-time);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .fold-chevron {
+      width: 14px;
+      height: 14px;
+      color: var(--ink-muted);
+      transition: transform 150ms ease;
+    }
+
+    .fold-card.open .fold-chevron {
+      transform: rotate(90deg);
+    }
+
+    .fold-output {
+      display: none;
+      border-top: 1px solid var(--border-subtle);
+      background: #090b0a;
+      padding: 10px 14px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 18px;
+      color: var(--ink-secondary);
+      white-space: pre-wrap;
+      overflow-x: auto;
+    }
+
+    .fold-card.open .fold-output {
+      display: block;
+    }
+
+    /* Screenshots Grid */
+    .shots-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .shot-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 9px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 150ms ease, transform 150ms ease;
+    }
+
+    .shot-card:hover {
+      border-color: #3a3d3c;
+      transform: translateY(-1px);
+    }
+
+    .shot-thumb {
+      aspect-ratio: 16 / 10;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      position: relative;
+    }
+
+    .shot-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 2px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-row);
+    }
+
+    .shot-hint {
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    /* Mini App UI Mockups inside Screenshots */
+    .mock-ui {
+      width: 100%;
+      height: 100%;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-family: var(--font-sans);
+    }
+
+    .mock-ui.light {
+      background: #f5f5f4;
+      color: #1c1917;
+    }
+
+    .mock-ui.dark {
+      background: #141615;
+      color: #e7e5e4;
+    }
+
+    .mock-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 9px;
+      font-weight: 600;
+      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+    }
+
+    .mock-dots {
+      display: flex;
+      gap: 3px;
+    }
+
+    .mock-dots span {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: rgba(128, 128, 128, 0.35);
+    }
+
+    .mock-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-radius: 5px;
+      font-size: 8.5px;
+    }
+
+    .mock-ui.light .mock-row {
+      background: #ffffff;
+      border: 1px solid #e7e5e4;
+    }
+
+    .mock-ui.dark .mock-row {
+      background: #1c1f1e;
+      border: 1px solid #2a2d2c;
+    }
+
+    .mock-toggle {
+      width: 20px;
+      height: 11px;
+      border-radius: 99px;
+      position: relative;
+      background: #d6d3d1;
+    }
+
+    .mock-toggle.on {
+      background: #0098d6;
+    }
+
+    .mock-toggle::after {
+      content: '';
+      position: absolute;
+      top: 1.5px;
+      left: 1.5px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #ffffff;
+    }
+
+    .mock-toggle.on::after {
+      left: 10.5px;
+    }
+
+    .mock-cards {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      flex: 1;
+    }
+
+    .mock-card-item {
+      border-radius: 5px;
+      padding: 7px;
+      background: #1c1f1e;
+      border: 1px solid #2a2d2c;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .mock-line {
+      height: 4px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.14);
+    }
+
+    .mock-line.short { width: 55%; }
+    .mock-line.accent { width: 35%; background: #0098d6; }
+
+    /* Files Changed */
+    .files-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 14px;
+      border-bottom: 1px solid #191b1a;
+      font-size: 13px;
+      line-height: 18px;
+    }
+
+    .file-row:last-child {
+      border-bottom: none;
+    }
+
+    .file-row.flagged {
+      background: rgba(212, 167, 44, 0.04);
+      border-left: 2px solid var(--status-waiting);
+      padding-left: 12px;
+    }
+
+    .file-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .file-path {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--ink-primary);
+    }
+
+    .flag-badge {
+      font-size: 11px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--status-waiting);
+      background: rgba(212, 167, 44, 0.12);
+      border: 1px solid rgba(212, 167, 44, 0.28);
+      padding: 0 7px;
+      border-radius: 99px;
+    }
+
+    .file-stats {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .stat-add { color: #4ade80; }
+    .stat-del { color: #f87171; }
+
+    /* Unified Diff */
+    .diff-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .diff-file-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      background: #161817;
+      border-bottom: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-row);
+    }
+
+    .diff-table-wrap {
+      overflow-x: auto;
+    }
+
+    .diff-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 20px;
+    }
+
+    .diff-hunk td {
+      background: #141817;
+      color: var(--ink-muted);
+      padding: 4px 12px;
+      font-size: 11.5px;
+      border-top: 1px solid var(--border-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .diff-line {
+      position: relative;
+    }
+
+    .diff-line:hover {
+      background: rgba(255, 255, 255, 0.03);
+    }
+
+    .diff-line.add {
+      background: var(--diff-add-bg);
+    }
+
+    .diff-line.del {
+      background: var(--diff-del-bg);
+    }
+
+    .diff-ln {
+      width: 42px;
+      min-width: 42px;
+      padding: 0 8px;
+      text-align: right;
+      color: var(--ink-muted);
+      user-select: none;
+      font-size: 11px;
+      border-right: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .diff-code {
+      padding: 0 12px;
+      white-space: pre;
+      color: var(--ink-row);
+      position: relative;
+    }
+
+    .diff-line.add .diff-code { color: var(--diff-add-ink); }
+    .diff-line.del .diff-code { color: var(--diff-del-ink); }
+
+    .btn-line-comment {
+      opacity: 0;
+      position: absolute;
+      right: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      background: #1c1e1d;
+      border: 1px solid #3a3d3c;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      line-height: 16px;
+      padding: 1px 8px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: opacity 120ms ease, background 120ms ease;
+    }
+
+    .diff-line:hover .btn-line-comment,
+    .btn-line-comment:focus {
+      opacity: 1;
+    }
+
+    .btn-line-comment:hover {
+      background: #292c2b;
+    }
+
+    .diff-comment-row td {
+      padding: 8px 14px 10px 96px;
+      background: #0d100f;
+      border-top: 1px solid var(--border-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .inline-comment-box {
+      background: #171a19;
+      border: 1px solid #2b2e2d;
+      border-left: 2px solid var(--status-waiting);
+      border-radius: 6px;
+      padding: 9px 12px;
+      font-family: var(--font-sans);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-width: 520px;
+    }
+
+    .inline-comment-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    .inline-comment-author {
+      color: var(--ink-row);
+      font-weight: 500;
+    }
+
+    .inline-comment-text {
+      font-size: 13px;
+      line-height: 19px;
+      color: var(--ink-primary);
+    }
+
+    .inline-comment-form {
+      display: flex;
+      gap: 8px;
+      max-width: 520px;
+    }
+
+    .inline-comment-input {
+      flex: 1;
+      background: #171a19;
+      border: 1px solid #2f3231;
+      border-radius: 6px;
+      padding: 6px 10px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      outline: none;
+    }
+
+    .inline-comment-input:focus {
+      border-color: #4b4f4e;
+    }
+
+    /* Ship Record Section */
+    .ship-record-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .ship-summary {
+      padding: 11px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 13px;
+      color: var(--ink-primary);
+      font-weight: 500;
+    }
+
+    .ship-summary-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ship-steps {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .ship-step {
+      border-bottom: 1px solid #191b1a;
+    }
+
+    .ship-step:last-child {
+      border-bottom: none;
+    }
+
+    .ship-refused-card {
+      margin-top: 8px;
+      background: rgba(214, 48, 57, 0.05);
+      border: 1px solid rgba(214, 48, 57, 0.24);
+      border-left: 2px solid var(--status-failed);
+      border-radius: 8px;
+      padding: 11px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .ship-refused-text {
+      font-size: 13px;
+      line-height: 19px;
+      color: #f4c2c4;
+    }
+
+    .ship-refused-text strong {
+      color: #f87171;
+      font-weight: 600;
+    }
+
+    .ship-refused-time {
+      font-size: 12px;
+      color: var(--ink-time);
+    }
+
+    /* =============================================
+       SCREEN 2: MAC PROJECT SETTINGS — SHIP RECIPE
+       ============================================= */
+    .settings-window {
+      width: 100%;
+      background: var(--bg-window);
+      border: 1px solid var(--border-window);
+      border-radius: var(--radius-window);
+      box-shadow: var(--shadow-window);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .settings-titlebar {
+      height: 48px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-rule);
+      padding: 0 16px;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      user-select: none;
+    }
+
+    .settings-title {
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      text-align: center;
+    }
+
+    .settings-project-pill {
+      justify-self: end;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .settings-body {
+      padding: 20px 22px 24px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .recipe-list {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-input);
+      overflow: hidden;
+    }
+
+    .recipe-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-bottom: 1px solid #1a1c1b;
+    }
+
+    .recipe-row:last-child {
+      border-bottom: none;
+    }
+
+    .recipe-index {
+      width: 18px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    .recipe-input {
+      flex: 1;
+      min-width: 0;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      padding: 5px 8px;
+      color: var(--ink-primary);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 18px;
+      outline: none;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .recipe-input:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .recipe-input:focus {
+      background: #0b0e0d;
+      border-color: #363938;
+    }
+
+    .recipe-controls {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .icon-sm-btn {
+      width: 24px;
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: none;
+      border-radius: 5px;
+      color: var(--ink-muted);
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .icon-sm-btn:hover {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--ink-primary);
+    }
+
+    .icon-sm-btn.remove:hover {
+      color: #f87171;
+    }
+
+    .icon-sm-btn svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    .recipe-add-bar {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .field-input {
+      width: 100%;
+      background: var(--bg-card);
+      border: 1px solid var(--border-input);
+      border-radius: 8px;
+      padding: 8px 11px;
+      color: var(--ink-primary);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 18px;
+      outline: none;
+      transition: border-color 140ms ease;
+    }
+
+    .field-input:focus {
+      border-color: #3f4341;
+    }
+
+    .setting-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-input);
+      padding: 14px 15px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .setting-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .setting-label {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      cursor: pointer;
+    }
+
+    .setting-help {
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-secondary);
+    }
+
+    .toggle-switch {
+      position: relative;
+      width: 36px;
+      height: 20px;
+      flex-shrink: 0;
+      margin-top: 2px;
+      background: #2b2e2d;
+      border: 1px solid #383b3a;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: background 160ms ease, border-color 160ms ease;
+    }
+
+    .toggle-switch[aria-checked="true"] {
+      background: var(--status-working);
+      border-color: var(--status-working);
+    }
+
+    .toggle-knob {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--ink-white);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .toggle-switch[aria-checked="true"] .toggle-knob {
+      transform: translateX(16px);
+    }
+
+    .privacy-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 10px 12px;
+      background: rgba(212, 167, 44, 0.05);
+      border: 1px solid rgba(212, 167, 44, 0.2);
+      border-radius: 8px;
+      font-size: 12px;
+      line-height: 18px;
+      color: #d8c89c;
+    }
+
+    .privacy-note svg {
+      width: 15px;
+      height: 15px;
+      color: var(--status-waiting);
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    /* =============================================
+       SCREEN 3: IPHONE TASK RESULT
+       ============================================= */
+    .iphone-frame {
+      width: 382px;
+      max-width: 100%;
+      height: 780px;
+      background: var(--bg-window);
+      border: 1px solid #2f3130;
+      border-radius: 44px;
+      box-shadow: var(--shadow-window), inset 0 0 0 6px #161817;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .iphone-screen {
+      flex: 1;
+      background: var(--bg-window);
+      border-radius: 38px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .iphone-statusbar {
+      height: 44px;
+      padding: 12px 22px 0 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      flex-shrink: 0;
+      position: relative;
+    }
+
+    .dynamic-island {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 96px;
+      height: 24px;
+      background: #000000;
+      border-radius: 99px;
+    }
+
+    .iphone-nav {
+      padding: 8px 16px 12px 16px;
+      border-bottom: 1px solid #161817;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .iphone-nav-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-header);
+    }
+
+    .iphone-title {
+      font-size: 15px;
+      line-height: 20px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .iphone-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 14px 20px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .iphone-scroll::-webkit-scrollbar {
+      width: 4px;
+    }
+    .iphone-scroll::-webkit-scrollbar-thumb {
+      background: #242625;
+      border-radius: 2px;
+    }
+
+    .iphone-shots {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+
+    .iphone-shots .shot-card {
+      flex: 0 0 156px;
+      padding: 6px;
+    }
+
+    .iphone-bottom-bar {
+      flex-shrink: 0;
+      padding: 10px 14px 18px 14px;
+      background: rgba(11, 14, 13, 0.94);
+      border-top: 1px solid #1b1d1c;
+      display: flex;
+      gap: 8px;
+    }
+
+    .iphone-bottom-bar .btn {
+      flex: 1;
+      padding: 9px 12px;
+    }
+
+    .home-indicator {
+      position: absolute;
+      bottom: 6px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 112px;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.25);
+    }
+
+    /* =============================================
+       LIGHTBOX MODAL FOR SCREENSHOTS
+       ============================================= */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.78);
+      backdrop-filter: blur(4px);
+      z-index: 100;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-dialog {
+      width: min(680px, 100%);
+      background: var(--bg-window);
+      border: 1px solid #2e302f;
+      border-radius: 16px;
+      box-shadow: var(--shadow-window);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .modal-header {
+      padding: 13px 18px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-rule);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .modal-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .modal-body {
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .modal-preview {
+      aspect-ratio: 16 / 10;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border-input);
+    }
+
+    .modal-preview .mock-ui {
+      padding: 20px 24px;
+      gap: 14px;
+    }
+
+    .modal-preview .mock-bar {
+      font-size: 13px;
+      padding-bottom: 10px;
+    }
+
+    .modal-preview .mock-row {
+      padding: 12px 14px;
+      font-size: 13px;
+      border-radius: 8px;
+    }
+
+    .modal-preview .mock-toggle {
+      width: 34px;
+      height: 19px;
+    }
+
+    .modal-preview .mock-toggle::after {
+      top: 2px;
+      left: 2px;
+      width: 15px;
+      height: 15px;
+    }
+
+    .modal-preview .mock-toggle.on::after {
+      left: 17px;
+    }
+
+    .modal-comment-box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .modal-textarea {
+      width: 100%;
+      min-height: 68px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-input);
+      border-radius: 8px;
+      padding: 10px 12px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 19px;
+      resize: vertical;
+      outline: none;
+    }
+
+    .modal-textarea:focus {
+      border-color: #3f4341;
+    }
+
+    .modal-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .modal-status {
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    /* Responsive */
+    @media (max-width: 900px) {
+      .sidebar {
+        display: none;
+      }
+      .checked-list {
+        grid-template-columns: 1fr;
+      }
+      .shots-grid {
+        grid-template-columns: 1fr;
+      }
+      .bottom-pair {
+        flex-direction: column;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="canvas">
+    <!-- ===========================================
+         SCREEN 1: MAC — TASK RESULT PAGE
+         =========================================== -->
+    <section class="screen-block" aria-label="Mac: Task result page">
+      <div class="screen-label">
+        <span class="screen-label-num">01</span>
+        <span>Mac — Task result page</span>
+      </div>
+
+      <main class="app-window">
+        <!-- Sidebar -->
+        <aside class="sidebar" aria-label="Projects and navigation">
+          <div class="window-controls">
+            <div class="traffic-lights" aria-hidden="true">
+              <span class="traffic-dot close"></span>
+              <span class="traffic-dot min"></span>
+              <span class="traffic-dot max"></span>
+            </div>
+            <span class="brand-mark">
+              <svg viewBox="0 0 24 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 4v18" />
+                <path d="M7 15c0-3.2 2.4-5 5-5s4.5 1.8 4.5 5v5c0 2.2 1.2 3.5 3 3.5" />
+              </svg>
+              Hecate
+            </span>
+          </div>
+
+          <button class="btn-new" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+            <span>New</span>
+          </button>
+
+          <nav class="sidebar-nav" aria-label="Agent conversations">
+            <button class="nav-row" type="button">
+              <span class="nav-row-left">
+                <span class="status-dot dot-working live"></span>
+                <span class="nav-row-name">Orchestrator</span>
+              </span>
+              <span class="nav-row-meta">now</span>
+            </button>
+
+            <div class="sidebar-section-label">Projects</div>
+
+            <button class="nav-row" type="button">
+              <span class="nav-row-left">
+                <span class="status-dot dot-working live"></span>
+                <span class="nav-row-name">Forge</span>
+              </span>
+              <span class="nav-row-meta">working</span>
+            </button>
+
+            <button class="nav-row" type="button">
+              <span class="nav-row-left">
+                <span class="status-dot dot-queued"></span>
+                <span class="nav-row-name">Atlas</span>
+              </span>
+              <span class="nav-row-meta">queued</span>
+            </button>
+
+            <button class="nav-row active" type="button" aria-current="page">
+              <span class="nav-row-left">
+                <span class="status-dot dot-done"></span>
+                <span class="nav-row-name">Kiln</span>
+              </span>
+              <span class="nav-row-meta">done</span>
+            </button>
+
+            <button class="nav-row" type="button">
+              <span class="nav-row-left">
+                <span class="status-dot dot-done"></span>
+                <span class="nav-row-name">Demo</span>
+              </span>
+              <span class="nav-row-meta">done</span>
+            </button>
+
+            <button class="nav-row" type="button">
+              <span class="nav-row-left">
+                <span class="status-dot dot-failed"></span>
+                <span class="nav-row-name">Abacus</span>
+              </span>
+              <span class="nav-row-meta">failed</span>
+            </button>
+
+            <div class="inbox-row">
+              <button class="nav-row" type="button">
+                <span class="nav-row-left">
+                  <svg class="inbox-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+                    <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+                  </svg>
+                  <span class="nav-row-name">Inbox</span>
+                </span>
+                <span class="inbox-badge">2</span>
+              </button>
+            </div>
+          </nav>
+
+          <div class="sidebar-footer">
+            <div class="costs-label">Costs</div>
+            <div class="costs-value">$4.12 of $25 this month</div>
+            <div class="costs-bar" aria-hidden="true">
+              <div class="costs-bar-fill"></div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Task Result Column -->
+        <div class="result-column">
+          <header class="result-header">
+            <div class="result-header-left">
+              <h1 class="result-title">Add a dark mode toggle to Kiln's settings</h1>
+              <div class="result-meta">
+                <span class="meta-project">
+                  <span class="status-dot dot-done"></span>
+                  <span>Kiln</span>
+                </span>
+                <span class="meta-sep">·</span>
+                <span>Finished 12 min ago</span>
+                <span class="meta-sep">·</span>
+                <span>Commit <span class="mono-sha">3f9c2ab</span></span>
+              </div>
+            </div>
+            <div class="result-header-actions">
+              <button class="btn btn-secondary" id="mac-send-back" type="button">Send back</button>
+              <button class="btn btn-primary" id="mac-ship" type="button">Ship</button>
+            </div>
+          </header>
+
+          <div class="result-body">
+            <!-- 1. Verdict -->
+            <section class="result-section">
+              <div class="section-head">
+                <h2 class="section-title">Verdict</h2>
+                <span class="section-sub">Reviewed by Hecate</span>
+              </div>
+              <div class="verdict-card">
+                <div class="verdict-top">
+                  <span class="verdict-badge">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                    Passed
+                  </span>
+                </div>
+                <p class="verdict-reasons">
+                  The dark mode toggle is wired cleanly into Kiln's settings panel and updates the theme tokens immediately. The chosen preference is stored in local config and restored on relaunch without a flash of light UI. Contrast across settings and home views meets target ratios in both modes.
+                </p>
+                <div class="checked-block">
+                  <div class="checked-label">What was checked</div>
+                  <ul class="checked-list">
+                    <li>
+                      <svg class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                      <span>Toggle switches theme immediately in Settings</span>
+                    </li>
+                    <li>
+                      <svg class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                      <span>Preference persists across full app relaunch</span>
+                    </li>
+                    <li>
+                      <svg class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                      <span>Home and Settings screens render cleanly in dark mode</span>
+                    </li>
+                    <li>
+                      <svg class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                      <span>Existing unit and settings tests pass without regressions</span>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </section>
+
+            <!-- 2. Checks that ran -->
+            <section class="result-section">
+              <div class="section-head">
+                <h2 class="section-title">Checks that ran</h2>
+                <span class="section-sub">2 passed</span>
+              </div>
+              <div class="fold-stack">
+                <div class="fold-card">
+                  <button class="fold-trigger" type="button" aria-expanded="false">
+                    <span class="fold-left">
+                      <span class="status-dot dot-done"></span>
+                      <span class="fold-cmd">npm test</span>
+                    </span>
+                    <span class="fold-right">
+                      <span class="pill-pass">passed</span>
+                      <span class="fold-time">4.2s</span>
+                      <svg class="fold-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                    </span>
+                  </button>
+                  <div class="fold-output">PASS src/settings/theme.test.ts
+PASS src/settings/SettingsView.test.tsx
+Test Suites: 14 passed, 14 total
+Tests:       92 passed, 92 total
+Time:        4.21 s</div>
+                </div>
+
+                <div class="fold-card">
+                  <button class="fold-trigger" type="button" aria-expanded="false">
+                    <span class="fold-left">
+                      <span class="status-dot dot-done"></span>
+                      <span>Acceptance: toggle persists after relaunch</span>
+                    </span>
+                    <span class="fold-right">
+                      <span class="pill-pass">passed</span>
+                      <span class="fold-time">11.8s</span>
+                      <svg class="fold-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                    </span>
+                  </button>
+                  <div class="fold-output">✓ Opened Settings → toggled Dark Mode ON
+✓ Relaunched Kiln (pid 48219)
+✓ Verified data-theme="dark" on root &amp; switch aria-checked="true"
+✓ Captured 3 screenshots</div>
+                </div>
+              </div>
+            </section>
+
+            <!-- 3. Screenshots -->
+            <section class="result-section">
+              <div class="section-head">
+                <h2 class="section-title">Screenshots</h2>
+                <span class="section-sub">Click any screen to inspect or comment</span>
+              </div>
+              <div class="shots-grid">
+                <button class="shot-card" type="button" data-shot="settings-light" data-shot-title="Settings — Light">
+                  <div class="shot-thumb">
+                    <div class="mock-ui light">
+                      <div class="mock-bar"><span>Kiln · Settings</span><span class="mock-dots"><span></span><span></span><span></span></span></div>
+                      <div class="mock-row"><span>Dark mode</span><span class="mock-toggle"></span></div>
+                      <div class="mock-row"><span>Compact list</span><span class="mock-toggle on"></span></div>
+                    </div>
+                  </div>
+                  <div class="shot-caption">
+                    <span>Settings light</span>
+                    <span class="shot-hint">Inspect</span>
+                  </div>
+                </button>
+
+                <button class="shot-card" type="button" data-shot="settings-dark" data-shot-title="Settings — Dark">
+                  <div class="shot-thumb">
+                    <div class="mock-ui dark">
+                      <div class="mock-bar"><span>Kiln · Settings</span><span class="mock-dots"><span></span><span></span><span></span></span></div>
+                      <div class="mock-row"><span>Dark mode</span><span class="mock-toggle on"></span></div>
+                      <div class="mock-row"><span>Compact list</span><span class="mock-toggle on"></span></div>
+                    </div>
+                  </div>
+                  <div class="shot-caption">
+                    <span>Settings dark</span>
+                    <span class="shot-hint">Inspect</span>
+                  </div>
+                </button>
+
+                <button class="shot-card" type="button" data-shot="home-dark" data-shot-title="Home — Dark">
+                  <div class="shot-thumb">
+                    <div class="mock-ui dark">
+                      <div class="mock-bar"><span>Kiln · Home</span><span class="mock-dots"><span></span><span></span><span></span></span></div>
+                      <div class="mock-cards">
+                        <div class="mock-card-item">
+                          <div class="mock-line accent"></div>
+                          <div class="mock-line"></div>
+                          <div class="mock-line short"></div>
+                        </div>
+                        <div class="mock-card-item">
+                          <div class="mock-line"></div>
+                          <div class="mock-line short"></div>
+                          <div class="mock-line"></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="shot-caption">
+                    <span>Home dark</span>
+                    <span class="shot-hint">Inspect</span>
+                  </div>
+                </button>
+              </div>
+            </section>
+
+            <!-- 4. Files changed -->
+            <section class="result-section">
+              <div class="section-head">
+                <h2 class="section-title">Files changed</h2>
+                <span class="section-sub">5 files · +128 -19</span>
+              </div>
+              <div class="files-card">
+                <div class="file-row">
+                  <div class="file-left">
+                    <span class="file-path">src/settings/theme.ts</span>
+                  </div>
+                  <div class="file-stats">
+                    <span class="stat-add">+46</span>
+                    <span class="stat-del">-6</span>
+                  </div>
+                </div>
+                <div class="file-row">
+                  <div class="file-left">
+                    <span class="file-path">src/settings/SettingsView.tsx</span>
+                  </div>
+                  <div class="file-stats">
+                    <span class="stat-add">+38</span>
+                    <span class="stat-del">-9</span>
+                  </div>
+                </div>
+                <div class="file-row">
+                  <div class="file-left">
+                    <span class="file-path">src/styles/tokens.css</span>
+                  </div>
+                  <div class="file-stats">
+                    <span class="stat-add">+24</span>
+                    <span class="stat-del">-2</span>
+                  </div>
+                </div>
+                <div class="file-row">
+                  <div class="file-left">
+                    <span class="file-path">src/settings/theme.test.ts</span>
+                  </div>
+                  <div class="file-stats">
+                    <span class="stat-add">+17</span>
+                    <span class="stat-del">-0</span>
+                  </div>
+                </div>
+                <div class="file-row flagged">
+                  <div class="file-left">
+                    <span class="file-path">README.md</span>
+                    <span class="flag-badge">outside this task's files</span>
+                  </div>
+                  <div class="file-stats">
+                    <span class="stat-add">+3</span>
+                    <span class="stat-del">-2</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- 5. Diff -->
+            <section class="result-section">
+              <div class="section-head">
+                <h2 class="section-title">Diff</h2>
+                <span class="section-sub">Hover a line to comment</span>
+              </div>
+              <div class="diff-card">
+                <div class="diff-file-bar">
+                  <span>src/settings/theme.ts</span>
+                  <span>+46 -6</span>
+                </div>
+                <div class="diff-table-wrap">
+                  <table class="diff-table" id="mac-diff-table">
+                    <tbody>
+                      <tr class="diff-hunk">
+                        <td colspan="3">@@ -12,11 +12,17 @@ export type ThemeMode = 'light' | 'dark';</td>
+                      </tr>
+                      <tr class="diff-line" data-line="12">
+                        <td class="diff-ln">12</td>
+                        <td class="diff-ln">12</td>
+                        <td class="diff-code"> const STORAGE_KEY = 'kiln.theme';<button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                      <tr class="diff-line del" data-line="13">
+                        <td class="diff-ln">13</td>
+                        <td class="diff-ln"></td>
+                        <td class="diff-code">-export function loadTheme(): ThemeMode { return 'light'; }<button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                      <tr class="diff-line add" data-line="14">
+                        <td class="diff-ln"></td>
+                        <td class="diff-ln">13</td>
+                        <td class="diff-code">+export function loadTheme(): ThemeMode {<button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                      <tr class="diff-line add" data-line="15">
+                        <td class="diff-ln"></td>
+                        <td class="diff-ln">14</td>
+                        <td class="diff-code">+  const saved = window.localStorage.getItem(STORAGE_KEY);<button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                      <tr class="diff-line add" data-line="16">
+                        <td class="diff-ln"></td>
+                        <td class="diff-ln">15</td>
+                        <td class="diff-code">+  return saved === 'dark' ? 'dark' : 'light';<button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                      <tr class="diff-comment-row">
+                        <td colspan="3">
+                          <div class="inline-comment-box">
+                            <div class="inline-comment-meta">
+                              <span class="inline-comment-author">You · line 15</span>
+                              <span>just now</span>
+                            </div>
+                            <div class="inline-comment-text">Use the system setting as the default</div>
+                          </div>
+                        </td>
+                      </tr>
+                      <tr class="diff-line add" data-line="17">
+                        <td class="diff-ln"></td>
+                        <td class="diff-ln">16</td>
+                        <td class="diff-code">+}<button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                      <tr class="diff-line" data-line="18">
+                        <td class="diff-ln">14</td>
+                        <td class="diff-ln">17</td>
+                        <td class="diff-code"> <button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                      <tr class="diff-line add" data-line="19">
+                        <td class="diff-ln"></td>
+                        <td class="diff-ln">18</td>
+                        <td class="diff-code">+export function applyTheme(mode: ThemeMode): void {<button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                      <tr class="diff-line add" data-line="20">
+                        <td class="diff-ln"></td>
+                        <td class="diff-ln">19</td>
+                        <td class="diff-code">+  document.documentElement.dataset.theme = mode;<button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                      <tr class="diff-line add" data-line="21">
+                        <td class="diff-ln"></td>
+                        <td class="diff-ln">20</td>
+                        <td class="diff-code">+  window.localStorage.setItem(STORAGE_KEY, mode);<button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                      <tr class="diff-line add" data-line="22">
+                        <td class="diff-ln"></td>
+                        <td class="diff-ln">21</td>
+                        <td class="diff-code">+}<button class="btn-line-comment" type="button">Comment</button></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+
+            <!-- 6. Ship -->
+            <section class="result-section">
+              <div class="section-head">
+                <h2 class="section-title">Ship</h2>
+                <span class="section-sub">History for Kiln</span>
+              </div>
+
+              <div class="ship-record-card">
+                <div class="ship-summary">
+                  <span class="ship-summary-left">
+                    <span class="status-dot dot-done"></span>
+                    <span>Shipped by you · 4 steps · passed in 2m 10s</span>
+                  </span>
+                  <span class="fold-time">Yesterday</span>
+                </div>
+                <div class="ship-steps">
+                  <div class="fold-card ship-step" style="border:none;border-radius:0;">
+                    <button class="fold-trigger" type="button" aria-expanded="false">
+                      <span class="fold-left"><span class="fold-cmd">npm test</span></span>
+                      <span class="fold-right">
+                        <span class="pill-pass">passed</span>
+                        <span class="fold-time">4.1s</span>
+                        <svg class="fold-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                      </span>
+                    </button>
+                    <div class="fold-output">Test Suites: 14 passed, 14 total · 92 passed in 4.10s</div>
+                  </div>
+
+                  <div class="fold-card ship-step" style="border:none;border-radius:0;">
+                    <button class="fold-trigger" type="button" aria-expanded="false">
+                      <span class="fold-left"><span class="fold-cmd">npm run build</span></span>
+                      <span class="fold-right">
+                        <span class="pill-pass">passed</span>
+                        <span class="fold-time">28.4s</span>
+                        <svg class="fold-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                      </span>
+                    </button>
+                    <div class="fold-output">dist/kiln.js  184.2 kB · built in 28.4s</div>
+                  </div>
+
+                  <div class="fold-card ship-step" style="border:none;border-radius:0;">
+                    <button class="fold-trigger" type="button" aria-expanded="false">
+                      <span class="fold-left"><span class="fold-cmd">./scripts/deploy.sh</span></span>
+                      <span class="fold-right">
+                        <span class="pill-pass">passed</span>
+                        <span class="fold-time">1m 31s</span>
+                        <svg class="fold-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                      </span>
+                    </button>
+                    <div class="fold-output">Uploaded release bundle to kiln.app · health check 200 OK</div>
+                  </div>
+
+                  <div class="fold-card ship-step" style="border:none;border-radius:0;">
+                    <button class="fold-trigger" type="button" aria-expanded="false">
+                      <span class="fold-left"><span class="fold-cmd">git push</span></span>
+                      <span class="fold-right">
+                        <span class="pill-pass">passed</span>
+                        <span class="fold-time">6.5s</span>
+                        <svg class="fold-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                      </span>
+                    </button>
+                    <div class="fold-output">To github.com:kiln-app/kiln.git
+   9a18e02..3f9c2ab  main -> main</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ship-refused-card">
+                <div class="ship-refused-text">
+                  <strong>Refused:</strong> privacy check found a home folder path in <span class="mono-sha">docs/setup.md:14</span>
+                </div>
+                <span class="ship-refused-time">3 days ago</span>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </section>
+
+    <!-- ===========================================
+         BOTTOM ROW: SCREEN 2 (SETTINGS) & SCREEN 3 (IPHONE)
+         =========================================== -->
+    <div class="bottom-pair">
+      <!-- SCREEN 2: MAC PROJECT SETTINGS — SHIP RECIPE -->
+      <section class="screen-block" aria-label="Mac: Project settings — Ship recipe">
+        <div class="screen-label">
+          <span class="screen-label-num">02</span>
+          <span>Mac — Project settings · Ship recipe</span>
+        </div>
+
+        <aside class="settings-window">
+          <header class="settings-titlebar">
+            <div class="traffic-lights" aria-hidden="true">
+              <span class="traffic-dot close"></span>
+              <span class="traffic-dot min"></span>
+              <span class="traffic-dot max"></span>
+            </div>
+            <h2 class="settings-title">Project Settings</h2>
+            <span class="settings-project-pill">
+              <span class="status-dot dot-done"></span>
+              <span>Kiln</span>
+            </span>
+          </header>
+
+          <div class="settings-body">
+            <!-- Ship recipe commands -->
+            <div class="result-section">
+              <div class="section-head">
+                <h3 class="section-title">Ship recipe</h3>
+                <span class="section-sub">Runs in order</span>
+              </div>
+              <div class="recipe-list" id="recipe-list"></div>
+              <div class="recipe-add-bar">
+                <input class="field-input" id="recipe-new-cmd" type="text" placeholder="Add command (e.g. npm run lint)…" aria-label="New ship command" />
+                <button class="btn btn-secondary" id="recipe-add-btn" type="button">Add</button>
+              </div>
+            </div>
+
+            <!-- Privacy check command -->
+            <div class="result-section">
+              <label class="section-title" for="privacy-cmd">Privacy check command</label>
+              <input class="field-input" id="privacy-cmd" type="text" value="./scripts/privacy-check.sh --strict" />
+            </div>
+
+            <!-- Auto-ship switch -->
+            <div class="setting-card">
+              <div class="setting-copy">
+                <label class="setting-label" for="auto-ship-toggle">Ship on its own after a task passes</label>
+                <p class="setting-help">
+                  Runs the ship recipe automatically when the verdict passes. Off: waits for you to click Ship.
+                </p>
+              </div>
+              <button
+                class="toggle-switch"
+                id="auto-ship-toggle"
+                type="button"
+                role="switch"
+                aria-checked="false"
+                aria-label="Ship on its own after a task passes"
+              >
+                <span class="toggle-knob"></span>
+              </button>
+            </div>
+
+            <!-- Public repo privacy note -->
+            <div class="privacy-note">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              </svg>
+              <span>A push to a public repo runs the privacy check first and is refused on a hit.</span>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- SCREEN 3: IPHONE — TASK RESULT PAGE -->
+      <section class="screen-block" aria-label="iPhone: Task result page">
+        <div class="screen-label">
+          <span class="screen-label-num">03</span>
+          <span>iPhone — Task result page</span>
+        </div>
+
+        <div class="iphone-frame">
+          <div class="iphone-screen">
+            <div class="iphone-statusbar">
+              <span>9:41</span>
+              <div class="dynamic-island" aria-hidden="true"></div>
+              <span>5G · 92%</span>
+            </div>
+
+            <header class="iphone-nav">
+              <div class="iphone-nav-top">
+                <span class="meta-project"><span class="status-dot dot-done"></span> Kiln</span>
+                <span>12m ago · <span class="mono-sha">3f9c2ab</span></span>
+              </div>
+              <div class="iphone-title">Add a dark mode toggle to Kiln's settings</div>
+            </header>
+
+            <div class="iphone-scroll">
+              <!-- Verdict -->
+              <div class="verdict-card" style="padding:12px 14px;gap:10px;">
+                <div class="verdict-top">
+                  <span class="verdict-badge">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                    Passed
+                  </span>
+                </div>
+                <p class="verdict-reasons" style="font-size:13px;line-height:19px;">
+                  Dark mode toggle updates tokens immediately and persists across relaunch without a light flash.
+                </p>
+                <div class="checked-block" style="padding-top:8px;">
+                  <ul class="checked-list" style="grid-template-columns:1fr;gap:5px;">
+                    <li style="font-size:12px;"><svg class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12" /></svg><span>Switches theme immediately</span></li>
+                    <li style="font-size:12px;"><svg class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12" /></svg><span>Persists after relaunch</span></li>
+                    <li style="font-size:12px;"><svg class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12" /></svg><span>Home &amp; Settings contrast OK</span></li>
+                    <li style="font-size:12px;"><svg class="check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12" /></svg><span>Unit tests pass</span></li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- Checks -->
+              <div class="result-section">
+                <div class="section-title">Checks</div>
+                <div class="fold-stack">
+                  <div class="fold-card">
+                    <button class="fold-trigger" type="button" style="padding:8px 11px;font-size:12px;">
+                      <span class="fold-left"><span class="status-dot dot-done"></span><span class="fold-cmd">npm test</span></span>
+                      <span class="fold-right"><span class="pill-pass">passed</span></span>
+                    </button>
+                    <div class="fold-output">92 passed, 92 total (4.21s)</div>
+                  </div>
+                  <div class="fold-card">
+                    <button class="fold-trigger" type="button" style="padding:8px 11px;font-size:12px;">
+                      <span class="fold-left"><span class="status-dot dot-done"></span><span>Toggle persists after relaunch</span></span>
+                      <span class="fold-right"><span class="pill-pass">passed</span></span>
+                    </button>
+                    <div class="fold-output">Verified data-theme="dark" after relaunch</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Screenshots -->
+              <div class="result-section">
+                <div class="section-title">Screenshots</div>
+                <div class="iphone-shots">
+                  <button class="shot-card" type="button" data-shot="settings-light" data-shot-title="Settings — Light">
+                    <div class="shot-thumb">
+                      <div class="mock-ui light" style="padding:6px 8px;gap:4px;">
+                        <div class="mock-bar" style="font-size:7px;padding-bottom:3px;"><span>Settings</span></div>
+                        <div class="mock-row" style="padding:4px 5px;font-size:7px;"><span>Dark</span><span class="mock-toggle"></span></div>
+                      </div>
+                    </div>
+                    <div class="shot-caption" style="font-size:11px;"><span>Settings light</span></div>
+                  </button>
+                  <button class="shot-card" type="button" data-shot="settings-dark" data-shot-title="Settings — Dark">
+                    <div class="shot-thumb">
+                      <div class="mock-ui dark" style="padding:6px 8px;gap:4px;">
+                        <div class="mock-bar" style="font-size:7px;padding-bottom:3px;"><span>Settings</span></div>
+                        <div class="mock-row" style="padding:4px 5px;font-size:7px;"><span>Dark</span><span class="mock-toggle on"></span></div>
+                      </div>
+                    </div>
+                    <div class="shot-caption" style="font-size:11px;"><span>Settings dark</span></div>
+                  </button>
+                  <button class="shot-card" type="button" data-shot="home-dark" data-shot-title="Home — Dark">
+                    <div class="shot-thumb">
+                      <div class="mock-ui dark" style="padding:6px 8px;gap:4px;">
+                        <div class="mock-bar" style="font-size:7px;padding-bottom:3px;"><span>Home</span></div>
+                        <div class="mock-cards">
+                          <div class="mock-card-item" style="padding:4px;"><div class="mock-line accent"></div><div class="mock-line"></div></div>
+                          <div class="mock-card-item" style="padding:4px;"><div class="mock-line"></div><div class="mock-line short"></div></div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="shot-caption" style="font-size:11px;"><span>Home dark</span></div>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Files -->
+              <div class="result-section">
+                <div class="section-title">Files changed (5)</div>
+                <div class="files-card">
+                  <div class="file-row" style="padding:7px 10px;font-size:12px;">
+                    <span class="file-path" style="font-size:11.5px;">src/settings/theme.ts</span>
+                    <span class="file-stats" style="font-size:11px;"><span class="stat-add">+46</span><span class="stat-del">-6</span></span>
+                  </div>
+                  <div class="file-row" style="padding:7px 10px;font-size:12px;">
+                    <span class="file-path" style="font-size:11.5px;">src/settings/SettingsView.tsx</span>
+                    <span class="file-stats" style="font-size:11px;"><span class="stat-add">+38</span><span class="stat-del">-9</span></span>
+                  </div>
+                  <div class="file-row flagged" style="padding:7px 10px 7px 8px;font-size:12px;">
+                    <div class="file-left" style="gap:5px;">
+                      <span class="file-path" style="font-size:11.5px;">README.md</span>
+                      <span class="flag-badge" style="font-size:10px;">outside task</span>
+                    </div>
+                    <span class="file-stats" style="font-size:11px;"><span class="stat-add">+3</span><span class="stat-del">-2</span></span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Diff (horizontally scrollable) -->
+              <div class="result-section">
+                <div class="section-head">
+                  <span class="section-title">Diff</span>
+                  <span class="section-sub">Swipe →</span>
+                </div>
+                <div class="diff-card">
+                  <div class="diff-file-bar" style="padding:6px 10px;font-size:11px;">
+                    <span>src/settings/theme.ts</span>
+                  </div>
+                  <div class="diff-table-wrap">
+                    <table class="diff-table" style="font-size:11px;line-height:18px;">
+                      <tbody>
+                        <tr class="diff-hunk"><td colspan="3">@@ -12,5 +12,9 @@</td></tr>
+                        <tr class="diff-line del"><td class="diff-ln" style="width:28px;min-width:28px;">13</td><td class="diff-ln" style="width:28px;min-width:28px;"></td><td class="diff-code">-export function loadTheme() { return 'light'; }</td></tr>
+                        <tr class="diff-line add"><td class="diff-ln" style="width:28px;min-width:28px;"></td><td class="diff-ln" style="width:28px;min-width:28px;">13</td><td class="diff-code">+export function loadTheme(): ThemeMode {</td></tr>
+                        <tr class="diff-line add"><td class="diff-ln" style="width:28px;min-width:28px;"></td><td class="diff-ln" style="width:28px;min-width:28px;">14</td><td class="diff-code">+  const saved = window.localStorage.getItem(STORAGE_KEY);</td></tr>
+                        <tr class="diff-line add"><td class="diff-ln" style="width:28px;min-width:28px;"></td><td class="diff-ln" style="width:28px;min-width:28px;">15</td><td class="diff-code">+  return saved === 'dark' ? 'dark' : 'light';</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="iphone-bottom-bar">
+              <button class="btn btn-secondary" id="iphone-send-back" type="button">Send back</button>
+              <button class="btn btn-primary" id="iphone-ship" type="button">Ship</button>
+            </div>
+            <div class="home-indicator" aria-hidden="true"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Screenshot Lightbox Modal -->
+  <div class="modal-backdrop" id="shot-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <span class="modal-title" id="modal-title">Settings — Dark</span>
+        <button class="icon-sm-btn" id="modal-close" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-preview" id="modal-preview"></div>
+        <div class="modal-comment-box">
+          <textarea class="modal-textarea" id="modal-comment" placeholder="Comment to send it back…"></textarea>
+          <div class="modal-footer">
+            <span class="modal-status" id="modal-status"></span>
+            <button class="btn btn-secondary" id="modal-submit" type="button">Send back with comment</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      // 1. Fold / unfold checks and ship steps
+      document.addEventListener('click', (e) => {
+        const trigger = e.target.closest('.fold-trigger');
+        if (!trigger) return;
+        const card = trigger.closest('.fold-card');
+        const isOpen = card.classList.toggle('open');
+        trigger.setAttribute('aria-expanded', String(isOpen));
+      });
+
+      // 2. Screenshot lightbox
+      const modal = document.getElementById('shot-modal');
+      const modalTitle = document.getElementById('modal-title');
+      const modalPreview = document.getElementById('modal-preview');
+      const modalComment = document.getElementById('modal-comment');
+      const modalStatus = document.getElementById('modal-status');
+
+      const shotTemplates = {
+        'settings-light': `
+          <div class="mock-ui light">
+            <div class="mock-bar"><span>Kiln · Settings</span><span class="mock-dots"><span></span><span></span><span></span></span></div>
+            <div class="mock-row"><span>Dark mode</span><span class="mock-toggle"></span></div>
+            <div class="mock-row"><span>Compact list</span><span class="mock-toggle on"></span></div>
+            <div class="mock-row"><span>Show line numbers</span><span class="mock-toggle on"></span></div>
+          </div>`,
+        'settings-dark': `
+          <div class="mock-ui dark">
+            <div class="mock-bar"><span>Kiln · Settings</span><span class="mock-dots"><span></span><span></span><span></span></span></div>
+            <div class="mock-row"><span>Dark mode</span><span class="mock-toggle on"></span></div>
+            <div class="mock-row"><span>Compact list</span><span class="mock-toggle on"></span></div>
+            <div class="mock-row"><span>Show line numbers</span><span class="mock-toggle on"></span></div>
+          </div>`,
+        'home-dark': `
+          <div class="mock-ui dark">
+            <div class="mock-bar"><span>Kiln · Home</span><span class="mock-dots"><span></span><span></span><span></span></span></div>
+            <div class="mock-cards">
+              <div class="mock-card-item"><div class="mock-line accent"></div><div class="mock-line"></div><div class="mock-line short"></div></div>
+              <div class="mock-card-item"><div class="mock-line"></div><div class="mock-line short"></div><div class="mock-line"></div></div>
+            </div>
+          </div>`
+      };
+
+      document.querySelectorAll('.shot-card').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          modalTitle.textContent = btn.dataset.shotTitle;
+          modalPreview.innerHTML = shotTemplates[btn.dataset.shot] || '';
+          modalComment.value = '';
+          modalStatus.textContent = '';
+          modal.classList.add('open');
+          modalComment.focus();
+        });
+      });
+
+      document.getElementById('modal-close').addEventListener('click', () => modal.classList.remove('open'));
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.classList.remove('open');
+      });
+
+      document.getElementById('modal-submit').addEventListener('click', () => {
+        const text = modalComment.value.trim();
+        if (!text) {
+          modalStatus.textContent = 'Add a comment first.';
+          return;
+        }
+        modalStatus.textContent = 'Sent back to Kiln with your screenshot note.';
+        modalComment.value = '';
+      });
+
+      // 3. Inline diff line comments
+      const diffTable = document.getElementById('mac-diff-table');
+      diffTable.addEventListener('click', (e) => {
+        const btn = e.target.closest('.btn-line-comment');
+        if (!btn) return;
+        const row = btn.closest('tr');
+        const next = row.nextElementSibling;
+        if (next && next.classList.contains('diff-comment-draft')) {
+          next.remove();
+          return;
+        }
+        const draft = document.createElement('tr');
+        draft.className = 'diff-comment-row diff-comment-draft';
+        draft.innerHTML = `
+          <td colspan="3">
+            <form class="inline-comment-form">
+              <input class="inline-comment-input" type="text" placeholder="Comment on this line…" />
+              <button class="btn btn-secondary" style="padding:5px 10px;font-size:12px;" type="submit">Add</button>
+            </form>
+          </td>`;
+        row.insertAdjacentElement('afterend', draft);
+        const input = draft.querySelector('input');
+        input.focus();
+        draft.querySelector('form').addEventListener('submit', (ev) => {
+          ev.preventDefault();
+          const val = input.value.trim();
+          if (!val) return;
+          draft.classList.remove('diff-comment-draft');
+          draft.innerHTML = `
+            <td colspan="3">
+              <div class="inline-comment-box">
+                <div class="inline-comment-meta">
+                  <span class="inline-comment-author">You</span>
+                  <span>just now</span>
+                </div>
+                <div class="inline-comment-text"></div>
+              </div>
+            </td>`;
+          draft.querySelector('.inline-comment-text').textContent = val;
+        });
+      });
+
+      // 4. Ship recipe interactive list (edit, add, reorder, remove)
+      const recipeList = document.getElementById('recipe-list');
+      const newCmdInput = document.getElementById('recipe-new-cmd');
+      const addCmdBtn = document.getElementById('recipe-add-btn');
+      let commands = ['npm test', 'npm run build', './scripts/deploy.sh', 'git push'];
+
+      function renderRecipe() {
+        recipeList.innerHTML = '';
+        commands.forEach((cmd, idx) => {
+          const row = document.createElement('div');
+          row.className = 'recipe-row';
+          row.innerHTML = `
+            <span class="recipe-index">${idx + 1}</span>
+            <input class="recipe-input" type="text" aria-label="Command ${idx + 1}" />
+            <div class="recipe-controls">
+              <button class="icon-sm-btn up" type="button" title="Move up" aria-label="Move up">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15" /></svg>
+              </button>
+              <button class="icon-sm-btn down" type="button" title="Move down" aria-label="Move down">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+              </button>
+              <button class="icon-sm-btn remove" type="button" title="Remove" aria-label="Remove">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+              </button>
+            </div>`;
+          const input = row.querySelector('.recipe-input');
+          input.value = cmd;
+          input.addEventListener('input', () => { commands[idx] = input.value; });
+          row.querySelector('.up').addEventListener('click', () => {
+            if (idx === 0) return;
+            [commands[idx - 1], commands[idx]] = [commands[idx], commands[idx - 1]];
+            renderRecipe();
+          });
+          row.querySelector('.down').addEventListener('click', () => {
+            if (idx === commands.length - 1) return;
+            [commands[idx + 1], commands[idx]] = [commands[idx], commands[idx + 1]];
+            renderRecipe();
+          });
+          row.querySelector('.remove').addEventListener('click', () => {
+            commands.splice(idx, 1);
+            renderRecipe();
+          });
+          recipeList.appendChild(row);
+        });
+      }
+
+      addCmdBtn.addEventListener('click', () => {
+        const val = newCmdInput.value.trim();
+        if (!val) return;
+        commands.push(val);
+        newCmdInput.value = '';
+        renderRecipe();
+      });
+
+      newCmdInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          addCmdBtn.click();
+        }
+      });
+
+      renderRecipe();
+
+      // 5. Auto-ship toggle switch (starts off)
+      const autoShipToggle = document.getElementById('auto-ship-toggle');
+      autoShipToggle.addEventListener('click', () => {
+        const next = autoShipToggle.getAttribute('aria-checked') !== 'true';
+        autoShipToggle.setAttribute('aria-checked', String(next));
+      });
+
+      // 6. Ship / Send back button feedback
+      ['mac-ship', 'iphone-ship'].forEach((id) => {
+        const el = document.getElementById(id);
+        el.addEventListener('click', () => {
+          el.textContent = 'Shipping…';
+          setTimeout(() => { el.textContent = 'Shipped'; }, 900);
+        });
+      });
+
+      ['mac-send-back', 'iphone-send-back'].forEach((id) => {
+        const el = document.getElementById(id);
+        el.addEventListener('click', () => {
+          el.textContent = 'Sent back';
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
