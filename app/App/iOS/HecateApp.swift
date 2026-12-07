@@ -15,6 +15,8 @@ struct HecateApp: App {
             RootView()
                 .environment(store)
                 .sharedTheme(.hecate)
+                // Look A is drawn dark only; following a light system appearance turned its titles black on black.
+                .preferredColorScheme(.dark)
                 // A notification, with answer buttons, for each new question or approval while Hecate isn't in front.
                 // Only once the hub has answered: what was already waiting is history.
                 .onChange(of: store.board == nil ? nil : store.inbox, initial: true) {

@@ -124,8 +124,10 @@ private struct DiffLineView: View {
     }
 
     private func gutter(_ n: Int?, _ width: CGFloat) -> some View {
+        // One line always: in the phone's 28 pt column, 8 pt of padding left room for one digit and 10 broke onto two lines.
         Text(n.map(String.init) ?? "").font(RL.mono(11)).foregroundStyle(RL.muted)
-            .padding(.horizontal, 8)
+            .lineLimit(1).minimumScaleFactor(0.7)
+            .padding(.horizontal, compact ? 4 : 8)
             .frame(width: width, alignment: .trailing)
             .overlay(alignment: .trailing) { Rectangle().fill(Color.white.opacity(0.04)).frame(width: 1) }
             .accessibilityHidden(true)

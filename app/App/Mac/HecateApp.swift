@@ -19,6 +19,8 @@ struct HecateApp: App {
             RootView()
                 .environment(store)
                 .sharedTheme(.hecate)
+                // Look A is drawn dark only; following a light system appearance turned its titles black on black.
+                .preferredColorScheme(.dark)
                 .frame(minWidth: 960, minHeight: 600)
                 // hecate:// links go to the open window instead of opening another one.
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
