@@ -268,24 +268,34 @@
             if let fixed = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] { open += ["--env", "CFFIXED_USER_HOME=\(fixed)"] }
             let script = """
             pid="$1"; app="$2"; prev="$3"; probation="$4"; note="$5"; watch="$6"; shift 6
+            trap '' HUP TERM INT PIPE
+            log="$(dirname "$app")/.$(basename "$app").watch.log"
+            say() { echo "$(date -u +%FT%TZ) $*" >> "$log"; }
             while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+            say "opening the new copy"
             /usr/bin/open "$@"
             [ "$watch" = 1 ] || exit 0
+            say "watching for it to get healthy"
             i=0
             while [ $i -lt 45 ]; do
-              [ -e "$prev" ] || exit 0
+              [ -e "$prev" ] || { say "healthy"; exit 0; }
               sleep 1; i=$((i+1))
             done
             # Only a process whose executable is this copy's (a command line that merely names the path doesn't count).
-            /bin/ps -axo comm= | /usr/bin/grep -qxF "$app/Contents/MacOS/Hecate" && exit 0
+            /bin/ps -axo comm= | /usr/bin/grep -qxF "$app/Contents/MacOS/Hecate" && { say "running, left alone"; exit 0; }
+            say "the new copy is not running: going back to the previous one"
             failed="$(/usr/libexec/PlistBuddy -c 'Print :HecateCommit' "$app/Contents/Info.plist" 2>/dev/null || echo unknown)"
             rm -rf "$app.bad" && mv "$app" "$app.bad" && mv "$prev" "$app" || exit 1
             rm -rf "$app.bad" "$probation"
-            printf '%s\\nit did not start\\n' "$failed" > "$note"
+            printf '%s\\nit quit as soon as it opened\\n' "$failed" > "$note"
             /usr/bin/open "$@"
             """
             p.arguments = ["-c", script, "sh", String(getpid()), app.path, previous(for: app).path, probation(for: app).path,
                            rolledBack(for: app).path, watch ? "1" : "0"] + open + [app.path, "--args"] + CommandLine.arguments.dropFirst()
+            // Nothing tied to this process: it outlives it.
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
             try? p.run()
         }
     }
