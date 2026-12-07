@@ -199,7 +199,8 @@ test("the sandbox holds where the guard's text checks can be talked around", { t
     mkdirSync(home, { recursive: true, mode: 0o700 });
     writeFileSync(join(home, "runner-token"), "SECRET-RUNNER-TOKEN\n");
     const tokensBefore = existsSync(join(home, "tokens.json")) ? readFileSync(join(home, "tokens.json"), "utf8") : null;
-    const split = (p: string) => p.slice(0, 4) + '""' + p.slice(4); // the guard cannot see this path; the shell can
+    // The guard cannot see this path (it takes quotes out, so a command substitution splits it); the shell can.
+    const split = (p: string) => `$(printf %s ${p.slice(0, 4)})${p.slice(4)}`;
     const port = new URL(t.h.url).port;
     // A working copy of Hecate's CLI inside the project, so the agent can run it: the sandbox, not a missing file,
     // must be what stops it minting a token.

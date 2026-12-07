@@ -4,10 +4,12 @@
 // answer resumes the same session. A runner that stops mid-task hands it back the same way, to pick up again.
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import {
   query,
   type CanUseTool,
+  type McpServerConfig,
   type HookCallback,
   type PostToolUseHookInput,
   type PreToolUseHookInput,
@@ -20,11 +22,14 @@ import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type Task, t
 import { taskDiff } from "./diff.ts";
 import { runProof } from "./proof.ts";
 import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
-import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, type GuardContext } from "./guard.ts";
+import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
 import { OWN_REPO, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
+import { refreshOwnerSetup } from "./setup-sync.ts";
+import { mcpFor, type ToolChoice } from "../hub/tools.ts";
+import { attachmentNote, committedHecate, fetchAttachments, isAttachmentPath, writeAttachments } from "./attachments.ts";
 
 /** How long a stopped session gets to end its turn before it is aborted. */
 const STOP_GRACE_MS = 15_000;
@@ -157,7 +162,8 @@ export const NO_CHAT_QUESTIONS =
   "Don't end a turn with a question to the owner: they do not read this session. Put the question in the owner's inbox with the AskUserQuestion tool " +
   "(2 to 4 options, your recommended option first with \"(Recommended)\" in its label), or carry on with the sensible default.";
 
-const WORKER_APPEND = `
+export const WORKER_APPEND = `
+HECATE'S RULES COME FIRST: they override any personal rules loaded from CLAUDE.md, rules or skills. Leave committing to Hecate (it commits the work once its check passes), never push, and never touch the .hecate folder (only read the files he attached there). It can't be written or removed, so to clean the tree use git clean -fdx -e .hecate, and never git stash -a.
 You are run by Hecate, the owner's orchestration app. The owner never reads this session directly.
 - To ask the owner anything, use the AskUserQuestion tool: 2 to 4 options, the recommended one first with "(Recommended)" in its label. The answer comes back as the tool result.
 - To show the owner a picture with a question (a mockup, a screenshot, a chart), save it as a PNG or JPEG in the project's folder and end the question's text, or an option's description, with "picture: <path in the project>".
@@ -206,6 +212,36 @@ const WORKER_ALLOWED = [
   "Bash(scripts/check:*)",
 ];
 const VERIFIER_TOOLS = ["Read", "Glob", "Grep"];
+
+/** His MCP servers a worker session gets: their definitions, and the ones that run without asking him. */
+export interface McpGrant {
+  servers: Record<string, McpServerConfig>;
+  allow: string[];
+}
+
+/**
+ * Which settings, tools and MCP servers a session gets. His rules and skills (copied into the session's own config
+ * folder by setup-sync.ts) load as user settings, for workers and the reviewer; never for a turn of his own chat, which
+ * runs in his own folder. Only a worker gets MCP servers, only the ones switched on for its project, and no others.
+ */
+export function sessionScope(role: "worker" | "verifier", x: { settingSources: SettingSource[]; chat: boolean; ownerSetup: boolean; mcp: McpGrant | null }) {
+  const settingSources: SettingSource[] = x.ownerSetup && !x.chat && !x.settingSources.includes("user") ? [...x.settingSources, "user"] : x.settingSources;
+  if (role === "verifier") return { settingSources, allowedTools: VERIFIER_TOOLS, tools: VERIFIER_TOOLS as string[] | undefined, strictMcpConfig: true as boolean | undefined, mcpServers: undefined };
+  // His own MCP servers (in his Claude Code config) are not given to a chat run: only the sandboxed tools.
+  if (x.chat) return { settingSources, allowedTools: WORKER_ALLOWED, tools: undefined, strictMcpConfig: true, mcpServers: undefined };
+  const servers = x.mcp && Object.keys(x.mcp.servers).length ? x.mcp.servers : undefined;
+  return {
+    settingSources,
+    // An "allow" server by its exact name (a rule naming a server covers its tools); an "ask" server's tools are not
+    // listed, so each call comes to his inbox (the guard, then canUseTool).
+    allowedTools: servers ? [...WORKER_ALLOWED, ...x.mcp!.allow.filter((n) => Object.hasOwn(servers, n)).map((n) => `mcp__${n}`)] : WORKER_ALLOWED,
+    tools: undefined,
+    // Always strict: only the servers Hecate passes, never a project's .mcp.json or any other config's.
+    strictMcpConfig: true,
+    mcpServers: servers,
+  };
+}
+
 const CHECK_SEND_BACK = "Send it back";
 const CHECK_ACCEPT = "Run the check";
 
@@ -221,19 +257,79 @@ export function takePicture(text: string): { text: string; picture: string | nul
   return m ? { text: text.slice(0, m.index).trim(), picture: m[1] } : { text, picture: null };
 }
 
-export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDomains">) {
+/** The setup folders a session may read (his copied skills, imports and rules), both spellings; only real folders. */
+export function setupReadable(setupDir: string | null): string[] {
+  if (!setupDir) return [];
+  let real: string;
+  try {
+    real = realpathSync(setupDir);
+  } catch {
+    return [];
+  }
+  return SETUP_READABLE.flatMap((d) => {
+    const st = lstatSync(join(real, d), { throwIfNoEntry: false });
+    return st?.isDirectory() ? [...new Set([join(setupDir, d), join(real, d)])] : [];
+  });
+}
+
+/**
+ * Entries of `dir`, down to the `readable` folders, that are not themselves readable: a deny on the whole private
+ * folder would beat the allow on its readable folders, so the deny lists what is around them instead. Anything made
+ * there later is still refused by the guard (and, for Bash, by the sandbox's deny of the whole folder).
+ */
+export function denyAround(dir: string, readable: string[]): string[] {
+  const holds = (p: string) => readable.some((r) => r === p || r.startsWith(p + "/"));
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [dir];
+  }
+  return names.flatMap((n) => {
+    const p = join(dir, n);
+    if (readable.includes(p)) return [];
+    if (!holds(p)) return [p];
+    return denyAround(p, readable);
+  });
+}
+
+/** The project's .hecate folder, as given and as its real path: never written from a session. */
+export function projectHecate(projectPath: string): string[] {
+  let real = projectPath;
+  try {
+    real = realpathSync(projectPath);
+  } catch {
+    // not there: the path as given
+  }
+  return [...new Set([join(projectPath, ".hecate"), join(real, ".hecate")])];
+}
+
+export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDomains">, readable: string[] = [], noWrite: string[] = []) {
   const paths = [...new Set(s.privatePaths)];
+  // The project's .hecate: his attachments stay readable, but nothing in a session writes there (Bash can spell the
+  // name in ways no text check sees, so the sandbox is what holds).
+  const writeDeny = [...new Set([...paths, ...noWrite])];
+  // A private folder holding a readable one is denied entry by entry around it; every other is denied whole.
+  const readDeny = paths.flatMap((p) => (readable.some((r) => r.startsWith(p + "/")) ? denyAround(p, readable) : [p]));
+  const reads = readable.flatMap((r) => [`Read(/${r}/**)`, `Glob(/${r}/**)`, `Grep(/${r}/**)`]);
   return {
     sandbox: {
       enabled: true,
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
-      filesystem: { denyRead: paths, denyWrite: paths },
+      // allowRead re-opens the readable folders inside denyRead; writes stay denied everywhere in them.
+      filesystem: { denyRead: paths, denyWrite: writeDeny, ...(readable.length ? { allowRead: readable } : {}) },
       network: { allowedDomains: s.allowedDomains, strictAllowlist: true },
     },
-    settings: { permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true } },
-    disallowedTools: ["WebFetch", ...paths.flatMap((p) => [`Read(/${p}/**)`, `Edit(/${p}/**)`])],
+    settings: {
+      permissions: {
+        blockReadsOutsideWorkingDirectories: true,
+        blockWritesOutsideWorkingDirectories: true,
+        ...(readable.length ? { blockReadsExemptPaths: readable, allow: reads } : {}),
+      },
+    },
+    disallowedTools: ["WebFetch", ...readDeny.flatMap((p) => (readable.length ? [`Read(/${p})`, `Read(/${p}/**)`] : [`Read(/${p}/**)`])), ...writeDeny.map((p) => `Edit(/${p}/**)`)],
   };
 }
 
@@ -378,12 +474,16 @@ async function runSession(
     doneCheck?: () => Promise<{ ok: boolean; text: string } | null>;
     /** A turn of his own Claude Code chat: run in his Claude Code folder, and it may end with a question to him. */
     chat?: { configDir: string } | null;
+    /** His MCP servers switched on for this project (a worker's only). */
+    tools?: ToolChoice[];
   },
 ): Promise<SessionResult> {
   const { hub } = s;
   const { project, task, hubSessionId, role } = ctx;
   const ids = { projectId: project.id, taskId: task.id, sessionId: hubSessionId };
-  const guardCtx: GuardContext = { projectPath: project.path, hecateHome: s.hecateHome, hubPort: s.hubPort, home: s.home };
+  // The servers' definitions are read from his config as the session starts, for exactly the names switched on.
+  const mcp: McpGrant | null = role === "worker" && !opts.chat && opts.tools?.length ? mcpFor(opts.tools) : null;
+  const guardCtx: GuardContext = { projectPath: project.path, hecateHome: s.hecateHome, hubPort: s.hubPort, home: s.home, allowedMcp: mcp?.allow ?? [] };
 
   // Waiting for him ends the session: the first item parks it, every later call is refused, and the input closes
   // so the turn that asked is its last.
@@ -526,6 +626,17 @@ async function runSession(
   // Seen: the plan said it reached its limit. planLimited: the session was cut short by it and needs carrying on.
   let planSeen = false;
   let planLimited = false;
+  // His rules and skills, copied fresh into the session's config folder; if that fails, the session runs without them.
+  const ownerSetup = opts.chat
+    ? false
+    : await refreshOwnerSetup(hub, cred.env.CLAUDE_CONFIG_DIR ?? join(s.hecateHome, "claude")).catch((e) => {
+        s.log(`[${project.id}] his rules and skills were not copied: ${e instanceof Error ? e.message : e}`);
+        return false;
+      });
+  const scope = sessionScope(role, { settingSources: s.settingSources, chat: !!opts.chat, ownerSetup, mcp });
+  // His skills' extra files (and imports) are read in place from the copy: those folders only, read-only.
+  const setupDir = ownerSetup ? (cred.env.CLAUDE_CONFIG_DIR ?? join(s.hecateHome, "claude")) : null;
+  guardCtx.setupDir = setupDir;
   const q = query({
     prompt: opts.conversation ?? prompt,
     options: {
@@ -533,12 +644,8 @@ async function runSession(
       model: ctx.model.model,
       resume: opts.resume ?? undefined,
       env: opts.chat ? chatEnv(cred.env, opts.chat.configDir) : cred.env,
-      // His own MCP servers (in his Claude Code config) are not given to a chat run: only the sandboxed tools.
-      strictMcpConfig: opts.chat ? true : undefined,
-      settingSources: s.settingSources,
+      ...scope,
       permissionMode: role === "worker" ? "acceptEdits" : "dontAsk",
-      allowedTools: role === "worker" ? WORKER_ALLOWED : VERIFIER_TOOLS,
-      tools: role === "verifier" ? VERIFIER_TOOLS : undefined,
       maxBudgetUsd: cred.paidBy === "api" ? opts.budgetUsd : undefined,
       maxTurns: role === "worker" ? 200 : 25,
       systemPrompt: { type: "preset", preset: "claude_code", append: role === "verifier" ? VERIFIER_APPEND : opts.chat ? CHAT_APPEND : WORKER_APPEND },
@@ -550,7 +657,7 @@ async function runSession(
         Stop: [{ hooks: [stop], timeout: 2 * 15 * 60 + 60 }],
       },
       canUseTool: role === "worker" ? canUseTool : undefined,
-      ...confinement(s),
+      ...confinement(s, setupReadable(setupDir), projectHecate(project.path)),
       abortController: opts.abort,
     },
   });
@@ -584,7 +691,9 @@ async function runSession(
         await opts.onInit?.(x.session_id);
         if (typeof x.model === "string" && x.model) usedModel = x.model;
         if (role === "worker") {
-          const data = { sdkSessionId: x.session_id, model: x.model, chosen: ctx.model.model, why: ctx.model.why, engine: ctx.model.engine, resumed: !!opts.resume, paidBy: cred.paidBy };
+          // The skills it was offered, as Claude Code reports them (his, when his setup is on).
+          const skills = Array.isArray(x.skills) ? x.skills.filter((k: unknown) => typeof k === "string").slice(0, 200) : [];
+          const data = { sdkSessionId: x.session_id, model: x.model, chosen: ctx.model.model, why: ctx.model.why, engine: ctx.model.engine, resumed: !!opts.resume, paidBy: cred.paidBy, skills };
           await hub.event({ ...ids, kind: "session_started", data });
         }
       } else if (x.type === "assistant" && !x.parent_tool_use_id) {
@@ -678,6 +787,13 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       return;
     }
   }
+  // His MCP servers switched on for this project (none for a turn of his chat). Unknown when the hub can't say: none.
+  const tools: ToolChoice[] = chat
+    ? []
+    : await hub.call<{ tools: (ToolChoice & { available: boolean })[] }>("GET", `/v1/projects/${encodeURIComponent(listed.id)}/tools`).then(
+        (r) => r.tools.filter((t) => t.available).map(({ name, mode }) => ({ name, mode })),
+        () => [],
+      );
   // What judges the work: the project's check and the brief's acceptance command. The files they name are guarded.
   const checkedBy = [project.checkCommand, task.spec?.acceptance].filter((c): c is string => !!c).join(" ; ");
 
@@ -741,7 +857,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         } else abort.abort();
       }
       // Stop wins: messages that came with it go back to the hub (and so to him), never into the session.
-      const missed = c.messages.filter((m) => stoppedByOwner || !open?.push(m.text, m.id)).map((m) => m.id);
+      const missed: string[] = [];
+      for (const m of c.messages) {
+        if (stoppedByOwner || !open?.push(await withFiles(m), m.id)) missed.push(m.id);
+      }
       if (missed.length) void giveBack(missed);
     } catch {
       // hub restarting: try again on the next tick
@@ -772,6 +891,13 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     const notes = sdkSessionId ? null : (await hub.handoff(task.id)).text;
     // In his chat, his words are the message, as if he typed them in Claude Code.
     let prompt = chat ? task.brief : `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)${notes ? `\n\n${notes}` : ""}`;
+    // His attached files go into the project on every run (a resumed one finds them there); the task's own are named
+    // in its first prompt, a message's when that message is handed over.
+    const files = await fetchAttachments(hub, task.id).catch((e) => (s.log(`[${project.id}] could not fetch the task's files: ${e instanceof Error ? e.message : e}`), []));
+    const written = writeAttachments(project.path, task.id, files);
+    const own = new Set(files.filter((f) => f.messageId === null).map((f) => f.name));
+    const note = attachmentNote(written.filter((w) => own.has(w.name)).map((w) => w.path));
+    if (note) prompt += `\n\n${note}`;
     let grant: { tool: string; inputHash: string } | null = null;
     // The park stays in the hub until the resumed session has acted on his answer (its first turn, or the grant
     // used), so a crash in between resumes with the answer again rather than asking him twice.
@@ -819,6 +945,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         onMessage: () => (lastSign = Date.now()),
         doneCheck: checkedBy && !chat ? doneCheck : undefined,
         chat,
+        tools,
         grant,
         onGrantUsed: answerTaken,
         onInit: async (id) => {
@@ -899,7 +1026,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       if (chat) {
         const { outside } = await hub.chatSeen(task.id, chat.size).catch(() => ({ outside: 0 }));
         chatSeenDone = true;
-        const changed = (await changedFiles(s, project.path, start)) ?? [];
+        const inGit = new Set((await committedHecate(s, project.path, start.commit)) ?? []);
+        const changed = ((await changedFiles(s, project.path, start)) ?? []).filter((f) => !isAttachmentPath(f) || inGit.has(f));
         const note = outside ? ` (Something else wrote ${outside} line${outside > 1 ? "s" : ""} to this chat while Hecate replied: read it before going on.)` : "";
         await hub.event({ ...base, kind: "task_done", data: { summary: (oneLine(r.text) || "Replied.") + note, chat: chat.sessionId, filesChanged: changed.length, ...(outside ? { outsideDuring: outside } : {}) } });
         return;
@@ -916,7 +1044,11 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // What the work changed, read before the check and the acceptance command can add files of their own (coverage,
       // build output).
       // Files the check made as the worker finished (the Stop hook) are left out the same way.
-      const changed = (await changedFiles(s, project.path, start))?.filter((f) => !checkMade.has(f)) ?? null;
+      // His attached files are never the task's work while untracked; any .hecate/ path the task put into git fails it
+      // below and stays in view.
+      const hecateInGit = await committedHecate(s, project.path, start.commit);
+      const inGit = new Set(hecateInGit ?? []);
+      const changed = (await changedFiles(s, project.path, start))?.filter((f) => !checkMade.has(f) && (!isAttachmentPath(f) || inGit.has(f))) ?? null;
       // The full diff for his result page, read now for the same reason; it never fails the task.
       // `start` is the task's own, kept in the hub since its first run, so every round and resume diffs from the same base.
       const diff = changed ? await taskDiff(s, project.path, start.commit, changed, task.spec?.owns ?? null, new Set(start.dirty.keys())).catch(() => null) : null;
@@ -950,7 +1082,13 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         }
       }
       let verdict: Verdict;
-      if (failedCheck) {
+      if (hecateInGit === null) {
+        // Unchecked is not passed: git couldn't say whether his attachments went into a commit.
+        verdict = { pass: false, reasons: ["Could not tell from git whether Hecate's own files (.hecate) were committed (was the history rewritten?), so the work can't pass."], checked: ["git"] };
+      } else if (hecateInGit.length) {
+        // Undone without naming .hecate (which the guard refuses): back to the start, everything unstaged, work kept.
+        verdict = { pass: false, reasons: [`Hecate's own files were put into git: ${hecateInGit.join(", ")}. Don't commit: run git reset --soft ${start.commit} && git reset to undo your commits and unstage, keeping your changes; Hecate commits the work itself once it passes.`], checked: ["git"] };
+      } else if (failedCheck) {
         verdict = { pass: false, reasons: [failedCheck.name === "acceptance" ? `The brief's acceptance command (${failedCheck.command}) failed:\n${failedCheck.output}` : failedCheck.output], checked: [failedCheck.command] };
       } else if (task.spec && changed === null) {
         verdict = { pass: false, reasons: ["Could not tell from git what this task changed (was the history rewritten?), so the brief's owned paths could not be checked."], checked: ["git"] };
@@ -1110,6 +1248,18 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     }
     if (!project.checkCommand) return null;
     return runCheck({ command: project.checkCommand, projectPath: project.path, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
+  }
+
+  /** A message as the session reads it: with the files he attached to it written into the project and named. */
+  async function withFiles(m: { id: string; text: string }): Promise<string> {
+    try {
+      const files = await fetchAttachments(hub, task.id, m.id);
+      const note = attachmentNote(writeAttachments(project.path, task.id, files).map((w) => w.path));
+      return note ? `${m.text}\n\n${note}` : m.text;
+    } catch (e) {
+      s.log(`[${project.id}] could not write the files attached to a message: ${e instanceof Error ? e.message : e}`);
+      return m.text;
+    }
   }
 
   /** Hands messages the session never read back to the hub, which has them marked delivered; retried through a hub

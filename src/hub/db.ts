@@ -314,6 +314,20 @@ CREATE TABLE IF NOT EXISTS runner (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   last_seen TEXT NOT NULL
 );
+
+-- Files he attached to a task, or to a message he typed to it (src/hub/attachments.ts checks them).
+CREATE TABLE IF NOT EXISTS task_attachments (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  message_id TEXT,
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100 AND instr(name, '/') = 0 AND substr(name, 1, 1) != '.'),
+  type TEXT NOT NULL CHECK (type IN ('image/png','image/jpeg','image/gif','image/webp','application/pdf','text/plain','text/markdown','application/json','text/csv')),
+  size INTEGER NOT NULL CHECK (size > 0),
+  data BLOB NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE (task_id, name)
+);
+CREATE INDEX IF NOT EXISTS task_attachments_message ON task_attachments(message_id);
 `;
 
 type Row = Record<string, unknown>;
@@ -761,11 +775,13 @@ export class Store {
   }
 
   /** A message he typed to the agent on a task. The runner hands it to the session; the transcript shows it at once. */
-  addMessage(task: Task, text: string): void {
+  addMessage(task: Task, text: string, attachments: string[] = []): string {
+    const id = randomUUID();
     this.tx(() => {
-      this.db.prepare("INSERT INTO messages (id, task_id, text) VALUES (?, ?, ?)").run(randomUUID(), task.id, text);
-      this.addEvent({ projectId: task.projectId, taskId: task.id, kind: "user_message", data: { text } });
+      this.db.prepare("INSERT INTO messages (id, task_id, text) VALUES (?, ?, ?)").run(id, task.id, text);
+      this.addEvent({ projectId: task.projectId, taskId: task.id, kind: "user_message", data: { text, ...(attachments.length ? { attachments } : {}) } });
     });
+    return id;
   }
 
   /** For the runner: whether he asked to stop the task, and (when wanted) his undelivered messages, now marked delivered. */
@@ -799,12 +815,18 @@ export class Store {
     this.tx(() => {
       const task = this.task(taskId);
       if (!task || !this.taskEnded(taskId)) return;
-      const late = this.control(taskId, true).messages.map((m) => m.text);
+      const taken = this.control(taskId, true).messages;
+      const late = taken.map((m) => m.text);
       if (!late.length) return;
       const ended = this.db.prepare(`SELECT kind FROM events WHERE task_id = ? AND kind IN (${ends}) ORDER BY seq DESC LIMIT 1`).get(taskId) as Row;
       if (ended.kind === "task_stopped") this.addEvent({ projectId: task.projectId, taskId, kind: "message_unsent", data: { text: late.join("\n\n") } });
       // Typed into one of his chats: the next turn of the same chat.
-      else this.addTask({ projectId: task.projectId, goalId: null, brief: late.join("\n\n"), fromMessages: true, chat: task.chat });
+      else {
+        const next = this.addTask({ projectId: task.projectId, goalId: null, brief: late.join("\n\n"), fromMessages: true, chat: task.chat });
+        // Files he attached to those messages go with them, as the new task's own.
+        const move = this.db.prepare("UPDATE task_attachments SET task_id = ?, message_id = NULL WHERE task_id = ? AND message_id = ?");
+        for (const m of taken) move.run(next.id, taskId, m.id);
+      }
     });
   }
 
