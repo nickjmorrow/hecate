@@ -273,7 +273,7 @@ export async function gitSummary(s: { privatePaths: string[]; hubPort: number },
 }
 
 /** `-c` settings that turn off every filter driver the repo's config names (a filter runs code on add and diff). */
-async function blankFilters(git: (args: string[], maxBuffer: number) => Promise<{ stdout: string }>): Promise<string[]> {
+export async function blankFilters(git: (args: string[], maxBuffer: number) => Promise<{ stdout: string }>): Promise<string[]> {
   const filters = (await git(["config", "--get-regexp", "^filter\\."], 1 << 20)).stdout
     .split("\n")
     .map((l) => l.split(/\s/)[0].match(/^filter\.(.+)\.[^.]+$/)?.[1])
@@ -390,7 +390,7 @@ const hashFile = (path: string) => {
   }
 };
 
-function gitIn(s: { privatePaths: string[]; hubPort: number }, path: string, env: Record<string, string> = {}) {
+export function gitIn(s: { privatePaths: string[]; hubPort: number }, path: string, env: Record<string, string> = {}) {
   return (args: string[], maxBuffer = 8 << 20) =>
     sandboxedExec(["/usr/bin/git", ...SAFE_GIT, "-c", "core.quotePath=false", ...args], { projectPath: path, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 60_000, maxBuffer, env: { ...GIT_ENV, ...env } });
 }

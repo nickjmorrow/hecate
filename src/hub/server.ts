@@ -14,6 +14,7 @@ import { busyReason, chatInfo, claudeDir, listChats, newestChat, outsideLinesSin
 import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf, sweep, type Status } from "./status.ts";
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
 import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
+import { resultRoutes } from "./results.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { setupView } from "./setup.ts";
@@ -715,6 +716,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return { model };
   });
 
+  resultRoutes(route, store);
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
   route("GET", "/v1/setup", ["app"], () => setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel));
   route("GET", "/v1/graph", ["app"], () => graphView(store));
@@ -801,11 +803,13 @@ function send(res: ServerResponse, status: number, body: unknown) {
 }
 
 async function readJson(req: IncomingMessage): Promise<any> {
+  // A task's diff can be larger than anything else the runner posts.
+  const limit = req.url?.endsWith("/diff") ? 4_000_000 : 1_000_000;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
     size += c.length;
-    if (size > 1_000_000) throw new HttpError(413, "body too large");
+    if (size > limit) throw new HttpError(413, "body too large");
     chunks.push(c);
   }
   if (!chunks.length) return {};

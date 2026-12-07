@@ -264,6 +264,16 @@ CREATE TABLE IF NOT EXISTS updates (
   seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0,1))
 );
 
+-- The full diff of a task's latest round, kept for its result page (src/hub/results.ts).
+CREATE TABLE IF NOT EXISTS task_diffs (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+  base TEXT NOT NULL,
+  text TEXT NOT NULL,
+  truncated INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0,1)),
+  files TEXT NOT NULL CHECK (json_valid(files)),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
 CREATE TABLE IF NOT EXISTS runner (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   last_seen TEXT NOT NULL
