@@ -5,8 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RUNNER, startHub } from "./helpers.ts";
-import { startPoint } from "../src/runner/check.ts";
-import { changedFiles } from "../src/runner/check.ts";
+import { changedFiles, startPoint } from "../src/runner/check.ts";
 import { taskDiff } from "../src/runner/diff.ts";
 
 const sb = (priv: string) => ({ privatePaths: [priv], hubPort: 1 });
@@ -241,9 +240,11 @@ test("a planted textconv, filter or hook in the repo does not run while the diff
     git("config", "core.fsmonitor", `touch ${marker}; false`);
     git("config", "core.pager", `touch ${marker}; cat`);
     const start = await startPoint(sb(r.priv), r.dir);
-    rmSync(marker, { force: true }); // startPoint's own git calls (not changed here) may run a filter; taskDiff must not
+    assert.equal(existsSync(marker), false, "startPoint runs none of them");
     writeFileSync(join(r.dir, "a.txt"), "y\n");
     writeFileSync(join(r.dir, "b.txt"), "new\n");
+    assert.deepEqual(await changedFiles(sb(r.priv), r.dir, start), ["a.txt", "b.txt"]);
+    assert.equal(existsSync(marker), false, "changedFiles runs none of them");
     const d = (await taskDiff(sb(r.priv), r.dir, start.commit, ["a.txt", "b.txt"], null))!;
     assert.deepEqual(d.files.map((f) => [f.path, f.added, f.removed]), [["a.txt", 1, 1], ["b.txt", 1, 0]]);
     assert.equal(existsSync(marker), false);

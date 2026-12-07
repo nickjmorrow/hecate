@@ -398,7 +398,9 @@ export function gitIn(s: { privatePaths: string[]; hubPort: number }, path: stri
 /** Files that differ from `since` (committed, staged, unstaged, new or deleted); null if git could not say. Renames count as both paths. */
 async function differing(s: { privatePaths: string[]; hubPort: number }, path: string, since: string): Promise<string[] | null> {
   const git = gitIn(s, path);
-  const tracked = await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", since]);
+  // Comparing contents runs the repo's clean filters, which a worker could have planted in .git/config.
+  const blank = await blankFilters(git);
+  const tracked = await git([...blank, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", since]);
   const untracked = await git(["ls-files", "--others", "--exclude-standard"]);
   if (!tracked.ok || !untracked.ok) return null;
   return [...new Set([...tracked.stdout.split("\n"), ...untracked.stdout.split("\n")].map((l) => l.trim()).filter(Boolean))].sort();
