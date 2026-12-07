@@ -163,8 +163,18 @@ public struct ShipRecipe: Decodable, Equatable, Sendable {
     public var steps: [String]
     public var autoShip: Bool
     public var privacyCheck: String?
+    /// Variables a step gets from the runner's environment (nil from an older hub).
+    public var passEnv: [String]?
+    /// Emails (or @domains) the privacy scan lets through (nil from an older hub).
+    public var allowEmails: [String]?
     public var updatedAt: Date?
     public var ships: [Ship]
+}
+
+/// A file the task changed that can change what its ship runs (the hub's shipWarning): shown before Ship runs.
+public struct ShipWarningFile: Decodable, Equatable, Sendable {
+    public var file: String
+    public var why: String
 }
 
 /// The words the ship screens use, apart from the views so tests can reach them.
@@ -406,14 +416,21 @@ extension HubClient {
     func taskResult(_ id: String) async throws -> TaskResult { try await send(request("GET", "/v1/tasks/\(id)/result"), as: TaskResult.self) }
 
     func ships(task id: String) async throws -> [Ship] {
-        struct Out: Decodable { let ships: [Ship] }
-        return try await send(request("GET", "/v1/tasks/\(id)/ships"), as: Out.self).ships
+        try await shipsAndWarning(task: id).ships
     }
 
-    /// Starts a ship for a task. The hub says in plain words (409) why it can't.
-    func ship(task id: String) async throws -> Ship {
+    /// This task's ships, and the changed files the Ship button warns about (none from an older hub).
+    func shipsAndWarning(task id: String) async throws -> (ships: [Ship], warning: [ShipWarningFile]) {
+        struct Out: Decodable { let ships: [Ship]; let warning: [ShipWarningFile]? }
+        let out = try await send(request("GET", "/v1/tasks/\(id)/ships"), as: Out.self)
+        return (out.ships, out.warning ?? [])
+    }
+
+    /// Starts a ship for a task, naming the warned files he confirmed (the hub refuses, 409, while any warned file
+    /// isn't named). The hub says in plain words why it can't.
+    func ship(task id: String, confirmed: [String] = []) async throws -> Ship {
         struct Out: Decodable { let ship: Ship }
-        return try await send(request("POST", "/v1/tasks/\(id)/ship"), as: Out.self).ship
+        return try await send(request("POST", "/v1/tasks/\(id)/ship", body: ["confirmed": confirmed]), as: Out.self).ship
     }
 
     /// Sends a task back with comments: the hub starts a new task from them.
@@ -436,8 +453,10 @@ extension HubClient {
         try await send(request("GET", "/v1/projects/\(id)/ship"), as: ShipRecipe.self)
     }
 
-    func setShipRecipe(project id: String, steps: [String], autoShip: Bool, privacyCheck: String?) async throws -> ShipRecipe {
-        let body: [String: Any] = ["steps": steps, "autoShip": autoShip, "privacyCheck": privacyCheck ?? NSNull()]
+    func setShipRecipe(project id: String, steps: [String], autoShip: Bool, privacyCheck: String?, passEnv: [String]? = nil, allowEmails: [String]? = nil) async throws -> ShipRecipe {
+        var body: [String: Any] = ["steps": steps, "autoShip": autoShip, "privacyCheck": privacyCheck ?? NSNull()]
+        if let passEnv { body["passEnv"] = passEnv }
+        if let allowEmails { body["allowEmails"] = allowEmails }
         return try await send(request("PUT", "/v1/projects/\(id)/ship", body: body), as: ShipRecipe.self)
     }
 }
@@ -464,6 +483,8 @@ final class ResultModel {
     /// The result's diff, cut into files once when the result arrives.
     private(set) var diffFiles: [DiffFile] = []
     private(set) var ships: [Ship] = []
+    /// Changed files that can change what the ship runs; Ship asks before running when there are any.
+    private(set) var shipWarning: [ShipWarningFile] = []
     private(set) var loadError: String?
     private(set) var shipError: String?
     private(set) var starting = false
@@ -575,7 +596,10 @@ final class ResultModel {
         } catch {
             loadError = error.plainWords
         }
-        if let s = try? await client.ships(task: id) { ships = s }
+        if let s = try? await client.shipsAndWarning(task: id) {
+            ships = s.ships
+            shipWarning = s.warning
+        }
     }
 
     /// Reads the ships again every 2 s for as long as one is queued or running, then the result once more (a ship
@@ -592,12 +616,19 @@ final class ResultModel {
         if polled, !Task.isCancelled, let r = try? await client.taskResult(id) { result = r }
     }
 
-    func ship(_ client: HubClient?, task id: String) async {
-        guard let client, !starting else { return }
+    /// Ship. Without `confirmed` it reads the warning fresh first and, when there is one, returns true without
+    /// shipping so the view can ask; if the warning can't be read it shows the error and doesn't ship.
+    @discardableResult
+    func ship(_ client: HubClient?, task id: String, confirmed: [ShipWarningFile]? = nil) async -> Bool {
+        guard let client, !starting else { return false }
         starting = true
         defer { starting = false }
         do {
-            let s = try await client.ship(task: id)
+            if confirmed == nil {
+                shipWarning = try await client.shipsAndWarning(task: id).warning
+                if !shipWarning.isEmpty { return true }
+            }
+            let s = try await client.ship(task: id, confirmed: (confirmed ?? []).map(\.file))
             shipError = nil
             ships.removeAll { $0.id == s.id }
             ships.insert(s, at: 0)
@@ -605,5 +636,6 @@ final class ResultModel {
         } catch {
             shipError = error.plainWords
         }
+        return false
     }
 }

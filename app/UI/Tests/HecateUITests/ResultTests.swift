@@ -64,6 +64,23 @@ let shipJSON = #"""
     #expect(ShipText.summary(queued) == "Waiting to ship · 1 step")
 }
 
+@Test func theRecipesListsAndTheShipWarning() throws {
+    let json = #"{"steps":[],"autoShip":false,"privacyCheck":null,"passEnv":["NPM_TOKEN"],"allowEmails":["@acme.org"],"updatedAt":null,"ships":[]}"#
+    let recipe = try HubJSON.decoder.decode(ShipRecipe.self, from: Data(json.utf8))
+    #expect(recipe.passEnv == ["NPM_TOKEN"] && recipe.allowEmails == ["@acme.org"])
+    #expect(ShipText.words(" NPM_TOKEN, GH_HOST\nX ") == ["NPM_TOKEN", "GH_HOST", "X"])
+    let warning = try HubJSON.decoder.decode([ShipWarningFile].self, from: Data(#"[{"file":"bin/run","why":"executable"}]"#.utf8))
+    #expect(warning == [ShipWarningFile(file: "bin/run", why: "executable")])
+}
+
+/// Ship fails closed: if the warning can't be read, it shows why and ships nothing.
+@MainActor @Test func shipDoesNotRunWhenTheWarningCantBeRead() async throws {
+    let model = ResultModel()
+    let client = try HubClient(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: "t")
+    let asked = await model.ship(client, task: "t1")
+    #expect(!asked && model.ships.isEmpty && model.shipError != nil)
+}
+
 @Test func shipDurationsAndTheReasonShipIsOff() {
     #expect(ShipText.duration(ms: 4100) == "4.1s")
     #expect(ShipText.duration(ms: 91000) == "1m 31s")

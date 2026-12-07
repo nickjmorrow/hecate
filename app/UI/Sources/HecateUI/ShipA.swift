@@ -119,6 +119,9 @@ struct ShipRecipeView: View {
 
     @State private var steps: [Step] = []
     @State private var privacy = ""
+    /// Variable names to pass to steps, and emails the scan lets through: typed separated by spaces or commas.
+    @State private var passEnv = ""
+    @State private var allowEmails = ""
     @State private var auto = false
     @State private var newCommand = ""
     @State private var loaded = false
@@ -128,6 +131,8 @@ struct ShipRecipeView: View {
     /// The screenshot command, and whether the hub could be asked for it (an older hub can't: nothing is sent then).
     @State private var proof = ""
     @State private var proofKnown = false
+    /// Whether the hub knows passEnv and allowEmails (an older one doesn't: they aren't sent then).
+    @State private var lists = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -146,6 +151,16 @@ struct ShipRecipeView: View {
                 field("None", text: $privacy, label: "Privacy check command")
             }
             VStack(alignment: .leading, spacing: 10) {
+                Text("Pass these variables to steps").font(RL.text(12, .medium)).foregroundStyle(RL.label)
+                field("None (e.g. NPM_TOKEN)", text: $passEnv, label: "Variables passed to steps")
+                Text(ShipText.passEnvNote)
+                    .font(RL.text(12)).lineSpacing(4).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Emails allowed in public commits").font(RL.text(12, .medium)).foregroundStyle(RL.label)
+                field("None (e.g. @acme.org)", text: $allowEmails, label: "Emails allowed in public commits")
+            }
+            VStack(alignment: .leading, spacing: 10) {
                 Text("Screenshots").font(RL.text(12, .medium)).foregroundStyle(RL.label)
                 field("None", text: $proof, label: "Screenshot command")
                 Text("Runs after the checks pass, inside the sandbox; write PNGs to $HECATE_SHOTS (up to 6).")
@@ -154,7 +169,7 @@ struct ShipRecipeView: View {
             autoShip
             HStack(alignment: .top, spacing: 9) {
                 Image(systemName: "shield").font(RL.text(12)).foregroundStyle(RL.waiting).frame(width: 15).padding(.top, 1)
-                Text("A push to a public repo runs the privacy check first and is refused on a hit.")
+                Text(ShipText.gateCovers)
                     .font(RL.text(12)).lineSpacing(4).foregroundStyle(RGB(0xD8C89C).color).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
@@ -174,6 +189,8 @@ struct ShipRecipeView: View {
         .task(id: projectId) { await load() }
         .onChange(of: steps) { saved = false }
         .onChange(of: privacy) { saved = false }
+        .onChange(of: passEnv) { saved = false }
+        .onChange(of: allowEmails) { saved = false }
         .onChange(of: auto) { saved = false }
         .onChange(of: proof) { saved = false }
     }
@@ -260,6 +277,9 @@ struct ShipRecipeView: View {
             let r = try await client.shipRecipe(project: projectId)
             steps = r.steps.map { Step(text: $0) }
             privacy = r.privacyCheck ?? ""
+            passEnv = (r.passEnv ?? []).joined(separator: " ")
+            allowEmails = (r.allowEmails ?? []).joined(separator: " ")
+            lists = r.passEnv != nil
             auto = r.autoShip
             problem = nil
             loaded = true
@@ -283,9 +303,13 @@ struct ShipRecipeView: View {
             saving = true
             defer { saving = false }
             do {
-                let r = try await client.setShipRecipe(project: projectId, steps: commands, autoShip: auto, privacyCheck: check.isEmpty ? nil : check)
+                let r = try await client.setShipRecipe(
+                    project: projectId, steps: commands, autoShip: auto, privacyCheck: check.isEmpty ? nil : check,
+                    passEnv: lists ? ShipText.words(passEnv) : nil, allowEmails: lists ? ShipText.words(allowEmails) : nil)
                 steps = r.steps.map { Step(text: $0) }
                 privacy = r.privacyCheck ?? ""
+                passEnv = (r.passEnv ?? []).joined(separator: " ")
+                allowEmails = (r.allowEmails ?? []).joined(separator: " ")
                 auto = r.autoShip
                 problem = nil
                 if proofKnown { try await client.setProofCommand(project: projectId, proof.trimmingCharacters(in: .whitespaces).isEmpty ? nil : proof.trimmingCharacters(in: .whitespaces)) }
@@ -294,6 +318,34 @@ struct ShipRecipeView: View {
                 problem = error.plainWords
                 saved = false
             }
+        }
+    }
+}
+
+extension ShipText {
+    /// What the privacy gate covers and doesn't, in the words the recipe screen shows.
+    static let gateCovers = "While any remote is public, before every step: your privacy check, then a scan of every commit any branch, tag, note or stash could push (added lines, messages, author and committer emails, tag messages) for keys, tokens, home paths, private hosts and addresses, emails and long random strings. A hit refuses the ship, and auto-ship never ships while a remote is public: only your Ship does. An ordinary git push from a step goes through only to a checked remote with scanned commits. Not covered: files' old contents that a commit didn't add, and secrets written in disguise (split, encoded). Steps, and the task code they run (tests, builds, install scripts), are trusted: they run as you and can push anything by many routes the guard doesn't see, such as git by its full path, a cleared environment, another language's git library, gh, curl or the GitHub API. The guard stops ordinary pushes, not a determined script."
+
+    /// What steps get from his environment, and what they can read anyway.
+    static let passEnvNote = "Steps get only PATH, HOME, USER, LOGNAME, SHELL, LANG, TMPDIR, SSH_AUTH_SOCK, the HECATE_ values and what's named here (not git's, Hecate's, Claude's or Node's own settings). They run as you with your HOME, so they can still read any file in it, Hecate's own key files included."
+
+    /// Names or addresses typed separated by spaces or commas.
+    static func words(_ text: String) -> [String] {
+        text.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\n" }).map(String.init)
+    }
+}
+
+extension View {
+    /// Before Ship runs a task that changed files that can change what the recipe runs: those files, and his click.
+    func shipWarning(isPresented: Binding<Bool>, files: [ShipWarningFile], ship: @escaping () -> Void) -> some View {
+        confirmationDialog("This task changed what the ship runs", isPresented: isPresented, titleVisibility: .visible) {
+            Button("Ship anyway", role: .destructive, action: ship)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(
+                "Read these in the diff first; they run as you, outside the sandbox:\n"
+                    + files.prefix(12).map { "\($0.file) (\($0.why))" }.joined(separator: "\n")
+                    + (files.count > 12 ? "\nand \(files.count - 12) more" : ""))
         }
     }
 }

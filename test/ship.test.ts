@@ -47,6 +47,8 @@ type H = Awaited<ReturnType<typeof startHub>>;
 async function doneTask(h: H, id: string, path: string, x: { pass?: boolean; commit?: string; branch?: string; changed?: string[] } = {}) {
   if (!h.store.project(id)) await h.app("PUT", `/v1/projects/${id}`, { name: id[0].toUpperCase() + id.slice(1), path });
   const task = (await h.app("POST", `/v1/projects/${id}/tasks`, { brief: "Make the thing" })).body;
+  // What the runner records when a task starts: git's settings and hooks in the project, as they are now.
+  await h.runner("PUT", `/v1/tasks/${task.id}/state`, { start: { commit: null, dirty: [] }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 });
   const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: id, taskId: task.id, kind, data });
   const status = x.pass === false ? "failed" : "passed";
   await ev("task_result", { status, summary: "", filesChanged: x.changed ?? [], outsideOwned: [], checks: [], verdict: null });
@@ -56,15 +58,23 @@ async function doneTask(h: H, id: string, path: string, x: { pass?: boolean; com
   return task.id as string;
 }
 
-const setRecipe = (h: H, id: string, steps: string[], more: { autoShip?: boolean; privacyCheck?: string | null } = {}) =>
-  h.app("PUT", `/v1/projects/${id}/ship`, { steps, autoShip: more.autoShip ?? false, privacyCheck: more.privacyCheck ?? null });
+const setRecipe = (h: H, id: string, steps: string[], more: { autoShip?: boolean; privacyCheck?: string | null; passEnv?: string[]; allowEmails?: string[] } = {}) =>
+  h.app("PUT", `/v1/projects/${id}/ship`, {
+    steps,
+    autoShip: more.autoShip ?? false,
+    privacyCheck: more.privacyCheck ?? null,
+    ...(more.passEnv ? { passEnv: more.passEnv } : {}),
+    ...(more.allowEmails ? { allowEmails: more.allowEmails } : {}),
+  });
 
 /** Remotes are asked what they have for real, except made-up GitHub ones (no network in tests): those can't say. */
 const offline: LsRemote = (cwd, url) => (/github\.com/.test(url) ? Promise.resolve(null) : gitLsRemote(cwd, url));
 
 /** Asks for a ship, claims it as the runner would and runs it here. */
 async function shipNow(h: H, taskId: string, lookup: Lookup) {
-  const asked = await h.app("POST", `/v1/tasks/${taskId}/ship`);
+  // He has read what the Ship button warns about and confirms it.
+  const warning = (await h.app("GET", `/v1/tasks/${taskId}/ships`)).body.warning as { file: string }[];
+  const asked = await h.app("POST", `/v1/tasks/${taskId}/ship`, { confirmed: warning.map((w) => w.file) });
   assert.equal(asked.status, 201, JSON.stringify(asked.body));
   const claimed = (await h.runner("POST", "/v1/ships/claim")).body as { ship: Ship; run: ShipRun };
   const how = await runShip(new HubClient(h.url, RUNNER), claimed.ship, claimed.run, { lookup, lsRemote: offline });
@@ -622,10 +632,15 @@ test("auto-ship is skipped when the task changed a file the recipe runs; his Shi
       const task = await doneTask(h, "kiln", r.dir, { changed: ["src/a.ts", file] });
       const [s] = (await h.app("GET", `/v1/tasks/${task}/ships`)).body.ships;
       assert.deepEqual([s.state, s.trigger], ["refused", "auto"], why);
-      assert.equal(s.note, `Auto-ship skipped: the task changed ${file}, which the recipe runs; press Ship after reading the diff.`);
+      assert.equal(s.note, `Auto-ship skipped: the task changed ${file} (the recipe runs it), which can change what the recipe runs; press Ship after reading the diff.`);
       const ev = (await h.app("GET", "/v1/projects/kiln/events")).body.at(-1);
       assert.deepEqual([ev.kind, ev.data.shipId], ["ship_refused", s.id]);
-      if (file === "deploy.sh") assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`)).status, 201, "he may still ship it");
+      if (file === "deploy.sh") {
+        const held = await h.app("POST", `/v1/tasks/${task}/ship`);
+        assert.equal(held.status, 409, "not without confirming what it changed");
+        assert.match(held.body.error, /deploy\.sh \(the recipe runs it\)/);
+        assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`, { confirmed: ["deploy.sh"] })).status, 201, "he may still ship it");
+      }
       if (file === "deploy.sh") {
         const c = (await h.runner("POST", "/v1/ships/claim")).body;
         await h.runner("POST", `/v1/ships/${c.ship.id}/finish`, { state: "passed" });
@@ -643,7 +658,8 @@ test("a step's output is kept with secrets masked, and reports are retried until
   const r = repo();
   try {
     const task = await doneTask(h, "kiln", r.dir);
-    await setRecipe(h, "kiln", [`echo "the key: $SHIP_TEST_KEY"`]);
+    // Steps get only an allow-listed environment: a variable reaches them when the recipe names it.
+    await setRecipe(h, "kiln", [`echo "the key: $SHIP_TEST_KEY"`], { passEnv: ["SHIP_TEST_KEY"] });
     process.env.SHIP_TEST_KEY = KEY;
     const s = await shipNow(h, task, never);
     delete process.env.SHIP_TEST_KEY;

@@ -219,6 +219,10 @@ export interface ShipRecipe {
   autoShip: boolean;
   /** A command run before a push to a public repo; a non-zero exit refuses the push. */
   privacyCheck: string | null;
+  /** Variables from the runner's environment a step gets (steps otherwise get only an allow-list). */
+  passEnv: string[];
+  /** Emails (or @domains) the privacy scan lets through, besides GitHub's noreply addresses. */
+  allowEmails: string[];
   updatedAt: string | null;
 }
 
@@ -258,6 +262,9 @@ export interface ShipRun {
   env: Record<string, string>;
   /** The files the task changed (its result's), so a privacy check it rewrote is refused. */
   changed?: string[];
+  /** The recipe's passEnv and allowEmails. */
+  passEnv?: string[];
+  allowEmails?: string[];
 }
 
 export const SCHEDULE_REPEATS = ["once", "daily", "weekdays", "weekly", "hours"] as const;

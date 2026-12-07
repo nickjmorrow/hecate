@@ -2,10 +2,12 @@
 // install, deploy, push) on his Ship button, or on its own when he turned auto-ship on (off by default). Recipes are
 // data he reads and edits in the app; no worker can write one. The runner runs the steps (src/runner/ship.ts) and
 // refuses a push to a public repo when the privacy check hits; this file keeps the record of each run.
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { HttpError, type Store } from "./db.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
-import { changedAmong, recipeFiles, scrub } from "../runner/ship.ts";
+import { SAFE_GIT } from "../runner/check.ts";
+import { gitMetaChanged, gitMetaSnapshot, passEnvRefused, recipeFiles, riskyChanges, scrub, type RiskyFile } from "../runner/ship.ts";
 
 export { recipeFiles };
 import type { Role } from "./config.ts";
@@ -13,6 +15,8 @@ import type { Ship, ShipRecipe, ShipRun, ShipState, ShipStep } from "../shared/t
 
 export const MAX_STEPS = 12;
 export const MAX_COMMAND = 500;
+const MAX_PASS_ENV = 20;
+const MAX_ALLOW_EMAILS = 50;
 /** Output kept per step: its last lines. */
 export const TAIL_LINES = 30;
 const MAX_TAIL = 8000;
@@ -72,8 +76,15 @@ export function seedOwnRecipe(store: Store, own: string | null): string | null {
 
 export function recipe(store: Store, projectId: string): ShipRecipe {
   const r = store.db.prepare("SELECT * FROM ship_recipes WHERE project_id = ?").get(projectId) as Row | undefined;
-  if (!r) return { steps: [], autoShip: false, privacyCheck: null, updatedAt: null };
-  return { steps: JSON.parse(String(r.steps)), autoShip: r.auto_ship === 1, privacyCheck: r.privacy_check == null ? null : String(r.privacy_check), updatedAt: String(r.updated_at) };
+  if (!r) return { steps: [], autoShip: false, privacyCheck: null, passEnv: [], allowEmails: [], updatedAt: null };
+  return {
+    steps: JSON.parse(String(r.steps)),
+    autoShip: r.auto_ship === 1,
+    privacyCheck: r.privacy_check == null ? null : String(r.privacy_check),
+    passEnv: JSON.parse(String(r.pass_env ?? "[]")),
+    allowEmails: JSON.parse(String(r.allow_emails ?? "[]")),
+    updatedAt: String(r.updated_at),
+  };
 }
 
 /** A command he typed: one line, not empty, not too long. */
@@ -84,26 +95,46 @@ const command = (v: unknown, name: string): string => {
   return v.trim();
 };
 
+/** A list of short words he typed: each checked by `ok`, at most `max`. Left out (an older app): null, kept as is. */
+const words = (v: unknown, name: string, max: number, ok: RegExp, what: string): string[] | null => {
+  if (v === undefined) return null;
+  if (!Array.isArray(v) || v.length > max) fail(400, `${name} must be a list of up to ${max} ${what}`);
+  const out = [...new Set(v.map((x) => (typeof x === "string" ? x.trim() : x)))];
+  for (const x of out) if (typeof x !== "string" || !ok.test(x)) fail(400, `${name}: ${JSON.stringify(x).slice(0, 80)} isn't ${what.replace(/s$/, "")}`);
+  return out as string[];
+};
+
+export type RecipeInput = Omit<ShipRecipe, "updatedAt" | "passEnv" | "allowEmails"> & { passEnv: string[] | null; allowEmails: string[] | null };
+
 /** The recipe from his app, checked. Anything else is refused with what's wrong in words. */
-export function checkRecipe(b: any): Omit<ShipRecipe, "updatedAt"> {
+export function checkRecipe(b: any): RecipeInput {
   if (!b || typeof b !== "object") fail(400, "send {steps, autoShip, privacyCheck}");
-  const extra = Object.keys(b).filter((k) => !["steps", "autoShip", "privacyCheck"].includes(k));
-  if (extra.length) fail(400, `unknown field ${extra[0]}: a recipe has only steps, autoShip and privacyCheck`);
+  const extra = Object.keys(b).filter((k) => !["steps", "autoShip", "privacyCheck", "passEnv", "allowEmails"].includes(k));
+  if (extra.length) fail(400, `unknown field ${extra[0]}: a recipe has only steps, autoShip, privacyCheck, passEnv and allowEmails`);
   if (!Array.isArray(b.steps) || b.steps.length > MAX_STEPS) fail(400, `steps must be a list of up to ${MAX_STEPS} commands`);
   const steps = b.steps.map((s: unknown, i: number) => command(s, `step ${i + 1}`));
   if (typeof b.autoShip !== "boolean") fail(400, "autoShip must be true or false");
   const privacyCheck = b.privacyCheck === null || b.privacyCheck === undefined ? null : command(b.privacyCheck, "privacyCheck");
-  return { steps, autoShip: b.autoShip, privacyCheck };
+  const passEnv = words(b.passEnv, "passEnv", MAX_PASS_ENV, /^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "environment variable names");
+  for (const name of passEnv ?? []) {
+    const why = passEnvRefused(name);
+    if (why) fail(400, `passEnv: ${name} can't be passed to steps: ${why}`);
+  }
+  const allowEmails = words(b.allowEmails, "allowEmails", MAX_ALLOW_EMAILS, /^(?:[^\s@]{1,64})?@[^\s@]+\.[^\s@]+$/, "email addresses or @domains");
+  return { steps, autoShip: b.autoShip, privacyCheck, passEnv, allowEmails };
 }
 
-export function setRecipe(store: Store, projectId: string, r: Omit<ShipRecipe, "updatedAt">): void {
+/** Saves a recipe; a list left out (null) keeps what was there. */
+export function setRecipe(store: Store, projectId: string, r: RecipeInput | Omit<ShipRecipe, "updatedAt">): void {
+  const list = (v: string[] | null | undefined) => (v == null ? null : JSON.stringify(v));
   store.db
     .prepare(
-      `INSERT INTO ship_recipes (project_id, steps, auto_ship, privacy_check) VALUES (?, ?, ?, ?)
+      `INSERT INTO ship_recipes (project_id, steps, auto_ship, privacy_check, pass_env, allow_emails) VALUES (?, ?, ?, ?, COALESCE(?, '[]'), COALESCE(?, '[]'))
        ON CONFLICT(project_id) DO UPDATE SET steps = excluded.steps, auto_ship = excluded.auto_ship, privacy_check = excluded.privacy_check,
+         pass_env = COALESCE(?, pass_env), allow_emails = COALESCE(?, allow_emails),
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
     )
-    .run(projectId, JSON.stringify(r.steps), r.autoShip ? 1 : 0, r.privacyCheck);
+    .run(projectId, JSON.stringify(r.steps), r.autoShip ? 1 : 0, r.privacyCheck, list(r.passEnv), list(r.allowEmails), list(r.passEnv), list(r.allowEmails));
 }
 
 export function ship(store: Store, id: string): Ship | null {
@@ -153,10 +184,90 @@ export function requestShip(store: Store, taskId: string, trigger: Ship["trigger
   });
 }
 
+/** The git mode (100644, 100755, 120000) of each file in a commit, read once; null when it can't be read. */
+function modes(path: string, commit: string, files: string[]): (file: string) => string | null {
+  if (!/^[0-9a-f]{7,64}$/.test(commit) || !files.length) return () => null;
+  let out = "";
+  try {
+    out = execFileSync("git", [...SAFE_GIT, "ls-tree", "-z", commit, "--", ...files.slice(0, 500)], {
+      cwd: path,
+      encoding: "utf8",
+      timeout: 10_000,
+      maxBuffer: 4 << 20,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
+  } catch {
+    return () => null;
+  }
+  const map = new Map<string, string>();
+  for (const e of out.split("\0")) {
+    const m = e.match(/^(\d{6}) \w+ [0-9a-f]+\t(.+)$/s);
+    if (m) map.set(m[2], m[1]);
+  }
+  return (f) => map.get(f) ?? null;
+}
+
+type GitMeta = [string, string][] | null;
+
+/** The project's .git as he last approved it; undefined when nothing was ever recorded. */
+function gitBaseline(store: Store, projectId: string): GitMeta | undefined {
+  const row = store.db.prepare("SELECT meta FROM ship_git_baseline WHERE project_id = ?").get(projectId) as { meta: string } | undefined;
+  return row ? (JSON.parse(row.meta) as GitMeta) : undefined;
+}
+
+/** Records the project's .git as approved: his first recipe (only if none was recorded) or a Ship he confirmed. */
+export function approveGitMeta(store: Store, projectId: string, meta: GitMeta, onlyIfNone = false): void {
+  const sql = onlyIfNone
+    ? "INSERT INTO ship_git_baseline (project_id, meta) VALUES (?, ?) ON CONFLICT(project_id) DO NOTHING"
+    : "INSERT INTO ship_git_baseline (project_id, meta) VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET meta = excluded.meta, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+  store.db.prepare(sql).run(projectId, JSON.stringify(meta));
+}
+
+/**
+ * The files the task changed that can change what its ship runs as him (riskyChanges), and any change to the
+ * project's .git settings and hooks since he last approved them: auto-ship refuses on any; the Ship button shows them
+ * before he runs it. `now` is a snapshot already taken, so a caller can approve exactly what was checked.
+ */
+export function shipWarning(store: Store, taskId: string, now?: GitMeta): RiskyFile[] {
+  const task = store.task(taskId);
+  if (!task) return [];
+  const project = store.project(task.projectId)!;
+  const r = recipe(store, project.id);
+  const changed = store.latestResult(taskId)?.filesChanged ?? [];
+  const done = passedDone(store, taskId) ?? {};
+  const commit = typeof done.commit === "string" ? done.commit : "";
+  const out = changed.length ? riskyChanges(project.path, r.steps, r.privacyCheck, changed, modes(project.path, commit, changed)) : [];
+  // git's own settings and hooks never show in a diff, and a hook planted by one task would run in a later task's
+  // ship: compared with the project's baseline, the state he last approved, not with the task's start.
+  const before = gitBaseline(store, project.id);
+  if (before === undefined) {
+    out.push({ file: ".git", why: "its settings and hooks haven't been approved yet, so a change there can't be ruled out" });
+  } else {
+    for (const f of gitMetaChanged(before, now === undefined ? gitMetaSnapshot(project.path) : now)) out.push({ file: f, why: "git settings or hooks, changed since you last approved them" });
+  }
+  return out;
+}
+
+/** Why a button ship can't go yet: warnings he hasn't confirmed (each file must be in `confirmed`), or null. */
+export function unconfirmed(store: Store, taskId: string, confirmed: unknown, now?: GitMeta): string | null {
+  const warning = shipWarning(store, taskId, now);
+  const ok = new Set(Array.isArray(confirmed) ? confirmed.filter((f): f is string => typeof f === "string") : []);
+  const open = warning.filter((w) => !ok.has(w.file));
+  if (!open.length) return null;
+  return `This task changed files that can change what the ship runs as you: ${warningWords(open)}. Read them in the diff, then confirm to ship.`;
+}
+
+/** "a.sh (executable), package.json (npm scripts and dependencies)" with the rest counted. */
+export function warningWords(w: RiskyFile[], max = 6): string {
+  const named = w.slice(0, max).map((x) => `${x.file} (${x.why})`);
+  return named.join(", ") + (w.length > max ? ` and ${w.length - max} more` : "");
+}
+
 /**
  * After a task_done: a passed task in a project with auto-ship on (and steps) is queued to ship. One that changed a
- * file the recipe runs is not: a worker could otherwise write what runs as him, outside the sandbox. That is kept as
- * a refused ship with the reason; his Ship button still works once he has read the diff.
+ * file that can change what runs (shipWarning) is not: a worker could otherwise write what runs as him, outside the
+ * sandbox. That is kept as a refused ship with the reason; his Ship button still works once he has read the diff.
  */
 export function autoShip(store: Store, taskId: string): Ship | null {
   const task = store.task(taskId);
@@ -165,11 +276,13 @@ export function autoShip(store: Store, taskId: string): Ship | null {
   const steps = recipe(store, project.id).steps;
   // A task a schedule started never ships on its own: nobody was there to ask for it.
   const scheduled = store.db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'task_queued' AND json_extract(data, '$.schedule') IS NOT NULL").get(taskId) !== undefined;
-  const touched = scheduled ? null : changedAmong(store.latestResult(taskId)?.filesChanged ?? [], recipeFiles(project.path, steps));
-  if (!scheduled && !touched) return requestShip(store, taskId, "auto");
+  const warning = scheduled ? [] : shipWarning(store, taskId).filter((w) => !w.warnOnly);
+  if (!scheduled && !warning.length) return requestShip(store, taskId, "auto");
   return store.tx(() => {
     const id = randomUUID();
-    const note = scheduled ? "Auto-ship skipped: started by a schedule; press Ship after reading the diff." : `Auto-ship skipped: the task changed ${touched}, which the recipe runs; press Ship after reading the diff.`;
+    const note = scheduled
+      ? "Auto-ship skipped: started by a schedule; press Ship after reading the diff."
+      : `Auto-ship skipped: the task changed ${warningWords(warning)}, which can change what the recipe runs; press Ship after reading the diff.`;
     store.db
       .prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, note, finished_at) VALUES (?, ?, ?, 'auto', 'refused', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
       .run(id, taskId, project.id, JSON.stringify(steps), note);
@@ -194,6 +307,7 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
     const s = toShip(r);
     const project = store.project(s.projectId)!;
     const done = passedDone(store, s.taskId) ?? {};
+    const rec = recipe(store, s.projectId);
     // Only well-formed values reach his shell's environment.
     const commit = typeof done.commit === "string" && /^[0-9a-f]{7,64}$/.test(done.commit) ? done.commit : "";
     const branch = typeof done.branch === "string" && /^hecate\/[0-9a-f-]{1,36}$/.test(done.branch) ? done.branch : "";
@@ -204,9 +318,11 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
       run: {
         path: project.path,
         steps: s.plan,
-        privacyCheck: recipe(store, s.projectId).privacyCheck,
+        privacyCheck: rec.privacyCheck,
         env: { HECATE_TASK: s.taskId, HECATE_COMMIT: commit, HECATE_BRANCH: branch, HECATE_PROJECT: s.projectId },
         changed: store.latestResult(s.taskId)?.filesChanged ?? [],
+        passEnv: rec.passEnv,
+        allowEmails: rec.allowEmails,
       },
     };
   });
@@ -268,13 +384,34 @@ export function shipRoutes(route: RouteFn, store: Store): void {
   // Only his app writes a recipe: a worker's session runs under the runner, whose token can't.
   route("PUT", "/v1/projects/:id/ship", ["app"], (_r, b, p) => {
     const id = project(p.id).id;
-    setRecipe(store, id, checkRecipe(b));
+    const r = checkRecipe(b);
+    store.tx(() => {
+      setRecipe(store, id, r);
+      // His first recipe approves .git as it is now; after that only a Ship he confirms moves it.
+      approveGitMeta(store, id, gitMetaSnapshot(project(id).path), true);
+    });
     return view(id);
   });
-  route("POST", "/v1/tasks/:id/ship", ["app"], (_r, _b, p) => new Reply(201, { ship: requestShip(store, p.id, "button") }));
+  // A ship of a task whose changes can change what runs needs his confirmation of those files, from the app.
+  route("POST", "/v1/tasks/:id/ship", ["app"], (_r, b, p) => {
+    const task = store.task(p.id);
+    if (task && !cannotShip(store, p.id)) {
+      // One snapshot both checked against what he confirmed and recorded as approved.
+      const now = gitMetaSnapshot(project(task.projectId).path);
+      const why = unconfirmed(store, p.id, b?.confirmed, now);
+      if (why) fail(409, why);
+      return store.tx(() => {
+        const s = requestShip(store, p.id, "button");
+        approveGitMeta(store, task.projectId, now);
+        return new Reply(201, { ship: s });
+      });
+    }
+    return new Reply(201, { ship: requestShip(store, p.id, "button") });
+  });
   route("GET", "/v1/tasks/:id/ships", ["app", "runner"], (_r, _b, p) => {
     if (!store.task(p.id)) fail(404, "no such task");
-    return { ships: ships(store, { taskId: p.id }, 50) };
+    // What the Ship button shows before he runs it: changed files that can change what the recipe runs.
+    return { ships: ships(store, { taskId: p.id }, 50), warning: shipWarning(store, p.id) };
   });
 
   // The runner's side: take the next ship, report each step, end it.
