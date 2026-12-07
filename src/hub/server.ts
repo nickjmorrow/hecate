@@ -15,6 +15,7 @@ import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf,
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
 import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { resultRoutes } from "./results.ts";
+import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes } from "./ship.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { setupView } from "./setup.ts";
@@ -31,6 +32,8 @@ export interface HubOptions {
   host?: string;
   /** Overrides token lookup (tests). */
   auth?: (token: string | undefined) => Role | null;
+  /** Hecate's own checkout, whose project gets the first ship recipe once (default: OWN_REPO; null skips it). */
+  shipSeedRepo?: string | null;
 }
 
 type Handler = (req: IncomingMessage, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown | Promise<unknown>;
@@ -182,6 +185,15 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   // Statuses follow events from now on; history before the first run is proposed as suggestions, never replayed.
   if (store.setting("statusSeq") === null) store.setSetting("statusSeq", String(store.lastSeq()));
+  // Hecate's own repo gets its first ship recipe once its project exists (it may be made after the hub starts).
+  const seedRepo = opts.shipSeedRepo === undefined ? OWN_REPO : opts.shipSeedRepo;
+  let seedDone = seedRepo === null;
+  const seed = () => {
+    if (seedDone) return;
+    seedOwnRecipe(store, seedRepo);
+    seedDone = store.projects().some((p) => isOwnRepo(p.path, seedRepo!));
+  };
+  seed();
   const chatAt = (projectId: string) => {
     const p = store.project(projectId);
     return p ? newestChat(p.path) : Promise.resolve(null);
@@ -583,6 +595,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const event = store.addEvent({ projectId: b.projectId, taskId: b.taskId, sessionId: b.sessionId, kind: b.kind as EventKind, data: b.data ?? {} });
     // Messages that never reached the session: the next task, or back to him after a stop. Never dropped.
     if (ends) store.settleMessages(b.taskId);
+    // A passed task in a project with auto-ship on is queued to ship.
+    if (b.kind === "task_done" && typeof b.taskId === "string") autoShip(store, b.taskId);
     return event;
   });
 
@@ -610,6 +624,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   });
   route("POST", "/v1/runner/started", ["runner"], () => {
     store.clearHolds();
+    abandonRunning(store);
     return { released: store.releaseOrphans() };
   });
 
@@ -718,6 +733,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   resultRoutes(route, store);
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
+  shipRoutes(route, store);
   route("GET", "/v1/setup", ["app"], () => setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel));
   route("GET", "/v1/graph", ["app"], () => graphView(store));
 
@@ -750,8 +766,14 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
         } catch (e) {
           console.error("status rules:", e); // the request itself has done its work
         }
+        try {
+          seed();
+        } catch (e) {
+          console.error("ship recipe seed:", e);
+        }
       }
-      send(res, 200, out);
+      if (out instanceof Reply) send(res, out.status, out.body);
+      else send(res, 200, out);
       if (req.method !== "GET") notify();
     } catch (e) {
       const status = e instanceof HttpError ? e.status : /constraint|ABORT|default must/i.test(String(e)) ? 400 : 500;

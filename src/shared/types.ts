@@ -39,6 +39,10 @@ export const EVENT_KINDS = [
   "task_waiting",
   "agent_nudged",
   "plan_limited",
+  "ship_started",
+  "ship_done",
+  "ship_failed",
+  "ship_refused",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -203,4 +207,51 @@ export interface Budget {
   allowed: boolean;
   remainingUsd: number;
   reason: string; // which cap is the tightest, in plain words
+}
+
+/** A project's ship recipe: his own commands, run after a task passes (on his Ship button, or on its own with autoShip). */
+export interface ShipRecipe {
+  steps: string[];
+  autoShip: boolean;
+  /** A command run before a push to a public repo; a non-zero exit refuses the push. */
+  privacyCheck: string | null;
+  updatedAt: string | null;
+}
+
+/** One step of a ship as it ran: the command, its exit (null: killed or timed out), the last lines of its output. */
+export interface ShipStep {
+  run: string;
+  exit: number | null;
+  tail: string;
+  ms: number;
+}
+
+export type ShipState = "queued" | "running" | "passed" | "failed" | "refused";
+
+export interface Ship {
+  id: string;
+  taskId: string;
+  projectId: string;
+  trigger: "button" | "auto";
+  state: ShipState;
+  /** The steps it runs, copied from the recipe when it was asked for. */
+  plan: string[];
+  /** The steps that ran, in order. */
+  steps: ShipStep[];
+  /** Why it failed or was refused, in words (anything secret it found is masked). */
+  note: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+/** What the runner needs to run a ship it claimed. */
+export interface ShipRun {
+  path: string;
+  steps: string[];
+  privacyCheck: string | null;
+  /** HECATE_TASK, HECATE_COMMIT, HECATE_BRANCH, HECATE_PROJECT. */
+  env: Record<string, string>;
+  /** The files the task changed (its result's), so a privacy check it rewrote is refused. */
+  changed?: string[];
 }
