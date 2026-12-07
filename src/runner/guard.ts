@@ -165,7 +165,9 @@ export function classify(tool: string, input: Record<string, unknown>, ctx: Guar
   if (tool === "Bash" || tool === "BashOutput" || tool === "Monitor") {
     const cmd = String(input.command ?? "");
     const portRef = new RegExp(`(localhost|127\\.0\\.0\\.1|\\[::1\\]|0\\.0\\.0\\.0):${ctx.hubPort}\\b`);
-    const rest = withoutSetupPaths(cmd, ctx.setupDir);
+    // `git clean -e .hecate` (what a worker is told to use) names it only to leave it alone.
+    const plain = withoutSetupPaths(cmd, ctx.setupDir);
+    const rest = /\bgit\b[^;&|]*\bclean\b/.test(plain) ? plain.replace(/(\s-e\s*|\s--exclude[= ])\/?\.hecate\/?(?=[\s;&|)]|$)/g, " ") : plain;
     if (namesHecate(rest) || /HECATE_SESSION/i.test(cmd) || rest.includes(ctx.hecateHome.toLowerCase()) || portRef.test(cmd)) return { action: "deny", reason: offLimits };
     for (const [re, why] of ASK_FIRST) if (re.test(cmd)) return { action: "approve", reason: `This command ${why}.` };
     return { action: "pass", reason: "" };

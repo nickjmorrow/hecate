@@ -46,6 +46,8 @@ export function claudeSource(): string {
 
 export interface SetupSummary {
   ownerSetup: boolean;
+  /** Files in his rules and skills left out (by kind or a secret-like name), by path only: never their contents. */
+  skipped: string[];
   /** Skill folders copied (each with a SKILL.md). */
   skills: string[];
   /** Rule files copied. */
@@ -71,6 +73,21 @@ const within = (child: string, parent: string) => child === parent || child.star
 // Names compared in any case: macOS folders don't tell "Projects" from "projects".
 export const skipName = (name: string) => name.startsWith(".") || name.toLowerCase() === "node_modules" || SECRETISH.test(name);
 
+/** The kinds of file copied from his rules and skills (workers can read them): text, code and pictures only. */
+const COPIED_KINDS = new Set([".md", ".txt", ".py", ".sh", ".js", ".ts", ".mjs", ".cjs", ".json", ".yaml", ".yml", ".toml", ".html", ".css", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+/**
+ * File names that look like a credential or a store even with an allowed kind: key files (key, *_key, *-key,
+ * *key.*), a single token (mytoken.txt; "design-tokens.md" is fine), jwt, bearer, pgpass, an sk key (sk-ant…, stripe-sk), session files
+ * and anything local (settings.local.json).
+ */
+const SECRET_FILE = /key(\.[a-z0-9]+)*$|token(\.[a-z0-9]+)*$|(^|[^a-z])(jwt|bearer|pgpass)([^a-z]|$)|(^|[^a-z])sk([^a-z]|$)|^session|\.local\./i;
+
+/** Whether a file in his rules or skills is copied: an allowed kind, and no secret-like name. */
+export const copiedFile = (name: string) => !skipName(name) && COPIED_KINDS.has(extname(name).toLowerCase()) && !SECRET_FILE.test(name);
+
+/** Left out without a mention: tooling clutter, not anything of his. */
+const quietSkip = (name: string) => name === ".DS_Store" || name === ".git" || name.toLowerCase() === "node_modules";
+
 /**
  * Copies his setup from `source` into `dest` (on), or removes the copies (off). Returns what is there now. Nothing
  * outside `dest`'s own copies is written or removed; a file there that Hecate did not copy is left alone.
@@ -78,7 +95,8 @@ export const skipName = (name: string) => name.startsWith(".") || name.toLowerCa
 export function syncOwnerSetup(x: { source: string; dest: string; on: boolean }): SetupSummary {
   mkdirSync(x.dest, { recursive: true, mode: 0o700 });
   const old = readManifest(x.dest);
-  const planned = x.on ? plan(x.source) : [];
+  const skipped: string[] = [];
+  const planned = x.on ? plan(x.source, skipped) : [];
   const files: Manifest["files"] = {};
   for (const p of planned) {
     const out = join(x.dest, p.dest);
@@ -111,6 +129,7 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
   const kept = Object.keys(files);
   const summary: SetupSummary = {
     ownerSetup: x.on,
+    skipped: skipped.slice(0, 200),
     skills: [...new Set(kept.filter((f) => /^skills\/[^/]+\/SKILL\.md$/i.test(f)).map((f) => f.split("/")[1]))].sort(),
     rules: kept.filter((f) => f.startsWith("rules/") && f.toLowerCase().endsWith(".md")).length,
     claudeMd: !!files["CLAUDE.md"],
@@ -158,7 +177,7 @@ function safeParents(root: string, rel: string): boolean {
 }
 
 /** What to copy: CLAUDE.md with its imports, rules/** and skills/**, each file checked. */
-function plan(source: string): Planned[] {
+function plan(source: string, skipped: string[]): Planned[] {
   const out: Planned[] = [];
   let total = 0;
   const add = (p: Planned, size: number) => {
@@ -184,7 +203,10 @@ function plan(source: string): Planned[] {
     const st = statOrNull(dir);
     if (!st?.isDirectory()) continue;
     for (const name of readdirSync(dir).sort()) {
-      if (skipName(name)) continue;
+      if (skipName(name)) {
+        if (!quietSkip(name)) skipped.push(`${top}/${name}`);
+        continue;
+      }
       // The entries he put in his rules and skills folders are his setup, links included (skills are often links to
       // a repo of them). Inside each, a link that leads out of that entry is skipped.
       const entry = join(dir, name);
@@ -192,14 +214,15 @@ function plan(source: string): Planned[] {
       const est = real ? statOrNull(real) : null;
       if (!real || !est) continue;
       if (est.isFile()) {
-        if (est.size <= MAX_FILE_BYTES) add({ dest: `${top}/${name}`, src: real }, est.size);
-      } else if (est.isDirectory()) walk(real, real, `${top}/${name}`, 1, add);
+        if (est.size <= MAX_FILE_BYTES && copiedFile(name)) add({ dest: `${top}/${name}`, src: real }, est.size);
+        else skipped.push(`${top}/${name}`);
+      } else if (est.isDirectory()) walk(real, real, `${top}/${name}`, 1, add, skipped);
     }
   }
   return out;
 }
 
-function walk(dir: string, root: string, dest: string, depth: number, add: (p: Planned, size: number) => void): void {
+function walk(dir: string, root: string, dest: string, depth: number, add: (p: Planned, size: number) => void, skipped: string[]): void {
   if (depth > MAX_DEPTH) return;
   let names: string[];
   try {
@@ -208,12 +231,19 @@ function walk(dir: string, root: string, dest: string, depth: number, add: (p: P
     return;
   }
   for (const name of names) {
-    if (skipName(name)) continue;
+    if (skipName(name)) {
+      if (!quietSkip(name)) skipped.push(`${dest}/${name}`);
+      continue;
+    }
     const real = realOrNull(join(dir, name));
-    if (!real || !within(real, root)) continue; // a link out of the skill or rule
+    if (!real || !within(real, root)) {
+      skipped.push(`${dest}/${name}`); // a link out of the skill or rule
+      continue;
+    }
     const st = statOrNull(real);
-    if (st?.isDirectory()) walk(real, root, `${dest}/${name}`, depth + 1, add);
-    else if (st?.isFile() && st.size <= MAX_FILE_BYTES) add({ dest: `${dest}/${name}`, src: real }, st.size);
+    if (st?.isDirectory()) walk(real, root, `${dest}/${name}`, depth + 1, add, skipped);
+    else if (st?.isFile() && st.size <= MAX_FILE_BYTES && copiedFile(name)) add({ dest: `${dest}/${name}`, src: real }, st.size);
+    else if (st?.isFile()) skipped.push(`${dest}/${name}`);
   }
 }
 

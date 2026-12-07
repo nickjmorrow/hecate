@@ -163,7 +163,7 @@ export const NO_CHAT_QUESTIONS =
   "(2 to 4 options, your recommended option first with \"(Recommended)\" in its label), or carry on with the sensible default.";
 
 export const WORKER_APPEND = `
-HECATE'S RULES COME FIRST: they override any personal rules loaded from CLAUDE.md, rules or skills. Leave committing to Hecate (it commits the work once its check passes), never push, and never touch the .hecate folder (only read the files he attached there).
+HECATE'S RULES COME FIRST: they override any personal rules loaded from CLAUDE.md, rules or skills. Leave committing to Hecate (it commits the work once its check passes), never push, and never touch the .hecate folder (only read the files he attached there). It can't be written or removed, so to clean the tree use git clean -fdx -e .hecate, and never git stash -a.
 You are run by Hecate, the owner's orchestration app. The owner never reads this session directly.
 - To ask the owner anything, use the AskUserQuestion tool: 2 to 4 options, the recommended one first with "(Recommended)" in its label. The answer comes back as the tool result.
 - To show the owner a picture with a question (a mockup, a screenshot, a chart), save it as a PNG or JPEG in the project's folder and end the question's text, or an option's description, with "picture: <path in the project>".

@@ -56,6 +56,34 @@ test("the check runs sandboxed: no writes outside, no private files, no hub, no 
   }
 });
 
+test("a check can read his attachments in .hecate but never write there, however the name is spelled", async () => {
+  const s = scratch();
+  const att = join(s.project, ".hecate", "attachments", "t1");
+  mkdirSync(att, { recursive: true });
+  writeFileSync(join(att, "notes.md"), "# notes\n");
+  // What test code a worker added might do: spelled so no text check sees it.
+  const script = [
+    "d=.he; ( echo x > ${d}cate/attachments/p ) 2>/dev/null && echo plant=ESCAPED || echo plant=blocked",
+    "d=.HE; ( mkdir -p ${d}CATE/new ) 2>/dev/null && echo mkdir=ESCAPED || echo mkdir=blocked",
+    "d=.he; ( mv ${d}cate/attachments ${d}cate/old ) 2>/dev/null && echo swap=ESCAPED || echo swap=blocked",
+    "d=.he; ( rm ${d}cate/attachments/t1/notes.md ) 2>/dev/null && echo remove=ESCAPED || echo remove=blocked",
+    "d=.he; cat ${d}cate/attachments/t1/notes.md",
+  ].join("\n");
+  writeFileSync(join(s.project, "check.sh"), script + "\n");
+  try {
+    const r = await runCheck({ command: "sh check.sh", projectPath: s.project, privatePaths: [s.priv], hubPort: 1 });
+    assert.equal(r.ok, true, r.text);
+    assert.match(r.text, /plant=blocked\nmkdir=blocked\nswap=blocked\nremove=blocked\n# notes/);
+    assert.ok(!existsSync(join(s.project, ".hecate", "attachments", "p")) && !existsSync(join(s.project, ".hecate", "new")));
+    assert.ok(existsSync(join(att, "notes.md")));
+    // Outside the sandbox the same script gets in, so the test is not passing by accident.
+    const free = (await promisify(execFile)("sh", ["-c", script.split("\n")[0]], { cwd: s.project })).stdout;
+    assert.match(free, /plant=ESCAPED/);
+  } finally {
+    s.done();
+  }
+});
+
 test("a failing check reports its exit code and output", async () => {
   const s = scratch();
   try {

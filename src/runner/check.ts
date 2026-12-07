@@ -168,6 +168,9 @@ export function checkProfile(x: { projectPath: string; tmp: string; privatePaths
     `(deny network-outbound (remote ip "localhost:${x.hubPort}"))`,
     "(deny file-write*)",
     `(allow file-write* (subpath ${quote(real(x.projectPath))}) (subpath ${quote(real(x.tmp))}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
+    // The project's .hecate (his attachments): readable, never written, so test code a worker added can't plant or
+    // swap files there.
+    ...[...new Set([join(x.projectPath, ".hecate"), join(real(x.projectPath), ".hecate")])].map((p) => `(deny file-write* (subpath ${quote(p)}))`),
     ...privatePaths.map((p) => `(deny file-read* file-write* (subpath ${quote(p)}))`),
   ].join("\n");
 }

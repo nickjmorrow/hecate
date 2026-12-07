@@ -114,9 +114,9 @@ export function ownerSetupOn(store: Store, config: Config): boolean {
 }
 
 /** His setup as the runner last copied it, for GET /v1/setup. */
-export function ownerSetupView(store: Store, config: Config): { ownerSetup: boolean; skills: string[]; rules: number; claudeMd: boolean; syncedAt: string | null } {
-  const s = JSON.parse(store.setting("ownerSetupSynced") ?? "null") as { skills?: string[]; rules?: number; claudeMd?: boolean; syncedAt?: string } | null;
-  return { ownerSetup: ownerSetupOn(store, config), skills: s?.skills ?? [], rules: s?.rules ?? 0, claudeMd: s?.claudeMd ?? false, syncedAt: s?.syncedAt ?? null };
+export function ownerSetupView(store: Store, config: Config): { ownerSetup: boolean; skills: string[]; rules: number; claudeMd: boolean; skipped: string[]; syncedAt: string | null } {
+  const s = JSON.parse(store.setting("ownerSetupSynced") ?? "null") as { skills?: string[]; rules?: number; claudeMd?: boolean; skipped?: string[]; syncedAt?: string } | null;
+  return { ownerSetup: ownerSetupOn(store, config), skills: s?.skills ?? [], rules: s?.rules ?? 0, claudeMd: s?.claudeMd ?? false, skipped: s?.skipped ?? [], syncedAt: s?.syncedAt ?? null };
 }
 
 export function toolRoutes(route: RouteFn, store: Store, config: Config): void {
@@ -129,8 +129,10 @@ export function toolRoutes(route: RouteFn, store: Store, config: Config): void {
   route("PUT", "/v1/runner/setup", ["runner"], (_r, b) => {
     const skills = Array.isArray(b.skills) ? b.skills.filter((s: unknown): s is string => typeof s === "string").slice(0, 500).map((s: string) => s.slice(0, 100)) : [];
     const rules = Number.isInteger(b.rules) && b.rules >= 0 ? b.rules : 0;
+    // What was left out, by path only.
+    const skipped = Array.isArray(b.skipped) ? b.skipped.filter((s: unknown): s is string => typeof s === "string").slice(0, 200).map((s: string) => s.slice(0, 300)) : [];
     const syncedAt = typeof b.syncedAt === "string" && !Number.isNaN(Date.parse(b.syncedAt)) ? new Date(b.syncedAt).toISOString() : new Date().toISOString();
-    store.setSetting("ownerSetupSynced", JSON.stringify({ skills, rules, claudeMd: b.claudeMd === true, syncedAt }));
+    store.setSetting("ownerSetupSynced", JSON.stringify({ skills, rules, claudeMd: b.claudeMd === true, skipped, syncedAt }));
     return { ok: true };
   });
 

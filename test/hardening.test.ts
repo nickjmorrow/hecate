@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classify, namesHecate } from "../src/runner/guard.ts";
-import { SECRETISH, skipName, syncOwnerSetup } from "../src/runner/setup-sync.ts";
+import { SECRETISH, copiedFile, skipName, syncOwnerSetup } from "../src/runner/setup-sync.ts";
 import { WORKER_APPEND, confinement, projectHecate, setupReadable } from "../src/runner/session.ts";
 import { execFileSync } from "node:child_process";
 import { startFakeModel } from "../src/stub/fake-model.ts";
@@ -138,6 +138,42 @@ test("secret-looking names are never copied, in any case; ordinary names are", (
   assert.ok(skipName("Node_Modules"));
 });
 
+test("files in his rules and skills are copied only if of a known kind and not named like a credential", () => {
+  const copied = ["SKILL.md", "guide.md", "notes.txt", "run.py", "go.sh", "a.js", "b.ts", "c.mjs", "d.cjs", "data.json", "c.yaml", "c.yml", "config.toml", "page.html", "s.css", "icon.svg", "shot.png", "p.jpg", "p.jpeg", "a.gif", "a.webp",
+    "AUTHORS.md", "tokenizer.md", "design-tokens.md", "pattern.md", "path.md", "authentication.md", "authz.md", "spatial.md", "compat.md", "patch-notes.md", "keyboard.md", "refresh.json", "gcloud.json"];
+  for (const n of copied) assert.ok(copiedFile(n), n);
+  const left = ["key.txt", "private_key.json", "stripe_key.txt", "mytoken.txt", "bearer.txt", "jwt.txt", "aws_access_key_id", "sk-ant.txt", "stripe-sk.txt", "pgpass", ".pgpass", "settings.local.json", "session.json", "Session-notes.md", "db.sqlite", "app.db", "history.jsonl",
+    "token", "TOKENS", "hf_token", "privkey.pem", "client_secret.json", "x.key.json", "cert.crt", "access.key", "signing.key", ".npmrc", "github-pat.txt", "pat.txt", "PAT.md", "oauth2.json", "big.bin", "Makefile", "run"];
+  for (const n of left) assert.ok(!copiedFile(n), n);
+});
+
+test("what was left out of his rules and skills is listed by name, never by content", async () => {
+  const base = join(scratch, "skipped");
+  const src = join(base, "claude");
+  mkdirSync(join(src, "skills", "orchard", "scripts"), { recursive: true });
+  mkdirSync(join(src, "rules"), { recursive: true });
+  writeFileSync(join(src, "skills", "orchard", "SKILL.md"), "---\nname: orchard\ndescription: trees\n---\n");
+  writeFileSync(join(src, "skills", "orchard", "scripts", "plant.py"), "print('tree')\n");
+  writeFileSync(join(src, "skills", "orchard", "stripe_key.txt"), "SECRET-STAND-IN\n");
+  writeFileSync(join(src, "skills", "orchard", "cache.sqlite"), "SECRET-STAND-IN");
+  writeFileSync(join(src, "skills", "orchard", ".DS_Store"), "");
+  writeFileSync(join(src, "rules", "kiln.md"), "Small.\n");
+  writeFileSync(join(src, "rules", "settings.local.json"), "{}");
+  const r = syncOwnerSetup({ source: src, dest: join(base, "dest"), on: true });
+  assert.deepEqual(r.skipped.sort(), ["rules/settings.local.json", "skills/orchard/cache.sqlite", "skills/orchard/stripe_key.txt"]);
+  assert.ok(existsSync(join(base, "dest", "skills", "orchard", "scripts", "plant.py")));
+  // The hub keeps the list for his devices, names only.
+  const h = await startHub();
+  try {
+    await h.runner("PUT", "/v1/runner/setup", r);
+    const view = (await h.app("GET", "/v1/setup")).body;
+    assert.deepEqual(view.skipped, r.skipped);
+    assert.doesNotMatch(JSON.stringify(view), /SECRET-STAND-IN/);
+  } finally {
+    await h.stop();
+  }
+});
+
 test("Claude Code's private folders and secret-named files are never copied, whatever their case", () => {
   const base = join(scratch, "sync");
   const src = join(base, "claude");
@@ -163,6 +199,14 @@ test("a worker's own instructions open with Hecate's rule, over any personal rul
   assert.match(first, /committing to Hecate/);
   assert.match(first, /never push/);
   assert.match(first, /never touch the \.hecate folder/);
+  // .hecate can't be removed, so a clean of the tree leaves it out; the command it is told to use passes the guard's
+  // .hecate check (git clean still asks him first, like any clean), and naming it otherwise is still refused.
+  assert.match(first, /git clean -fdx -e \.hecate/);
+  assert.match(first, /never git stash -a/);
+  const w = world("clean");
+  assert.equal(classify("Bash", { command: "git clean -fdx -e .hecate" }, w.ctx).action, "approve");
+  assert.equal(classify("Bash", { command: "git clean -fdx -e .hecate && cat .hecate/x" }, w.ctx).action, "deny");
+  assert.equal(classify("Bash", { command: "ls -e .hecate" }, w.ctx).action, "deny");
 });
 
 test("end to end: a worker reads his skill's own files where they were copied, not the rest of Hecate's home, and committing .hecate fails the task", { timeout: 240_000 }, async () => {
