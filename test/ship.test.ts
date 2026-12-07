@@ -732,3 +732,25 @@ test("long output is masked before it is cut, so no piece of a secret is kept", 
   assert.ok(s.tail.length > 1000);
   assert.ok(!s.tail.includes("Zq".repeat(4)), "no part of a key, whole or cut");
 });
+
+test("the live remote is asked from outside the repo, so settings a worker planted in .git/config don't apply", async () => {
+  const root = mkdtempSync(join(tmpdir(), "hecate-lsremote-"));
+  try {
+    const sh = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" });
+    const bare = join(root, "kiln.git");
+    sh(root, "init", "-q", "--bare", "-b", "main", bare);
+    const work = join(root, "kiln");
+    sh(root, "init", "-q", "-b", "main", work);
+    writeFileSync(join(work, "a.txt"), "a\n");
+    sh(work, "add", ".");
+    sh(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "a");
+    sh(work, "push", "-q", bare, "main");
+    // Read from inside the repo, this would make every file-path remote unreadable (and stand in for worse settings).
+    sh(work, "config", "protocol.file.allow", "never");
+    const shas = await gitLsRemote(work, bare);
+    assert.ok(shas && shas.length === 1, "the remote answered despite the planted setting");
+    assert.deepEqual(await gitLsRemote(work, "kiln.git/../kiln.git".replace("kiln.git/../", "../")), shas, "a relative path is taken from the repo");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

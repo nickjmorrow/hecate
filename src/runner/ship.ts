@@ -11,7 +11,8 @@
 // names the commit, file and line and the rule, and never holds the value itself.
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { SAFE_GIT } from "./check.ts";
 import type { HubClient } from "./hub-client.ts";
@@ -296,7 +297,11 @@ export const gitLsRemote: LsRemote = async (cwd, url) => {
   try {
     const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
     if (!env.GIT_SSH_COMMAND) env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
-    const { stdout } = await run("git", [...SAFE_GIT, "ls-remote", "--heads", "--tags", "--", url], { cwd, encoding: "utf8", timeout: LS_REMOTE_MS, maxBuffer: 64 << 20, env });
+    // Asked from outside the repo, so nothing a worker wrote into its .git/config (a proxy command, an ssh command,
+    // http settings) runs here, as him; a relative local path is made absolute first.
+    const local = !/^[a-z][a-z0-9+.-]*:\/\//i.test(url) && !/^[^/]+@[^/]+:|^[^/:]+:[^/]/.test(url);
+    const target = local && !isAbsolute(url) ? resolve(cwd, url) : url;
+    const { stdout } = await run("git", [...SAFE_GIT, "ls-remote", "--heads", "--tags", "--", target], { cwd: tmpdir(), encoding: "utf8", timeout: LS_REMOTE_MS, maxBuffer: 64 << 20, env });
     return stdout
       .split("\n")
       .map((l) => l.split("\t")[0])
