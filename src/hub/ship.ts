@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { HttpError, type Store } from "./db.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
+import { changedAmong, namedPaths, scrub } from "../runner/ship.ts";
 import type { Role } from "./config.ts";
 import type { Ship, ShipRecipe, ShipRun, ShipState, ShipStep } from "../shared/types.ts";
 
@@ -150,11 +151,44 @@ export function requestShip(store: Store, taskId: string, trigger: Ship["trigger
   });
 }
 
-/** After a task_done: a passed task in a project with auto-ship on (and steps) is queued to ship. Otherwise nothing. */
+/**
+ * The files a recipe runs: every word of a step that is a path in the project, plus package.json for a step that
+ * starts with npm, npx or node, and the Makefile for one that starts with make.
+ */
+export function recipeFiles(projectPath: string, steps: string[]): string[] {
+  const out = new Set<string>();
+  for (const step of steps) {
+    for (const p of namedPaths(projectPath, step)) out.add(p);
+    for (const part of step.split(/&&|\|\||[;|&()]/)) {
+      const first = part.trim().split(/\s+/)[0];
+      if (["npm", "npx", "node"].includes(first)) out.add("package.json");
+      if (first === "make") out.add("Makefile");
+    }
+  }
+  return [...out];
+}
+
+/**
+ * After a task_done: a passed task in a project with auto-ship on (and steps) is queued to ship. One that changed a
+ * file the recipe runs is not: a worker could otherwise write what runs as him, outside the sandbox. That is kept as
+ * a refused ship with the reason; his Ship button still works once he has read the diff.
+ */
 export function autoShip(store: Store, taskId: string): Ship | null {
   const task = store.task(taskId);
   if (!task || !recipe(store, task.projectId).autoShip || cannotShip(store, taskId)) return null;
-  return requestShip(store, taskId, "auto");
+  const project = store.project(task.projectId)!;
+  const steps = recipe(store, project.id).steps;
+  const touched = changedAmong(store.latestResult(taskId)?.filesChanged ?? [], recipeFiles(project.path, steps));
+  if (!touched) return requestShip(store, taskId, "auto");
+  return store.tx(() => {
+    const id = randomUUID();
+    const note = `Auto-ship skipped: the task changed ${touched}, which the recipe runs; press Ship after reading the diff.`;
+    store.db
+      .prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, note, finished_at) VALUES (?, ?, ?, 'auto', 'refused', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+      .run(id, taskId, project.id, JSON.stringify(steps), note);
+    store.addEvent({ projectId: project.id, taskId, kind: "ship_refused", data: { shipId: id, trigger: "auto", note } });
+    return ship(store, id)!;
+  });
 }
 
 const KINDS: Record<"passed" | "failed" | "refused", "ship_done" | "ship_failed" | "ship_refused"> = { passed: "ship_done", failed: "ship_failed", refused: "ship_refused" };
@@ -185,6 +219,7 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
         steps: s.plan,
         privacyCheck: recipe(store, s.projectId).privacyCheck,
         env: { HECATE_TASK: s.taskId, HECATE_COMMIT: commit, HECATE_BRANCH: branch, HECATE_PROJECT: s.projectId },
+        changed: store.latestResult(s.taskId)?.filesChanged ?? [],
       },
     };
   });
@@ -202,7 +237,8 @@ export function checkStep(b: any): ShipStep {
   if (!(b.exit === null || Number.isInteger(b.exit))) fail(400, "exit must be a whole number or null");
   if (typeof b.tail !== "string") fail(400, "tail must be text");
   if (typeof b.ms !== "number" || !(b.ms >= 0)) fail(400, "ms must be a number >= 0");
-  const tail = b.tail.split("\n").slice(-TAIL_LINES).join("\n").slice(-MAX_TAIL);
+  // Masked here too, whatever the runner sent: a step's output may print a secret.
+  const tail = scrub(b.tail).split("\n").slice(-TAIL_LINES).join("\n").slice(-MAX_TAIL);
   return { run: b.run.slice(0, MAX_COMMAND), exit: b.exit, tail, ms: Math.round(b.ms) };
 }
 

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { RUNNER, startHub, until } from "./helpers.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
-import { pushTarget, pushes, runShip, scanDiff, type Lookup } from "../src/runner/ship.ts";
+import { pushTarget, pushes, pushesElsewhere, retry, runShip, scanDiff, scrub, type Lookup } from "../src/runner/ship.ts";
 import { OWN_RECIPE, seedOwnRecipe } from "../src/hub/ship.ts";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
@@ -44,10 +44,12 @@ function repo(files: Record<string, string> = { "README.md": "Kiln\n" }) {
 type H = Awaited<ReturnType<typeof startHub>>;
 
 /** A project and a task the runner reported done after a pass verdict (or a fail, with pass false). */
-async function doneTask(h: H, id: string, path: string, x: { pass?: boolean; commit?: string; branch?: string } = {}) {
+async function doneTask(h: H, id: string, path: string, x: { pass?: boolean; commit?: string; branch?: string; changed?: string[] } = {}) {
   if (!h.store.project(id)) await h.app("PUT", `/v1/projects/${id}`, { name: id[0].toUpperCase() + id.slice(1), path });
   const task = (await h.app("POST", `/v1/projects/${id}/tasks`, { brief: "Make the thing" })).body;
   const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: id, taskId: task.id, kind, data });
+  const status = x.pass === false ? "failed" : "passed";
+  await ev("task_result", { status, summary: "", filesChanged: x.changed ?? [], outsideOwned: [], checks: [], verdict: null });
   await ev("verdict", { result: x.pass === false ? "fail" : "pass", text: "ok" });
   if (x.pass === false) await ev("task_failed", { reason: "no" });
   else await ev("task_done", { summary: "Done.", commit: x.commit ?? "abcdef1234567", ...(x.branch ? { branch: x.branch } : {}) });
@@ -59,7 +61,8 @@ const setRecipe = (h: H, id: string, steps: string[], more: { autoShip?: boolean
 
 /** Asks for a ship, claims it as the runner would and runs it here. */
 async function shipNow(h: H, taskId: string, lookup: Lookup) {
-  assert.equal((await h.app("POST", `/v1/tasks/${taskId}/ship`)).status, 201);
+  const asked = await h.app("POST", `/v1/tasks/${taskId}/ship`);
+  assert.equal(asked.status, 201, JSON.stringify(asked.body));
   const claimed = (await h.runner("POST", "/v1/ships/claim")).body as { ship: Ship; run: ShipRun };
   const how = await runShip(new HubClient(h.url, RUNNER), claimed.ship, claimed.run, { lookup });
   const ship = (await h.app("GET", `/v1/tasks/${taskId}/ships`)).body.ships[0] as Ship;
@@ -170,6 +173,11 @@ test("auto-ship queues a passed task's ship only when he turned it on", async ()
     assert.deepEqual([s.state, s.trigger], ["queued", "auto"]);
     const failed = await doneTask(h, "demo", scratch, { pass: false });
     assert.deepEqual((await h.app("GET", `/v1/tasks/${failed}/ships`)).body.ships, [], "never a task that failed");
+    // A reply in one of his chats ends with task_done, but was never checked.
+    await h.runner("POST", `/v1/ships/claim`).then((c) => h.runner("POST", `/v1/ships/${c.body.ship.id}/finish`, { state: "passed" }));
+    const chat = h.store.addTask({ projectId: "demo", brief: "hi", chat: "0b6f7a52-1c1e-4d38-9a43-6d1f7c0e2a11" });
+    await h.runner("POST", "/v1/events", { projectId: "demo", taskId: chat.id, kind: "task_done", data: { summary: "Replied.", chat: chat.chat } });
+    assert.deepEqual((await h.app("GET", `/v1/tasks/${chat.id}/ships`)).body.ships, [], "never a chat's reply");
 
     // On, but no steps: nothing to run.
     await h.app("PUT", "/v1/projects/atlas", { name: "Atlas", path: scratch });
@@ -241,100 +249,14 @@ test("pushes are recognised, with where they go", () => {
     ],
   );
   assert.deepEqual(scanDiff(["diff --git a/x b/x", "+++ b/x", "@@ -0,0 +1 @@", "+see /Users/me/Projects"].join("\n")), [], "placeholder homes in examples are fine");
-});
-
-test("privacy gate: a push to a public repo with a secret in it is refused before it runs, the secret masked", async () => {
-  const h = await startHub();
-  const r = repo({ "README.md": "Orchard\n", "notes.md": `one\nthe key is ${KEY}\nlives in ${HOME}code\n` });
-  r.git("remote", "add", "origin", "https://github.com/acme/orchard.git");
-  try {
-    const asked: string[] = [];
-    const lookup = (v: "public" | "private" | "unknown"): Lookup => async (owner, name) => (asked.push(`${owner}/${name}`), v);
-    const task = await doneTask(h, "orchard", r.dir, { commit: r.head });
-    // `echo git push` reads as a push to the gate, and pushes nothing.
-    await setRecipe(h, "orchard", ["touch before.txt", "echo git push origin main", "touch after.txt"]);
-    const { how, ship } = await shipNow(h, task, lookup("public"));
-    assert.deepEqual(asked, ["acme/orchard"]);
-    assert.equal(how, "refused");
-    assert.equal(ship.state, "refused");
-    assert.ok(existsSync(join(r.dir, "before.txt")));
-    assert.ok(!existsSync(join(r.dir, "after.txt")), "no step after the refusal ran");
-    assert.equal(ship.steps.length, 1, "the push step never ran");
-    assert.match(ship.note!, /^Refused before step 2 \(echo git push origin main\): it pushes to github\.com\/acme\/orchard, which counts as public/);
-    assert.match(ship.note!, /notes\.md:2: an Anthropic API key, sk-ant-… \(\d+ characters\)/);
-    assert.match(ship.note!, /notes\.md:3: a home folder path/);
-    assert.match(ship.note!, /the whole repo/, "no upstream to compare with: everything is scanned");
-    const stored = JSON.stringify([ship, (await h.app("GET", "/v1/projects/orchard/events")).body]);
-    assert.ok(!stored.includes(KEY) && !stored.includes(KEY.slice(7, 20)), "the key itself is never stored");
-    assert.ok(!stored.includes("orchardkeeper"), "nor the home folder's name");
-    const ev = (await h.app("GET", "/v1/projects/orchard/events")).body.at(-1);
-    assert.deepEqual([ev.kind, ev.data.step, ev.data.note], ["ship_refused", 1, ship.note]);
-
-    // The same repo on GitHub, private: no scan, the push step runs.
-    const t2 = await doneTask(h, "orchard", r.dir, { commit: r.head });
-    rmSync(join(r.dir, "before.txt"));
-    const priv = await shipNow(h, t2, lookup("private"));
-    assert.equal(priv.how, "passed");
-    assert.ok(existsSync(join(r.dir, "after.txt")));
-
-    // GitHub couldn't say: public.
-    const t3 = await doneTask(h, "orchard", r.dir, { commit: r.head });
-    const unknown = await shipNow(h, t3, lookup("unknown"));
-    assert.equal(unknown.how, "refused");
-    assert.match(unknown.ship.note!, /github\.com\/acme\/orchard, whose visibility couldn't be checked, which counts as public/);
-
-    // Not on GitHub: public without asking.
-    r.git("remote", "set-url", "origin", join(scratch, "elsewhere.git"));
-    const t4 = await doneTask(h, "orchard", r.dir, { commit: r.head });
-    const elsewhere = await shipNow(h, t4, never);
-    assert.equal(elsewhere.how, "refused");
-    assert.match(elsewhere.ship.note!, /a repo that isn't on GitHub/);
-    assert.ok(!elsewhere.ship.note!.includes("elsewhere.git"), "a remote's address is never quoted");
-  } finally {
-    await h.stop();
-  }
-});
-
-test("privacy gate: his privacy check refuses with a non-zero exit; only what a push would add is scanned", async () => {
-  const h = await startHub();
-  // Already public: an old line that would hit is not what this push adds.
-  const r = repo({ "README.md": `Kiln\n${MAIL}\n` });
-  const bare = join(scratch, `kiln-${n}.git`);
-  execFileSync("git", ["init", "-q", "--bare", bare]);
-  r.git("remote", "add", "origin", bare);
-  r.git("push", "-q", "-u", "origin", "main");
-  try {
-    writeFileSync(join(r.dir, "a.txt"), "clean\n");
-    r.git("add", ".");
-    r.git("commit", "-qm", "Clean change");
-    let task = await doneTask(h, "kiln", r.dir, { commit: r.git("rev-parse", "HEAD") });
-    await setRecipe(h, "kiln", ["git push -q origin main"], { privacyCheck: "echo 'found something' >&2; exit 4" });
-    let s = await shipNow(h, task, never);
-    assert.equal(s.how, "refused");
-    assert.match(s.ship.note!, /the project's privacy check \(echo 'found something' >&2; exit 4\) exited 4/);
-    assert.ok(!s.ship.note!.includes("found something\n"), "its output isn't kept");
-    assert.notEqual(r.git("rev-parse", "origin/main"), r.git("rev-parse", "HEAD"), "nothing was pushed");
-
-    await setRecipe(h, "kiln", ["git push -q origin main"], { privacyCheck: "test -n \"$HECATE_PROJECT\"" });
-    task = await doneTask(h, "kiln", r.dir, { commit: r.git("rev-parse", "HEAD") });
-    s = await shipNow(h, task, never);
-    assert.equal(s.how, "passed", s.ship.note ?? "");
-    assert.equal(r.git("rev-parse", "origin/main"), r.git("rev-parse", "HEAD"), "pushed");
-
-    // A secret in an outgoing commit's message.
-    writeFileSync(join(r.dir, "b.txt"), "also clean\n");
-    r.git("add", ".");
-    r.git("commit", "-qm", `Thanks to ${MAIL}`);
-    const sha = r.git("rev-parse", "--short", "HEAD");
-    task = await doneTask(h, "kiln", r.dir, { commit: r.git("rev-parse", "HEAD") });
-    s = await shipNow(h, task, never);
-    assert.equal(s.how, "refused");
-    assert.match(s.ship.note!, new RegExp(`the message of commit ${sha}: a Gmail address, …@gmail\\.com`));
-    assert.match(s.ship.note!, /what it would push/);
-    assert.ok(!s.ship.note!.includes("kiln.potter"));
-  } finally {
-    await h.stop();
-  }
+  // A merge's own lines (a combined diff): added against either parent counts; removed doesn't.
+  const merge = ["diff --cc y", "+++ b/y", "@@@ -1,1 -1,1 +1,2 @@@", "- old", ` +${MAIL}`, "++both"].join("\n");
+  assert.deepEqual(scanDiff(merge, "commit abc1234").map((h) => [h.where, h.rule]), [["commit abc1234 y:1", "a Gmail address"]]);
+  for (const c of ["git -C ../other push", "cd ../other && git push", "git --git-dir=../x/.git push", "pushd ../x; git push"]) assert.ok(pushesElsewhere(c), c);
+  for (const c of ["git push origin main", "cd docs && make", "git -C . status"]) assert.equal(pushesElsewhere(c), false, c);
+  const scrubbed = scrub(`token ${KEY} in ${HOME}x and /Users/me/x`);
+  assert.ok(!scrubbed.includes(KEY) && !scrubbed.includes("orchardkeeper"));
+  assert.match(scrubbed, /^token \[sk-ant-… \(\d+ characters\)\] in \[\/Users\/…\/ \(\d+ characters\)\]x and \/Users\/me\/x$/);
 });
 
 test("a ship in flight counts as busy when the supervisor asks to drain", async () => {
@@ -460,4 +382,270 @@ test("privacy gate: a scan that can't run refuses the push", async () => {
   } finally {
     await h.stop();
   }
+});
+
+type Repo = ReturnType<typeof repo>;
+/** A bare repo added as a remote (not on GitHub, so public) and given main as it is now. */
+function remote(r: Repo, name: string) {
+  const bare = join(scratch, `bare-${++n}.git`);
+  execFileSync("git", ["init", "-q", "--bare", bare]);
+  r.git("remote", "add", name, bare);
+  r.git("push", "-q", name, "main");
+  return bare;
+}
+/** Commits one file; returns the short sha. */
+function commit(r: Repo, file: string, text: string, message = `Change ${file}`) {
+  writeFileSync(join(r.dir, file), text);
+  r.git("add", ".");
+  r.git("commit", "-qm", message);
+  return r.git("rev-parse", "--short", "HEAD");
+}
+const lookupAll = (v: "public" | "private" | "unknown", asked: string[] = []): Lookup => async (owner, name) => (asked.push(`${owner}/${name}`), v);
+
+test("privacy gate: with a public remote, the gate runs before every step and refuses on a secret, masked", async () => {
+  const h = await startHub();
+  const r = repo({ "README.md": "Orchard\n", "notes.md": `one\nthe key is ${KEY}\nlives in ${HOME}code\n` });
+  r.git("remote", "add", "origin", "https://github.com/acme/orchard.git");
+  try {
+    const asked: string[] = [];
+    const task = await doneTask(h, "orchard", r.dir, { commit: r.head });
+    await setRecipe(h, "orchard", ["touch before.txt", "touch after.txt"]);
+    const { how, ship } = await shipNow(h, task, lookupAll("public", asked));
+    assert.deepEqual(asked, ["acme/orchard"]);
+    assert.equal(how, "refused");
+    assert.equal(ship.steps.length, 0, "not even a step that doesn't push ran");
+    assert.ok(!existsSync(join(r.dir, "before.txt")));
+    assert.match(ship.note!, /^Refused before step 1 \(touch before\.txt\): it can push to remote origin \(github\.com\/acme\/orchard\), which counts as public/);
+    assert.match(ship.note!, new RegExp(`commit ${r.head.slice(0, 7)}\\w* notes\\.md:2: an Anthropic API key, sk-ant-… \\(\\d+ characters\\)`));
+    assert.match(ship.note!, /notes\.md:3: a home folder path/);
+    const stored = JSON.stringify([ship, (await h.app("GET", "/v1/projects/orchard/events")).body]);
+    assert.ok(!stored.includes(KEY) && !stored.includes(KEY.slice(7, 20)), "the key itself is never stored");
+    assert.ok(!stored.includes("orchardkeeper"), "nor the home folder's name");
+    const ev = (await h.app("GET", "/v1/projects/orchard/events")).body.at(-1);
+    assert.deepEqual([ev.kind, ev.data.step, ev.data.note], ["ship_refused", 0, ship.note]);
+
+    // Private on GitHub: no scan, everything runs.
+    const t2 = await doneTask(h, "orchard", r.dir, { commit: r.head });
+    assert.equal((await shipNow(h, t2, lookupAll("private"))).how, "passed");
+    assert.ok(existsSync(join(r.dir, "after.txt")));
+
+    // GitHub couldn't say: public.
+    const t3 = await doneTask(h, "orchard", r.dir, { commit: r.head });
+    const unknown = await shipNow(h, t3, lookupAll("unknown"));
+    assert.equal(unknown.how, "refused");
+    assert.match(unknown.ship.note!, /github\.com\/acme\/orchard, whose visibility couldn't be checked\), which counts as public/);
+
+    // Not on GitHub: public without asking, and its address never quoted.
+    r.git("remote", "set-url", "origin", join(scratch, "elsewhere.git"));
+    const t4 = await doneTask(h, "orchard", r.dir, { commit: r.head });
+    const elsewhere = await shipNow(h, t4, never);
+    assert.equal(elsewhere.how, "refused");
+    assert.match(elsewhere.ship.note!, /remote origin \(a repo that isn't on GitHub\)/);
+    assert.ok(!elsewhere.ship.note!.includes("elsewhere.git"));
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privacy gate: his privacy check's exit refuses; what the remote already has isn't scanned again", async () => {
+  const h = await startHub();
+  const r = repo({ "README.md": `Kiln\n${MAIL}\n` });
+  remote(r, "origin"); // already public: its old line isn't what a push adds
+  try {
+    commit(r, "a.txt", "clean\n");
+    let task = await doneTask(h, "kiln", r.dir);
+    await setRecipe(h, "kiln", ["git push -q origin main"], { privacyCheck: "echo 'found something' >&2; exit 4" });
+    let s = await shipNow(h, task, never);
+    assert.equal(s.how, "refused");
+    assert.match(s.ship.note!, /the project's privacy check \(echo 'found something' >&2; exit 4\) exited 4/);
+    assert.notEqual(r.git("rev-parse", "origin/main"), r.git("rev-parse", "HEAD"), "nothing was pushed");
+
+    await setRecipe(h, "kiln", ["git push -q origin main"], { privacyCheck: 'test -n "$HECATE_PROJECT"' });
+    task = await doneTask(h, "kiln", r.dir);
+    s = await shipNow(h, task, never);
+    assert.equal(s.how, "passed", s.ship.note ?? "");
+    assert.equal(r.git("rev-parse", "origin/main"), r.git("rev-parse", "HEAD"), "pushed");
+
+    // A secret in an outgoing commit's message.
+    const sha = commit(r, "b.txt", "also clean\n", `Thanks to ${MAIL}`);
+    task = await doneTask(h, "kiln", r.dir);
+    s = await shipNow(h, task, never);
+    assert.equal(s.how, "refused");
+    assert.match(s.ship.note!, new RegExp(`the message of commit ${sha}: a Gmail address, …@gmail\\.com`));
+    assert.ok(!s.ship.note!.includes("kiln.potter"));
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privacy gate: a secret added then removed is still in what would be pushed", async () => {
+  const h = await startHub();
+  const r = repo();
+  remote(r, "origin");
+  try {
+    const added = commit(r, "config.txt", `key=${KEY}\n`);
+    commit(r, "config.txt", "key=\n", "Take the key out");
+    assert.ok(!readFileSync(join(r.dir, "config.txt"), "utf8").includes("sk-"), "gone from the tree");
+    const task = await doneTask(h, "kiln", r.dir);
+    await setRecipe(h, "kiln", ["git push -q origin main"]);
+    const s = await shipNow(h, task, never);
+    assert.equal(s.how, "refused");
+    assert.match(s.ship.note!, new RegExp(`commit ${added} config\\.txt:1: an Anthropic API key`));
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privacy gate: each public remote is scanned against its own refs, not the private origin's", async () => {
+  const h = await startHub();
+  const r = repo();
+  r.git("remote", "add", "origin", "https://github.com/acme/orchard.git");
+  remote(r, "public");
+  try {
+    const secret = commit(r, "notes.md", `${HOME}notes\n`);
+    // The private origin already has it; the public remote doesn't.
+    r.git("update-ref", "refs/remotes/origin/main", "HEAD");
+    commit(r, "a.txt", "clean\n");
+    const task = await doneTask(h, "orchard", r.dir);
+    await setRecipe(h, "orchard", ["git push origin main && git push public main"]);
+    const s = await shipNow(h, task, lookupAll("private"));
+    assert.equal(s.how, "refused");
+    assert.match(s.ship.note!, /it can push to remote public \(a repo that isn't on GitHub\), which counts as public/);
+    assert.ok(!s.ship.note!.includes("remote origin"), "origin is private");
+    assert.match(s.ship.note!, new RegExp(`commit ${secret} notes\\.md:1: a home folder path`));
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privacy gate: a tag counts, even on a commit no branch holds", async () => {
+  const h = await startHub();
+  const r = repo();
+  remote(r, "origin");
+  try {
+    r.git("checkout", "-q", "-b", "side");
+    const secret = commit(r, "id.txt", `-----BEGIN ${"OPENSSH"} PRIVATE KEY-----\n`);
+    r.git("tag", "v1");
+    r.git("checkout", "-q", "main");
+    r.git("branch", "-q", "-D", "side");
+    const task = await doneTask(h, "kiln", r.dir);
+    await setRecipe(h, "kiln", ["git push -q origin main"]);
+    const s = await shipNow(h, task, never);
+    assert.equal(s.how, "refused");
+    assert.match(s.ship.note!, new RegExp(`commit ${secret} id\\.txt:1: a private key`));
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privacy gate: a step that pushes through an npm script is gated before it runs", async () => {
+  const h = await startHub();
+  const r = repo({ "package.json": JSON.stringify({ name: "kiln", scripts: { release: "git push public main" } }) });
+  remote(r, "public");
+  try {
+    commit(r, "notes.md", `ask ${MAIL}\n`);
+    const task = await doneTask(h, "kiln", r.dir);
+    await setRecipe(h, "kiln", ["npm run release"]);
+    const s = await shipNow(h, task, never);
+    assert.equal(s.how, "refused");
+    assert.match(s.ship.note!, /^Refused before step 1 \(npm run release\): it can push to remote public/);
+    assert.equal(s.ship.steps.length, 0);
+    assert.notEqual(r.git("rev-parse", "public/main"), r.git("rev-parse", "HEAD"), "nothing was pushed");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privacy gate: a push from another folder is refused, whatever its remotes", async () => {
+  const h = await startHub();
+  const r = repo();
+  try {
+    const task = await doneTask(h, "kiln", r.dir);
+    await setRecipe(h, "kiln", ["git -C ../atlas push", "touch after.txt"]);
+    const s = await shipNow(h, task, never);
+    assert.equal(s.how, "refused");
+    assert.match(s.ship.note!, /pushes from another folder aren't checked; put that in that project's own recipe/);
+    assert.ok(!existsSync(join(r.dir, "after.txt")));
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privacy gate: a privacy check the task changed is refused, not run", async () => {
+  const h = await startHub();
+  const r = repo({ "scan.sh": "exit 0\n" });
+  remote(r, "origin");
+  try {
+    const task = await doneTask(h, "kiln", r.dir, { changed: ["scan.sh"] });
+    await setRecipe(h, "kiln", ["touch after.txt"], { privacyCheck: "sh scan.sh" });
+    const s = await shipNow(h, task, never);
+    assert.equal(s.how, "refused");
+    assert.match(s.ship.note!, /the task changed the privacy check \(scan\.sh\)/);
+    assert.ok(!existsSync(join(r.dir, "after.txt")));
+    // Another task that left it alone ships.
+    const t2 = await doneTask(h, "kiln", r.dir, { changed: ["README.md"] });
+    assert.equal((await shipNow(h, t2, never)).how, "passed");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("auto-ship is skipped when the task changed a file the recipe runs; his Ship button still works", async () => {
+  const h = await startHub();
+  const r = repo({ "deploy.sh": "exit 0\n", "package.json": "{}" });
+  try {
+    await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: r.dir });
+    await setRecipe(h, "kiln", ["sh deploy.sh", "npm test --if-present"], { autoShip: true });
+    for (const [file, why] of [
+      ["deploy.sh", "a script a step names"],
+      ["package.json", "npm's scripts"],
+    ]) {
+      const task = await doneTask(h, "kiln", r.dir, { changed: ["src/a.ts", file] });
+      const [s] = (await h.app("GET", `/v1/tasks/${task}/ships`)).body.ships;
+      assert.deepEqual([s.state, s.trigger], ["refused", "auto"], why);
+      assert.equal(s.note, `Auto-ship skipped: the task changed ${file}, which the recipe runs; press Ship after reading the diff.`);
+      const ev = (await h.app("GET", "/v1/projects/kiln/events")).body.at(-1);
+      assert.deepEqual([ev.kind, ev.data.shipId], ["ship_refused", s.id]);
+      if (file === "deploy.sh") assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`)).status, 201, "he may still ship it");
+      if (file === "deploy.sh") {
+        const c = (await h.runner("POST", "/v1/ships/claim")).body;
+        await h.runner("POST", `/v1/ships/${c.ship.id}/finish`, { state: "passed" });
+      }
+    }
+    const fine = await doneTask(h, "kiln", r.dir, { changed: ["src/a.ts"] });
+    assert.equal((await h.app("GET", `/v1/tasks/${fine}/ships`)).body.ships[0].state, "queued");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a step's output is kept with secrets masked, and reports are retried until the hub takes them", async () => {
+  const h = await startHub();
+  const r = repo();
+  try {
+    const task = await doneTask(h, "kiln", r.dir);
+    await setRecipe(h, "kiln", [`echo "the key: $SHIP_TEST_KEY"`]);
+    process.env.SHIP_TEST_KEY = KEY;
+    const s = await shipNow(h, task, never);
+    delete process.env.SHIP_TEST_KEY;
+    assert.equal(s.how, "passed");
+    assert.match(s.ship.steps[0].tail, /^the key: \[sk-ant-… \(\d+ characters\)\]$/);
+    // The hub masks what it is sent too.
+    await doneTask(h, "kiln", r.dir).then((t) => h.app("POST", `/v1/tasks/${t}/ship`));
+    const c = (await h.runner("POST", "/v1/ships/claim")).body;
+    const posted = (await h.runner("POST", `/v1/ships/${c.ship.id}/steps`, { run: "x", exit: 0, tail: `mail ${MAIL}`, ms: 1 })).body.ship;
+    assert.ok(!JSON.stringify(posted).includes("kiln.potter"));
+  } finally {
+    await h.stop();
+  }
+
+  let calls = 0;
+  const flaky = () => (++calls < 6 ? Promise.reject(new Error("hub POST /v1/ships/x/finish: 500 down")) : Promise.resolve("ok"));
+  assert.equal(await retry(flaky, () => true, 1), "ok", "while the runner is alive it keeps trying");
+  calls = 0;
+  await assert.rejects(retry(flaky, () => false, 1), "after it stops, three tries");
+  assert.equal(calls, 3);
+  calls = 0;
+  await assert.rejects(retry(() => (calls++, Promise.reject(new Error("hub POST /v1/ships/x/finish: 409 ended"))), () => true, 1));
+  assert.equal(calls, 1, "a refusal is final");
 });

@@ -252,4 +252,6 @@ export interface ShipRun {
   privacyCheck: string | null;
   /** HECATE_TASK, HECATE_COMMIT, HECATE_BRANCH, HECATE_PROJECT. */
   env: Record<string, string>;
+  /** The files the task changed (its result's), so a privacy check it rewrote is refused. */
+  changed?: string[];
 }
