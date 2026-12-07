@@ -9,14 +9,17 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/App"
 log="build.noindex/build.log"
 mkdir -p build.noindex
+# The commit it is built from, read by the app for the note on what changed (empty outside a git checkout).
+commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
 if ! xcodebuild -project Hecate.xcodeproj -scheme Hecate -configuration "$config" -destination 'platform=macOS' \
-  -derivedDataPath build.noindex build > "$log" 2>&1; then
+  -derivedDataPath build.noindex HECATE_COMMIT="$commit" build > "$log" 2>&1; then
   grep -E "error:" "$log" | head -20
   echo "build failed; full log: app/App/$log"
   exit 1
 fi
 # A running Hecate is never replaced under it: the new copy is staged beside it (.Hecate.app.staged), the app says
-# "New version ready" and swaps it in when he restarts or quits it, or at its next launch. With none running it is
+# "New version ready" and swaps it in on its own once he is idle (unless he turned that off), when he restarts or
+# quits it, or at its next launch. With none running it is
 # installed at once. HECATE_STAGE=1 always stages (Hecate's own builds of itself).
 dest="${HECATE_APP_DEST:-/Applications/Hecate.app}"
 dir="$(dirname "$dest")"

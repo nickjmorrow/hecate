@@ -18,6 +18,8 @@ import { Billing } from "./billing.ts";
 
 const MODEL_LIST_TRIES = 5;
 const MODEL_LIST_RETRY_MS = 60_000;
+/** How long a drain waits for the orchestrator's look for work to end before it counts as a turn. */
+const ORCH_LOOK_MS = 3000;
 
 /** An empty folder the model list and the classifier run in (they read and write nothing there). */
 function modelsDir(): string {
@@ -58,6 +60,8 @@ export interface StartRunner {
   /** When the orchestrator's conversation is summarised or started afresh (default: the config's defaults). */
   orchestratorMemory?: MemorySettings;
   log?: (s: string) => void;
+  /** Called once the hub has taken this runner's start (the supervisor's sign that it came up). */
+  onReady?: () => void;
 }
 
 /**
@@ -79,7 +83,7 @@ export function sessionEnv(x: { apiKey: string | null; baseUrl?: string; configD
   return env;
 }
 
-export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
+export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain: (on: boolean) => Promise<number> } {
   const log = o.log ?? ((s: string) => console.log(s));
   const hub = new HubClient(o.hubUrl, o.token);
   const billing = new Billing({
@@ -112,6 +116,9 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   };
   const running = new Map<string, { abort: AbortController; done: Promise<void> }>();
   let stopped = false;
+  /** Set while the supervisor waits to reload: nothing new is claimed and the orchestrator takes no new turn. */
+  let draining = false;
+  const ticking = new Set<Promise<void>>();
 
   let ready = false;
   const beat = () => hub.heartbeat().catch(() => {});
@@ -119,12 +126,13 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   const heartbeat = setInterval(beat, 10_000);
 
   const tick = async () => {
-    if (stopped || running.size >= (o.maxParallel ?? 2)) return;
+    if (stopped || draining || running.size >= (o.maxParallel ?? 2)) return;
     if (!ready) {
       try {
         const { released } = await hub.started();
         if (released) log(`released ${released} task(s) left half-done by the last run`);
         ready = true;
+        o.onReady?.();
         // The app learns which credential pays even before the first session.
         void hub.putBilling(billing.state()).catch(() => {});
         // The pickers' list, from Claude Code itself; without it his choices are not checked against a list.
@@ -150,7 +158,11 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
       .finally(() => running.delete(task.id));
     running.set(task.id, { abort, done });
   };
-  const poll = setInterval(tick, o.pollMs ?? 1000);
+  const poll = setInterval(() => {
+    const t = tick();
+    ticking.add(t);
+    void t.finally(() => ticking.delete(t));
+  }, o.pollMs ?? 1000);
 
   /** Tells the hub the models Claude Code offers; tried again a few times if Claude Code or the hub isn't ready. */
   const reportModels = async (tries = MODEL_LIST_TRIES) => {
@@ -168,7 +180,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
   let orchBusy: Promise<unknown> | null = null;
   const orchPoll = orchestrator
     ? setInterval(() => {
-        if (stopped || orchBusy || !ready) return;
+        if (stopped || draining || orchBusy || !ready) return;
         orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), classifiers, billing, home: orchestratorHome(home()), memory: o.orchestratorMemory ?? memorySettings(DEFAULTS), log }, orchAbort)
           .catch((e) => log(`orchestrator: ${e instanceof Error ? e.message : e}`))
           .finally(() => (orchBusy = null));
@@ -176,6 +188,15 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void> } {
     : null;
 
   return {
+    /** Holds new work (on) or lets it go again (off); with on, says how many sessions are still mid-turn. */
+    async drain(on: boolean) {
+      draining = on;
+      if (!on) return 0;
+      await Promise.all(ticking); // a claim already asked for lands in `running` before the count
+      // The orchestrator's poll looks for work every second; a look ends at once, a turn doesn't.
+      if (orchBusy) await Promise.race([orchBusy, new Promise((r) => setTimeout(r, ORCH_LOOK_MS))]);
+      return running.size + (orchBusy ? 1 : 0);
+    },
     async stop() {
       stopped = true;
       clearInterval(poll);
@@ -234,7 +255,15 @@ if (import.meta.main) {
     orchestratorMemory: memorySettings(config),
     // The stand-in model plays scripted sessions: a classifier call would take one of their turns.
     classifiers: stub ? [RULES] : undefined,
+    onReady: () => process.send?.({ ready: true }),
   });
+  // The supervisor (src/supervisor.ts) asks over IPC before it reloads: hold new work, and how many are mid-turn?
+  if (process.send) {
+    process.on("message", (m: { drain?: boolean }) => {
+      if (typeof m?.drain !== "boolean") return;
+      void r.drain(m.drain).then((busy) => process.send?.({ busy }));
+    });
+  }
   console.log(`runner up (${stub ? "stand-in model" : "models picked per task"}), hub http://127.0.0.1:${config.port}`);
   const stop = async () => {
     await r.stop();

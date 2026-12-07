@@ -1,0 +1,1440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hecate — Inbox &amp; Settings</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-page: #101212;
+      --bg-window: #0b0e0d;
+      --bg-sidebar: #1b1d1e;
+      --bg-new-btn: #191b1b;
+      --bg-bubble: #1c1d1e;
+      --bg-input: #1c1e1d;
+      --bg-tool: #1b1d1e;
+      --bg-card: #111312;
+      --bg-active-row: #000000;
+      --bg-hover-row: rgba(255, 255, 255, 0.04);
+
+      --border-window: #242524;
+      --border-rule: #242424;
+      --border-input: #242625;
+      --border-subtle: #1e201f;
+
+      --ink-primary: #eeeeee;
+      --ink-white: #ffffff;
+      --ink-row: #c4c4c4;
+      --ink-secondary: #999999;
+      --ink-label: #929292;
+      --ink-header: #8e8e8e;
+      --ink-costs: #8a8a8a;
+      --ink-placeholder: #858585;
+      --ink-time: #7b7b7b;
+      --ink-muted: #777777;
+
+      --status-working: #0098d6;
+      --status-waiting: #d4a72c;
+      --status-done: #00875a;
+      --status-failed: #d63039;
+      --status-stopped: #777777;
+
+      --radius-window: 20px;
+      --radius-bubble: 14px;
+      --radius-input: 10px;
+      --radius-btn: 8px;
+      --radius-row: 5px;
+      --radius-tool: 4px;
+
+      --shadow-window: 0 30px 60px rgba(0, 0, 0, 0.65);
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      min-height: 100%;
+      background: var(--bg-page);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 24px;
+    }
+
+    /* Two-window stage */
+    .stage {
+      width: 100%;
+      max-width: 1368px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 28px;
+      flex-wrap: wrap;
+    }
+
+    /* Mac App Window (Inbox) */
+    .app-window {
+      width: 880px;
+      max-width: 100%;
+      height: 760px;
+      background: var(--bg-window);
+      border: 1px solid var(--border-window);
+      border-radius: var(--radius-window);
+      box-shadow: var(--shadow-window);
+      display: flex;
+      overflow: hidden;
+      position: relative;
+      flex: 0 1 880px;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: 232px;
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border-rule);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 14px;
+      user-select: none;
+    }
+
+    .window-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+      padding: 0 2px;
+    }
+
+    .traffic-lights {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .traffic-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #2c2e2f;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      transition: background 150ms ease;
+    }
+
+    .app-window:hover .traffic-dot.close,
+    .settings-window:hover .traffic-dot.close { background: #5a3434; }
+    .app-window:hover .traffic-dot.min,
+    .settings-window:hover .traffic-dot.min { background: #594e32; }
+    .app-window:hover .traffic-dot.max,
+    .settings-window:hover .traffic-dot.max { background: #2d4c3b; }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-muted);
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: -0.2px;
+    }
+
+    .brand-mark svg {
+      width: 14px;
+      height: 16px;
+      color: var(--ink-secondary);
+    }
+
+    .btn-new {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-new-btn);
+      border: 1px solid var(--border-rule);
+      border-radius: var(--radius-btn);
+      padding: 7px 10px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 400;
+      line-height: 20px;
+      cursor: pointer;
+      transition: border-color 150ms ease, background 150ms ease;
+    }
+
+    .btn-new:hover {
+      border-color: #353736;
+      background: #202222;
+    }
+
+    .btn-new svg {
+      width: 15px;
+      height: 15px;
+      color: var(--ink-secondary);
+    }
+
+    .sidebar-nav {
+      flex: 1;
+      overflow-y: auto;
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .sidebar-nav::-webkit-scrollbar {
+      width: 4px;
+    }
+    .sidebar-nav::-webkit-scrollbar-thumb {
+      background: #2a2c2d;
+      border-radius: 2px;
+    }
+
+    .nav-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius-row);
+      border: none;
+      background: transparent;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .nav-row:hover {
+      background: var(--bg-hover-row);
+      color: var(--ink-primary);
+    }
+
+    .nav-row.active {
+      background: var(--bg-active-row);
+      color: var(--ink-primary);
+    }
+
+    .nav-row-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .nav-row-name {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-row-meta {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-time);
+      flex-shrink: 0;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .dot-working { background: var(--status-working); }
+    .dot-waiting { background: var(--status-waiting); }
+    .dot-done    { background: var(--status-done); }
+    .dot-failed  { background: var(--status-failed); }
+    .dot-queued  { background: var(--status-stopped); }
+
+    @keyframes pulse-working {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    .dot-working.live {
+      animation: pulse-working 2.2s ease-in-out infinite;
+    }
+
+    .sidebar-section-label {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 400;
+      color: var(--ink-label);
+      padding: 14px 10px 6px 10px;
+    }
+
+    .inbox-row {
+      margin-top: 10px;
+      border-top: 1px solid var(--border-rule);
+      padding-top: 10px;
+    }
+
+    .inbox-icon {
+      width: 15px;
+      height: 15px;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+
+    .nav-row.active .inbox-icon {
+      color: var(--ink-primary);
+    }
+
+    .inbox-badge {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--status-waiting);
+      background: rgba(212, 167, 44, 0.12);
+      padding: 1px 7px;
+      border-radius: 10px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sidebar-footer {
+      padding: 14px 10px 2px 10px;
+      border-top: 1px solid var(--border-rule);
+      margin-top: 10px;
+    }
+
+    .costs-label {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-costs);
+      margin-bottom: 2px;
+    }
+
+    .costs-value {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .costs-bar {
+      height: 3px;
+      background: #242625;
+      border-radius: 2px;
+      margin-top: 8px;
+      overflow: hidden;
+    }
+
+    .costs-bar-fill {
+      width: 16.5%;
+      height: 100%;
+      background: var(--ink-secondary);
+      border-radius: 2px;
+    }
+
+    /* Main Inbox Column */
+    .main-column {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      background: var(--bg-window);
+    }
+
+    .main-header {
+      height: 52px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 28px;
+      border-bottom: 1px solid #161817;
+    }
+
+    .main-header-title {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .main-header-sub {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-header);
+      font-weight: 400;
+    }
+
+    .header-settings-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 4px 8px;
+      color: var(--ink-muted);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+
+    .header-settings-btn:hover {
+      background: rgba(255, 255, 255, 0.04);
+      border-color: var(--border-subtle);
+      color: var(--ink-primary);
+    }
+
+    .kbd-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 14px;
+      color: var(--ink-secondary);
+      background: #171918;
+      border: 1px solid var(--border-input);
+      border-radius: 4px;
+      padding: 1px 5px;
+    }
+
+    /* Inbox Feed */
+    .inbox-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px 28px 28px 28px;
+    }
+
+    .inbox-scroll::-webkit-scrollbar {
+      width: 6px;
+    }
+    .inbox-scroll::-webkit-scrollbar-thumb {
+      background: #1e201f;
+      border-radius: 3px;
+    }
+
+    .inbox-feed {
+      max-width: 580px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Entrance Motion */
+    .feed-item {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .js-animate .feed-item {
+      opacity: 0;
+      transform: translateY(8px);
+      animation: msg-arrive 300ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes msg-arrive {
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    /* Update Notice Card */
+    .notice-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-input);
+      border-radius: var(--radius-input);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: opacity 200ms ease, border-color 150ms ease;
+    }
+
+    .notice-card.amber {
+      border-left: 2px solid var(--status-waiting);
+    }
+
+    .notice-card.dismissed {
+      opacity: 0.45;
+    }
+
+    .notice-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .notice-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .notice-icon {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--ink-primary);
+    }
+
+    .notice-card.amber .notice-icon {
+      background: rgba(212, 167, 44, 0.12);
+      color: var(--status-waiting);
+    }
+
+    .notice-icon svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    .notice-title {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .notice-card.amber .notice-title {
+      color: #f3dfb0;
+    }
+
+    .notice-time {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-time);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .notice-lines {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-left: 33px;
+    }
+
+    .notice-lines li {
+      font-size: 13px;
+      line-height: 20px;
+      color: var(--ink-row);
+    }
+
+    .notice-lines .extra-line {
+      display: none;
+    }
+
+    .notice-lines.expanded .extra-line {
+      display: list-item;
+    }
+
+    .notice-more-btn {
+      align-self: flex-start;
+      margin-left: 33px;
+      margin-top: -4px;
+      background: transparent;
+      border: none;
+      padding: 0;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-muted);
+      cursor: pointer;
+      transition: color 140ms ease;
+    }
+
+    .notice-more-btn:hover {
+      color: var(--ink-secondary);
+    }
+
+    .notice-body {
+      padding-left: 33px;
+      font-size: 13px;
+      line-height: 20px;
+      color: var(--ink-row);
+    }
+
+    .mono-sha {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-primary);
+      background: #181a19;
+      border: 1px solid #262827;
+      border-radius: 4px;
+      padding: 0 5px;
+    }
+
+    .notice-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-left: 33px;
+      margin-top: 2px;
+    }
+
+    .btn-got-it {
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      padding: 5px 13px;
+      border-radius: 6px;
+      background: #1c1e1d;
+      border: 1px solid #3a3d3c;
+      color: var(--ink-primary);
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+
+    .btn-got-it:hover {
+      background: #252827;
+      border-color: #555857;
+    }
+
+    .dismissed-label {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-muted);
+    }
+
+    /* Section divider between notices and questions */
+    .feed-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 6px 0 2px 0;
+    }
+
+    .feed-divider-label {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-label);
+    }
+
+    .feed-divider-line {
+      flex: 1;
+      height: 1px;
+      background: #191b1a;
+    }
+
+    /* Ordinary Question Card (Kiln) */
+    .question-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-input);
+      border-left: 2px solid var(--status-waiting);
+      border-radius: var(--radius-input);
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: opacity 200ms ease, border-color 150ms ease;
+    }
+
+    .question-card.resolved {
+      border-left-color: var(--border-rule);
+      opacity: 0.7;
+    }
+
+    .question-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .question-project {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--status-waiting);
+    }
+
+    .question-title {
+      font-size: 15px;
+      line-height: 22px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .question-context {
+      font-size: 13px;
+      line-height: 20px;
+      color: var(--ink-secondary);
+    }
+
+    .question-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 2px;
+    }
+
+    .question-actions-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn-choice {
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      padding: 6px 13px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .btn-choice-primary {
+      background: #1c1e1d;
+      border: 1px solid #3a3d3c;
+      color: var(--ink-primary);
+    }
+
+    .btn-choice-primary:hover {
+      background: #252827;
+      border-color: #555857;
+    }
+
+    .btn-choice-secondary {
+      background: transparent;
+      border: 1px solid var(--border-input);
+      color: var(--ink-secondary);
+    }
+
+    .btn-choice-secondary:hover {
+      border-color: #3a3d3c;
+      color: var(--ink-primary);
+    }
+
+    .btn-snooze {
+      background: transparent;
+      border: none;
+      color: var(--ink-muted);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      padding: 4px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: color 140ms ease, background 140ms ease;
+    }
+
+    .btn-snooze:hover {
+      color: var(--ink-primary);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .question-status-text {
+      font-size: 13px;
+      line-height: 18px;
+      color: var(--ink-secondary);
+    }
+
+    /* =============================================
+       Settings Window (⌘,)
+       ============================================= */
+    .settings-window {
+      width: 440px;
+      max-width: 100%;
+      background: var(--bg-window);
+      border: 1px solid var(--border-window);
+      border-radius: var(--radius-window);
+      box-shadow: var(--shadow-window);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      flex: 0 1 440px;
+      transition: border-color 200ms ease, box-shadow 200ms ease;
+    }
+
+    .settings-window.highlight {
+      border-color: #3f4341;
+      box-shadow: 0 30px 60px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    }
+
+    .settings-titlebar {
+      height: 48px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-rule);
+      padding: 0 16px;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      user-select: none;
+    }
+
+    .settings-title {
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      text-align: center;
+    }
+
+    .settings-shortcut {
+      justify-self: end;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 14px;
+      color: var(--ink-muted);
+    }
+
+    .settings-body {
+      padding: 20px 20px 22px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    .settings-section {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .settings-section-title {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--ink-label);
+      padding: 0 2px;
+    }
+
+    /* Toggle Card */
+    .setting-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-input);
+      padding: 14px 15px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .setting-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .setting-label {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      cursor: pointer;
+    }
+
+    .setting-help {
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-secondary);
+    }
+
+    /* macOS Dark Toggle Switch */
+    .toggle-switch {
+      position: relative;
+      width: 36px;
+      height: 20px;
+      flex-shrink: 0;
+      margin-top: 2px;
+      background: #2b2e2d;
+      border: 1px solid #383b3a;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: background 160ms ease, border-color 160ms ease;
+    }
+
+    .toggle-switch[aria-checked="true"] {
+      background: var(--status-working);
+      border-color: var(--status-working);
+    }
+
+    .toggle-knob {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--ink-white);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .toggle-switch[aria-checked="true"] .toggle-knob {
+      transform: translateX(16px);
+    }
+
+    .toggle-switch:focus-visible {
+      outline: 2px solid var(--status-working);
+      outline-offset: 2px;
+    }
+
+    /* Recent Updates Compact List */
+    .recent-list {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-input);
+      overflow: hidden;
+    }
+
+    .recent-item {
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      border-bottom: 1px solid #1a1c1b;
+    }
+
+    .recent-item:last-child {
+      border-bottom: none;
+    }
+
+    .recent-item.amber {
+      border-left: 2px solid var(--status-waiting);
+      background: rgba(212, 167, 44, 0.035);
+      padding-left: 12px;
+    }
+
+    .recent-item-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .recent-item-title {
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .recent-item.amber .recent-item-title {
+      color: #f0d797;
+    }
+
+    .recent-item-time {
+      font-size: 11px;
+      line-height: 16px;
+      color: var(--ink-time);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .recent-item-lines {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .recent-item-lines li {
+      font-size: 12px;
+      line-height: 17px;
+      color: var(--ink-secondary);
+    }
+
+    .recent-item.amber .recent-item-lines li {
+      color: #b8aa86;
+    }
+
+    .recent-item-more {
+      font-size: 11px;
+      line-height: 16px;
+      color: var(--ink-muted);
+    }
+
+    /* Responsive */
+    @media (max-width: 1380px) {
+      .app-window {
+        height: auto;
+        min-height: 680px;
+      }
+    }
+
+    @media (max-width: 780px) {
+      body {
+        padding: 16px;
+      }
+      .sidebar {
+        width: 188px;
+        padding: 12px 10px;
+      }
+      .main-header,
+      .inbox-scroll {
+        padding-left: 18px;
+        padding-right: 18px;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .sidebar {
+        display: none;
+      }
+      .notice-lines,
+      .notice-body,
+      .notice-footer,
+      .notice-more-btn {
+        padding-left: 0;
+        margin-left: 0;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .js-animate .feed-item {
+        animation: none;
+        opacity: 1;
+        transform: none;
+      }
+      .dot-working.live {
+        animation: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <!-- ===========================================
+         SCREEN 1: HECATE MAC APP — INBOX
+         =========================================== -->
+    <main class="app-window" role="application" aria-label="Hecate macOS App — Inbox">
+      <!-- Sidebar -->
+      <aside class="sidebar" aria-label="Projects and navigation">
+        <div class="window-controls">
+          <div class="traffic-lights" aria-hidden="true">
+            <span class="traffic-dot close"></span>
+            <span class="traffic-dot min"></span>
+            <span class="traffic-dot max"></span>
+          </div>
+          <span class="brand-mark">
+            <svg viewBox="0 0 24 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 4v18" />
+              <path d="M7 15c0-3.2 2.4-5 5-5s4.5 1.8 4.5 5v5c0 2.2 1.2 3.5 3 3.5" />
+            </svg>
+            Hecate
+          </span>
+        </div>
+
+        <button class="btn-new" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+          <span>New</span>
+        </button>
+
+        <nav class="sidebar-nav" aria-label="Agent conversations">
+          <button class="nav-row" type="button">
+            <span class="nav-row-left">
+              <span class="status-dot dot-working live" aria-label="Working"></span>
+              <span class="nav-row-name">Orchestrator</span>
+            </span>
+            <span class="nav-row-meta">now</span>
+          </button>
+
+          <div class="sidebar-section-label">Projects</div>
+
+          <button class="nav-row" type="button">
+            <span class="nav-row-left">
+              <span class="status-dot dot-working live" aria-label="Working"></span>
+              <span class="nav-row-name">Forge</span>
+            </span>
+            <span class="nav-row-meta">working</span>
+          </button>
+
+          <button class="nav-row" type="button">
+            <span class="nav-row-left">
+              <span class="status-dot dot-queued" aria-label="Queued"></span>
+              <span class="nav-row-name">Atlas</span>
+            </span>
+            <span class="nav-row-meta">queued</span>
+          </button>
+
+          <button class="nav-row" type="button">
+            <span class="nav-row-left">
+              <span class="status-dot dot-waiting" aria-label="Waiting on you"></span>
+              <span class="nav-row-name">Kiln</span>
+            </span>
+            <span class="nav-row-meta">waiting</span>
+          </button>
+
+          <button class="nav-row" type="button">
+            <span class="nav-row-left">
+              <span class="status-dot dot-done" aria-label="Done"></span>
+              <span class="nav-row-name">Demo</span>
+            </span>
+            <span class="nav-row-meta">done</span>
+          </button>
+
+          <button class="nav-row" type="button">
+            <span class="nav-row-left">
+              <span class="status-dot dot-failed" aria-label="Failed"></span>
+              <span class="nav-row-name">Abacus</span>
+            </span>
+            <span class="nav-row-meta">failed</span>
+          </button>
+
+          <div class="inbox-row">
+            <button class="nav-row active" type="button" aria-current="page">
+              <span class="nav-row-left">
+                <svg class="inbox-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+                  <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+                </svg>
+                <span class="nav-row-name">Inbox</span>
+              </span>
+              <span class="inbox-badge" id="inbox-count">3</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="costs-label">Costs</div>
+          <div class="costs-value">$4.12 of $25 this month</div>
+          <div class="costs-bar" aria-hidden="true">
+            <div class="costs-bar-fill"></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Inbox Column -->
+      <section class="main-column" aria-label="Inbox">
+        <header class="main-header">
+          <div class="main-header-title">
+            <span>Inbox</span>
+            <span class="main-header-sub" id="inbox-subtitle">2 notices · 1 question</span>
+          </div>
+          <button class="header-settings-btn" id="focus-settings-btn" type="button" title="Open Settings (⌘,)">
+            <span>Settings</span>
+            <span class="kbd-pill">⌘,</span>
+          </button>
+        </header>
+
+        <div class="inbox-scroll">
+          <div class="inbox-feed">
+            <!-- 1. "Hecate updated" card -->
+            <article class="notice-card feed-item" data-item-type="notice" style="animation-delay: 0ms;">
+              <div class="notice-header">
+                <div class="notice-title-wrap">
+                  <span class="notice-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 19V5" />
+                      <polyline points="6 11 12 5 18 11" />
+                    </svg>
+                  </span>
+                  <h2 class="notice-title">Hecate updated</h2>
+                </div>
+                <span class="notice-time">2 min ago</span>
+              </div>
+
+              <ul class="notice-lines" id="update-lines">
+                <li>Snooze: an inbox question can wait an hour</li>
+                <li>Costs: the month's spend is shown per project</li>
+                <li>Faster board</li>
+                <li class="extra-line">Keyboard: press G then I to jump to Inbox</li>
+              </ul>
+
+              <button class="notice-more-btn" id="more-lines-btn" type="button" aria-expanded="false">+1 more</button>
+
+              <div class="notice-footer">
+                <button class="btn-got-it" type="button">Got it</button>
+              </div>
+            </article>
+
+            <!-- 2. "Hecate went back to the version it had before" (amber variant) -->
+            <article class="notice-card amber feed-item" data-item-type="notice" style="animation-delay: 110ms;">
+              <div class="notice-header">
+                <div class="notice-title-wrap">
+                  <span class="notice-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="1 4 1 10 7 10" />
+                      <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+                    </svg>
+                  </span>
+                  <h2 class="notice-title">Hecate went back to the version it had before</h2>
+                </div>
+                <span class="notice-time">Yesterday</span>
+              </div>
+
+              <p class="notice-body">
+                The new version (<span class="mono-sha">4f2a91c</span>) did not start properly (the hub didn't answer). Nothing was lost; it will try again when a newer version arrives.
+              </p>
+
+              <div class="notice-footer">
+                <button class="btn-got-it" type="button">Got it</button>
+              </div>
+            </article>
+
+            <!-- Divider into ordinary questions -->
+            <div class="feed-divider feed-item" style="animation-delay: 180ms;">
+              <span class="feed-divider-label">Questions</span>
+              <span class="feed-divider-line" aria-hidden="true"></span>
+            </div>
+
+            <!-- 3. Ordinary question card (Kiln) -->
+            <article class="question-card feed-item" id="kiln-question" data-item-type="question" style="animation-delay: 240ms;">
+              <div class="question-meta">
+                <span class="question-project">
+                  <span class="status-dot dot-waiting"></span>
+                  <span>Kiln</span>
+                </span>
+                <span class="notice-time">14 min ago</span>
+              </div>
+
+              <h2 class="question-title">Which parser should the importer use?</h2>
+              <p class="question-context">
+                Found both tree-sitter and the existing hand-rolled lexer in packages/importer.
+              </p>
+
+              <div class="question-actions" id="kiln-actions">
+                <div class="question-actions-left">
+                  <button class="btn-choice btn-choice-primary" data-answer="Use tree-sitter" type="button">Use tree-sitter</button>
+                  <button class="btn-choice btn-choice-secondary" data-answer="Keep hand-rolled" type="button">Keep hand-rolled</button>
+                </div>
+                <button class="btn-snooze" data-snooze="true" type="button">Snooze 1h</button>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ===========================================
+         SCREEN 2: SMALL SETTINGS WINDOW (⌘,)
+         =========================================== -->
+    <aside class="settings-window" id="settings-window" role="dialog" aria-label="Hecate Settings">
+      <header class="settings-titlebar">
+        <div class="traffic-lights" aria-hidden="true">
+          <span class="traffic-dot close"></span>
+          <span class="traffic-dot min"></span>
+          <span class="traffic-dot max"></span>
+        </div>
+        <h1 class="settings-title">Settings</h1>
+        <span class="settings-shortcut">⌘,</span>
+      </header>
+
+      <div class="settings-body">
+        <!-- Updates section -->
+        <section class="settings-section" aria-labelledby="settings-updates-heading">
+          <h2 class="settings-section-title" id="settings-updates-heading">Updates</h2>
+          <div class="setting-card">
+            <div class="setting-copy">
+              <label class="setting-label" for="auto-reload-toggle">Reload on its own when nothing is running</label>
+              <p class="setting-help">
+                Hecate moves to a new version when no task is running and you're not typing. Off: it waits until you restart it.
+              </p>
+            </div>
+            <button
+              class="toggle-switch"
+              id="auto-reload-toggle"
+              type="button"
+              role="switch"
+              aria-checked="true"
+              aria-label="Reload on its own when nothing is running"
+            >
+              <span class="toggle-knob"></span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Recent updates section -->
+        <section class="settings-section" aria-labelledby="recent-updates-heading">
+          <h2 class="settings-section-title" id="recent-updates-heading">Recent updates</h2>
+          <div class="recent-list">
+            <div class="recent-item">
+              <div class="recent-item-head">
+                <span class="recent-item-title">Hecate updated</span>
+                <span class="recent-item-time">2 min ago</span>
+              </div>
+              <ul class="recent-item-lines">
+                <li>Snooze: an inbox question can wait an hour</li>
+                <li>Costs: the month's spend is shown per project</li>
+                <li>Faster board</li>
+              </ul>
+              <span class="recent-item-more">+1 more</span>
+            </div>
+
+            <div class="recent-item amber">
+              <div class="recent-item-head">
+                <span class="recent-item-title">Hecate went back to the version it had before</span>
+                <span class="recent-item-time">Yesterday</span>
+              </div>
+              <ul class="recent-item-lines">
+                <li>The new version (4f2a91c) did not start properly (the hub didn't answer). Nothing was lost; it will try again when a newer version arrives.</li>
+              </ul>
+            </div>
+
+            <div class="recent-item">
+              <div class="recent-item-head">
+                <span class="recent-item-title">Hecate updated</span>
+                <span class="recent-item-time">4 days ago</span>
+              </div>
+              <ul class="recent-item-lines">
+                <li>Orchestrator can queue one project behind another</li>
+                <li>Diffs open inline without leaving the chat</li>
+              </ul>
+            </div>
+
+            <div class="recent-item">
+              <div class="recent-item-head">
+                <span class="recent-item-title">Hecate updated</span>
+                <span class="recent-item-time">12 days ago</span>
+              </div>
+              <ul class="recent-item-lines">
+                <li>Approval cards show the exact command before running</li>
+                <li>Quieter notifications when you're in a meeting</li>
+              </ul>
+            </div>
+
+            <div class="recent-item">
+              <div class="recent-item-head">
+                <span class="recent-item-title">Hecate updated</span>
+                <span class="recent-item-time">3 weeks ago</span>
+              </div>
+              <ul class="recent-item-lines">
+                <li>Monthly spend bar in the sidebar</li>
+                <li>Fixed a hang when switching branches mid-task</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    (function () {
+      document.documentElement.classList.add('js-animate');
+
+      const inboxCountEl = document.getElementById('inbox-count');
+      const inboxSubtitleEl = document.getElementById('inbox-subtitle');
+      const moreBtn = document.getElementById('more-lines-btn');
+      const updateLines = document.getElementById('update-lines');
+      const toggleSwitch = document.getElementById('auto-reload-toggle');
+      const settingsWindow = document.getElementById('settings-window');
+      const focusSettingsBtn = document.getElementById('focus-settings-btn');
+
+      let noticesRemaining = 2;
+      let questionsRemaining = 1;
+
+      function updateInboxCounters() {
+        const total = noticesRemaining + questionsRemaining;
+        inboxCountEl.textContent = String(total);
+        if (total === 0) {
+          inboxCountEl.style.display = 'none';
+          inboxSubtitleEl.textContent = 'All caught up';
+        } else {
+          const parts = [];
+          if (noticesRemaining > 0) parts.push(noticesRemaining + (noticesRemaining === 1 ? ' notice' : ' notices'));
+          if (questionsRemaining > 0) parts.push(questionsRemaining + (questionsRemaining === 1 ? ' question' : ' questions'));
+          inboxSubtitleEl.textContent = parts.join(' · ');
+        }
+      }
+
+      // "+1 more" toggle on Hecate updated card
+      moreBtn.addEventListener('click', () => {
+        const expanded = updateLines.classList.toggle('expanded');
+        moreBtn.setAttribute('aria-expanded', String(expanded));
+        moreBtn.textContent = expanded ? 'Show less' : '+1 more';
+      });
+
+      // "Got it" dismiss on update notice cards
+      document.querySelectorAll('.btn-got-it').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const card = btn.closest('.notice-card');
+          if (card.classList.contains('dismissed')) return;
+          card.classList.add('dismissed');
+          const footer = btn.closest('.notice-footer');
+          footer.innerHTML = '<span class="dismissed-label">Dismissed</span>';
+          if (noticesRemaining > 0) {
+            noticesRemaining -= 1;
+            updateInboxCounters();
+          }
+        });
+      });
+
+      // Ordinary question card (Kiln) actions
+      const kilnActions = document.getElementById('kiln-actions');
+      const kilnCard = document.getElementById('kiln-question');
+      kilnActions.addEventListener('click', (e) => {
+        const choiceBtn = e.target.closest('[data-answer]');
+        const snoozeBtn = e.target.closest('[data-snooze]');
+        if (!choiceBtn && !snoozeBtn) return;
+
+        kilnCard.classList.add('resolved');
+        if (choiceBtn) {
+          kilnActions.innerHTML = '<span class="question-status-text">Replied: ' + choiceBtn.dataset.answer + '</span>';
+        } else {
+          kilnActions.innerHTML = '<span class="question-status-text">Snoozed for 1 hour</span>';
+        }
+        if (questionsRemaining > 0) {
+          questionsRemaining -= 1;
+          updateInboxCounters();
+        }
+      });
+
+      // Settings toggle switch
+      toggleSwitch.addEventListener('click', () => {
+        const next = toggleSwitch.getAttribute('aria-checked') !== 'true';
+        toggleSwitch.setAttribute('aria-checked', String(next));
+      });
+
+      // Highlight Settings window via button or ⌘,
+      function pulseSettings() {
+        settingsWindow.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        settingsWindow.classList.add('highlight');
+        setTimeout(() => settingsWindow.classList.remove('highlight'), 700);
+      }
+
+      focusSettingsBtn.addEventListener('click', pulseSettings);
+      document.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+          e.preventDefault();
+          pulseSettings();
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

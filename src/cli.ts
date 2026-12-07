@@ -1,5 +1,7 @@
 // bin/hecate: one command for the hub and runner, plus the few admin steps.
-//   hecate start [--stub]                       hub + runner (stand-in model with --stub)
+//   hecate start [--stub] [--here]              hub + runner (stand-in model with --stub), from a copy of the
+//                                               checkout's commit that moves to newer ones when idle (src/supervisor.ts);
+//                                               --here runs this folder as it is, with no reloads
 //   hecate pair <device>                         a token for one app install, as a hecate:// link
 //   hecate project <id> <name> <path> [--check <cmd>] [--budget <usd>]
 //   hecate goal <id> <title> --projects a,b [--budget <usd>]
@@ -11,7 +13,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Store } from "./hub/db.ts";
-import { ensureHome, issueToken, loadConfig } from "./hub/config.ts";
+import { ensureHome, home, issueToken, loadConfig, runnerToken } from "./hub/config.ts";
+import { Supervisor } from "./supervisor.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const [cmd, ...args] = process.argv.slice(2);
@@ -38,6 +41,15 @@ function usage(): never {
 async function start() {
   const config = loadConfig();
   const stub = args.includes("--stub");
+  if (!args.includes("--here") && existsSync(join(root, ".git"))) {
+    const poll = Number(process.env.HECATE_RELOAD_POLL_MS) || undefined;
+    const proving = Number(process.env.HECATE_PROVING_MS) || undefined;
+    ensureHome();
+    const s = new Supervisor({ repo: root, home: home(), port: config.port, runnerArgs: stub ? ["--stub"] : [], token: runnerToken, pollMs: poll, provingMs: proving });
+    process.on("SIGINT", () => void s.stop(0));
+    process.on("SIGTERM", () => void s.stop(0));
+    return s.start();
+  }
   const kids: ChildProcess[] = [];
   const run = (name: string, file: string, extra: string[] = []) => {
     const p = spawn(process.execPath, [join(root, file), ...extra], { stdio: ["ignore", "pipe", "pipe"] });

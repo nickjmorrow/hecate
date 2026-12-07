@@ -13,6 +13,7 @@ import { detectCheck, idFor, orchestratorRoutes } from "./orchestrator.ts";
 import { busyReason, chatInfo, claudeDir, listChats, newestChat, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
 import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf, sweep, type Status } from "./status.ts";
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
+import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { setupView } from "./setup.ts";
@@ -633,6 +634,32 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       projects: b.projects.map((p) => ({ id: p.id, name: p.name, costUsd: p.costUsd, monthCostUsd: p.monthCostUsd, budgetUsd: p.budgetUsd })),
       goals: b.goals.map((g) => ({ id: g.id, title: g.title, costUsd: g.costUsd, budgetUsd: g.budgetUsd })),
     };
+  });
+
+  // New versions: whether Hecate reloads on its own when nothing is running, and the notes about each reload or
+  // rollback. The supervisor (runner role) and the Mac app report them; the hub writes the words (updates.ts).
+  route("GET", "/v1/updates", ["app", "runner"], (_r, _b, _p, url) => {
+    const n = Number(url.searchParams.get("limit") ?? 10);
+    if (!Number.isInteger(n) || n < 1 || n > 50) fail(400, "limit must be 1 to 50");
+    return { autoReload: autoReload(store), notes: store.updates(n) };
+  });
+  route("PUT", "/v1/updates/settings", ["app"], (_r, b) => {
+    if (typeof b.autoReload !== "boolean") fail(400, "autoReload must be true or false");
+    setAutoReload(store, b.autoReload);
+    return { autoReload: autoReload(store) };
+  });
+  route("POST", "/v1/updates", ["app", "runner"], (_r, b, _p, _u, role) => {
+    const part = role === "runner" ? "hub" : "app";
+    const sha = (v: unknown) => typeof v === "string" && /^[0-9a-f]{7,40}$/.test(v);
+    if (!sha(b.to)) fail(400, "to must be a commit sha");
+    if (b.from !== undefined && b.from !== null && !sha(b.from)) fail(400, "from must be a commit sha or null");
+    if (!["updated", "rolled_back", "needs_restart"].includes(b.outcome)) fail(400, "outcome must be updated, rolled_back or needs_restart");
+    if (b.reason !== undefined && b.reason !== null && typeof b.reason !== "string") fail(400, "reason must be text");
+    return recordUpdate(store, OWN_REPO, { part, from: b.from ?? null, to: b.to, outcome: b.outcome, reason: b.reason ?? null });
+  });
+  route("POST", "/v1/updates/seen", ["app"], (_r, b) => {
+    if (!Array.isArray(b.ids) || !b.ids.every((i: unknown) => typeof i === "string")) fail(400, "ids must be a list of note ids");
+    return { seen: store.markUpdatesSeen(b.ids) };
   });
 
   route("POST", "/v1/runner/heartbeat", ["runner"], () => (store.runnerSeen(), { ok: true }));

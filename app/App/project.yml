@@ -36,6 +36,8 @@ targets:
         # Talking into a message box: recognised on this Mac only (requiresOnDeviceRecognition), never sent anywhere.
         NSMicrophoneUsageDescription: Hecate listens while you hold the talk key, to type what you say into the message box.
         NSSpeechRecognitionUsageDescription: Hecate turns what you say into text on this Mac; nothing you say leaves it.
+        # The commit this copy was built from (build-mac.sh passes it), for the note on what changed after an update.
+        HecateCommit: $(HECATE_COMMIT)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nicholai.hecate

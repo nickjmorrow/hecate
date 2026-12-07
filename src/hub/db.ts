@@ -2,6 +2,7 @@
 // an answered item with no answer, a default that is not one of the options) so the board
 // cannot be built from bad data.
 import type { ModelEntry } from "../shared/models.ts";
+import type { UpdateNote } from "./updates.ts";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import {
@@ -248,6 +249,21 @@ CREATE TABLE IF NOT EXISTS status_suggestions (
   decided_at TEXT
 );
 
+-- Each time Hecate (the hub and runner) or the Mac app moved to a new version, went back to the one before, or
+-- found one it can't load on its own: what changed, in plain words (src/hub/updates.ts).
+CREATE TABLE IF NOT EXISTS updates (
+  id TEXT PRIMARY KEY,
+  part TEXT NOT NULL CHECK (part IN ('hub','app')),
+  from_sha TEXT,
+  to_sha TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('updated','rolled_back','needs_restart')),
+  title TEXT NOT NULL,
+  items TEXT NOT NULL CHECK (json_valid(items)),
+  more INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0,1))
+);
+
 CREATE TABLE IF NOT EXISTS runner (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   last_seen TEXT NOT NULL
@@ -467,6 +483,35 @@ export class Store {
   project(id: string): Project | null {
     const r = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as Row | undefined;
     return r ? toProject(r) : null;
+  }
+
+  addUpdate(n: UpdateNote): void {
+    this.db
+      .prepare("INSERT INTO updates (id, part, from_sha, to_sha, outcome, title, items, more, created_at, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)")
+      .run(n.id, n.part, n.from, n.to, n.outcome, n.title, JSON.stringify(n.items), n.more, n.at);
+  }
+
+  /** The latest notes about new versions, newest first. */
+  updates(limit = 10): UpdateNote[] {
+    const rows = this.db.prepare("SELECT * FROM updates ORDER BY created_at DESC, rowid DESC LIMIT ?").all(limit) as Row[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      part: r.part as UpdateNote["part"],
+      from: r.from_sha === null ? null : String(r.from_sha),
+      to: String(r.to_sha),
+      outcome: r.outcome as UpdateNote["outcome"],
+      title: String(r.title),
+      items: JSON.parse(String(r.items)) as string[],
+      more: Number(r.more),
+      at: String(r.created_at),
+      seen: Number(r.seen) === 1,
+    }));
+  }
+
+  markUpdatesSeen(ids: string[]): number {
+    let n = 0;
+    for (const id of ids) n += Number(this.db.prepare("UPDATE updates SET seen = 1 WHERE id = ? AND seen = 0").run(id).changes);
+    return n;
   }
 
   /** A small setting the hub keeps (the orchestrator's model, the list of models), or null. */

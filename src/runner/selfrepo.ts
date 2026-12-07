@@ -9,8 +9,11 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSyn
 import { join, resolve } from "node:path";
 import { SAFE_GIT, sandboxedExec } from "./check.ts";
 
-/** This checkout: the one the running hub and runner were started from. */
-export const OWN_REPO = resolve(import.meta.dirname, "..", "..");
+/**
+ * This checkout: the one the running hub and runner were started from. The supervisor runs them from a copy of one
+ * commit (src/supervisor.ts) and names the checkout in HECATE_REPO.
+ */
+export const OWN_REPO = process.env.HECATE_REPO ? resolve(process.env.HECATE_REPO) : resolve(import.meta.dirname, "..", "..");
 
 const real = (p: string) => {
   try {
