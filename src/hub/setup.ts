@@ -132,6 +132,16 @@ export function setupView(
       },
       { rule: "One task per project at a time", enforced: true, how: "The hub hands out a project's next task only when its last one has ended." },
       {
+        rule: "A project you set aside stays set aside",
+        enforced: true,
+        how: "Rules set a project's status from its tasks, but never change one you or the orchestrator set to paused, inactive or archived: new work or a new chat on it raises a suggestion to reactivate it instead. Suggestions (the first run, quiet projects) are applied only when you accept them, and none suggests archived.",
+      },
+      {
+        rule: "Resting projects take no new work",
+        enforced: true,
+        how: "The hub refuses the orchestrator a task in an inactive or archived project unless your message it is answering names the project, leaves such projects out of its board unless it asks for all, and the Mac app sends no notifications for them.",
+      },
+      {
         rule: "One writer per Claude Code chat",
         enforced: true,
         how: "Hecate won't continue a chat that a running Claude Code has open, or one changed outside Hecate in the last 2 minutes, and checks again right before it resumes it. It reads Claude Code's list of running sessions, which isn't documented, so the 2-minute rule is the backstop (only Hecate's own last write excuses a recent change; looking at a chat in Hecate doesn't). A chat opened elsewhere in the moment after that check can still race it; if anything else wrote to the chat while Hecate replied, the reply says so.",

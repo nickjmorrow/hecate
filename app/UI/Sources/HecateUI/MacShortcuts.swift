@@ -8,11 +8,12 @@
         case jumpToProject, orchestrator, inbox, work, board, costs, how
         case messageBox, talk, modelPicker, readAloud, stopTask, retryTask
         case nextWaiting, previousWaiting, useSuggestion, allow, deny
+        case archive, markInactive, pause, makeActive
         case shortcuts
 
         /// The menu each one sits in, in the menu bar's order.
         public enum Menu: CaseIterable, Sendable {
-            case file, go, task, inbox, help
+            case file, go, task, inbox, project, help
 
             public var title: String {
                 switch self {
@@ -20,6 +21,7 @@
                 case .go: "Go"
                 case .task: "Task"
                 case .inbox: "Inbox"
+                case .project: "Project"
                 case .help: "Help"
                 }
             }
@@ -31,6 +33,7 @@
             case .jumpToProject, .orchestrator, .inbox, .work, .board, .costs, .how: .go
             case .messageBox, .talk, .modelPicker, .readAloud, .stopTask, .retryTask: .task
             case .nextWaiting, .previousWaiting, .useSuggestion, .allow, .deny: .inbox
+            case .archive, .markInactive, .pause, .makeActive: .project
             case .shortcuts: .help
             }
         }
@@ -56,6 +59,10 @@
             case .useSuggestion: "Use Suggestion"
             case .allow: "Allow"
             case .deny: "Deny"
+            case .archive: "Archive"
+            case .markInactive: "Mark Inactive"
+            case .pause: "Pause"
+            case .makeActive: "Make Active"
             case .shortcuts: "Keyboard Shortcuts"
             }
         }
@@ -82,6 +89,10 @@
             case .useSuggestion: "Answer the marked item with its suggestion"
             case .allow: "Allow the marked approval"
             case .deny: "Deny the marked approval"
+            case .archive: "Archive the selected projects, or the one shown (Undo puts it back)"
+            case .markInactive: "Mark the selected projects, or the one shown, inactive"
+            case .pause: "Pause the selected projects, or the one shown"
+            case .makeActive: "Bring the selected projects, or the one shown, back to what their tasks say"
             case .shortcuts: "This list"
             }
         }
@@ -108,6 +119,10 @@
             case .useSuggestion: ("\r", .command)
             case .allow: ("a", [.command, .shift])
             case .deny: ("d", [.command, .shift])
+            case .archive: ("a", [.command, .control])
+            case .markInactive: ("i", [.command, .control])
+            case .pause: ("p", [.command, .control])
+            case .makeActive: ("r", [.command, .control])
             case .shortcuts: ("/", .command)
             }
         }
@@ -155,6 +170,7 @@
             ("/", [.command, .shift]), ("e", [.command, .control]), (" ", [.command, .control]), (".", .command),
             ("f", .command), ("t", .command), ("k", .command), ("y", .command), ("q", [.command, .control]),
             ("3", [.command, .shift]), ("4", [.command, .shift]), ("5", [.command, .shift]), ("d", [.command, .option]),
+            ("d", [.command, .control]),
         ]
     }
 
@@ -179,6 +195,9 @@
         var useSuggestion: (() -> Void)?
         var allow: (() -> Void)?
         var deny: (() -> Void)?
+        /// Set when projects are selected in the sidebar, or one is shown.
+        var setStatus: ((ProjectStatus) -> Void)?
+        var reactivate: (() -> Void)?
 
         /// The action a shortcut runs here, or nil when the screen doesn't offer it (its menu item is greyed out).
         func action(_ s: MacShortcut) -> (() -> Void)? {
@@ -202,6 +221,10 @@
             case .useSuggestion: useSuggestion
             case .allow: allow
             case .deny: deny
+            case .archive: setStatus.map { set in { set(.archived) } }
+            case .markInactive: setStatus.map { set in { set(.inactive) } }
+            case .pause: setStatus.map { set in { set(.paused) } }
+            case .makeActive: reactivate
             case .shortcuts: showShortcuts
             }
         }
@@ -271,6 +294,7 @@
             }
             CommandMenu("Task") { items(.task) }
             CommandMenu("Inbox") { items(.inbox) }
+            CommandMenu("Project") { items(.project) }
             CommandGroup(replacing: .help) { items(.help) }
         }
 

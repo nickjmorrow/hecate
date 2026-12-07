@@ -157,6 +157,70 @@ public final class HubStore {
         await send("retry-\(task)") { try await $0.retry(task: task, model: model) }
     }
 
+    /// The last status change, for the toast and Undo: what it said and what each project was before.
+    public struct StatusUndo: Equatable, Sendable {
+        public var id = UUID()
+        public var text: String
+        public var before: [StatusChange]
+    }
+    public private(set) var statusUndo: StatusUndo?
+
+    /// Sets the status of one or more projects, as his own change; the toast offers Undo.
+    public func setStatus(_ ids: [String], _ status: ProjectStatus) async {
+        guard !ids.isEmpty else { return }
+        let names = ids.compactMap { project($0)?.name }
+        await changeStatus("status") { try await $0.setStatuses(ids.map { ($0, status) }) } said: { Self.said(status, names) }
+    }
+
+    /// The toast's words: "Archived Orchard and Demo." or "Forge set to done."
+    nonisolated static func said(_ status: ProjectStatus, _ names: [String]) -> String {
+        let shown = names.count > 3 ? Array(names.prefix(2)) + ["\(names.count - 2) more"] : names
+        let list = ListFormatter.localizedString(byJoining: shown)
+        switch status {
+        case .archived: return "Archived \(list)."
+        case .inactive: return "Marked \(list) inactive."
+        case .paused: return "Paused \(list)."
+        default: return "\(list) set to \(status.label.lowercased())."
+        }
+    }
+
+    /// Accepts or skips suggestions (all of them when ids is nil).
+    public func decideSuggestions(_ ids: [String]? = nil, accept: Bool) async {
+        let all = (board?.projects ?? []).compactMap(\.suggestion).map(\.id)
+        let chosen = ids ?? all
+        guard !chosen.isEmpty else { return }
+        if accept {
+            await changeStatus("suggestions") { try await $0.decideSuggestions(chosen, accept: true) } said: {
+                chosen.count == 1 ? "Accepted the suggestion." : "Accepted \(chosen.count) suggestions."
+            }
+        } else {
+            await send("suggestions") { try await $0.decideSuggestions(chosen, accept: false) }
+        }
+    }
+
+    /// Puts back what the last change replaced (a status a rule had set comes back as the rule's, his and the
+    /// orchestrator's as his). With an id, only if that change is still the last one.
+    public func undoStatus(_ id: UUID? = nil) async {
+        guard let undo = statusUndo, id == nil || id == undo.id else { return }
+        statusUndo = nil
+        let rules = Dictionary(undo.before.compactMap { c in c.prev.flatMap { $0.by == "rule" ? $0.rule.map { (c.projectId, $0) } : nil } }, uniquingKeysWith: { a, _ in a })
+        await send("status") { try await $0.setStatuses(undo.before.map { ($0.projectId, $0.prev?.status) }, rules: rules) }
+    }
+
+    private func changeStatus(_ key: String, _ call: (HubClient) async throws -> [StatusChange], said: () -> String) async {
+        guard let client else { return }
+        sending.insert(key)
+        defer { sending.remove(key) }
+        do {
+            let before = try await call(client)
+            lastError = nil
+            if !before.isEmpty { statusUndo = StatusUndo(text: said(), before: before) }
+        } catch {
+            lastError = error.localizedDescription
+        }
+        await refresh()
+    }
+
     public func useAllDefaults() async {
         await send("all") { try await $0.useAllDefaults() }
     }

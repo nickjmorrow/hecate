@@ -396,3 +396,58 @@ let inboxJSON = """
     ours.hecate = true
     #expect(ours.blocked == nil, "a turn Hecate is running takes more messages")
 }
+
+/// Project status as the hub sends it on each board row: kept status, who set it, and a suggestion.
+@Test func decodesProjectStatusAndSuggestions() throws {
+    let json = """
+    {"at":"2026-12-06T04:26:40.123Z","seq":3,"runner":{"online":true,"lastSeen":null},"spend":{"monthUsd":0,"monthCapUsd":25,"totalUsd":0},"goals":[],
+     "projects":[
+      {"id":"forge","name":"Forge","state":"working","needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0,
+       "status":{"status":"working","by":"rule","rule":"a task is running","why":null,"at":"2026-12-06T04:20:00.000Z"},"suggestion":null},
+      {"id":"kiln","name":"Kiln","state":"queued","needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0,
+       "status":{"status":"archived","by":"owner","rule":null,"why":"done for now","at":"2026-12-01T00:00:00.000Z"},
+       "suggestion":{"id":"s1","projectId":"kiln","status":"working","kind":"reactivate","why":"Kiln is archived but has a new chat: reactivate?","createdAt":"2026-12-06T04:00:00.000Z"}},
+      {"id":"demo","name":"Demo","state":"failed","needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0}]}
+    """
+    let board = try HubJSON.decoder.decode(Board.self, from: Data(json.utf8))
+    let (forge, kiln, demo) = (board.projects[0], board.projects[1], board.projects[2])
+    #expect(forge.status?.who == "a task is running")
+    #expect(kiln.status?.who == "set by you")
+    #expect(kiln.resting && !forge.resting)
+    #expect(kiln.suggestion?.kind == "reactivate")
+    #expect(demo.status == nil && demo.shownStatus == .waiting, "no status yet: the hub's rule for its state")
+    #expect(HubStore.said(.archived, ["Orchard", "Demo"]) == "Archived Orchard and Demo.")
+    #expect(HubStore.said(.done, ["Forge"]) == "Forge set to done.")
+    #expect(HubStore.said(.inactive, ["A", "B", "C", "D"]) == "Marked A, B, and 2 more inactive.")
+}
+
+#if os(macOS)
+    /// The sidebar: active projects first, inactive ones after them, archived ones only in the fold; a filter keeps one status.
+    @Test func sidebarSinksInactiveAndFoldsArchived() throws {
+        func row(_ id: String, _ status: String?) -> String {
+            let s = status.map { #","status":{"status":"\#($0)","by":"owner","rule":null,"why":null,"at":"2026-12-01T00:00:00.000Z"}"# } ?? ""
+            return #"{"id":"\#(id)","name":"\#(id)","state":"done","needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0\#(s)}"#
+        }
+        let rows = [row("a", "inactive"), row("b", nil), row("c", "archived"), row("d", "working")].joined(separator: ",")
+        let projects = try HubJSON.decoder.decode([ProjectRow].self, from: Data("[\(rows)]".utf8))
+        let all = SidebarOrder.split(projects, filter: nil)
+        #expect(all.shown.map(\.id) == ["b", "d", "a"])
+        #expect(all.archived.map(\.id) == ["c"])
+        #expect(SidebarOrder.split(projects, filter: .working).shown.map(\.id) == ["d"])
+        let (yes, no) = SuggestionLineA.buttons(StatusSuggestion(id: "s", projectId: "c", status: .working, kind: "reactivate", why: "x"), current: .archived)
+        #expect([yes, no] == ["Reactivate", "Keep archived"])
+    }
+
+    /// No notification for a question from a project he has made inactive or archived.
+    @Test func restingProjectsDontNotify() throws {
+        let items = try HubJSON.decoder.decode([InboxItem].self, from: Data(inboxJSON.utf8))
+        #expect(Notifier.fresh(items, seen: []).count == 1)
+        #expect(Notifier.fresh(items, seen: [], resting: ["demo"]).isEmpty)
+    }
+
+    /// The Project menu's shortcuts act on the selection, else the shown project.
+    @Test func projectMenuShortcuts() {
+        #expect(MacShortcut.items(in: .project) == [.archive, .markInactive, .pause, .makeActive])
+        #expect(MacShortcut.label(MacShortcut.archive.key) == "⌃⌘A")
+    }
+#endif

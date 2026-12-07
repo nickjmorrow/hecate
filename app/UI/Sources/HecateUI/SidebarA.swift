@@ -13,7 +13,13 @@
     struct SidebarA: View {
         @Environment(HubStore.self) private var store
         @Binding var pick: MacPick
+        /// Projects selected for a change of status together (⌘-click, ⇧-click or a row's checkbox).
+        @Binding var selection: Set<String>
         let onNew: () -> Void
+        @State private var filter: ProjectStatus?
+        @AppStorage("hecate.archivedOpen") private var archivedOpen = false
+        /// The row a ⇧-click range starts from.
+        @State private var anchor: String?
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
@@ -48,15 +54,7 @@
                         Text("Projects").font(LookA.text(12)).foregroundStyle(LookA.label)
                             .padding(.horizontal, 10).padding(.top, 14).padding(.bottom, 6)
                             .accessibilityAddTraits(.isHeader)
-                        ForEach(store.board?.projects ?? []) { p in
-                            NavRowA(picked: pick == .project(p.id), action: { pick = .project(p.id) }) {
-                                DotA(color: LookA.color(p.state), live: p.state.isLive)
-                            } name: {
-                                p.name
-                            } meta: {
-                                Text(p.state.label.lowercased()).font(LookA.text(12)).foregroundStyle(LookA.time)
-                            }
-                        }
+                        projects
                         VStack(alignment: .leading, spacing: 2) {
                             iconRow(.inbox, "Inbox", "tray") {
                                 if !store.inbox.isEmpty {
@@ -86,6 +84,45 @@
             .frame(maxHeight: .infinity, alignment: .top)
             .background(LookA.sidebar)
             .overlay(alignment: .trailing) { Rectangle().fill(LookA.rule).frame(width: 1) }
+        }
+
+        /// The filter strip, the projects (inactive ones dimmed at the end), the Archived fold and, with several
+        /// selected, the bar that changes them together.
+        @ViewBuilder private var projects: some View {
+            let all = store.board?.projects ?? []
+            let (shown, archived) = SidebarOrder.split(all, filter: filter)
+            if !all.isEmpty { StatusFilterStripA(filter: $filter, projects: all) }
+            ForEach(shown) { row($0, order: shown + archived) }
+            if !archived.isEmpty {
+                ArchivedFoldA(count: archived.count, open: $archivedOpen) {
+                    ForEach(archived) { row($0, order: shown + archived) }
+                }
+            }
+            if !selection.isEmpty {
+                BulkBarA(ids: all.map(\.id).filter(selection.contains)) { selection = [] }
+            }
+        }
+
+        private func row(_ p: ProjectRow, order: [ProjectRow]) -> some View {
+            let selected = selection.contains(p.id)
+            return ProjectRowA(project: p, picked: pick == .project(p.id), selected: selected,
+                               targets: selected && selection.count > 1 ? order.map(\.id).filter(selection.contains) : [p.id],
+                               open: {
+                                   selection = []
+                                   anchor = p.id
+                                   pick = .project(p.id)
+                               },
+                               select: { range in
+                                   let ids = order.map(\.id)
+                                   if range, let anchor, let a = ids.firstIndex(of: anchor), let b = ids.firstIndex(of: p.id) {
+                                       selection.formUnion(ids[min(a, b)...max(a, b)])
+                                   } else if selected {
+                                       selection.remove(p.id)
+                                   } else {
+                                       selection.insert(p.id)
+                                   }
+                                   anchor = p.id
+                               })
         }
 
         private var orchestratorRow: some View {

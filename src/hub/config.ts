@@ -28,6 +28,8 @@ export interface Config {
   maxRounds: number;
   /** Hours after which a question or approval he has not answered is marked stale. */
   staleAfterHours: number;
+  /** Days with nothing happening (no task, no Claude Code chat) after which a project is suggested inactive. */
+  inactiveAfterDays: number;
   /** The orchestrator's model until he picks one in the app ("auto" or a model id), and the most one of its wake-ups may spend (it counts against the monthly cap). */
   orchestratorModel: string;
   orchestratorTurnCapUsd: number;
@@ -62,6 +64,7 @@ export const DEFAULTS: Config = {
   taskIdleLimitMin: 20,
   maxRounds: 3,
   staleAfterHours: 72,
+  inactiveAfterDays: 14,
   orchestratorModel: "auto",
   orchestratorTurnCapUsd: 0.5,
   orchestratorCompactAtTokens: 200_000,
@@ -101,7 +104,7 @@ export function loadConfig(): Config {
   const given = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
   const config = { ...DEFAULTS, ...given };
   // A limit of 0, a negative one or a word would stop every task at once or never: refuse to start instead.
-  for (const k of ["taskTimeLimitMin", "taskIdleLimitMin", "staleAfterHours", "maxRounds", "orchestratorTurnCapUsd"] as const) {
+  for (const k of ["taskTimeLimitMin", "taskIdleLimitMin", "staleAfterHours", "inactiveAfterDays", "maxRounds", "orchestratorTurnCapUsd"] as const) {
     if (typeof config[k] !== "number" || !(config[k] > 0)) throw new Error(`${file}: ${k} must be a number above 0`);
   }
   if (!Number.isInteger(config.maxRounds)) throw new Error(`${file}: maxRounds must be a whole number`);

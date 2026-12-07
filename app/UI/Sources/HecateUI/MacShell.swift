@@ -13,10 +13,13 @@
         @State private var draft = ""
         /// The shortcuts list or the project finder, over the window.
         @State private var sheet: MacSheet?
+        /// Projects selected in the sidebar, to change their status together.
+        @State private var selection: Set<String> = []
+        @Environment(\.undoManager) private var undoManager
 
         var body: some View {
             HStack(spacing: 0) {
-                SidebarA(pick: $pick, onNew: {
+                SidebarA(pick: $pick, selection: $selection, onNew: {
                     pick = .tab(.orchestrator)
                     draft = ""
                 })
@@ -33,6 +36,8 @@
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(LookA.window)
+                // Above the message box where there is one (as Juice drew it), else at the foot.
+                .overlay(alignment: .bottom) { StatusToastA().padding(.bottom, hasBox ? 128 : 16) }
             }
             .ignoresSafeArea()
             .background(LookA.window)
@@ -44,6 +49,12 @@
                 if pick != .tab(tab) { pick = .tab(tab) }
             }
             .onChange(of: store.chat, initial: true) { Speaker.shared.heard(store.chat) }
+            // ⌘Z (Edit › Undo) puts back the last status change, as the toast's Undo does.
+            .onChange(of: store.statusUndo?.id) {
+                guard let id = store.statusUndo?.id else { return }
+                undoManager?.registerUndo(withTarget: store) { s in Task { @MainActor in await s.undoStatus(id) } }
+                undoManager?.setActionName("Status Change")
+            }
             .onAppear { Notifier.shared.openInbox = { pick = .tab(.inbox) } }
             // Closed: a click on a notification opens a window through the hecate:// link instead.
             .onDisappear { Notifier.shared.openInbox = nil }
@@ -70,11 +81,20 @@
     }
 
     extension MacShell {
+        private var hasBox: Bool { switch pick { case .tab(.orchestrator), .project: true; default: false } }
+
+        /// What a status shortcut acts on: the selected projects, else the one shown.
+        private var statusTargets: [String] {
+            let ids = (store.board?.projects ?? []).map(\.id)
+            if !selection.isEmpty { return ids.filter(selection.contains) }
+            if case let .project(id) = pick, ids.contains(id) { return [id] }
+            return []
+        }
+
         /// What the menu bar's shortcuts do here (MacShortcuts.swift).
         var actions: ShellActions {
             var stop: (() -> Void)?
             var retry: (() -> Void)?
-            let hasBox = switch pick { case .tab(.orchestrator), .project: true; default: false }
             if case let .project(id) = pick, let p = store.project(id), let task = p.taskId {
                 let open = p.state.isLive || p.state == .queued || p.state == .stuck
                 if open, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
@@ -93,6 +113,25 @@
                                        pickModel: hasBox ? { ModelPickerRequest.shared.ask() } : nil,
                                        stop: stop, retry: retry)
             inboxActions(&actions)
+            let targets = statusTargets
+            if !targets.isEmpty, !store.sending.contains("status") {
+                actions.setStatus = { status in
+                    Task {
+                        await store.setStatus(targets, status)
+                        selection = []
+                    }
+                }
+                actions.reactivate = {
+                    // Back to what its tasks say (done when nothing is running).
+                    let rows = targets.compactMap { store.project($0) }
+                    Task {
+                        for (status, group) in Dictionary(grouping: rows, by: { ProjectStatus.from($0.state) }) {
+                            await store.setStatus(group.map(\.id), status)
+                        }
+                        selection = []
+                    }
+                }
+            }
             return actions
         }
 

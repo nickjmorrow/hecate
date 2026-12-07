@@ -19,10 +19,11 @@
             UNUserNotificationCenter.current().delegate = shared
         }
 
-        /// The items to announce: open ones not seen before. Before the first refresh, none.
-        nonisolated static func fresh(_ open: [InboxItem], seen: Set<String>?) -> [InboxItem] {
+        /// The items to announce: open ones not seen before, except from a project he has made inactive or archived.
+        /// Before the first refresh, none.
+        nonisolated static func fresh(_ open: [InboxItem], seen: Set<String>?, resting: Set<String> = []) -> [InboxItem] {
             guard let seen else { return [] }
-            return open.filter { $0.status == .open && !seen.contains($0.id) }
+            return open.filter { $0.status == .open && !seen.contains($0.id) && !resting.contains($0.projectId) }
         }
 
         /// The notification's words: which project, what kind, and the question itself.
@@ -32,7 +33,7 @@
         }
 
         /// Called with the inbox on every refresh.
-        func heard(_ open: [InboxItem], projectName: (String) -> String?) {
+        func heard(_ open: [InboxItem], resting: Set<String> = [], projectName: (String) -> String?) {
             // Off for a run on stand-in data (`-hecate.notify NO`), so it never asks or shows anything.
             guard UserDefaults.standard.object(forKey: "hecate.notify") as? Bool ?? true else { return }
             askOnce()
@@ -49,7 +50,7 @@
                     if !left.isEmpty { center.removeDeliveredNotifications(withIdentifiers: left) }
                 }
             }
-            let new = Self.fresh(open, seen: seen)
+            let new = Self.fresh(open, seen: seen, resting: resting)
             seen = ids
             // Nothing new, or he is looking at Hecate: the badge and the cards say it.
             guard !new.isEmpty, !NSApp.isActive else { return }

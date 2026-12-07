@@ -108,6 +108,13 @@ export async function listChats(path: string, seen: (id: string) => Seen): Promi
     });
 }
 
+/** When his newest chat in a project last changed, or null. */
+export async function newestChat(path: string): Promise<string | null> {
+  const list = await listSessions({ dir: path, includeProgrammatic: false, includeWorktrees: false, limit: MAX_CHATS });
+  const at = Math.max(0, ...list.filter((s) => !s.archived).map((s) => s.lastModified));
+  return at ? new Date(at).toISOString() : null;
+}
+
 /** A chat's transcript file in his Claude Code folder, or null. */
 export function transcriptFile(sessionId: string, dir = claudeDir()): string | null {
   try {

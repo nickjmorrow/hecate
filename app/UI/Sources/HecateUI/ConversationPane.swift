@@ -25,6 +25,7 @@
             VStack(spacing: 0) {
                 if let p = store.project(projectID) {
                     header(p)
+                    if let suggestion = p.suggestion { SuggestionLineA(project: p, suggestion: suggestion) }
                     transcript(p)
                     composer(p)
                 }
@@ -44,7 +45,9 @@
         // MARK: Header
 
         private func header(_ p: ProjectRow) -> some View {
-            HeaderA(title: p.name, subtitle: p.state.label.lowercased(), dot: LookA.color(p.state), live: p.state.isLive) {
+            // The status pill says where it stands; the task's own state shows beside it only when the pill can't say it.
+            let detail: ProjectState? = [.failed, .stuck, .stopped, .queued].contains(p.state) ? p.state : nil
+            return HeaderA(title: p.name, subtitle: detail?.label.lowercased(), live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p))) {
                 HStack(spacing: 14) {
                     Text([Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
                     ChatsButtonA(projectID: p.id, open: $openChat)

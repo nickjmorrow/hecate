@@ -112,6 +112,83 @@ public struct ProjectRow: Codable, Equatable, Identifiable, Sendable {
     public var model: String?
     public var taskModel: String?
     public var taskModelUsed: String?
+    /// Its kept status (who set it, which rule, why, when), and a status Hecate proposes for him to accept.
+    public var status: KeptStatus?
+    public var suggestion: StatusSuggestion?
+
+    /// What it is set to, else what a rule would set from its state (a project the rules haven't reached yet).
+    public var shownStatus: ProjectStatus { status?.status ?? ProjectStatus.from(state) }
+    /// Inactive or archived: no new work from the orchestrator, no notifications.
+    public var resting: Bool { status.map { $0.status.resting } ?? false }
+}
+
+/// A project's status, kept by the hub. Working, waiting and checking follow its tasks; done, paused, inactive and
+/// archived are where he (or a rule) left it.
+public enum ProjectStatus: String, Codable, Sendable, CaseIterable, Identifiable {
+    case working, waiting, checking, done, paused, inactive, archived
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .working: "Working"
+        case .waiting: "Waiting on you"
+        case .checking: "Checking"
+        case .done: "Done"
+        case .paused: "Paused"
+        case .inactive: "Inactive"
+        case .archived: "Archived"
+        }
+    }
+
+    /// The filter's short name.
+    public var short: String { self == .waiting ? "Waiting" : label }
+
+    public var resting: Bool { self == .inactive || self == .archived }
+
+    /// The hub's rule for a state (src/hub/status.ts ruleFor), for a project with no status yet; idle reads as done.
+    public static func from(_ state: ProjectState) -> ProjectStatus {
+        switch state {
+        case .queued, .working, .stuck: .working
+        case .waiting, .failed: .waiting
+        case .checking: .checking
+        case .done, .idle: .done
+        case .paused, .stopped: .paused
+        }
+    }
+}
+
+public struct KeptStatus: Codable, Equatable, Sendable {
+    public var status: ProjectStatus
+    /// "owner", "orchestrator" or "rule".
+    public var by: String
+    public var rule: String?
+    public var why: String?
+    public var at: Date
+
+    /// "set by you", "set by the orchestrator", or the rule's words.
+    public var who: String {
+        switch by {
+        case "owner": "set by you"
+        case "orchestrator": "set by the orchestrator"
+        default: rule ?? "set by a rule"
+        }
+    }
+}
+
+public struct StatusSuggestion: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var projectId: String
+    public var status: ProjectStatus
+    /// "first_run", "inactive" or "reactivate".
+    public var kind: String
+    public var why: String
+}
+
+/// One project's status before a change, so Undo can put it back.
+public struct StatusChange: Codable, Equatable, Sendable {
+    public var projectId: String
+    public var prev: KeptStatus?
 }
 
 public struct GoalRow: Codable, Equatable, Identifiable, Sendable {

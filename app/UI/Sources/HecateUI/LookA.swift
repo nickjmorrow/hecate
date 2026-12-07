@@ -103,6 +103,8 @@
         var subtitle: String?
         var dot: ThemeExtra?
         var live = false
+        /// Beside the title: a project's status pill (status.html).
+        var pill: AnyView?
         @ViewBuilder var trailing: Trailing
 
         var body: some View {
@@ -110,6 +112,7 @@
                 HStack(spacing: 9) {
                     if let dot { DotA(color: dot, live: live) }
                     Text(title).font(LookA.text(14, .medium)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                    if let pill { pill }
                     if let subtitle { Text(subtitle).font(LookA.text(12)).foregroundStyle(LookA.header) }
                     Spacer(minLength: 14)
                     trailing.font(LookA.text(12)).foregroundStyle(LookA.muted)

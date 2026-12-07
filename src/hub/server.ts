@@ -10,7 +10,8 @@ import { board, monthStart, runnerOnline } from "./board.ts";
 import { expand, roleFor, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
 import { detectCheck, idFor, orchestratorRoutes } from "./orchestrator.ts";
-import { busyReason, chatInfo, claudeDir, listChats, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
+import { busyReason, chatInfo, claudeDir, listChats, newestChat, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
+import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf, sweep, type Status } from "./status.ts";
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
@@ -162,7 +163,7 @@ export function checkOptions(options: unknown): (Option & { picture?: unknown })
   });
 }
 
-export function createHub(opts: HubOptions): { server: Server; notify: () => void; close: () => Promise<void> } {
+export function createHub(opts: HubOptions): { server: Server; notify: () => void; sweep: () => Promise<number>; close: () => Promise<void> } {
   const { store, config } = opts;
   const auth = opts.auth ?? roleFor;
   const streams = new Set<ServerResponse>();
@@ -175,6 +176,13 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   const wake = (itemId: string) => {
     for (const fn of waiters.get(itemId) ?? []) fn();
     waiters.delete(itemId);
+  };
+
+  // Statuses follow events from now on; history before the first run is proposed as suggestions, never replayed.
+  if (store.setting("statusSeq") === null) store.setSetting("statusSeq", String(store.lastSeq()));
+  const chatAt = (projectId: string) => {
+    const p = store.project(projectId);
+    return p ? newestChat(p.path) : Promise.resolve(null);
   };
 
   const routes: Route[] = [];
@@ -305,6 +313,37 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (!outside && was && was.size === b.fromSize) store.markChatSeen(task.chat, info.fileSize ?? 0, (await readChat(project.path, task.chat)).count);
     return { outside };
   });
+
+  // Status, by hand: one or several projects at once ({projectIds, status}), or each its own ({changes}, which Undo
+  // sends back with what each was before; null clears it). Nothing in a project's folder is touched.
+  route("POST", "/v1/projects/status", ["app"], (_r, b) => {
+    const why = typeof b.why === "string" && b.why.trim() ? b.why.trim().slice(0, 300) : null;
+    let changes: { projectId: string; status: Status | null; rule?: string | null }[];
+    if (Array.isArray(b.changes)) {
+      // Undo sends each project's status back; rule names a rule's status being put back as the rule's.
+      changes = b.changes.map((c: any) => {
+        if (typeof c?.projectId !== "string" || !(c.status === null || isStatus(c.status))) fail(400, `each change needs a projectId and a status (${STATUSES.join(", ")} or null)`);
+        if (c.rule != null && (typeof c.rule !== "string" || !c.rule.trim() || c.rule.length > 200 || c.status === null)) fail(400, "rule must be a rule's name, with a status");
+        return { projectId: c.projectId, status: c.status, rule: c.rule ?? null };
+      });
+    } else {
+      if (!Array.isArray(b.projectIds) || !b.projectIds.length || !b.projectIds.every((x: unknown) => typeof x === "string")) fail(400, "projectIds must list projects");
+      if (!isStatus(b.status)) fail(400, `status must be one of ${STATUSES.join(", ")}`);
+      changes = b.projectIds.map((id: string) => ({ projectId: id, status: b.status }));
+    }
+    if (!changes.length || changes.length > 500) fail(400, "between 1 and 500 changes");
+    return { changed: setStatuses(store, changes, "owner", why) };
+  });
+  route("GET", "/v1/projects/:id/status", ["app"], (_r, _b, p) => {
+    if (!store.project(p.id)) fail(404, "no such project");
+    return { status: statusOf(store, p.id), history: history(store, p.id) };
+  });
+  route("POST", "/v1/projects/suggestions", ["app"], (_r, b) => {
+    if (!Array.isArray(b.ids) || !b.ids.every((x: unknown) => typeof x === "string")) fail(400, "ids must be a list");
+    if (typeof b.accept !== "boolean") fail(400, "accept must be true or false");
+    return decide(store, b.ids, b.accept);
+  });
+  route("POST", "/v1/projects/suggestions/refresh", ["app"], async () => ({ made: await sweep(store, config.inactiveAfterDays, chatAt) }));
 
   route("GET", "/v1/projects/:id", ["app", "runner"], (_r, _b, p) => store.project(p.id) ?? fail(404, "no such project"));
   route("PUT", "/v1/projects/:id", ["app"], (_r, b, p) => store.upsertProject({ ...b, id: p.id }));
@@ -676,6 +715,13 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
       const body = req.method === "GET" ? {} : await readJson(req);
       const out = await r.handler(req, body, params, url, role);
+      if (req.method !== "GET") {
+        try {
+          applyRules(store);
+        } catch (e) {
+          console.error("status rules:", e); // the request itself has done its work
+        }
+      }
       send(res, 200, out);
       if (req.method !== "GET") notify();
     } catch (e) {
@@ -688,6 +734,12 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   return {
     server,
     notify,
+    /** Proposes statuses (first run, quiet projects, ones set aside that came back to life). */
+    sweep: async () => {
+      const made = await sweep(store, config.inactiveAfterDays, chatAt);
+      if (made) notify();
+      return made;
+    },
     close: () =>
       new Promise((resolve) => {
         for (const r of streams) r.end();

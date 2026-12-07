@@ -23,6 +23,8 @@ never edit files or run commands yourself, and you have no way to.
 
 For each request:
 - Read the board (list_projects) and, where it helps, a project's recent work (read_project). Not old transcripts.
+- Inactive and archived projects are resting: leave them out of what you report, and start nothing in one unless his
+  message names it (the hub refuses otherwise). Set a status when he asks (set_project_status).
 - Decide which projects it touches. Start at most one task per project, at most two at once; work that must happen in
   order goes one step at a time.
 - Write each brief as a record: an objective in one or two sentences, an acceptance command that must pass, the paths
@@ -99,8 +101,17 @@ export function orchestratorTools(hub: HubClient, requestId: string | null = nul
     version: "1.0.0",
     alwaysLoad: true,
     tools: [
-      tool("list_projects", "The board: every project with its state, cost and open items, and the folders in his projects folder that are not projects yet.", {}, () =>
-        call(() => hub.orchestratorBoard()),
+      tool(
+        "list_projects",
+        "The board: each project with its status, state, cost and open items, and the folders in his projects folder that are not projects yet. Projects he has made inactive or archived are left out unless all is true.",
+        { all: z.boolean().optional().describe("Include inactive and archived projects.") },
+        (a) => call(() => hub.orchestratorBoard(a.all === true)),
+      ),
+      tool(
+        "set_project_status",
+        "Set a project's status (working, waiting, checking, done, paused, inactive, archived), recorded as yours with why. Inactive and archived only when his message names the project (the hub refuses otherwise).",
+        { projectId: z.string(), status: z.enum(["working", "waiting", "checking", "done", "paused", "inactive", "archived"]), why: z.string() },
+        (a) => call(() => hub.orchestratorSetStatus(a.projectId, a.status, a.why, requestId)),
       ),
       tool(
         "read_project",
@@ -155,7 +166,7 @@ export function orchestratorTools(hub: HubClient, requestId: string | null = nul
 /** The most a compaction or re-orient turn may spend on the API key. */
 const SIDE_TURN_CAP_USD = 1;
 
-export const ORCHESTRATOR_TOOLS = ["list_projects", "read_project", "start_task", "message_task", "stop_task", "retry_task", "ask_owner"].map((t) => `mcp__hecate__${t}`);
+export const ORCHESTRATOR_TOOLS = ["list_projects", "read_project", "set_project_status", "start_task", "message_task", "stop_task", "retry_task", "ask_owner"].map((t) => `mcp__hecate__${t}`);
 
 /** One wake-up: if anything is pending, run a turn and post its reply. Returns whether it ran. */
 export async function orchestratorTick(o: OrchestratorSettings, abort: AbortController): Promise<boolean> {

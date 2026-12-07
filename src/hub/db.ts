@@ -215,6 +215,39 @@ CREATE TABLE IF NOT EXISTS chat_seen (
   at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
+-- Each project's status, kept (not worked out on reading): who set it (him, the orchestrator or a rule), which rule,
+-- why and when. Every change is in status_history; nothing here touches the project's folder.
+CREATE TABLE IF NOT EXISTS project_status (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id),
+  status TEXT NOT NULL CHECK (status IN ('working','waiting','checking','done','paused','inactive','archived')),
+  set_by TEXT NOT NULL CHECK (set_by IN ('owner','orchestrator','rule')),
+  rule TEXT,
+  why TEXT,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE IF NOT EXISTS status_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  status TEXT,
+  prev TEXT,
+  set_by TEXT NOT NULL,
+  rule TEXT,
+  why TEXT,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+-- Statuses Hecate proposes and he accepts or skips: on first run, after a quiet spell, and when a project he set
+-- aside comes back to life. Never applied without him.
+CREATE TABLE IF NOT EXISTS status_suggestions (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  status TEXT NOT NULL CHECK (status IN ('working','waiting','checking','done','paused','inactive','archived')),
+  kind TEXT NOT NULL CHECK (kind IN ('first_run','inactive','reactivate')),
+  why TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','accepted','dismissed')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  decided_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS runner (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   last_seen TEXT NOT NULL

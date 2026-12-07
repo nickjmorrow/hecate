@@ -143,8 +143,11 @@ export class HubClient {
     return this.call("POST", "/v1/orchestrator/memory", m);
   }
   // ...and its tools (orchestrator token).
-  orchestratorBoard() {
-    return this.call("GET", "/v1/orchestrator/board");
+  orchestratorBoard(all = false) {
+    return this.call("GET", `/v1/orchestrator/board${all ? "?all=1" : ""}`);
+  }
+  orchestratorSetStatus(projectId: string, status: string, why: string, requestId?: string | null) {
+    return this.call("POST", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}/status`, { status, why, requestId });
   }
   orchestratorProject(projectId: string) {
     return this.call("GET", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}`);

@@ -2,6 +2,7 @@
 // Nothing here is typed by an agent; an agent's words only ever appear as "doing" and "last done".
 import { TASK_ENDS as TASK_END_KINDS, type HubEvent, type ProjectState } from "../shared/types.ts";
 import type { Store } from "./db.ts";
+import { statusOf, suggestions } from "./status.ts";
 
 /** How long the runner may stay silent before live rows are shown as stuck. */
 export const RUNNER_STALE_MS = 45_000;
@@ -123,6 +124,7 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
   const openItems = store.inbox("open");
   const online = runnerOnline(store, now);
   const since = monthStart(new Date(now));
+  const proposed = suggestions(store);
   const projects = store.projects().map((p) => {
     const open = store.openCount(p.id);
     const d = derive(store.stateEvents(p.id), open, online);
@@ -130,6 +132,9 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       id: p.id,
       name: p.name,
       ...d,
+      /** Its kept status (who set it, which rule, why, when), and a status Hecate proposes for him to accept. */
+      status: statusOf(store, p.id),
+      suggestion: proposed.find((x) => x.projectId === p.id) ?? null,
       needsYou: open > 0,
       /** Questions and approvals he has left for more than staleAfterHours. */
       staleItems: openItems.filter((i) => i.projectId === p.id && Date.parse(i.createdAt) < staleBefore).length,

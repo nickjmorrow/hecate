@@ -11,6 +11,11 @@ const hub = createHub({ store, config });
 hub.server.listen(config.port, "127.0.0.1", () => {
   console.log(`hub listening on http://127.0.0.1:${config.port} (data in ${dir})`);
 });
+// Status suggestions: once at start (the first run proposes one for every project), then hourly.
+const SWEEP_MS = 3_600_000;
+const sweepNow = () => hub.sweep().catch((e) => console.error("status sweep:", e));
+setTimeout(sweepNow, 5_000);
+setInterval(sweepNow, SWEEP_MS).unref();
 const stop = async () => {
   await hub.close();
   store.close();

@@ -10,6 +10,7 @@ import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { HttpError, type Store } from "./db.ts";
 import { board } from "./board.ts";
+import { RESTING, STATUSES, isStatus, setStatuses, statusOf } from "./status.ts";
 import { expand, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
@@ -153,6 +154,19 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const most = Math.min(budgetFor(store, config, { projectId }).remainingUsd, config.perTaskCapUsd);
     if (budgetUsd > most) fail(400, `the brief asks for $${budgetUsd} but only $${most} is left`);
   };
+  /** Whether his message the turn answers names the project. */
+  const named = (projectId: string, requestId: string | null) => {
+    const name = nameOf(projectId).toLowerCase();
+    const text = requestId ? String((db.prepare("SELECT text FROM chat WHERE id = ? AND sender = 'owner'").get(requestId) as Row | undefined)?.text ?? "") : "";
+    const word = (w: string) => new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9])`, "i").test(text);
+    return word(name) || word(projectId);
+  };
+  /** A resting project (inactive, archived) takes new work only when his message the turn answers names it. */
+  const wakeOnlyIfAsked = (projectId: string, requestId: string | null) => {
+    const s = statusOf(store, projectId);
+    if (!s || !RESTING.includes(s.status)) return;
+    if (!named(projectId, requestId)) fail(409, `${nameOf(projectId)} is ${s.status}: start nothing there unless he asks for it by name (ask_owner if it seems needed)`);
+  };
   const canStart = (projectId: string) => {
     if (store.openTask(projectId)) fail(409, "the project already has an open task: wait for it, message it, or stop it");
     if (openStarted() >= MAX_OPEN) fail(409, `${MAX_OPEN} tasks you started are still open: wait for one to end`);
@@ -291,17 +305,22 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   });
 
   // Its tools.
-  route("GET", "/v1/orchestrator/board", ["orchestrator"], async () => {
+  route("GET", "/v1/orchestrator/board", ["orchestrator"], async (_r, _b, _p, url) => {
     const b = board(store, config.monthlyCapUsd, Date.now(), config.staleAfterHours);
     const ws = await workspace(expand(config.projectsDir), store.projects());
-    const busy = b.projects.filter((p) => ["queued", "working", "waiting", "checking"].includes(p.state)).length;
-    step("Looked over your projects", `${b.projects.length} projects, ${busy} busy, ${store.inbox("open").length} waiting for you`);
+    const all = url.searchParams.get("all") === "1";
+    const shown = all ? b.projects : b.projects.filter((p) => !(p.status && RESTING.includes(p.status.status)));
+    const busy = shown.filter((p) => ["queued", "working", "waiting", "checking"].includes(p.state)).length;
+    const resting = b.projects.length - b.projects.filter((p) => !(p.status && RESTING.includes(p.status.status))).length;
+    step("Looked over your projects", `${shown.length} projects${all ? "" : ` (${resting} resting left out)`}, ${busy} busy, ${store.inbox("open").length} waiting for you`);
     return {
       spend: { monthUsd: b.spend.monthUsd, monthCapUsd: b.spend.monthCapUsd, perTaskCapUsd: config.perTaskCapUsd },
       waitingForOwner: store.inbox("open").length,
-      projects: b.projects.map((p) => ({
+      restingLeftOut: all ? 0 : resting,
+      projects: shown.map((p) => ({
         id: p.id,
         name: p.name,
+        status: p.status?.status ?? null,
         state: p.state,
         doing: p.doing,
         lastDone: p.lastDone,
@@ -342,6 +361,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     // A folder is checked first and registered only once every other check has passed.
     const folder = store.project(given) ? null : checkFolder(given);
     const projectId = folder ? folder.id : given;
+    if (!folder) wakeOnlyIfAsked(projectId, requestFrom(b.requestId));
     canStart(projectId);
     checkBudget(projectId, spec.budgetUsd);
     if (folder) store.upsertProject({ id: folder.id, name: given, path: folder.path, checkCommand: detectCheck(folder.path) });
@@ -355,6 +375,16 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     markStarted(task.id, requestFrom(b.requestId));
     step(`Started agent in ${nameOf(projectId)}`, `${spec.objective}\ndone when: ${spec.acceptance}`);
     return { taskId: task.id, projectId };
+  });
+  route("POST", "/v1/orchestrator/projects/:id/status", ["orchestrator"], (_r, b, p) => {
+    if (!store.project(p.id)) fail(404, "no such project");
+    if (!isStatus(b.status)) fail(400, `status must be one of ${STATUSES.join(", ")}`);
+    const why = typeof b.why === "string" && b.why.trim() ? b.why.trim().slice(0, 300) : fail(400, "why is required");
+    // Setting a project aside is his call: only when his message names it.
+    if (RESTING.includes(b.status) && !named(p.id, requestFrom(b.requestId))) fail(409, `only he sets a project ${b.status}: do it when his message names ${nameOf(p.id)}, or ask him`);
+    setStatuses(store, [{ projectId: p.id, status: b.status }], "orchestrator", why);
+    step(`Marked ${nameOf(p.id)} ${b.status}`, why);
+    return { ok: true };
   });
   route("POST", "/v1/orchestrator/projects/:id/messages", ["orchestrator"], (_r, b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
@@ -376,6 +406,8 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   route("POST", "/v1/orchestrator/tasks/:id/retry", ["orchestrator"], (_r, _b, p) => {
     const task = ownTask(p.id);
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
+    const asked = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
+    wakeOnlyIfAsked(task.projectId, typeof asked === "string" ? asked : null);
     canStart(task.projectId);
     checkBudget(task.projectId, task.spec?.budgetUsd ?? null);
     const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: task.model });

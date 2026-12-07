@@ -27,6 +27,7 @@
                             .help(store.models?.orchestratorPicked.flatMap { p in p.why.map { "\($0), decided by \(p.engine ?? "the rules")" } } ?? "The model of its last turn")
                     }
                 }
+                suggestions
                 transcript
                 ComposerA(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
                           model: ModelPickerA(label: ModelText.label(choice: store.models?.orchestrator, used: nil), title: "Model for the orchestrator",
@@ -47,6 +48,18 @@
             // Its last turn's model shows once the turn has ended.
             .onChange(of: store.chat.count) { Task { await store.loadModels() } }
             .onDisappear { store.graphWatchers -= 1 }
+        }
+
+        /// Statuses Hecate suggests (first run, quiet projects, ones set aside that came back), pinned above the chat
+        /// until he has accepted or skipped them.
+        @ViewBuilder private var suggestions: some View {
+            let rows = (store.board?.projects ?? []).compactMap { p in p.suggestion.map { (p, $0) } }
+            if !rows.isEmpty {
+                SuggestionsCardA(rows: rows)
+                    .frame(maxWidth: LookA.column)
+                    .padding(.horizontal, 28).padding(.top, 20)
+                    .frame(maxWidth: .infinity)
+            }
         }
 
         private var transcript: some View {

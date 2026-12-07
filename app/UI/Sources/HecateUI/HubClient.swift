@@ -76,6 +76,23 @@ public struct HubClient: Sendable {
         _ = try await send(request("POST", "/v1/tasks/\(task)/retry", body: model.map { ["model": $0] } ?? [:]), as: Queued.self)
     }
 
+    /// Sets projects' statuses ({projectId: status}, nil clears one); returns what each was before, for Undo.
+    /// `rule`: put a rule's status back as that rule's (Undo), so the rules keep it up to date.
+    public func setStatuses(_ changes: [(String, ProjectStatus?)], rules: [String: String] = [:]) async throws -> [StatusChange] {
+        struct Out: Decodable { let changed: [StatusChange] }
+        let body: [String: Any] = ["changes": changes.map { c -> [String: Any] in
+            var x: [String: Any] = ["projectId": c.0, "status": c.1?.rawValue ?? NSNull()]
+            if let rule = rules[c.0], c.1 != nil { x["rule"] = rule }
+            return x
+        }]
+        return try await send(request("POST", "/v1/projects/status", body: body), as: Out.self).changed
+    }
+    /// Accepts or skips Hecate's suggested statuses; returns the changes made, for Undo.
+    public func decideSuggestions(_ ids: [String], accept: Bool) async throws -> [StatusChange] {
+        struct Out: Decodable { let changed: [StatusChange] }
+        return try await send(request("POST", "/v1/projects/suggestions", body: ["ids": ids, "accept": accept]), as: Out.self).changed
+    }
+
     public func models() async throws -> ModelsInfo { try await send(request("GET", "/v1/models"), as: ModelsInfo.self) }
     public func setOrchestratorModel(_ model: String) async throws {
         struct Set: Decodable { let model: String }

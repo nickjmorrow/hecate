@@ -20,7 +20,7 @@
             // The menu bar item lives as long as the app, window or not, so notifications go from here. Only once
             // the hub has answered (the board and the inbox come together): what was already waiting is history.
             .onChange(of: store.board == nil ? nil : store.inbox, initial: true) {
-                if store.board != nil { Notifier.shared.heard(store.inbox) { store.project($0)?.name } }
+                if store.board != nil { Notifier.shared.heard(store.inbox, resting: Set((store.board?.projects ?? []).filter(\.resting).map(\.id))) { store.project($0)?.name } }
             }
         }
     }

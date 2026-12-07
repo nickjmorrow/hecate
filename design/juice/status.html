@@ -1,0 +1,1889 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hecate — Forge</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-page: #101212;
+      --bg-window: #0b0e0d;
+      --bg-sidebar: #1b1d1e;
+      --bg-new-btn: #191b1b;
+      --bg-bubble: #1c1d1e;
+      --bg-input: #1c1e1d;
+      --bg-tool: #1b1d1e;
+      --bg-active-row: #000000;
+      --bg-hover-row: rgba(255, 255, 255, 0.04);
+
+      --border-window: #242524;
+      --border-rule: #242424;
+      --border-input: #242625;
+
+      --ink-primary: #eeeeee;
+      --ink-white: #ffffff;
+      --ink-row: #c4c4c4;
+      --ink-secondary: #999999;
+      --ink-label: #929292;
+      --ink-header: #8e8e8e;
+      --ink-costs: #8a8a8a;
+      --ink-placeholder: #858585;
+      --ink-time: #7b7b7b;
+      --ink-muted: #777777;
+
+      --status-working: #0098d6;
+      --status-waiting: #d4a72c;
+      --status-checking: #9b72cf;
+      --status-done: #00875a;
+      --status-paused: #777777;
+      --status-inactive: #525453;
+      --status-archived: #404241;
+
+      --radius-window: 20px;
+      --radius-bubble: 14px;
+      --radius-input: 10px;
+      --radius-btn: 8px;
+      --radius-row: 5px;
+      --radius-tool: 4px;
+
+      --shadow-window: 0 30px 60px rgba(0, 0, 0, 0.65);
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg-page);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      overflow: hidden;
+    }
+
+    /* Mac App Window */
+    .app-window {
+      width: min(1216px, 100%);
+      height: min(800px, calc(100vh - 40px));
+      background: var(--bg-window);
+      border: 1px solid var(--border-window);
+      border-radius: var(--radius-window);
+      box-shadow: var(--shadow-window);
+      display: flex;
+      overflow: hidden;
+      position: relative;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: 268px;
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border-rule);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 12px 14px 12px;
+      user-select: none;
+      position: relative;
+    }
+
+    .window-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding: 0 4px;
+    }
+
+    .traffic-lights {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .traffic-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #2c2e2f;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      transition: background 150ms ease;
+    }
+
+    .app-window:hover .traffic-dot.close { background: #5a3434; }
+    .app-window:hover .traffic-dot.min { background: #594e32; }
+    .app-window:hover .traffic-dot.max { background: #2d4c3b; }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-muted);
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: -0.2px;
+    }
+
+    .brand-mark svg {
+      width: 14px;
+      height: 16px;
+      color: var(--ink-secondary);
+    }
+
+    .btn-new {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-new-btn);
+      border: 1px solid var(--border-rule);
+      border-radius: var(--radius-btn);
+      padding: 7px 10px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 400;
+      line-height: 18px;
+      cursor: pointer;
+      transition: border-color 150ms ease, background 150ms ease;
+    }
+
+    .btn-new:hover {
+      border-color: #353736;
+      background: #202222;
+    }
+
+    .btn-new svg {
+      width: 14px;
+      height: 14px;
+      color: var(--ink-secondary);
+    }
+
+    .sidebar-nav {
+      flex: 1;
+      overflow-y: auto;
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-height: 0;
+    }
+
+    .sidebar-nav::-webkit-scrollbar {
+      width: 4px;
+    }
+    .sidebar-nav::-webkit-scrollbar-thumb {
+      background: #2a2c2d;
+      border-radius: 2px;
+    }
+
+    .nav-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: var(--radius-row);
+      border: none;
+      background: transparent;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 18px;
+      text-align: left;
+      cursor: pointer;
+      position: relative;
+      transition: background 140ms ease, color 140ms ease, opacity 140ms ease;
+    }
+
+    .nav-row:hover {
+      background: var(--bg-hover-row);
+      color: var(--ink-primary);
+    }
+
+    .nav-row.active {
+      background: var(--bg-active-row);
+      color: var(--ink-primary);
+    }
+
+    .nav-row.selected {
+      background: rgba(0, 152, 214, 0.12);
+      color: var(--ink-white);
+    }
+
+    .nav-row.inactive-row {
+      opacity: 0.52;
+    }
+
+    .nav-row.inactive-row:hover,
+    .nav-row.inactive-row.active {
+      opacity: 0.85;
+    }
+
+    .nav-row-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .row-check {
+      width: 13px;
+      height: 13px;
+      border-radius: 3px;
+      border: 1px solid #3c3f3e;
+      background: transparent;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      cursor: pointer;
+      color: #0b0e0d;
+      padding: 0;
+    }
+
+    .nav-row:hover .row-check,
+    .nav-row.selected .row-check {
+      display: inline-flex;
+    }
+
+    .nav-row.selected .row-check {
+      background: var(--status-working);
+      border-color: var(--status-working);
+    }
+
+    .nav-row-name {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-row-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .nav-row-meta {
+      font-size: 11px;
+      line-height: 16px;
+      color: var(--ink-time);
+      flex-shrink: 0;
+    }
+
+    .nav-row:hover .nav-row-meta.has-hover-ctrl {
+      display: none;
+    }
+
+    .row-status-btn {
+      display: none;
+      align-items: center;
+      gap: 3px;
+      background: #252827;
+      border: 1px solid #343736;
+      border-radius: 4px;
+      padding: 1px 5px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      line-height: 15px;
+      cursor: pointer;
+    }
+
+    .nav-row:hover .row-status-btn {
+      display: inline-flex;
+    }
+
+    .row-status-btn:hover {
+      background: #2f3231;
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .dot-working  { background: var(--status-working); }
+    .dot-waiting  { background: var(--status-waiting); }
+    .dot-checking { background: var(--status-checking); }
+    .dot-done     { background: var(--status-done); }
+    .dot-paused   { background: var(--status-paused); }
+    .dot-inactive { background: var(--status-inactive); }
+    .dot-archived { background: var(--status-archived); }
+
+    @keyframes pulse-working {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    .dot-working.live {
+      animation: pulse-working 2.2s ease-in-out infinite;
+    }
+
+    .sidebar-section-label {
+      font-size: 11px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--ink-label);
+      padding: 10px 8px 4px 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Status Filter Strip */
+    .filter-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 4px 4px 8px 4px;
+    }
+
+    .filter-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: #161818;
+      border: 1px solid #262827;
+      border-radius: 5px;
+      padding: 2px 6px;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      line-height: 15px;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+
+    .filter-pill:hover {
+      background: #222524;
+      color: var(--ink-primary);
+    }
+
+    .filter-pill.active {
+      background: #0b0e0d;
+      border-color: #3d403f;
+      color: var(--ink-white);
+      font-weight: 500;
+    }
+
+    .filter-count {
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .filter-pill.active .filter-count {
+      color: var(--ink-secondary);
+    }
+
+    /* Archived Folded Section */
+    .archived-section {
+      margin-top: 6px;
+      border-top: 1px solid var(--border-rule);
+      padding-top: 6px;
+    }
+
+    .archived-toggle {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 8px;
+      background: transparent;
+      border: none;
+      border-radius: var(--radius-row);
+      color: var(--ink-muted);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      cursor: pointer;
+      transition: color 140ms ease, background 140ms ease;
+    }
+
+    .archived-toggle:hover {
+      color: var(--ink-row);
+      background: var(--bg-hover-row);
+    }
+
+    .archived-toggle-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .archived-chevron {
+      width: 12px;
+      height: 12px;
+      transition: transform 150ms ease;
+    }
+
+    .archived-section.open .archived-chevron {
+      transform: rotate(90deg);
+    }
+
+    .archived-list {
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      margin-top: 2px;
+    }
+
+    .archived-section.open .archived-list {
+      display: flex;
+    }
+
+    /* Multi-select Slim Bar */
+    .bulk-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      background: #121413;
+      border: 1px solid #2c2f2e;
+      border-radius: 7px;
+      padding: 6px 8px;
+      margin-top: 8px;
+    }
+
+    .bulk-bar.visible {
+      display: flex;
+    }
+
+    .bulk-count {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      white-space: nowrap;
+    }
+
+    .bulk-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .bulk-btn {
+      background: #1f2221;
+      border: 1px solid #303332;
+      border-radius: 4px;
+      padding: 2px 6px;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      line-height: 15px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .bulk-btn:hover {
+      background: #2a2d2c;
+      color: var(--ink-white);
+    }
+
+    .inbox-row {
+      margin-top: 8px;
+      border-top: 1px solid var(--border-rule);
+      padding-top: 8px;
+    }
+
+    .inbox-icon {
+      width: 14px;
+      height: 14px;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+
+    .inbox-badge {
+      font-size: 11px;
+      line-height: 15px;
+      font-weight: 500;
+      color: var(--status-waiting);
+      background: rgba(212, 167, 44, 0.12);
+      padding: 1px 6px;
+      border-radius: 10px;
+    }
+
+    .sidebar-footer {
+      padding: 10px 8px 2px 8px;
+      border-top: 1px solid var(--border-rule);
+      margin-top: 8px;
+    }
+
+    .costs-label {
+      font-size: 11px;
+      line-height: 15px;
+      color: var(--ink-costs);
+      margin-bottom: 2px;
+    }
+
+    .costs-value {
+      font-size: 11px;
+      line-height: 15px;
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .costs-bar {
+      height: 3px;
+      background: #242625;
+      border-radius: 2px;
+      margin-top: 6px;
+      overflow: hidden;
+    }
+
+    .costs-bar-fill {
+      width: 16.5%;
+      height: 100%;
+      background: var(--ink-secondary);
+      border-radius: 2px;
+    }
+
+    /* Status Context Menu */
+    .status-menu {
+      display: none;
+      position: fixed;
+      min-width: 156px;
+      background: #161817;
+      border: 1px solid #2e3130;
+      border-radius: 8px;
+      padding: 4px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+      z-index: 100;
+    }
+
+    .status-menu.open {
+      display: block;
+    }
+
+    .status-menu-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 9px;
+      background: transparent;
+      border: none;
+      border-radius: 5px;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .status-menu-item:hover {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--ink-white);
+    }
+
+    /* Main Chat Column */
+    .chat-column {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      background: var(--bg-window);
+      position: relative;
+    }
+
+    .chat-header {
+      height: 52px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 28px;
+      border-bottom: 1px solid #161817;
+    }
+
+    .chat-header-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .header-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #161817;
+      border: 1px solid #262928;
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 400;
+      color: var(--ink-row);
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+
+    .header-status-pill:hover {
+      background: #1d201f;
+      border-color: #363938;
+      color: var(--ink-white);
+    }
+
+    .header-status-pill svg {
+      width: 11px;
+      height: 11px;
+      color: var(--ink-muted);
+    }
+
+    .chat-header-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-muted);
+    }
+
+    /* Paused / Archived Reactivation Line */
+    .reactivate-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 7px 28px;
+      background: #131514;
+      border-bottom: 1px solid #1d201f;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-secondary);
+    }
+
+    .reactivate-banner.hidden {
+      display: none;
+    }
+
+    .reactivate-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-inline {
+      background: #1d201f;
+      border: 1px solid #2e3130;
+      border-radius: 5px;
+      padding: 3px 9px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      line-height: 15px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .btn-inline:hover {
+      background: #272a29;
+      border-color: #424544;
+    }
+
+    .btn-inline.ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--ink-muted);
+    }
+
+    .btn-inline.ghost:hover {
+      color: var(--ink-row);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    /* Transcript */
+    .transcript-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 28px 20px 28px;
+    }
+
+    .transcript-scroll::-webkit-scrollbar {
+      width: 6px;
+    }
+    .transcript-scroll::-webkit-scrollbar-thumb {
+      background: #1e201f;
+      border-radius: 3px;
+    }
+
+    .transcript {
+      max-width: 680px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* Suggestions Review Card */
+    .suggestions-card {
+      background: #111312;
+      border: 1px solid #222524;
+      border-radius: 10px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .suggestions-card.hidden {
+      display: none;
+    }
+
+    .suggestions-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .suggestions-title {
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .suggestions-note {
+      font-size: 11px;
+      line-height: 15px;
+      color: var(--ink-muted);
+    }
+
+    .suggestions-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .suggestion-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 10px;
+      background: #161817;
+      border: 1px solid #1f2221;
+      border-radius: 6px;
+      font-size: 13px;
+      line-height: 18px;
+    }
+
+    .suggestion-row.resolved {
+      opacity: 0.45;
+    }
+
+    .suggestion-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .suggestion-name {
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .suggestion-activity {
+      font-size: 12px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .suggestion-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .suggestion-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #0b0e0d;
+      border: 1px solid #282b2a;
+      font-size: 11px;
+      line-height: 15px;
+      color: var(--ink-row);
+    }
+
+    .suggestions-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 4px;
+    }
+
+    .suggestions-footer-btns {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* User Message Bubble */
+    .user-turn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+    }
+
+    .user-bubble {
+      max-width: 520px;
+      background: var(--bg-bubble);
+      border-radius: var(--radius-bubble);
+      padding: 13px 16px;
+      font-size: 15px;
+      line-height: 24px;
+      color: var(--ink-primary);
+    }
+
+    .msg-meta {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-time);
+      margin-top: 6px;
+    }
+
+    /* Agent Flat Text */
+    .agent-turn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 14px;
+    }
+
+    .agent-text {
+      font-size: 15px;
+      line-height: 24px;
+      color: var(--ink-primary);
+    }
+
+    .agent-text code {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      background: #181a19;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    /* Collapsible Tool Rows */
+    .tool-stack {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .tool-row-wrap {
+      background: var(--bg-tool);
+      border-radius: var(--radius-tool);
+      overflow: hidden;
+    }
+
+    .tool-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      background: transparent;
+      border: none;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .tool-row:hover {
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--ink-primary);
+    }
+
+    .tool-row-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .tool-icon {
+      width: 14px;
+      height: 14px;
+      color: var(--ink-muted);
+      flex-shrink: 0;
+    }
+
+    .tool-chevron {
+      width: 14px;
+      height: 14px;
+      color: var(--ink-muted);
+      transition: transform 160ms ease;
+      flex-shrink: 0;
+    }
+
+    .tool-row-wrap.open .tool-chevron {
+      transform: rotate(90deg);
+    }
+
+    .tool-detail {
+      display: none;
+      padding: 8px 12px 10px 34px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-muted);
+      border-top: 1px solid #242625;
+    }
+
+    .tool-row-wrap.open .tool-detail {
+      display: block;
+    }
+
+    /* Inline Approval Block */
+    .approval-card {
+      width: 100%;
+      background: #111312;
+      border: 1px solid var(--border-input);
+      border-left: 2px solid var(--status-waiting);
+      border-radius: 8px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .approval-card.resolved {
+      border-left-color: var(--border-rule);
+      opacity: 0.78;
+    }
+
+    .approval-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .approval-title {
+      font-size: 14px;
+      line-height: 20px;
+      color: var(--ink-primary);
+      font-weight: 500;
+    }
+
+    .approval-source {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--status-waiting);
+    }
+
+    .approval-cmd {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 20px;
+      color: var(--ink-primary);
+      background: #0b0e0d;
+      border: 1px solid var(--border-input);
+      border-radius: 6px;
+      padding: 9px 12px;
+    }
+
+    .approval-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn-approval {
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      padding: 6px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    .btn-deny {
+      background: #1c1e1d;
+      border: 1px solid #3a3d3c;
+      color: var(--ink-primary);
+    }
+
+    .btn-deny:hover {
+      background: #252827;
+      border-color: #555857;
+    }
+
+    .btn-allow {
+      background: transparent;
+      border: 1px solid var(--border-input);
+      color: var(--ink-secondary);
+    }
+
+    .btn-allow:hover {
+      border-color: #3a3d3c;
+      color: var(--ink-primary);
+    }
+
+    /* Toast above input */
+    .toast-wrap {
+      max-width: 680px;
+      margin: 0 auto 10px auto;
+      display: flex;
+      justify-content: center;
+    }
+
+    .toast {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      background: #191b1a;
+      border: 1px solid #2c2f2e;
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-primary);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+    }
+
+    .toast.hidden {
+      display: none;
+    }
+
+    .toast-undo {
+      background: transparent;
+      border: none;
+      color: var(--status-working);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .toast-undo:hover {
+      text-decoration: underline;
+    }
+
+    /* Chat Input Area */
+    .composer-wrap {
+      flex-shrink: 0;
+      padding: 0 28px 20px 28px;
+    }
+
+    .composer-inner {
+      max-width: 680px;
+      margin: 0 auto;
+    }
+
+    .composer-box {
+      background: var(--bg-input);
+      border: 1px solid var(--border-input);
+      border-radius: var(--radius-input);
+      padding: 12px 14px 10px 14px;
+      transition: border-color 150ms ease;
+    }
+
+    .composer-box:focus-within {
+      border-color: #383b3a;
+    }
+
+    .composer-textarea {
+      width: 100%;
+      background: transparent;
+      border: none;
+      outline: none;
+      resize: none;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      min-height: 36px;
+      max-height: 120px;
+    }
+
+    .composer-textarea::placeholder {
+      color: var(--ink-placeholder);
+    }
+
+    .composer-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .composer-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: var(--ink-muted);
+      cursor: pointer;
+    }
+
+    .icon-btn:hover {
+      color: var(--ink-primary);
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .icon-btn svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    .picker-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 4px 8px;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      cursor: pointer;
+    }
+
+    .picker-btn:hover {
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--ink-primary);
+    }
+
+    .picker-btn svg {
+      width: 12px;
+      height: 12px;
+      color: var(--ink-muted);
+    }
+
+    .btn-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 6px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-action.stop {
+      background: #000000;
+      border: 1px solid #2e302f;
+      color: var(--ink-primary);
+    }
+
+    .btn-action.send {
+      background: var(--ink-primary);
+      border: 1px solid var(--ink-primary);
+      color: #0b0e0d;
+    }
+
+    .btn-action svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    .composer-hints {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 8px;
+      padding: 0 2px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-muted);
+    }
+
+    .composer-hints-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .kbd-hint {
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    @media (max-width: 820px) {
+      body { padding: 0; }
+      .app-window {
+        width: 100%;
+        height: 100vh;
+        border-radius: 0;
+        border: none;
+      }
+      .sidebar { width: 220px; }
+    }
+
+    @media (max-width: 600px) {
+      .sidebar { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app-window" role="application" aria-label="Hecate macOS App">
+    <!-- Sidebar -->
+    <aside class="sidebar" aria-label="Projects and navigation">
+      <div class="window-controls">
+        <div class="traffic-lights" aria-hidden="true">
+          <span class="traffic-dot close"></span>
+          <span class="traffic-dot min"></span>
+          <span class="traffic-dot max"></span>
+        </div>
+        <span class="brand-mark">
+          <svg viewBox="0 0 24 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 4v18" />
+            <path d="M7 15c0-3.2 2.4-5 5-5s4.5 1.8 4.5 5v5c0 2.2 1.2 3.5 3 3.5" />
+          </svg>
+          Hecate
+        </span>
+      </div>
+
+      <button class="btn-new" id="btn-new" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+        <span>New</span>
+      </button>
+
+      <nav class="sidebar-nav" aria-label="Agent conversations">
+        <!-- Pinned Orchestrator -->
+        <button class="nav-row" data-project="orchestrator" type="button">
+          <span class="nav-row-left">
+            <span class="status-dot dot-working live"></span>
+            <span class="nav-row-name">Orchestrator</span>
+          </span>
+          <span class="nav-row-meta">now</span>
+        </button>
+
+        <div class="sidebar-section-label">
+          <span>Projects</span>
+        </div>
+
+        <!-- Status Filters -->
+        <div class="filter-strip" id="filter-strip" role="tablist" aria-label="Filter projects by status">
+          <button class="filter-pill active" data-filter="all" type="button">All <span class="filter-count">27</span></button>
+          <button class="filter-pill" data-filter="working" type="button">Working <span class="filter-count">2</span></button>
+          <button class="filter-pill" data-filter="waiting" type="button">Waiting <span class="filter-count">1</span></button>
+          <button class="filter-pill" data-filter="checking" type="button">Checking <span class="filter-count">1</span></button>
+          <button class="filter-pill" data-filter="done" type="button">Done <span class="filter-count">9</span></button>
+          <button class="filter-pill" data-filter="paused" type="button">Paused <span class="filter-count">1</span></button>
+          <button class="filter-pill" data-filter="inactive" type="button">Inactive <span class="filter-count">6</span></button>
+        </div>
+
+        <!-- Active & Inactive Project List -->
+        <div id="project-list"></div>
+
+        <!-- Folded Archived Section -->
+        <div class="archived-section" id="archived-section">
+          <button class="archived-toggle" id="archived-toggle" type="button" aria-expanded="false">
+            <span class="archived-toggle-left">
+              <svg class="archived-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+              <span>Archived</span>
+            </span>
+            <span class="filter-count" id="archived-count">7</span>
+          </button>
+          <div class="archived-list" id="archived-list"></div>
+        </div>
+
+        <!-- Multi-select Slim Bar -->
+        <div class="bulk-bar visible" id="bulk-bar">
+          <span class="bulk-count" id="bulk-count">2 selected</span>
+          <div class="bulk-actions">
+            <button class="bulk-btn" id="bulk-archive" type="button">Archive</button>
+            <button class="bulk-btn" id="bulk-inactive" type="button">Mark inactive</button>
+            <button class="bulk-btn" id="bulk-status" type="button">Set status…</button>
+          </div>
+        </div>
+
+        <div class="inbox-row">
+          <button class="nav-row" data-project="inbox" type="button">
+            <span class="nav-row-left">
+              <svg class="inbox-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+                <path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+              </svg>
+              <span class="nav-row-name">Inbox</span>
+            </span>
+            <span class="inbox-badge" id="inbox-count">2</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="costs-label">Costs</div>
+        <div class="costs-value">$4.12 of $25 this month</div>
+        <div class="costs-bar" aria-hidden="true">
+          <div class="costs-bar-fill"></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Chat Column -->
+    <section class="chat-column" aria-label="Conversation">
+      <header class="chat-header">
+        <div class="chat-header-title">
+          <span id="header-title">Forge</span>
+          <button class="header-status-pill" id="header-status-pill" type="button" aria-haspopup="menu" aria-expanded="false">
+            <span class="status-dot dot-working live" id="header-dot"></span>
+            <span id="header-status-text">Working · set by rule, 2 min ago</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
+        </div>
+        <div class="chat-header-right">
+          <span>Sonnet 5.5</span>
+        </div>
+      </header>
+
+      <!-- Reactivation Notice -->
+      <div class="reactivate-banner" id="reactivate-banner">
+        <span>Kiln is archived but has a new chat. Reactivate?</span>
+        <div class="reactivate-actions">
+          <button class="btn-inline" id="btn-reactivate" type="button">Reactivate</button>
+          <button class="btn-inline ghost" id="btn-keep-archived" type="button">Keep archived</button>
+        </div>
+      </div>
+
+      <div class="transcript-scroll" id="transcript-scroll">
+        <div class="transcript">
+          <!-- First-run Suggestions Review Card -->
+          <div class="suggestions-card" id="suggestions-card">
+            <div class="suggestions-header">
+              <span class="suggestions-title">Suggested statuses for 27 projects, from recent activity</span>
+              <span class="suggestions-note">Nothing is archived without you</span>
+            </div>
+            <div class="suggestions-rows" id="suggestions-rows">
+              <div class="suggestion-row" data-project="Orchard" data-status="inactive">
+                <div class="suggestion-left">
+                  <span class="suggestion-name">Orchard</span>
+                  <span class="suggestion-activity">last change 41 days ago</span>
+                </div>
+                <div class="suggestion-right">
+                  <span class="suggestion-pill"><span class="status-dot dot-inactive"></span>Inactive</span>
+                  <button class="btn-inline btn-accept" type="button">Accept</button>
+                  <button class="btn-inline ghost btn-skip" type="button">Skip</button>
+                </div>
+              </div>
+              <div class="suggestion-row" data-project="Forge" data-status="working">
+                <div class="suggestion-left">
+                  <span class="suggestion-name">Forge</span>
+                  <span class="suggestion-activity">task running</span>
+                </div>
+                <div class="suggestion-right">
+                  <span class="suggestion-pill"><span class="status-dot dot-working live"></span>Working</span>
+                  <button class="btn-inline btn-accept" type="button">Accept</button>
+                  <button class="btn-inline ghost btn-skip" type="button">Skip</button>
+                </div>
+              </div>
+              <div class="suggestion-row" data-project="Quill" data-status="waiting">
+                <div class="suggestion-left">
+                  <span class="suggestion-name">Quill</span>
+                  <span class="suggestion-activity">question open</span>
+                </div>
+                <div class="suggestion-right">
+                  <span class="suggestion-pill"><span class="status-dot dot-waiting"></span>Waiting on you</span>
+                  <button class="btn-inline btn-accept" type="button">Accept</button>
+                  <button class="btn-inline ghost btn-skip" type="button">Skip</button>
+                </div>
+              </div>
+              <div class="suggestion-row" data-project="Lantern" data-status="checking">
+                <div class="suggestion-left">
+                  <span class="suggestion-name">Lantern</span>
+                  <span class="suggestion-activity">pr checks running</span>
+                </div>
+                <div class="suggestion-right">
+                  <span class="suggestion-pill"><span class="status-dot dot-checking"></span>Checking</span>
+                  <button class="btn-inline btn-accept" type="button">Accept</button>
+                  <button class="btn-inline ghost btn-skip" type="button">Skip</button>
+                </div>
+              </div>
+            </div>
+            <div class="suggestions-footer">
+              <div class="suggestions-footer-btns">
+                <button class="btn-inline" id="btn-accept-all" type="button">Accept all</button>
+                <button class="btn-inline ghost" id="btn-dismiss-suggestions" type="button">Dismiss</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Forge Transcript -->
+          <div class="user-turn">
+            <div class="user-bubble">
+              Get the parser tests green in Forge, then update Atlas's README with the new test count.
+            </div>
+            <div class="msg-meta">13:27</div>
+          </div>
+
+          <div class="agent-turn">
+            <div class="agent-text">
+              Patched the escaped quote handling in <code>tokenizer.py</code>. All 48 parser tests now pass. Ready to push to <code>origin/main</code> when approved.
+            </div>
+
+            <div class="tool-stack">
+              <div class="tool-row-wrap open">
+                <button class="tool-row" type="button" aria-expanded="true">
+                  <span class="tool-row-left">
+                    <svg class="tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                    <span>Ran pytest tests/parser — 48 passed</span>
+                  </span>
+                  <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
+                <div class="tool-detail">0 failed, 48 passed · elapsed 1.42s · $0.31</div>
+              </div>
+            </div>
+
+            <div class="approval-card" id="forge-approval">
+              <div class="approval-header">
+                <span class="approval-title">Push to origin/main?</span>
+                <span class="approval-source">Forge</span>
+              </div>
+              <div class="approval-cmd">git push origin main</div>
+              <div class="approval-actions">
+                <button class="btn-approval btn-deny" data-decision="deny" type="button">Deny (suggested)</button>
+                <button class="btn-approval btn-allow" data-decision="allow" type="button">Allow</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Toast above input -->
+      <div class="toast-wrap">
+        <div class="toast" id="toast">
+          <span id="toast-text">Archived Orchard and Demo.</span>
+          <button class="toast-undo" id="toast-undo" type="button">Undo</button>
+        </div>
+      </div>
+
+      <!-- Chat Input -->
+      <div class="composer-wrap">
+        <div class="composer-inner">
+          <div class="composer-box">
+            <textarea
+              class="composer-textarea"
+              id="composer-input"
+              rows="2"
+              placeholder="Message Forge…"
+              aria-label="Message Forge"
+            ></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-left">
+                <button class="icon-btn" type="button" title="Attach file" aria-label="Attach file">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                  </svg>
+                </button>
+                <button class="picker-btn" type="button">
+                  <span>Sonnet 5.5</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+                <button class="picker-btn" type="button">
+                  <span>Ask before edits</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+              </div>
+              <button class="btn-action stop" id="action-btn" type="button">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2" />
+                </svg>
+                <span>Stop</span>
+              </button>
+            </div>
+          </div>
+          <div class="composer-hints">
+            <div class="composer-hints-left">
+              <span><span class="kbd-hint">/</span> commands</span>
+              <span><span class="kbd-hint">@</span> file mentions</span>
+            </div>
+            <span>Enter to send</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Shared Status Context Menu -->
+  <div class="status-menu" id="status-menu" role="menu"></div>
+
+  <script>
+    (function () {
+      const STATUS_META = {
+        working:  { label: 'Working',        dot: 'dot-working live' },
+        waiting:  { label: 'Waiting on you', dot: 'dot-waiting' },
+        checking: { label: 'Checking',       dot: 'dot-checking' },
+        done:     { label: 'Done',           dot: 'dot-done' },
+        paused:   { label: 'Paused',         dot: 'dot-paused' },
+        inactive: { label: 'Inactive',       dot: 'dot-inactive' },
+        archived: { label: 'Archived',       dot: 'dot-archived' }
+      };
+
+      const projects = [
+        { id: 'forge',   name: 'Forge',   status: 'working',  meta: 'working',  rule: 'set by rule, 2 min ago' },
+        { id: 'atlas',   name: 'Atlas',   status: 'working',  meta: 'working',  rule: 'set by rule, 4 min ago' },
+        { id: 'quill',   name: 'Quill',   status: 'waiting',  meta: 'waiting',  rule: 'set by rule, 6 min ago' },
+        { id: 'lantern', name: 'Lantern', status: 'checking', meta: 'checking', rule: 'set by rule, 1 min ago' },
+        { id: 'demo',    name: 'Demo',    status: 'done',     meta: 'done',     rule: 'set by you, 12 min ago' },
+        { id: 'orchard', name: 'Orchard', status: 'paused',   meta: 'paused',   rule: 'set by you, 1 hr ago' },
+        { id: 'abacus',  name: 'Abacus',  status: 'inactive', meta: '14d ago',  rule: 'set by rule, 14 days ago' },
+        { id: 'harbor',  name: 'Harbor',  status: 'inactive', meta: '29d ago',  rule: 'set by rule, 29 days ago' },
+        { id: 'kiln',    name: 'Kiln',    status: 'archived', meta: 'archived', rule: 'archived, 3 days ago' }
+      ];
+
+      let activeProjectId = 'forge';
+      let activeFilter = 'all';
+      const selectedIds = new Set(['orchard', 'demo']);
+
+      const projectListEl = document.getElementById('project-list');
+      const archivedListEl = document.getElementById('archived-list');
+      const archivedSection = document.getElementById('archived-section');
+      const archivedToggle = document.getElementById('archived-toggle');
+      const bulkBar = document.getElementById('bulk-bar');
+      const bulkCount = document.getElementById('bulk-count');
+      const statusMenu = document.getElementById('status-menu');
+      const headerTitle = document.getElementById('header-title');
+      const headerDot = document.getElementById('header-dot');
+      const headerStatusText = document.getElementById('header-status-text');
+      const headerStatusPill = document.getElementById('header-status-pill');
+      const composerInput = document.getElementById('composer-input');
+      const toast = document.getElementById('toast');
+      const toastText = document.getElementById('toast-text');
+
+      let menuTarget = null; // { type: 'project', id } | { type: 'bulk' }
+
+      function renderSidebar() {
+        projectListEl.innerHTML = '';
+        archivedListEl.innerHTML = '';
+
+        const visible = projects.filter(p => p.status !== 'archived' && (activeFilter === 'all' || p.status === activeFilter));
+        // Inactive projects sink below active ones
+        visible.sort((a, b) => (a.status === 'inactive' ? 1 : 0) - (b.status === 'inactive' ? 1 : 0));
+
+        visible.forEach(p => {
+          const row = createProjectRow(p);
+          projectListEl.appendChild(row);
+        });
+
+        const archived = projects.filter(p => p.status === 'archived');
+        archived.forEach(p => {
+          const row = createProjectRow(p);
+          archivedListEl.appendChild(row);
+        });
+
+        // Update bulk bar
+        if (selectedIds.size > 0) {
+          bulkBar.classList.add('visible');
+          bulkCount.textContent = selectedIds.size + ' selected';
+        } else {
+          bulkBar.classList.remove('visible');
+        }
+      }
+
+      function createProjectRow(p) {
+        const meta = STATUS_META[p.status];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'nav-row';
+        if (p.id === activeProjectId) btn.classList.add('active');
+        if (selectedIds.has(p.id)) btn.classList.add('selected');
+        if (p.status === 'inactive') btn.classList.add('inactive-row');
+
+        btn.innerHTML = `
+          <span class="nav-row-left">
+            <span class="row-check" role="checkbox" aria-checked="${selectedIds.has(p.id)}" title="Select ${p.name}">
+              ${selectedIds.has(p.id) ? '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : ''}
+            </span>
+            <span class="status-dot ${meta.dot}"></span>
+            <span class="nav-row-name">${p.name}</span>
+          </span>
+          <span class="nav-row-right">
+            <span class="nav-row-meta has-hover-ctrl">${p.meta}</span>
+            <span class="row-status-btn" title="Change status">${meta.label} ▾</span>
+          </span>
+        `;
+
+        btn.addEventListener('click', (e) => {
+          if (e.target.closest('.row-check')) {
+            e.stopPropagation();
+            if (selectedIds.has(p.id)) selectedIds.delete(p.id);
+            else selectedIds.add(p.id);
+            renderSidebar();
+            return;
+          }
+          if (e.target.closest('.row-status-btn')) {
+            e.stopPropagation();
+            const rect = e.target.closest('.row-status-btn').getBoundingClientRect();
+            openStatusMenu(rect.left, rect.bottom + 4, { type: 'project', id: p.id });
+            return;
+          }
+          selectProject(p.id);
+        });
+
+        return btn;
+      }
+
+      function selectProject(id) {
+        const p = projects.find(x => x.id === id);
+        if (!p) return;
+        activeProjectId = id;
+        const meta = STATUS_META[p.status];
+        headerTitle.textContent = p.name;
+        headerDot.className = 'status-dot ' + meta.dot;
+        headerStatusText.textContent = meta.label + ' · ' + p.rule;
+        composerInput.placeholder = 'Message ' + p.name + '…';
+        renderSidebar();
+      }
+
+      function openStatusMenu(x, y, target) {
+        menuTarget = target;
+        statusMenu.innerHTML = '';
+        Object.entries(STATUS_META).forEach(([key, meta]) => {
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.className = 'status-menu-item';
+          item.innerHTML = `<span class="status-dot ${meta.dot}"></span><span>${meta.label}</span>`;
+          item.addEventListener('click', () => {
+            applyStatus(key);
+            statusMenu.classList.remove('open');
+          });
+          statusMenu.appendChild(item);
+        });
+        statusMenu.style.left = Math.min(x, window.innerWidth - 170) + 'px';
+        statusMenu.style.top = Math.min(y, window.innerHeight - 240) + 'px';
+        statusMenu.classList.add('open');
+      }
+
+      function applyStatus(statusKey) {
+        const meta = STATUS_META[statusKey];
+        if (!menuTarget) return;
+        if (menuTarget.type === 'project') {
+          const p = projects.find(x => x.id === menuTarget.id);
+          if (p) {
+            p.status = statusKey;
+            p.meta = statusKey === 'inactive' ? 'just now' : meta.label.toLowerCase().split(' ')[0];
+            p.rule = 'set by you, just now';
+            if (p.id === activeProjectId) selectProject(p.id);
+            else renderSidebar();
+          }
+        } else if (menuTarget.type === 'bulk') {
+          selectedIds.forEach(id => {
+            const p = projects.find(x => x.id === id);
+            if (p) {
+              p.status = statusKey;
+              p.meta = meta.label.toLowerCase().split(' ')[0];
+              p.rule = 'set by you, just now';
+            }
+          });
+          selectedIds.clear();
+          renderSidebar();
+        }
+      }
+
+      // Filter pills
+      document.getElementById('filter-strip').addEventListener('click', (e) => {
+        const pill = e.target.closest('.filter-pill');
+        if (!pill) return;
+        document.querySelectorAll('.filter-pill').forEach(p => p.classList.remove('active'));
+        pill.classList.add('active');
+        activeFilter = pill.dataset.filter;
+        renderSidebar();
+      });
+
+      // Archived toggle
+      archivedToggle.addEventListener('click', () => {
+        const isOpen = archivedSection.classList.toggle('open');
+        archivedToggle.setAttribute('aria-expanded', String(isOpen));
+      });
+
+      // Header status pill
+      headerStatusPill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rect = headerStatusPill.getBoundingClientRect();
+        openStatusMenu(rect.left, rect.bottom + 6, { type: 'project', id: activeProjectId });
+      });
+
+      // Bulk actions
+      document.getElementById('bulk-archive').addEventListener('click', () => {
+        const names = [];
+        selectedIds.forEach(id => {
+          const p = projects.find(x => x.id === id);
+          if (p) {
+            p.status = 'archived';
+            p.meta = 'archived';
+            names.push(p.name);
+          }
+        });
+        selectedIds.clear();
+        renderSidebar();
+        if (names.length) {
+          toastText.textContent = 'Archived ' + names.join(' and ') + '.';
+          toast.classList.remove('hidden');
+        }
+      });
+
+      document.getElementById('bulk-inactive').addEventListener('click', () => {
+        selectedIds.forEach(id => {
+          const p = projects.find(x => x.id === id);
+          if (p) {
+            p.status = 'inactive';
+            p.meta = 'just now';
+          }
+        });
+        selectedIds.clear();
+        renderSidebar();
+      });
+
+      document.getElementById('bulk-status').addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rect = e.target.getBoundingClientRect();
+        openStatusMenu(rect.left, rect.top - 220, { type: 'bulk' });
+      });
+
+      // Toast Undo
+      document.getElementById('toast-undo').addEventListener('click', () => {
+        toast.classList.add('hidden');
+      });
+
+      // Reactivation banner
+      document.getElementById('btn-reactivate').addEventListener('click', () => {
+        const kiln = projects.find(x => x.id === 'kiln');
+        if (kiln) {
+          kiln.status = 'working';
+          kiln.meta = 'working';
+          kiln.rule = 'reactivated, just now';
+        }
+        document.getElementById('reactivate-banner').classList.add('hidden');
+        renderSidebar();
+      });
+
+      document.getElementById('btn-keep-archived').addEventListener('click', () => {
+        document.getElementById('reactivate-banner').classList.add('hidden');
+      });
+
+      // Suggestions card
+      document.getElementById('suggestions-rows').addEventListener('click', (e) => {
+        const row = e.target.closest('.suggestion-row');
+        if (!row) return;
+        if (e.target.closest('.btn-accept')) {
+          const name = row.dataset.project.toLowerCase();
+          const p = projects.find(x => x.id === name);
+          if (p) {
+            p.status = row.dataset.status;
+            p.meta = STATUS_META[p.status].label.toLowerCase().split(' ')[0];
+            renderSidebar();
+          }
+          row.classList.add('resolved');
+        } else if (e.target.closest('.btn-skip')) {
+          row.classList.add('resolved');
+        }
+      });
+
+      document.getElementById('btn-accept-all').addEventListener('click', () => {
+        document.getElementById('suggestions-card').classList.add('hidden');
+      });
+
+      document.getElementById('btn-dismiss-suggestions').addEventListener('click', () => {
+        document.getElementById('suggestions-card').classList.add('hidden');
+      });
+
+      // Close status menu on outside click
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest('#status-menu')) {
+          statusMenu.classList.remove('open');
+        }
+        const toolBtn = e.target.closest('.tool-row');
+        if (toolBtn) {
+          const wrap = toolBtn.closest('.tool-row-wrap');
+          const isOpen = wrap.classList.toggle('open');
+          toolBtn.setAttribute('aria-expanded', String(isOpen));
+        }
+        const decisionBtn = e.target.closest('.btn-approval');
+        if (decisionBtn) {
+          const card = decisionBtn.closest('.approval-card');
+          const actions = decisionBtn.closest('.approval-actions');
+          card.classList.add('resolved');
+          actions.innerHTML = decisionBtn.dataset.decision === 'allow'
+            ? '<span style="font-size:13px;color:var(--ink-secondary);">Allowed — running command…</span>'
+            : '<span style="font-size:13px;color:var(--ink-secondary);">Denied — agent will stay on local branch.</span>';
+        }
+      });
+
+      renderSidebar();
+    })();
+  </script>
+</body>
+</html>
