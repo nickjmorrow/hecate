@@ -492,7 +492,14 @@ struct TaskResultPage: View {
                     Text(text).font(RL.mono(12)).foregroundStyle(RL.row).textSelection(.enabled).padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading).resultCard()
                 }
-                ForEach(model.diffFiles) { DiffFileCard(file: $0, compact: compact, model: model) }
+                // Lazy when the page scrolls, so only the files on screen are built; the image renders keep the plain stack.
+                if scrolls {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(model.diffFiles) { DiffFileCard(file: $0, compact: compact, model: model, scrolls: true) }
+                    }
+                } else {
+                    ForEach(model.diffFiles) { DiffFileCard(file: $0, compact: compact, model: model) }
+                }
                 if d?.truncated == true {
                     Text("This diff was cut short; the rest of the changes are not shown.").font(RL.text(12)).foregroundStyle(RL.muted)
                 }

@@ -460,9 +460,17 @@ public struct ResultTarget: Identifiable, Equatable, Sendable {
 /// words to show when Ship was refused.
 @MainActor @Observable
 final class ResultModel {
-    private(set) var result: TaskResult? { didSet { diffFiles = DiffParser.parse(result?.diff?.text ?? "") } }
+    private(set) var result: TaskResult? {
+        didSet {
+            diffFiles = DiffParser.parse(result?.diff?.text ?? "")
+            sentByLine = Self.index(sent: result?.comments ?? [])
+        }
+    }
     /// The result's diff, cut into files once when the result arrives.
     private(set) var diffFiles: [DiffFile] = []
+    /// The comments already sent, and the drafts, by the line they sit on (so a line reads only its own).
+    private(set) var sentByLine: [LineKey: [SentComment]] = [:]
+    private(set) var draftsByLine: [LineKey: [CommentDraft]] = [:]
     private(set) var ships: [Ship] = []
     private(set) var loadError: String?
     private(set) var shipError: String?
@@ -473,7 +481,14 @@ final class ResultModel {
     var active: Bool { ships.contains(where: \.isActive) }
 
     /// What he has written and not sent: comments on lines and screenshots, the overall note, and the line being written.
-    private(set) var drafts: [CommentDraft] = [] { didSet { syncHold() } }
+    private(set) var drafts: [CommentDraft] = [] {
+        didSet {
+            var byLine: [LineKey: [CommentDraft]] = [:]
+            for d in drafts { if case let .line(key) = d.target { byLine[key, default: []].append(d) } }
+            draftsByLine = byLine
+            syncHold()
+        }
+    }
     var overallNote = "" { didSet { syncHold() } }
     /// The diff line a comment is being written on, and its text so far.
     var composing: LineKey?
@@ -491,6 +506,7 @@ final class ResultModel {
         self.holdKey = holdKey
         self.result = result
         diffFiles = DiffParser.parse(result.diff?.text ?? "")
+        sentByLine = Self.index(sent: result.comments)
         self.ships = ships
     }
 
@@ -533,11 +549,18 @@ final class ResultModel {
     }
 
     /// The comments written but not sent that sit on a line / on a picture.
-    func drafts(on key: LineKey) -> [CommentDraft] { drafts.filter { $0.target == .line(key) } }
+    func drafts(on key: LineKey) -> [CommentDraft] { draftsByLine[key] ?? [] }
     func drafts(onPicture id: String) -> [CommentDraft] { drafts.filter { $0.target == .screenshot(id) } }
 
-    func sentComments(on key: LineKey) -> [SentComment] {
-        (result?.comments ?? []).filter { $0.on == "diff" && $0.file == key.file && $0.line == key.line && ($0.side ?? "new") == key.side }
+    func sentComments(on key: LineKey) -> [SentComment] { sentByLine[key] ?? [] }
+
+    private static func index(sent: [SentComment]) -> [LineKey: [SentComment]] {
+        var byLine: [LineKey: [SentComment]] = [:]
+        for c in sent where c.on == "diff" {
+            guard let file = c.file, let line = c.line else { continue }
+            byLine[LineKey(file: file, line: line, side: c.side ?? "new"), default: []].append(c)
+        }
+        return byLine
     }
 
     /// Sends the drafts and the overall note back; the hub starts a new task from them.
