@@ -145,6 +145,15 @@ private struct TaskRow: View {
     }
 
     @ViewBuilder private var actions: some View {
+        // The result page; for a task that passed, "Ship" opens it too, where the ship button and the diff are.
+        if task.ended {
+            ResultLink(taskId: task.id, title: "Result").buttonStyle(.pressable).foregroundStyle(ThemeColor.accent)
+                .accessibilityLabel("Result of the task in \(task.project): \(task.objective)")
+            if task.stages.last?.status == .done {
+                ResultLink(taskId: task.id, title: "Ship", hint: "Opens the result, where you can ship it").buttonStyle(.pressable).foregroundStyle(ThemeColor.accent)
+                    .accessibilityLabel("Ship the task in \(task.project): \(task.objective)")
+            }
+        }
         if !task.ended {
             Button("Stop") { Task { await store.stop(task: task.id) } }
                 .buttonStyle(.pressable).foregroundStyle(ThemeColor.danger)

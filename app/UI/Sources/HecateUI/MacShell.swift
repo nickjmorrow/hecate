@@ -59,6 +59,8 @@
             // Closed: a click on a notification opens a window through the hecate:// link instead.
             .onDisappear { Notifier.shared.openInbox = nil }
             .focusedSceneValue(\.hecateShell, actions)
+            // A task's result page, over whatever is shown.
+            .sheet(item: Binding(get: { store.openResult }, set: { store.openResult = $0 })) { ResultSheetA(taskId: $0.id).environment(store) }
             .sheet(item: $sheet) { which in
                 switch which {
                 case .shortcuts: ShortcutsSheet()

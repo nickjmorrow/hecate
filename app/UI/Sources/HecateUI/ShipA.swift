@@ -1,0 +1,337 @@
+import SharedUI
+import SwiftUI
+
+// The ship record on a result page and the ship recipe's settings, as Juice drew them (design/juice/result-ship.html):
+// each try at shipping this task with its steps (command, passed or failed, time, the output folded), a refused one as a
+// red card; and the recipe itself: the commands in order, the privacy check, and the switch to ship on its own.
+
+/// "Ship, History for Kiln": this task's ships, newest first.
+struct ShipSection: View {
+    let ships: [Ship]
+    let project: String
+    var compact = false
+
+    var body: some View {
+        ResultSection(title: "Ship", sub: "History for \(project)") {
+            if ships.isEmpty {
+                Text("Not shipped yet.").font(RL.text(13)).foregroundStyle(RL.muted)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(ships) { ship in
+                    if ship.state == "refused" { RefusedCard(ship: ship) } else { ShipCard(ship: ship, compact: compact) }
+                }
+            }
+        }
+    }
+}
+
+private func shipColor(_ state: String) -> Color {
+    switch state {
+    case "passed": RL.done
+    case "failed", "refused": RL.failed
+    case "running": RL.working
+    default: RL.muted
+    }
+}
+
+private struct ShipCard: View {
+    let ship: Ship
+    let compact: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    ResultDot(color: shipColor(ship.state))
+                    Text(ShipText.summary(ship)).font(RL.text(13, .medium)).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 10)
+                Text(DisplayFormat.ago(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).monospacedDigit().foregroundStyle(RL.time)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 11)
+            .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
+                    if i > 0 { Rectangle().fill(RL.rowRule).frame(height: 1) }
+                    row
+                }
+            }
+            if let note = ship.note, !note.isEmpty {
+                Text(note).font(RL.text(12)).foregroundStyle(RL.refusedInk).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .top) { Rectangle().fill(RL.rowRule).frame(height: 1) }
+            }
+        }
+        .resultCard()
+    }
+
+    /// The steps that ran, then the plan's later commands that have not: waiting while the ship goes on, not run after.
+    private var rows: [FoldRow] {
+        var out = ship.steps.map { step in
+            let (word, color): (String, Color) = switch step.passed {
+            case true: ("passed", RL.okInk)
+            case false: ("failed", RL.badInk)
+            default: ("not run", RL.muted)
+            }
+            return FoldRow(title: step.run, mono: true, pill: word, pillColor: color, time: ShipText.duration(ms: step.ms), output: step.tail, compact: compact, bare: true)
+        }
+        for command in ship.plan.dropFirst(ship.steps.count) {
+            out.append(FoldRow(title: command, mono: true, pill: ship.isActive ? "waiting" : "not run", pillColor: RL.muted, output: "", compact: compact, bare: true))
+        }
+        return out
+    }
+}
+
+/// A push the privacy check turned down: a red card with the reason.
+private struct RefusedCard: View {
+    let ship: Ship
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: RL.r8, style: .continuous)
+        let reason = ship.note.flatMap { $0.isEmpty ? nil : $0 } ?? "the privacy check turned the push down."
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            (Text("Refused: ").fontWeight(.semibold).foregroundStyle(RL.badInk) + Text(reason))
+                .font(RL.text(13)).foregroundStyle(RL.refusedInk).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text(DisplayFormat.ago(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).foregroundStyle(RL.time)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RL.failed.opacity(0.05), in: shape)
+        .overlay(shape.strokeBorder(RL.failed.opacity(0.24)))
+        .overlay(alignment: .leading) { UnevenRoundedRectangle(topLeadingRadius: RL.r8, bottomLeadingRadius: RL.r8).fill(RL.failed).frame(width: 2) }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: Recipe settings
+
+/// A project's ship recipe, editable: commands (edit, add, move, remove), the privacy check and the auto-ship switch.
+struct ShipRecipeView: View {
+    @Environment(HubStore.self) private var store
+    let projectId: String
+
+    private struct Step: Identifiable, Equatable {
+        let id = UUID()
+        var text: String
+    }
+
+    @State private var steps: [Step] = []
+    @State private var privacy = ""
+    @State private var auto = false
+    @State private var newCommand = ""
+    @State private var loaded = false
+    @State private var saving = false
+    @State private var saved = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ResultSection(title: "Ship recipe", sub: "Runs in order") {
+                VStack(alignment: .leading, spacing: 8) {
+                    list
+                    HStack(spacing: 8) {
+                        field("Add command (e.g. npm run lint)…", text: $newCommand, label: "New ship command").onSubmit(add)
+                        Button("Add", action: add).buttonStyle(ResultButtonStyle(kind: .secondary))
+                            .disabled(newCommand.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Privacy check command").font(RL.text(12, .medium)).foregroundStyle(RL.label)
+                field("None", text: $privacy, label: "Privacy check command")
+            }
+            autoShip
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: "shield").font(RL.text(12)).foregroundStyle(RL.waiting).frame(width: 15).padding(.top, 1)
+                Text("A push to a public repo runs the privacy check first and is refused on a hit.")
+                    .font(RL.text(12)).lineSpacing(4).foregroundStyle(RGB(0xD8C89C).color).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RL.waiting.opacity(0.05), in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.waiting.opacity(0.2)))
+            HStack(spacing: 12) {
+                if let problem {
+                    Text(problem).font(RL.text(12)).foregroundStyle(RL.badInk).fixedSize(horizontal: false, vertical: true)
+                } else if saved {
+                    Text("Saved.").font(RL.text(12)).foregroundStyle(RL.secondary)
+                }
+                Spacer(minLength: 0)
+                Button("Save", action: save).buttonStyle(ResultButtonStyle(kind: .primary)).disabled(saving || !loaded)
+            }
+        }
+        .task(id: projectId) { await load() }
+        .onChange(of: steps) { saved = false }
+        .onChange(of: privacy) { saved = false }
+        .onChange(of: auto) { saved = false }
+    }
+
+    // MARK: Pieces
+
+    private var list: some View {
+        VStack(spacing: 0) {
+            if steps.isEmpty {
+                Text(loaded ? "No commands yet." : "Loading…").font(RL.text(12)).foregroundStyle(RL.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
+            }
+            ForEach(Array(steps.enumerated()), id: \.element.id) { i, _ in
+                if i > 0 { Rectangle().fill(RGB(0x1A1C1B).color).frame(height: 1) }
+                HStack(spacing: 8) {
+                    Text("\(i + 1)").font(RL.mono(11)).foregroundStyle(RL.muted).frame(width: 18)
+                    TextField("Command", text: $steps[i].text)
+                        .textFieldStyle(.plain).font(RL.mono(12.5)).foregroundStyle(RL.ink).noAutocorrect()
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .accessibilityLabel("Step \(i + 1)")
+                    HStack(spacing: 2) {
+                        control("chevron.up", "Move step \(i + 1) up") { steps.swapAt(i, i - 1) }.disabled(i == 0)
+                        control("chevron.down", "Move step \(i + 1) down") { steps.swapAt(i, i + 1) }.disabled(i == steps.count - 1)
+                        control("xmark", "Remove step \(i + 1)") { steps.remove(at: i) }
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .resultCard(radius: RL.r10)
+    }
+
+    private func control(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(RL.text(11, .semibold)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
+        }
+        .buttonStyle(.plain).accessibilityLabel(label)
+    }
+
+    private func field(_ prompt: String, text: Binding<String>, label: String) -> some View {
+        TextField(prompt, text: text)
+            .textFieldStyle(.plain).font(RL.mono(12.5)).foregroundStyle(RL.ink).noAutocorrect()
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(RL.card, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.inputBorder))
+            .accessibilityLabel(label)
+    }
+
+    private var autoShip: some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Ship on its own after a task passes").font(RL.text(14, .medium)).foregroundStyle(RL.ink)
+                Text("Runs the ship recipe automatically when the verdict passes. Off: waits for you to click Ship.")
+                    .font(RL.text(12)).lineSpacing(4).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Runs with your permissions, using the code the task wrote.")
+                    .font(RL.text(12)).lineSpacing(4).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            #if os(macOS)
+                SwitchA(on: auto, label: "Ship on its own after a task passes") { auto.toggle() }.padding(.top, 2)
+            #else
+                Toggle("Ship on its own after a task passes", isOn: $auto).labelsHidden().tint(RL.working)
+            #endif
+        }
+        .padding(.horizontal, 15).padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .resultCard(radius: RL.r10)
+    }
+
+    // MARK: Actions
+
+    private func add() {
+        let text = newCommand.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return }
+        steps.append(Step(text: text))
+        newCommand = ""
+    }
+
+    private func load() async {
+        guard let client = store.client else { return }
+        do {
+            let r = try await client.shipRecipe(project: projectId)
+            steps = r.steps.map { Step(text: $0) }
+            privacy = r.privacyCheck ?? ""
+            auto = r.autoShip
+            problem = nil
+            loaded = true
+            saved = false
+        } catch {
+            problem = error.plainWords
+        }
+    }
+
+    private func save() {
+        guard let client = store.client else { return }
+        let commands = steps.map { $0.text.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let check = privacy.trimmingCharacters(in: .whitespaces)
+        Task {
+            saving = true
+            defer { saving = false }
+            do {
+                let r = try await client.setShipRecipe(project: projectId, steps: commands, autoShip: auto, privacyCheck: check.isEmpty ? nil : check)
+                steps = r.steps.map { Step(text: $0) }
+                privacy = r.privacyCheck ?? ""
+                auto = r.autoShip
+                problem = nil
+                saved = true
+            } catch {
+                problem = error.plainWords
+                saved = false
+            }
+        }
+    }
+}
+
+private extension View {
+    /// Commands are typed as they are: no capital, no correction.
+    func noAutocorrect() -> some View {
+        #if os(macOS)
+            self
+        #else
+            autocorrectionDisabled().textInputAutocapitalization(.never)
+        #endif
+    }
+}
+
+#if os(macOS)
+    /// The recipe as a sheet from a project's header: the design's Project Settings window.
+    struct ShipRecipeSheetA: View {
+        @Environment(\.dismiss) private var dismiss
+        let projectId: String
+        let projectName: String
+
+        var body: some View {
+            VStack(spacing: 0) {
+                HStack {
+                    Button("Close") { dismiss() }.buttonStyle(ResultButtonStyle(kind: .ghost)).keyboardShortcut(.cancelAction)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Project Settings").font(RL.text(13, .medium)).foregroundStyle(RL.ink)
+                    HStack(spacing: 6) {
+                        ResultDot(color: RL.done)
+                        Text(projectName).font(RL.text(12)).foregroundStyle(RL.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .padding(.horizontal, 16).frame(height: 48)
+                .background(RGB(0x1B1D1E).color)
+                .overlay(alignment: .bottom) { Rectangle().fill(RGB(0x242424).color).frame(height: 1) }
+                ScrollView { ShipRecipeView(projectId: projectId).padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 24) }
+            }
+            .frame(width: 600, height: 560)
+            .background(RL.window)
+            .preferredColorScheme(.dark)
+        }
+    }
+#else
+    /// The recipe pushed from a project's page on iPhone.
+    struct ShipRecipePage: View {
+        let projectId: String
+
+        var body: some View {
+            ScrollView { ShipRecipeView(projectId: projectId).padding(16) }
+                .background(RL.window)
+                .preferredColorScheme(.dark)
+                .navigationTitle("Ship recipe")
+                .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+#endif

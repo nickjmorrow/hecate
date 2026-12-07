@@ -19,6 +19,8 @@ public final class HubStore {
     public internal(set) var autoReload = true
     /// How many screens showing the graph are open: while any is, it is refreshed with everything else.
     var graphWatchers = 0
+    /// The task whose result page is open as a sheet on the Mac (Results.swift).
+    public var openResult: ResultTarget?
     public private(set) var live = false
     public private(set) var lastError: String?
     public private(set) var sending: Set<String> = []
@@ -157,7 +159,8 @@ public final class HubStore {
         await send("stop-\(task)") { try await $0.stop(task: task) }
     }
 
-    public func retry(task: String, model: String? = nil) async {
+    @discardableResult
+    public func retry(task: String, model: String? = nil) async -> Bool {
         await send("retry-\(task)") { try await $0.retry(task: task, model: model) }
     }
 
