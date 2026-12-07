@@ -102,16 +102,19 @@ test("the first run proposes a status for every project from its activity, never
     const now = Date.now();
     h.store.db.prepare("UPDATE projects SET created_at = ? WHERE id IN ('chatty', 'old')").run(new Date(now - 40 * DAY).toISOString());
     h.store.db.prepare("UPDATE projects SET created_at = ? WHERE id = 'quiet'").run(new Date(now - 5 * DAY).toISOString());
-    const chats: Record<string, string> = { chatty: new Date(now - 3_600_000).toISOString() };
+    const chats: Record<string, string> = { chatty: new Date(now - 3_600_000).toISOString(), adopted: new Date(now - 9 * DAY).toISOString() };
+    await h.app("PUT", "/v1/projects/adopted", { name: "adopted", path: "/tmp/adopted" }); // added today, last chat 9 days ago
     const made = await sweep(h.store, 14, async (id) => chats[id] ?? null, now);
-    assert.equal(made, 3, "busy already has its status from the rules");
+    assert.equal(made, 4, "busy already has its status from the rules");
     const b = (await h.app("GET", "/v1/board")).body.projects;
     const got = Object.fromEntries(b.map((p: any) => [p.id, [p.suggestion?.status, p.suggestion?.kind, p.suggestion?.why]]));
     assert.deepEqual(got.busy, [undefined, undefined, undefined]);
-    assert.deepEqual([b[0].status.status, b[0].status.by], ["working", "rule"]);
+    const busy = b.find((p: any) => p.id === "busy");
+    assert.deepEqual([busy.status.status, busy.status.by], ["working", "rule"]);
     assert.deepEqual(got.chatty, ["working", "first_run", "a Claude Code chat today"]);
     assert.deepEqual(got.quiet, ["done", "first_run", "last activity 5 days ago, nothing running"]);
     assert.deepEqual(got.old, ["inactive", "first_run", "nothing for 40 days"]);
+    assert.deepEqual(got.adopted, ["done", "first_run", "last activity 9 days ago, nothing running"], "being added isn't activity");
     assert.ok(b.every((p: any) => p.suggestion?.status !== "archived"));
     assert.equal(b.find((p: any) => p.id === "old").status, null, "a suggestion is never applied by itself");
     assert.equal(await sweep(h.store, 14, async () => null, now), 0, "the first run happens once; open ones aren't repeated");
@@ -119,7 +122,7 @@ test("the first run proposes a status for every project from its activity, never
     // Accept all, then Skip leaves nothing open.
     const ids = b.filter((p: any) => p.suggestion).map((p: any) => p.suggestion.id);
     const done = (await h.app("POST", "/v1/projects/suggestions", { ids, accept: true })).body;
-    assert.equal(done.changed.length, 3);
+    assert.equal(done.changed.length, 4);
     assert.equal((await row(h, "old")).status.status, "inactive");
     assert.equal((await row(h, "old")).status.by, "owner");
   } finally {

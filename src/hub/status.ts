@@ -150,7 +150,7 @@ function suggest(store: Store, projectId: string, status: Status, kind: Suggesti
   if (openSuggestion(store, projectId)) return false;
   if (since) {
     const skipped = store.db
-      .prepare("SELECT 1 FROM status_suggestions WHERE project_id = ? AND kind = ? AND state = 'dismissed' AND decided_at >= ?")
+      .prepare("SELECT 1 FROM status_suggestions WHERE project_id = ? AND kind = ? AND state = 'dismissed' AND decided_at > ?")
       .get(projectId, kind, since);
     if (skipped) return false;
   }
@@ -195,7 +195,7 @@ export function applyRules(store: Store, now = Date.now()): void {
       if (!next) continue;
       const cur = statusOf(store, id);
       if (!ruleMayChange(cur)) {
-        if (LIVE.includes(next.status) && cur && d.stateAt && d.stateAt > cur.at) {
+        if (LIVE.includes(next.status) && cur && d.stateAt && d.stateAt >= cur.at) {
           const name = store.project(id)?.name ?? id;
           // Skipped after this activity: not asked again until something newer happens.
           suggest(store, id, "working", "reactivate", `${name} is ${cur.status} but has new work: reactivate?`, d.stateAt);
@@ -209,11 +209,15 @@ export function applyRules(store: Store, now = Date.now()): void {
   });
 }
 
-/** When a project last had anything happen: its last event, its newest Claude Code chat, or when it was added. */
+/**
+ * When a project last had anything happen: its last event or its newest Claude Code chat. Being added to Hecate isn't
+ * activity (folders are adopted in bulk), so when it was added counts only for a project with neither.
+ */
 function lastActivity(store: Store, projectId: string, chatAt: string | null): string {
   const e = store.db.prepare("SELECT MAX(at) AS at FROM events WHERE project_id = ?").get(projectId) as Row;
-  const p = store.db.prepare("SELECT created_at FROM projects WHERE id = ?").get(projectId) as Row;
-  return [str(e.at), chatAt, String(p.created_at)].filter((x): x is string => !!x).sort().at(-1)!;
+  const seen = [str(e.at), chatAt].filter((x): x is string => !!x).sort().at(-1);
+  if (seen) return seen;
+  return String((store.db.prepare("SELECT created_at FROM projects WHERE id = ?").get(projectId) as Row).created_at);
 }
 
 const ago = (iso: string, now: number) => {
