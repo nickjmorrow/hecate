@@ -1,0 +1,2778 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hecate — Composer, Tools, Schedules &amp; iPhone</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-page: #101212;
+      --bg-window: #0b0e0d;
+      --bg-sidebar: #1b1d1e;
+      --bg-new-btn: #191b1b;
+      --bg-bubble: #1c1d1e;
+      --bg-input: #1c1e1d;
+      --bg-tool: #1b1d1e;
+      --bg-card: #111312;
+      --bg-active-row: #000000;
+      --bg-hover-row: rgba(255, 255, 255, 0.04);
+
+      --border-window: #242524;
+      --border-rule: #242424;
+      --border-input: #242625;
+      --border-subtle: #1e201f;
+
+      --ink-primary: #eeeeee;
+      --ink-white: #ffffff;
+      --ink-row: #c4c4c4;
+      --ink-secondary: #999999;
+      --ink-label: #929292;
+      --ink-header: #8e8e8e;
+      --ink-costs: #8a8a8a;
+      --ink-placeholder: #858585;
+      --ink-time: #7b7b7b;
+      --ink-muted: #777777;
+
+      --status-working: #0098d6;
+      --status-waiting: #d4a72c;
+      --status-done: #00875a;
+      --status-failed: #d63039;
+      --status-stopped: #777777;
+
+      --radius-window: 20px;
+      --radius-bubble: 14px;
+      --radius-input: 10px;
+      --radius-btn: 8px;
+      --radius-row: 5px;
+      --radius-tool: 4px;
+
+      --shadow-window: 0 30px 60px rgba(0, 0, 0, 0.65);
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      min-height: 100%;
+      background: var(--bg-page);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      padding: 36px 24px 72px 24px;
+    }
+
+    .canvas {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 52px;
+    }
+
+    .screen-block {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .screen-label {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--ink-label);
+      letter-spacing: 0.01em;
+    }
+
+    .screen-label-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      background: #171918;
+      border: 1px solid var(--border-input);
+      border-radius: 4px;
+      padding: 1px 6px;
+    }
+
+    .pair-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr);
+      gap: 28px;
+      align-items: start;
+    }
+
+    .iphone-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 32px;
+      align-items: flex-start;
+    }
+
+    /* =============================================
+       SHARED MAC WINDOW CHROME & SIDEBAR
+       ============================================= */
+    .app-window {
+      width: 100%;
+      background: var(--bg-window);
+      border: 1px solid var(--border-window);
+      border-radius: var(--radius-window);
+      box-shadow: var(--shadow-window);
+      display: flex;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .settings-window {
+      width: 100%;
+      background: var(--bg-window);
+      border: 1px solid var(--border-window);
+      border-radius: var(--radius-window);
+      box-shadow: var(--shadow-window);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .settings-titlebar {
+      height: 48px;
+      background: var(--bg-sidebar);
+      border-bottom: 1px solid var(--border-rule);
+      padding: 0 16px;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      user-select: none;
+    }
+
+    .settings-title {
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      text-align: center;
+    }
+
+    .settings-project-pill {
+      justify-self: end;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .sidebar {
+      width: 232px;
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border-rule);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 14px;
+      user-select: none;
+    }
+
+    .window-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+      padding: 0 2px;
+    }
+
+    .traffic-lights {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .traffic-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #2c2e2f;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      transition: background 150ms ease;
+    }
+
+    .app-window:hover .traffic-dot.close,
+    .settings-window:hover .traffic-dot.close { background: #5a3434; }
+    .app-window:hover .traffic-dot.min,
+    .settings-window:hover .traffic-dot.min { background: #594e32; }
+    .app-window:hover .traffic-dot.max,
+    .settings-window:hover .traffic-dot.max { background: #2d4c3b; }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-muted);
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: -0.2px;
+    }
+
+    .brand-mark svg {
+      width: 14px;
+      height: 16px;
+      color: var(--ink-secondary);
+    }
+
+    .btn-new {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-new-btn);
+      border: 1px solid var(--border-rule);
+      border-radius: var(--radius-btn);
+      padding: 7px 10px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      cursor: pointer;
+      transition: border-color 150ms ease, background 150ms ease;
+    }
+
+    .btn-new:hover {
+      border-color: #353736;
+      background: #202222;
+    }
+
+    .btn-new svg {
+      width: 15px;
+      height: 15px;
+      color: var(--ink-secondary);
+    }
+
+    .sidebar-nav {
+      flex: 1;
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .nav-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: var(--radius-row);
+      border: none;
+      background: transparent;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .nav-row:hover {
+      background: var(--bg-hover-row);
+      color: var(--ink-primary);
+    }
+
+    .nav-row.active {
+      background: var(--bg-active-row);
+      color: var(--ink-primary);
+    }
+
+    .nav-row-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .nav-row-name {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-row-meta {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-time);
+      flex-shrink: 0;
+    }
+
+    .nav-icon {
+      width: 15px;
+      height: 15px;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+
+    .sidebar-section-label {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-label);
+      padding: 14px 10px 6px 10px;
+    }
+
+    .sidebar-divider {
+      margin-top: 10px;
+      border-top: 1px solid var(--border-rule);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .inbox-badge {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--status-waiting);
+      background: rgba(212, 167, 44, 0.12);
+      padding: 1px 7px;
+      border-radius: 10px;
+    }
+
+    .sidebar-footer {
+      padding: 14px 10px 2px 10px;
+      border-top: 1px solid var(--border-rule);
+      margin-top: 10px;
+    }
+
+    .costs-label {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-costs);
+      margin-bottom: 2px;
+    }
+
+    .costs-value {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .costs-bar {
+      height: 3px;
+      background: #242625;
+      border-radius: 2px;
+      margin-top: 8px;
+      overflow: hidden;
+    }
+
+    .costs-bar-fill {
+      width: 16.5%;
+      height: 100%;
+      background: var(--ink-secondary);
+      border-radius: 2px;
+    }
+
+    /* Status dots */
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .dot-working { background: var(--status-working); }
+    .dot-waiting { background: var(--status-waiting); }
+    .dot-done    { background: var(--status-done); }
+    .dot-failed  { background: var(--status-failed); }
+    .dot-queued  { background: var(--status-stopped); }
+
+    @keyframes pulse-working {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    .dot-working.live {
+      animation: pulse-working 2.2s ease-in-out infinite;
+    }
+
+    /* Buttons & Inputs */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 500;
+      padding: 7px 14px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .btn-sm {
+      font-size: 12px;
+      line-height: 16px;
+      padding: 5px 10px;
+      border-radius: 6px;
+    }
+
+    .btn-primary {
+      background: var(--ink-primary);
+      border: 1px solid var(--ink-primary);
+      color: #0b0e0d;
+      font-weight: 600;
+    }
+
+    .btn-primary:hover {
+      background: var(--ink-white);
+    }
+
+    .btn-secondary {
+      background: #1c1e1d;
+      border: 1px solid #353837;
+      color: var(--ink-primary);
+    }
+
+    .btn-secondary:hover {
+      background: #252827;
+      border-color: #4f5251;
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border: 1px solid var(--border-input);
+      color: var(--ink-secondary);
+    }
+
+    .btn-ghost:hover {
+      border-color: #3a3d3c;
+      color: var(--ink-primary);
+    }
+
+    /* Toggle Switch */
+    .toggle-switch {
+      position: relative;
+      width: 36px;
+      height: 20px;
+      flex-shrink: 0;
+      background: #2b2e2d;
+      border: 1px solid #383b3a;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: background 160ms ease, border-color 160ms ease;
+    }
+
+    .toggle-switch[aria-checked="true"] {
+      background: var(--status-working);
+      border-color: var(--status-working);
+    }
+
+    .toggle-knob {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--ink-white);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .toggle-switch[aria-checked="true"] .toggle-knob {
+      transform: translateX(16px);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .section-title {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--ink-label);
+    }
+
+    .section-sub {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-muted);
+    }
+
+    /* =============================================
+       01: MAC COMPOSER WITH ATTACHMENTS & DRAG STATE
+       ============================================= */
+    .composer-showcase {
+      padding: 24px 28px 28px 28px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+      gap: 24px;
+      align-items: end;
+    }
+
+    .composer-state-col {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .state-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .composer-box {
+      background: var(--bg-input);
+      border: 1px solid var(--border-input);
+      border-radius: var(--radius-input);
+      padding: 12px 14px 10px 14px;
+      transition: border-color 150ms ease, background 150ms ease;
+      position: relative;
+    }
+
+    .composer-box:focus-within {
+      border-color: #383b3a;
+    }
+
+    .composer-box.dragging {
+      border: 1px dashed var(--status-working);
+      background: rgba(0, 152, 214, 0.05);
+    }
+
+    .attachment-strip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .attachment-thumb-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      background: #131514;
+      border: 1px solid #2b2e2d;
+      border-radius: 8px;
+      padding: 5px 8px 5px 5px;
+    }
+
+    .attachment-thumb {
+      width: 44px;
+      height: 32px;
+      border-radius: 5px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: #181b1a;
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+
+    .thumb-bar {
+      height: 3px;
+      width: 60%;
+      border-radius: 1px;
+      background: #3d4240;
+    }
+
+    .thumb-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #232726;
+      border-radius: 2px;
+      padding: 2px 3px;
+    }
+
+    .thumb-row-line {
+      height: 2px;
+      width: 14px;
+      background: #6c7270;
+      border-radius: 1px;
+    }
+
+    .thumb-row-err {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--status-failed);
+    }
+
+    .attachment-file-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #131514;
+      border: 1px solid #2b2e2d;
+      border-radius: 8px;
+      padding: 7px 8px 7px 10px;
+    }
+
+    .attachment-file-icon {
+      width: 15px;
+      height: 15px;
+      color: var(--ink-secondary);
+      flex-shrink: 0;
+    }
+
+    .attachment-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .attachment-name {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 15px;
+      color: var(--ink-primary);
+    }
+
+    .attachment-size {
+      font-size: 11px;
+      line-height: 14px;
+      color: var(--ink-muted);
+    }
+
+    .attachment-remove {
+      width: 20px;
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: none;
+      border-radius: 4px;
+      color: var(--ink-muted);
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .attachment-remove:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--ink-primary);
+    }
+
+    .attachment-remove svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    .composer-textarea {
+      width: 100%;
+      background: transparent;
+      border: none;
+      outline: none;
+      resize: none;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 20px;
+      min-height: 40px;
+    }
+
+    .composer-textarea::placeholder {
+      color: var(--ink-placeholder);
+    }
+
+    .composer-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .composer-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: var(--ink-secondary);
+      cursor: pointer;
+      transition: color 140ms ease, background 140ms ease;
+    }
+
+    .icon-btn:hover {
+      color: var(--ink-primary);
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .icon-btn svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    .picker-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 4px 8px;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      cursor: pointer;
+    }
+
+    .picker-btn:hover {
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--ink-primary);
+    }
+
+    .picker-btn svg {
+      width: 12px;
+      height: 12px;
+      color: var(--ink-muted);
+    }
+
+    .btn-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 6px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--ink-primary);
+      border: 1px solid var(--ink-primary);
+      color: #0b0e0d;
+    }
+
+    .btn-action:hover {
+      background: var(--ink-white);
+    }
+
+    .btn-action svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    .composer-hints {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 6px;
+      padding: 0 2px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-muted);
+    }
+
+    .composer-hints-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .kbd-hint {
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .drop-overlay {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 126px;
+      text-align: center;
+      color: var(--ink-primary);
+    }
+
+    .drop-overlay-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: rgba(0, 152, 214, 0.14);
+      border: 1px solid rgba(0, 152, 214, 0.35);
+      color: var(--status-working);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .drop-overlay-icon svg {
+      width: 16px;
+      height: 16px;
+    }
+
+    .drop-overlay-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .drop-overlay-sub {
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    /* =============================================
+       02: MAC SETTINGS — CONNECTED TOOLS & RULES
+       ============================================= */
+    .settings-body {
+      padding: 20px 22px 24px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .tools-list {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-input);
+      overflow: hidden;
+    }
+
+    .tool-setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 14px;
+      border-bottom: 1px solid #1a1c1b;
+      transition: opacity 150ms ease;
+    }
+
+    .tool-setting-row:last-child {
+      border-bottom: none;
+    }
+
+    .tool-setting-row.off .tool-perm-select {
+      opacity: 0.4;
+      pointer-events: none;
+    }
+
+    .tool-id {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .tool-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: #191c1b;
+      border: 1px solid #2a2d2c;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink-row);
+      flex-shrink: 0;
+    }
+
+    .tool-mark svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    .tool-name-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .tool-name {
+      font-size: 14px;
+      line-height: 19px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .tool-sub {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-muted);
+    }
+
+    .tool-controls {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .tool-perm-select {
+      appearance: none;
+      background: #171918 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23858585' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") no-repeat right 9px center;
+      border: 1px solid var(--border-input);
+      border-radius: 6px;
+      padding: 5px 28px 5px 10px;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      line-height: 16px;
+      cursor: pointer;
+      outline: none;
+      transition: border-color 140ms ease, color 140ms ease;
+    }
+
+    .tool-perm-select:hover,
+    .tool-perm-select:focus {
+      border-color: #3d413f;
+      color: var(--ink-primary);
+    }
+
+    .info-note {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 12px;
+      background: #111312;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-secondary);
+    }
+
+    .info-note svg {
+      width: 14px;
+      height: 14px;
+      color: var(--ink-muted);
+      flex-shrink: 0;
+    }
+
+    .setting-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-input);
+      padding: 14px 15px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .setting-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .setting-label {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      cursor: pointer;
+    }
+
+    .setting-help {
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--ink-secondary);
+    }
+
+    /* =============================================
+       03: MAC SCHEDULES & NEW SCHEDULE SHEET
+       ============================================= */
+    .main-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-window);
+    }
+
+    .main-header {
+      padding: 16px 26px;
+      border-bottom: 1px solid #161817;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .main-title {
+      font-size: 16px;
+      line-height: 22px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .main-sub {
+      font-size: 12px;
+      color: var(--ink-header);
+      margin-top: 2px;
+    }
+
+    .schedules-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.85fr);
+      min-height: 460px;
+    }
+
+    .schedules-list-pane {
+      padding: 20px 24px 24px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      border-right: 1px solid #161817;
+    }
+
+    .schedule-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-input);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: opacity 150ms ease, border-color 150ms ease;
+    }
+
+    .schedule-card.paused {
+      opacity: 0.62;
+    }
+
+    .schedule-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .schedule-info {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .schedule-name {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .schedule-meta {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-secondary);
+    }
+
+    .meta-sep {
+      color: #444746;
+    }
+
+    .schedule-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 9px;
+      border-top: 1px solid #191b1a;
+      flex-wrap: wrap;
+    }
+
+    .schedule-result {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--ink-secondary);
+    }
+
+    .result-pass {
+      color: #4ade80;
+    }
+
+    /* New Schedule Sheet Pane */
+    .sheet-pane {
+      background: #0e1110;
+      padding: 20px 22px 24px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .sheet-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .sheet-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .form-label {
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 500;
+      color: var(--ink-label);
+    }
+
+    .field-input,
+    .field-select,
+    .field-textarea {
+      width: 100%;
+      background: var(--bg-card);
+      border: 1px solid var(--border-input);
+      border-radius: 8px;
+      padding: 8px 11px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 19px;
+      outline: none;
+      transition: border-color 140ms ease;
+    }
+
+    .field-textarea {
+      resize: vertical;
+      min-height: 70px;
+    }
+
+    .field-select {
+      appearance: none;
+      background: var(--bg-card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23858585' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") no-repeat right 11px center;
+      padding-right: 30px;
+      cursor: pointer;
+    }
+
+    .field-input:focus,
+    .field-select:focus,
+    .field-textarea:focus {
+      border-color: #3f4341;
+    }
+
+    .field-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .sheet-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: auto;
+      padding-top: 8px;
+    }
+
+    /* =============================================
+       04, 05, 06: IPHONE FRAMES
+       ============================================= */
+    .iphone-frame {
+      width: 372px;
+      max-width: 100%;
+      height: 750px;
+      background: var(--bg-window);
+      border: 1px solid #2f3130;
+      border-radius: 44px;
+      box-shadow: var(--shadow-window), inset 0 0 0 6px #161817;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .iphone-screen {
+      flex: 1;
+      background: var(--bg-window);
+      border-radius: 38px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .iphone-statusbar {
+      height: 44px;
+      padding: 12px 22px 0 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      flex-shrink: 0;
+      position: relative;
+    }
+
+    .dynamic-island {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 96px;
+      height: 24px;
+      background: #000000;
+      border-radius: 99px;
+    }
+
+    .iphone-header {
+      padding: 8px 16px 12px 16px;
+      border-bottom: 1px solid #161817;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .iphone-header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .iphone-title {
+      font-size: 15px;
+      line-height: 20px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .iphone-sub {
+      font-size: 12px;
+      color: var(--ink-header);
+    }
+
+    .iphone-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 14px 20px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .iphone-scroll::-webkit-scrollbar {
+      width: 4px;
+    }
+    .iphone-scroll::-webkit-scrollbar-thumb {
+      background: #242625;
+      border-radius: 2px;
+    }
+
+    .home-indicator {
+      position: absolute;
+      bottom: 6px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 112px;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.25);
+      pointer-events: none;
+    }
+
+    /* iPhone Orchestrator Chat */
+    .mob-user-turn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+    }
+
+    .mob-user-bubble {
+      max-width: 88%;
+      background: var(--bg-bubble);
+      border-radius: 14px;
+      padding: 10px 13px;
+      font-size: 13.5px;
+      line-height: 20px;
+      color: var(--ink-primary);
+    }
+
+    .mob-meta {
+      font-size: 11px;
+      color: var(--ink-time);
+    }
+
+    .mob-agent-turn {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .mob-agent-text {
+      font-size: 13.5px;
+      line-height: 21px;
+      color: var(--ink-primary);
+    }
+
+    .tool-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .tool-row-wrap {
+      background: var(--bg-tool);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+
+    .tool-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      background: transparent;
+      border: none;
+      color: var(--ink-row);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      line-height: 17px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .tool-row-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .tool-icon {
+      width: 13px;
+      height: 13px;
+      color: var(--ink-muted);
+      flex-shrink: 0;
+    }
+
+    .tool-chevron {
+      width: 13px;
+      height: 13px;
+      color: var(--ink-muted);
+      transition: transform 150ms ease;
+      flex-shrink: 0;
+    }
+
+    .tool-row-wrap.open .tool-chevron {
+      transform: rotate(90deg);
+    }
+
+    .tool-detail {
+      display: none;
+      padding: 7px 10px 9px 30px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 16px;
+      color: var(--ink-muted);
+      border-top: 1px solid #242625;
+    }
+
+    .tool-row-wrap.open .tool-detail {
+      display: block;
+    }
+
+    .iphone-composer {
+      flex-shrink: 0;
+      padding: 10px 12px 22px 12px;
+      background: rgba(11, 14, 13, 0.96);
+      border-top: 1px solid #1b1d1c;
+    }
+
+    .iphone-composer-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-input);
+      border-radius: 12px;
+      padding: 6px 6px 6px 10px;
+    }
+
+    .iphone-composer-input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 18px;
+    }
+
+    .iphone-composer-input::placeholder {
+      color: var(--ink-placeholder);
+    }
+
+    .iphone-send-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--ink-primary);
+      border: none;
+      color: #0b0e0d;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .iphone-send-btn svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    /* iPhone Project Chat List */
+    .mob-chat-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .mob-chat-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 11px 12px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      text-align: left;
+      cursor: pointer;
+      transition: border-color 140ms ease;
+    }
+
+    .mob-chat-row:hover {
+      border-color: #343736;
+    }
+
+    .mob-chat-row.pinned {
+      background: #141716;
+      border-color: #262928;
+    }
+
+    .mob-chat-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .mob-chat-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .mob-chat-time {
+      font-size: 11px;
+      color: var(--ink-time);
+    }
+
+    .mob-chat-preview {
+      font-size: 12.5px;
+      line-height: 17px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .iphone-tabbar {
+      flex-shrink: 0;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      padding: 8px 12px 20px 12px;
+      background: rgba(11, 14, 13, 0.96);
+      border-top: 1px solid #1b1d1c;
+    }
+
+    .iphone-tab {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+
+    .iphone-tab.active {
+      color: var(--ink-primary);
+    }
+
+    .iphone-tab svg {
+      width: 17px;
+      height: 17px;
+    }
+
+    /* iPhone Lock-Screen Notification */
+    .lockscreen-bg {
+      background:
+        radial-gradient(circle at 50% 18%, rgba(0, 152, 214, 0.14), transparent 52%),
+        radial-gradient(circle at 80% 72%, rgba(212, 167, 44, 0.08), transparent 45%),
+        linear-gradient(180deg, #0d1110 0%, #070908 100%);
+    }
+
+    .lock-clock-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding-top: 28px;
+      padding-bottom: 26px;
+      user-select: none;
+    }
+
+    .lock-date {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink-row);
+      margin-bottom: 2px;
+    }
+
+    .lock-time {
+      font-size: 64px;
+      line-height: 68px;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      color: var(--ink-white);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .lock-notif-area {
+      padding: 0 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .lock-notif-card {
+      background: rgba(24, 27, 26, 0.92);
+      backdrop-filter: blur(18px);
+      border: 1px solid #2e3230;
+      border-radius: 18px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+    }
+
+    .lock-notif-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .lock-notif-app {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+    }
+
+    .lock-app-icon {
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      background: #0b0e0d;
+      border: 1px solid #2d302f;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink-primary);
+    }
+
+    .lock-app-icon svg {
+      width: 11px;
+      height: 13px;
+    }
+
+    .lock-notif-body {
+      font-size: 14px;
+      line-height: 20px;
+      color: var(--ink-primary);
+    }
+
+    .lock-notif-body strong {
+      color: var(--ink-white);
+      font-weight: 600;
+    }
+
+    .lock-notif-actions {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 7px;
+      margin-top: 2px;
+    }
+
+    .lock-action-btn {
+      background: #232726;
+      border: 1px solid #353937;
+      border-radius: 9px;
+      padding: 8px 6px;
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+
+    .lock-action-btn:hover {
+      background: #2d3230;
+      border-color: #4b504e;
+    }
+
+    .lock-action-btn.primary {
+      background: var(--ink-primary);
+      border-color: var(--ink-primary);
+      color: #0b0e0d;
+      font-weight: 600;
+    }
+
+    .lock-notif-status {
+      font-size: 12px;
+      color: var(--ink-secondary);
+      display: none;
+    }
+
+    .lock-bottom-shortcuts {
+      margin-top: auto;
+      padding: 0 34px 32px 34px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .lock-shortcut {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink-row);
+    }
+
+    .lock-shortcut svg {
+      width: 17px;
+      height: 17px;
+    }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .composer-showcase,
+      .pair-row,
+      .schedules-split {
+        grid-template-columns: 1fr;
+      }
+      .schedules-list-pane {
+        border-right: none;
+        border-bottom: 1px solid #161817;
+      }
+      .sidebar {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="canvas">
+
+    <!-- ===========================================
+         01: MAC — MESSAGE COMPOSER WITH ATTACHMENTS & DRAG
+         =========================================== -->
+    <section class="screen-block" aria-label="Mac: Message composer with attachments">
+      <div class="screen-label">
+        <span class="screen-label-num">01</span>
+        <span>Mac — Message box (composer) with attachments &amp; drag-to-drop</span>
+      </div>
+
+      <div class="settings-window">
+        <header class="settings-titlebar">
+          <div class="traffic-lights" aria-hidden="true">
+            <span class="traffic-dot close"></span>
+            <span class="traffic-dot min"></span>
+            <span class="traffic-dot max"></span>
+          </div>
+          <h2 class="settings-title">Composer — Kiln</h2>
+          <span class="settings-project-pill">
+            <span class="status-dot dot-working live"></span>
+            <span>Sonnet 5.5</span>
+          </span>
+        </header>
+
+        <div class="composer-showcase">
+          <!-- Attached state -->
+          <div class="composer-state-col">
+            <div class="state-caption">
+              <span>With attachments added</span>
+              <span id="attach-count">2 attached</span>
+            </div>
+
+            <div class="composer-box" id="mac-composer-box">
+              <div class="attachment-strip" id="attachment-strip">
+                <!-- Screenshot thumbnail chip -->
+                <div class="attachment-thumb-chip" data-attachment="settings-bug.png">
+                  <div class="attachment-thumb" aria-hidden="true">
+                    <div class="thumb-bar"></div>
+                    <div class="thumb-row">
+                      <span class="thumb-row-line"></span>
+                      <span class="thumb-row-err"></span>
+                    </div>
+                  </div>
+                  <div class="attachment-meta">
+                    <span class="attachment-name">settings-bug.png</span>
+                    <span class="attachment-size">184 KB</span>
+                  </div>
+                  <button class="attachment-remove" type="button" aria-label="Remove settings-bug.png">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+                  </button>
+                </div>
+
+                <!-- File chip -->
+                <div class="attachment-file-chip" data-attachment="error.log">
+                  <svg class="attachment-file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <line x1="16" y1="13" x2="8" y2="13" />
+                    <line x1="16" y1="17" x2="8" y2="17" />
+                  </svg>
+                  <div class="attachment-meta">
+                    <span class="attachment-name">error.log</span>
+                    <span class="attachment-size">14 KB</span>
+                  </div>
+                  <button class="attachment-remove" type="button" aria-label="Remove error.log">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+                  </button>
+                </div>
+              </div>
+
+              <textarea class="composer-textarea" rows="2" placeholder="Ask Kiln…">The dark mode toggle flickers on launch — screenshot and console log attached.</textarea>
+
+              <div class="composer-toolbar">
+                <div class="composer-left">
+                  <button class="icon-btn" id="btn-attach-file" type="button" title="Attach file" aria-label="Attach file">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                    </svg>
+                  </button>
+
+                  <button class="picker-btn" type="button">
+                    <span>Sonnet 5.5</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+                  </button>
+
+                  <button class="picker-btn" type="button">
+                    <span>Ask before edits</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+                  </button>
+                </div>
+
+                <button class="btn-action" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5" /><polyline points="5 12 12 5 19 12" /></svg>
+                  <span>Send</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="composer-hints">
+              <div class="composer-hints-left">
+                <span><span class="kbd-hint">/</span> commands</span>
+                <span><span class="kbd-hint">@</span> file mentions</span>
+              </div>
+              <span>Enter to send</span>
+            </div>
+          </div>
+
+          <!-- Dragging state -->
+          <div class="composer-state-col">
+            <div class="state-caption">
+              <span>While dragging files over composer</span>
+            </div>
+
+            <div class="composer-box dragging">
+              <div class="drop-overlay">
+                <span class="drop-overlay-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="17 8 12 3 7 8" />
+                    <line x1="12" y1="3" x2="12" y2="15" />
+                  </svg>
+                </span>
+                <div class="drop-overlay-title">Drop files or images here</div>
+                <div class="drop-overlay-sub">PNG, JPG, logs, diffs, or code files</div>
+              </div>
+            </div>
+
+            <div class="composer-hints">
+              <span>Release to attach to this message</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===========================================
+         02: MAC — CONNECTED TOOLS & APP SETTINGS (RULES AND SKILLS)
+         =========================================== -->
+    <section class="screen-block" aria-label="Mac: Connected tools and Your rules and skills">
+      <div class="screen-label">
+        <span class="screen-label-num">02</span>
+        <span>Mac — Project settings (Connected tools) &amp; App settings (Your rules and skills)</span>
+      </div>
+
+      <div class="pair-row">
+        <!-- Project Settings: Connected tools -->
+        <aside class="settings-window">
+          <header class="settings-titlebar">
+            <div class="traffic-lights" aria-hidden="true">
+              <span class="traffic-dot close"></span>
+              <span class="traffic-dot min"></span>
+              <span class="traffic-dot max"></span>
+            </div>
+            <h2 class="settings-title">Project Settings</h2>
+            <span class="settings-project-pill">
+              <span class="status-dot dot-done"></span>
+              <span>Kiln</span>
+            </span>
+          </header>
+
+          <div class="settings-body">
+            <div class="section-head">
+              <h3 class="section-title">Connected tools</h3>
+              <span class="section-sub">4 connected</span>
+            </div>
+
+            <div class="tools-list">
+              <!-- Linear -->
+              <div class="tool-setting-row">
+                <div class="tool-id">
+                  <span class="tool-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><line x1="5.6" y1="18.4" x2="18.4" y2="5.6" /></svg>
+                  </span>
+                  <div class="tool-name-wrap">
+                    <span class="tool-name">Linear</span>
+                    <span class="tool-sub">Issues &amp; cycles</span>
+                  </div>
+                </div>
+                <div class="tool-controls">
+                  <select class="tool-perm-select" aria-label="Linear permission">
+                    <option selected>Ask me each time</option>
+                    <option>Runs without asking</option>
+                  </select>
+                  <button class="toggle-switch tool-toggle" type="button" role="switch" aria-checked="true" aria-label="Allow agents to use Linear">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Notebook -->
+              <div class="tool-setting-row">
+                <div class="tool-id">
+                  <span class="tool-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>
+                  </span>
+                  <div class="tool-name-wrap">
+                    <span class="tool-name">Notebook</span>
+                    <span class="tool-sub">Notes &amp; specs</span>
+                  </div>
+                </div>
+                <div class="tool-controls">
+                  <select class="tool-perm-select" aria-label="Notebook permission">
+                    <option selected>Ask me each time</option>
+                    <option>Runs without asking</option>
+                  </select>
+                  <button class="toggle-switch tool-toggle" type="button" role="switch" aria-checked="true" aria-label="Allow agents to use Notebook">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- GitHub -->
+              <div class="tool-setting-row">
+                <div class="tool-id">
+                  <span class="tool-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M13 6h3a2 2 0 0 1 2 2v7" /><line x1="6" y1="9" x2="6" y2="21" /></svg>
+                  </span>
+                  <div class="tool-name-wrap">
+                    <span class="tool-name">GitHub</span>
+                    <span class="tool-sub">PRs &amp; checks</span>
+                  </div>
+                </div>
+                <div class="tool-controls">
+                  <select class="tool-perm-select" aria-label="GitHub permission">
+                    <option selected>Ask me each time</option>
+                    <option>Runs without asking</option>
+                  </select>
+                  <button class="toggle-switch tool-toggle" type="button" role="switch" aria-checked="true" aria-label="Allow agents to use GitHub">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Calendar -->
+              <div class="tool-setting-row off">
+                <div class="tool-id">
+                  <span class="tool-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /></svg>
+                  </span>
+                  <div class="tool-name-wrap">
+                    <span class="tool-name">Calendar</span>
+                    <span class="tool-sub">Events &amp; reminders</span>
+                  </div>
+                </div>
+                <div class="tool-controls">
+                  <select class="tool-perm-select" aria-label="Calendar permission">
+                    <option selected>Ask me each time</option>
+                    <option>Runs without asking</option>
+                  </select>
+                  <button class="toggle-switch tool-toggle" type="button" role="switch" aria-checked="false" aria-label="Allow agents to use Calendar">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="info-note">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" /><line x1="12" y1="16" x2="12" y2="12" /><line x1="12" y1="8" x2="12.01" y2="8" />
+              </svg>
+              <span>Agents get only the tools you switch on here.</span>
+            </div>
+          </div>
+        </aside>
+
+        <!-- App Settings: Your rules and skills -->
+        <aside class="settings-window">
+          <header class="settings-titlebar">
+            <div class="traffic-lights" aria-hidden="true">
+              <span class="traffic-dot close"></span>
+              <span class="traffic-dot min"></span>
+              <span class="traffic-dot max"></span>
+            </div>
+            <h2 class="settings-title">Hecate Settings</h2>
+            <span class="settings-project-pill">App</span>
+          </header>
+
+          <div class="settings-body">
+            <div class="section-head">
+              <h3 class="section-title">Your rules and skills</h3>
+              <span class="section-sub">~/.claude</span>
+            </div>
+
+            <div class="setting-card">
+              <div class="setting-copy">
+                <label class="setting-label" for="rules-skills-toggle">Agents load your rules and skills</label>
+                <p class="setting-help">12 skills · rules from your Claude setup</p>
+              </div>
+              <button
+                class="toggle-switch simple-toggle"
+                id="rules-skills-toggle"
+                type="button"
+                role="switch"
+                aria-checked="true"
+                aria-label="Agents load your rules and skills"
+              >
+                <span class="toggle-knob"></span>
+              </button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ===========================================
+         03: MAC — SCHEDULES SCREEN & NEW SCHEDULE SHEET
+         =========================================== -->
+    <section class="screen-block" aria-label="Mac: Schedules screen and New schedule sheet">
+      <div class="screen-label">
+        <span class="screen-label-num">03</span>
+        <span>Mac — Schedules &amp; New schedule sheet</span>
+      </div>
+
+      <main class="app-window">
+        <!-- Sidebar -->
+        <aside class="sidebar" aria-label="Projects and navigation">
+          <div class="window-controls">
+            <div class="traffic-lights" aria-hidden="true">
+              <span class="traffic-dot close"></span>
+              <span class="traffic-dot min"></span>
+              <span class="traffic-dot max"></span>
+            </div>
+            <span class="brand-mark">
+              <svg viewBox="0 0 24 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 4v18" />
+                <path d="M7 15c0-3.2 2.4-5 5-5s4.5 1.8 4.5 5v5c0 2.2 1.2 3.5 3 3.5" />
+              </svg>
+              Hecate
+            </span>
+          </div>
+
+          <button class="btn-new" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+            <span>New</span>
+          </button>
+
+          <nav class="sidebar-nav" aria-label="Agent conversations">
+            <button class="nav-row" type="button">
+              <span class="nav-row-left">
+                <span class="status-dot dot-working live"></span>
+                <span class="nav-row-name">Orchestrator</span>
+              </span>
+              <span class="nav-row-meta">now</span>
+            </button>
+
+            <div class="sidebar-section-label">Projects</div>
+
+            <button class="nav-row" type="button">
+              <span class="nav-row-left">
+                <span class="status-dot dot-done"></span>
+                <span class="nav-row-name">Kiln</span>
+              </span>
+              <span class="nav-row-meta">done</span>
+            </button>
+
+            <button class="nav-row" type="button">
+              <span class="nav-row-left">
+                <span class="status-dot dot-queued"></span>
+                <span class="nav-row-name">Atlas</span>
+              </span>
+              <span class="nav-row-meta">queued</span>
+            </button>
+
+            <button class="nav-row" type="button">
+              <span class="nav-row-left">
+                <span class="status-dot dot-working live"></span>
+                <span class="nav-row-name">Orchard</span>
+              </span>
+              <span class="nav-row-meta">working</span>
+            </button>
+
+            <div class="sidebar-divider">
+              <button class="nav-row active" type="button" aria-current="page">
+                <span class="nav-row-left">
+                  <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><polyline points="12 7 12 12 15 15" /></svg>
+                  <span class="nav-row-name">Schedules</span>
+                </span>
+                <span class="nav-row-meta">3</span>
+              </button>
+
+              <button class="nav-row" type="button">
+                <span class="nav-row-left">
+                  <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /></svg>
+                  <span class="nav-row-name">Inbox</span>
+                </span>
+                <span class="inbox-badge">2</span>
+              </button>
+            </div>
+          </nav>
+
+          <div class="sidebar-footer">
+            <div class="costs-label">Costs</div>
+            <div class="costs-value">$4.12 of $25 this month</div>
+            <div class="costs-bar" aria-hidden="true">
+              <div class="costs-bar-fill"></div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Schedules Main Column -->
+        <div class="main-col">
+          <header class="main-header">
+            <div>
+              <h1 class="main-title">Schedules</h1>
+              <div class="main-sub">Recurring and one-off tasks run by your agents</div>
+            </div>
+            <button class="btn btn-primary btn-sm" id="focus-new-schedule" type="button">+ New schedule</button>
+          </header>
+
+          <div class="schedules-split">
+            <!-- Scheduled Tasks List -->
+            <div class="schedules-list-pane" id="mac-schedules-list">
+              <!-- Item 1 -->
+              <article class="schedule-card">
+                <div class="schedule-top">
+                  <div class="schedule-info">
+                    <div class="schedule-name">Weekly dependency update</div>
+                    <div class="schedule-meta">
+                      <span>Kiln</span>
+                      <span class="meta-sep">·</span>
+                      <span>Mondays 9:00</span>
+                      <span class="meta-sep">·</span>
+                      <span>next in 2 days</span>
+                    </div>
+                  </div>
+                  <button class="toggle-switch schedule-toggle" type="button" role="switch" aria-checked="true" aria-label="Toggle Weekly dependency update">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+                <div class="schedule-bottom">
+                  <span class="schedule-result">
+                    <span class="status-dot dot-done"></span>
+                    <span class="result-pass">Last passed</span>
+                    <span class="meta-sep">·</span>
+                    <span>5 days ago · 3 packages bumped</span>
+                  </span>
+                  <button class="btn btn-secondary btn-sm run-now-btn" type="button">Run now</button>
+                </div>
+              </article>
+
+              <!-- Item 2 -->
+              <article class="schedule-card">
+                <div class="schedule-top">
+                  <div class="schedule-info">
+                    <div class="schedule-name">Nightly test run</div>
+                    <div class="schedule-meta">
+                      <span>Atlas</span>
+                      <span class="meta-sep">·</span>
+                      <span>every day 2:00</span>
+                      <span class="meta-sep">·</span>
+                      <span>last passed</span>
+                    </div>
+                  </div>
+                  <button class="toggle-switch schedule-toggle" type="button" role="switch" aria-checked="true" aria-label="Toggle Nightly test run">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+                <div class="schedule-bottom">
+                  <span class="schedule-result">
+                    <span class="status-dot dot-done"></span>
+                    <span class="result-pass">Last passed</span>
+                    <span class="meta-sep">·</span>
+                    <span>Today 02:04 · 142 tests green</span>
+                  </span>
+                  <button class="btn btn-secondary btn-sm run-now-btn" type="button">Run now</button>
+                </div>
+              </article>
+
+              <!-- Item 3 -->
+              <article class="schedule-card">
+                <div class="schedule-top">
+                  <div class="schedule-info">
+                    <div class="schedule-name">Release notes draft</div>
+                    <div class="schedule-meta">
+                      <span>Orchard</span>
+                      <span class="meta-sep">·</span>
+                      <span>once, Dec 12 10:00</span>
+                    </div>
+                  </div>
+                  <button class="toggle-switch schedule-toggle" type="button" role="switch" aria-checked="true" aria-label="Toggle Release notes draft">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+                <div class="schedule-bottom">
+                  <span class="schedule-result">
+                    <span class="status-dot dot-queued"></span>
+                    <span>Not run yet</span>
+                    <span class="meta-sep">·</span>
+                    <span>Scheduled once</span>
+                  </span>
+                  <button class="btn btn-secondary btn-sm run-now-btn" type="button">Run now</button>
+                </div>
+              </article>
+            </div>
+
+            <!-- New Schedule Sheet -->
+            <form class="sheet-pane" id="new-schedule-form">
+              <div class="sheet-header">
+                <span class="sheet-title">New schedule</span>
+                <span class="section-sub">Sheet</span>
+              </div>
+
+              <div class="form-field">
+                <label class="form-label" for="sched-brief">Brief</label>
+                <textarea class="field-textarea" id="sched-brief" placeholder="What should the agent do?">Check for outdated dependencies, open a PR if tests stay green.</textarea>
+              </div>
+
+              <div class="form-field">
+                <label class="form-label" for="sched-project">Project</label>
+                <select class="field-select" id="sched-project">
+                  <option>Kiln</option>
+                  <option>Atlas</option>
+                  <option>Orchard</option>
+                  <option>Forge</option>
+                </select>
+              </div>
+
+              <div class="field-grid-2">
+                <div class="form-field">
+                  <label class="form-label" for="sched-when">When</label>
+                  <select class="field-select" id="sched-when">
+                    <option value="once at a time">Once at a time</option>
+                    <option value="every day">Every day</option>
+                    <option value="weekdays">Weekdays</option>
+                    <option value="every week on a day" selected>Every week on a day</option>
+                    <option value="every N hours">Every N hours</option>
+                  </select>
+                </div>
+
+                <div class="form-field">
+                  <label class="form-label" for="sched-time">Time</label>
+                  <input class="field-input" id="sched-time" type="time" value="09:00" />
+                </div>
+              </div>
+
+              <div class="sheet-actions">
+                <button class="btn btn-ghost btn-sm" type="reset">Clear</button>
+                <button class="btn btn-primary btn-sm" type="submit">Create schedule</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </main>
+    </section>
+
+    <!-- ===========================================
+         04: IPHONE — ORCHESTRATOR CHAT & PROJECT CHAT LIST
+         =========================================== -->
+    <div class="iphone-row">
+      <!-- 04a: iPhone Orchestrator Chat -->
+      <section class="screen-block" aria-label="iPhone: Orchestrator chat">
+        <div class="screen-label">
+          <span class="screen-label-num">04a</span>
+          <span>iPhone — Orchestrator chat</span>
+        </div>
+
+        <div class="iphone-frame">
+          <div class="iphone-screen">
+            <div class="iphone-statusbar">
+              <span>9:41</span>
+              <div class="dynamic-island" aria-hidden="true"></div>
+              <span>5G · 92%</span>
+            </div>
+
+            <header class="iphone-header">
+              <div class="iphone-header-left">
+                <span class="status-dot dot-working live"></span>
+                <div>
+                  <div class="iphone-title">Orchestrator</div>
+                  <div class="iphone-sub">2 active tasks</div>
+                </div>
+              </div>
+              <span class="iphone-sub">Sonnet 5.5</span>
+            </header>
+
+            <div class="iphone-scroll">
+              <div class="mob-user-turn">
+                <div class="mob-user-bubble">
+                  Get the parser tests green in Forge, then update Atlas's README with the new test count.
+                </div>
+                <span class="mob-meta">13:27</span>
+              </div>
+
+              <div class="mob-agent-turn">
+                <p class="mob-agent-text">
+                  I'll start Forge on the parser tests first, then queue Atlas to update its README once Forge passes.
+                </p>
+
+                <div class="tool-stack">
+                  <div class="tool-row-wrap">
+                    <button class="tool-row" type="button" aria-expanded="false">
+                      <span class="tool-row-left">
+                        <svg class="tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></svg>
+                        <span>Started agent in Forge</span>
+                      </span>
+                      <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                    </button>
+                    <div class="tool-detail">session: forge-04 · branch: fix/parser-edge-cases</div>
+                  </div>
+
+                  <div class="tool-row-wrap">
+                    <button class="tool-row" type="button" aria-expanded="false">
+                      <span class="tool-row-left">
+                        <svg class="tool-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                        <span>Forge progress: 2 failing → 0 failing</span>
+                      </span>
+                      <svg class="tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                    </button>
+                    <div class="tool-detail">pytest tests/parser — 48 passed in 1.42s</div>
+                  </div>
+                </div>
+
+                <p class="mob-agent-text">
+                  Forge is green. Starting Atlas now to update the test count in <span style="font-family:var(--font-mono);font-size:12px;">README.md</span>.
+                </p>
+              </div>
+            </div>
+
+            <div class="iphone-composer">
+              <div class="iphone-composer-box">
+                <button class="icon-btn" type="button" aria-label="Attach">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg>
+                </button>
+                <input class="iphone-composer-input" type="text" placeholder="Ask the orchestrator…" aria-label="Message the orchestrator" />
+                <button class="iphone-send-btn" type="button" aria-label="Send">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5" /><polyline points="5 12 12 5 19 12" /></svg>
+                </button>
+              </div>
+            </div>
+            <div class="home-indicator" aria-hidden="true"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 04b: iPhone Project Chat List -->
+      <section class="screen-block" aria-label="iPhone: Project chat list">
+        <div class="screen-label">
+          <span class="screen-label-num">04b</span>
+          <span>iPhone — Project chats</span>
+        </div>
+
+        <div class="iphone-frame">
+          <div class="iphone-screen">
+            <div class="iphone-statusbar">
+              <span>9:41</span>
+              <div class="dynamic-island" aria-hidden="true"></div>
+              <span>5G · 92%</span>
+            </div>
+
+            <header class="iphone-header">
+              <div class="iphone-header-left">
+                <span class="brand-mark" style="color:var(--ink-primary);font-size:15px;font-weight:600;">
+                  <svg viewBox="0 0 24 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v18" /><path d="M7 15c0-3.2 2.4-5 5-5s4.5 1.8 4.5 5v5c0 2.2 1.2 3.5 3 3.5" /></svg>
+                  Hecate
+                </span>
+              </div>
+              <span class="iphone-sub">$4.12 / $25</span>
+            </header>
+
+            <div class="iphone-scroll">
+              <div class="mob-chat-list">
+                <button class="mob-chat-row pinned" type="button">
+                  <div class="mob-chat-top">
+                    <span class="mob-chat-name"><span class="status-dot dot-working live"></span>Orchestrator</span>
+                    <span class="mob-chat-time">now</span>
+                  </div>
+                  <div class="mob-chat-preview">Forge is green. Starting Atlas now to update README…</div>
+                </button>
+
+                <div class="section-title" style="padding:4px 2px 0 2px;">Projects</div>
+
+                <button class="mob-chat-row" type="button">
+                  <div class="mob-chat-top">
+                    <span class="mob-chat-name"><span class="status-dot dot-waiting"></span>Kiln</span>
+                    <span class="mob-chat-time">2m</span>
+                  </div>
+                  <div class="mob-chat-preview">Asks: Use the system setting as default?</div>
+                </button>
+
+                <button class="mob-chat-row" type="button">
+                  <div class="mob-chat-top">
+                    <span class="mob-chat-name"><span class="status-dot dot-working live"></span>Forge</span>
+                    <span class="mob-chat-time">4m</span>
+                  </div>
+                  <div class="mob-chat-preview">48 parser tests passing · ready to push</div>
+                </button>
+
+                <button class="mob-chat-row" type="button">
+                  <div class="mob-chat-top">
+                    <span class="mob-chat-name"><span class="status-dot dot-queued"></span>Atlas</span>
+                    <span class="mob-chat-time">12m</span>
+                  </div>
+                  <div class="mob-chat-preview">Queued · Update README test count</div>
+                </button>
+
+                <button class="mob-chat-row" type="button">
+                  <div class="mob-chat-top">
+                    <span class="mob-chat-name"><span class="status-dot dot-done"></span>Orchard</span>
+                    <span class="mob-chat-time">1h</span>
+                  </div>
+                  <div class="mob-chat-preview">Verdict passed · Ready to ship</div>
+                </button>
+
+                <button class="mob-chat-row" type="button">
+                  <div class="mob-chat-top">
+                    <span class="mob-chat-name"><span class="status-dot dot-failed"></span>Abacus</span>
+                    <span class="mob-chat-time">3h</span>
+                  </div>
+                  <div class="mob-chat-preview">Failed: missing local signing secret</div>
+                </button>
+              </div>
+            </div>
+
+            <nav class="iphone-tabbar" aria-label="App tabs">
+              <div class="iphone-tab active">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+                <span>Chats</span>
+              </div>
+              <div class="iphone-tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><polyline points="12 7 12 12 15 15" /></svg>
+                <span>Schedules</span>
+              </div>
+              <div class="iphone-tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /></svg>
+                <span>Inbox</span>
+              </div>
+            </nav>
+            <div class="home-indicator" aria-hidden="true"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ===========================================
+         05 & 06: IPHONE LOCK-SCREEN NOTIFICATION & SCHEDULES LIST
+         =========================================== -->
+    <div class="iphone-row">
+      <!-- 05: iPhone Lock-Screen Notification -->
+      <section class="screen-block" aria-label="iPhone: Lock-screen notification">
+        <div class="screen-label">
+          <span class="screen-label-num">05</span>
+          <span>iPhone — Lock-screen notification</span>
+        </div>
+
+        <div class="iphone-frame">
+          <div class="iphone-screen lockscreen-bg">
+            <div class="iphone-statusbar">
+              <span></span>
+              <div class="dynamic-island" aria-hidden="true"></div>
+              <span>5G · 92%</span>
+            </div>
+
+            <div class="lock-clock-wrap">
+              <div class="lock-date">Tuesday, May 12</div>
+              <div class="lock-time">9:41</div>
+            </div>
+
+            <div class="lock-notif-area">
+              <div class="lock-notif-card" id="lock-notif-card">
+                <div class="lock-notif-head">
+                  <span class="lock-notif-app">
+                    <span class="lock-app-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 28" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v18" /><path d="M7 15c0-3.2 2.4-5 5-5s4.5 1.8 4.5 5v5c0 2.2 1.2 3.5 3 3.5" /></svg>
+                    </span>
+                    <span>Hecate</span>
+                  </span>
+                  <span class="mob-chat-time">now</span>
+                </div>
+
+                <div class="lock-notif-body">
+                  <strong>Kiln asks:</strong> Use the system setting as default?
+                </div>
+
+                <div class="lock-notif-actions" id="lock-notif-actions">
+                  <button class="lock-action-btn primary" data-reply="Yes" type="button">Yes</button>
+                  <button class="lock-action-btn" data-reply="No" type="button">No</button>
+                  <button class="lock-action-btn" data-reply="Open" type="button">Open</button>
+                </div>
+
+                <div class="lock-notif-status" id="lock-notif-status"></div>
+              </div>
+            </div>
+
+            <div class="lock-bottom-shortcuts" aria-hidden="true">
+              <span class="lock-shortcut">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18" /><path d="M15 3l6 6-3 3-6-6 3-3z" /><path d="M9 21l-6-6 3-3 6 6-3 3z" /></svg>
+              </span>
+              <span class="lock-shortcut">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" /></svg>
+              </span>
+            </div>
+            <div class="home-indicator" aria-hidden="true"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 06: iPhone Schedules List -->
+      <section class="screen-block" aria-label="iPhone: Schedules list">
+        <div class="screen-label">
+          <span class="screen-label-num">06</span>
+          <span>iPhone — Schedules list</span>
+        </div>
+
+        <div class="iphone-frame">
+          <div class="iphone-screen">
+            <div class="iphone-statusbar">
+              <span>9:41</span>
+              <div class="dynamic-island" aria-hidden="true"></div>
+              <span>5G · 92%</span>
+            </div>
+
+            <header class="iphone-header">
+              <div class="iphone-title">Schedules</div>
+              <button class="btn btn-secondary btn-sm" type="button">+ New</button>
+            </header>
+
+            <div class="iphone-scroll">
+              <!-- Stacked item 1 -->
+              <article class="schedule-card" style="padding:12px 13px;">
+                <div class="schedule-top">
+                  <div class="schedule-info">
+                    <div class="schedule-name">Weekly dependency update</div>
+                    <div class="schedule-meta">
+                      <span>Kiln</span>
+                      <span class="meta-sep">·</span>
+                      <span>Mondays 9:00</span>
+                      <span class="meta-sep">·</span>
+                      <span>next in 2 days</span>
+                    </div>
+                  </div>
+                  <button class="toggle-switch schedule-toggle" type="button" role="switch" aria-checked="true" aria-label="Toggle Weekly dependency update">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+                <div class="schedule-bottom">
+                  <span class="schedule-result">
+                    <span class="status-dot dot-done"></span>
+                    <span class="result-pass">Last passed</span>
+                  </span>
+                  <button class="btn btn-secondary btn-sm run-now-btn" type="button">Run now</button>
+                </div>
+              </article>
+
+              <!-- Stacked item 2 -->
+              <article class="schedule-card" style="padding:12px 13px;">
+                <div class="schedule-top">
+                  <div class="schedule-info">
+                    <div class="schedule-name">Nightly test run</div>
+                    <div class="schedule-meta">
+                      <span>Atlas</span>
+                      <span class="meta-sep">·</span>
+                      <span>every day 2:00</span>
+                      <span class="meta-sep">·</span>
+                      <span>last passed</span>
+                    </div>
+                  </div>
+                  <button class="toggle-switch schedule-toggle" type="button" role="switch" aria-checked="true" aria-label="Toggle Nightly test run">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+                <div class="schedule-bottom">
+                  <span class="schedule-result">
+                    <span class="status-dot dot-done"></span>
+                    <span class="result-pass">Last passed</span>
+                  </span>
+                  <button class="btn btn-secondary btn-sm run-now-btn" type="button">Run now</button>
+                </div>
+              </article>
+
+              <!-- Stacked item 3 -->
+              <article class="schedule-card" style="padding:12px 13px;">
+                <div class="schedule-top">
+                  <div class="schedule-info">
+                    <div class="schedule-name">Release notes draft</div>
+                    <div class="schedule-meta">
+                      <span>Orchard</span>
+                      <span class="meta-sep">·</span>
+                      <span>once, Dec 12 10:00</span>
+                    </div>
+                  </div>
+                  <button class="toggle-switch schedule-toggle" type="button" role="switch" aria-checked="true" aria-label="Toggle Release notes draft">
+                    <span class="toggle-knob"></span>
+                  </button>
+                </div>
+                <div class="schedule-bottom">
+                  <span class="schedule-result">
+                    <span class="status-dot dot-queued"></span>
+                    <span>Not run yet</span>
+                  </span>
+                  <button class="btn btn-secondary btn-sm run-now-btn" type="button">Run now</button>
+                </div>
+              </article>
+            </div>
+
+            <nav class="iphone-tabbar" aria-label="App tabs">
+              <div class="iphone-tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+                <span>Chats</span>
+              </div>
+              <div class="iphone-tab active">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><polyline points="12 7 12 12 15 15" /></svg>
+                <span>Schedules</span>
+              </div>
+              <div class="iphone-tab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /></svg>
+                <span>Inbox</span>
+              </div>
+            </nav>
+            <div class="home-indicator" aria-hidden="true"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+  </div>
+
+  <script>
+    (function () {
+      // 1. Composer attachments removal
+      const strip = document.getElementById('attachment-strip');
+      const countEl = document.getElementById('attach-count');
+
+      function updateAttachCount() {
+        const remaining = strip.children.length;
+        countEl.textContent = remaining === 0 ? 'No attachments' : remaining + ' attached';
+        if (remaining === 0) strip.style.display = 'none';
+      }
+
+      strip.addEventListener('click', (e) => {
+        const rm = e.target.closest('.attachment-remove');
+        if (!rm) return;
+        const chip = rm.closest('[data-attachment]');
+        if (chip) chip.remove();
+        updateAttachCount();
+      });
+
+      // 2. Tool switches & simple switches
+      document.addEventListener('click', (e) => {
+        const sw = e.target.closest('.toggle-switch');
+        if (!sw) return;
+        const next = sw.getAttribute('aria-checked') !== 'true';
+        sw.setAttribute('aria-checked', String(next));
+
+        const toolRow = sw.closest('.tool-setting-row');
+        if (toolRow) toolRow.classList.toggle('off', !next);
+
+        const schedCard = sw.closest('.schedule-card');
+        if (schedCard) schedCard.classList.toggle('paused', !next);
+      });
+
+      // 3. Run now feedback
+      document.addEventListener('click', (e) => {
+        const btn = e.target.closest('.run-now-btn');
+        if (!btn) return;
+        btn.textContent = 'Running…';
+        setTimeout(() => { btn.textContent = 'Run now'; }, 1200);
+      });
+
+      // 4. New schedule form adds to Mac list
+      const form = document.getElementById('new-schedule-form');
+      const macList = document.getElementById('mac-schedules-list');
+      document.getElementById('focus-new-schedule').addEventListener('click', () => {
+        document.getElementById('sched-brief').focus();
+      });
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const brief = document.getElementById('sched-brief').value.trim() || 'Scheduled task';
+        const project = document.getElementById('sched-project').value;
+        const when = document.getElementById('sched-when').value;
+        const time = document.getElementById('sched-time').value || '09:00';
+        const title = brief.length > 42 ? brief.slice(0, 42) + '…' : brief;
+
+        const card = document.createElement('article');
+        card.className = 'schedule-card';
+        card.innerHTML = `
+          <div class="schedule-top">
+            <div class="schedule-info">
+              <div class="schedule-name"></div>
+              <div class="schedule-meta">
+                <span>${project}</span>
+                <span class="meta-sep">·</span>
+                <span>${when} ${time}</span>
+              </div>
+            </div>
+            <button class="toggle-switch schedule-toggle" type="button" role="switch" aria-checked="true">
+              <span class="toggle-knob"></span>
+            </button>
+          </div>
+          <div class="schedule-bottom">
+            <span class="schedule-result">
+              <span class="status-dot dot-queued"></span>
+              <span>Not run yet</span>
+            </span>
+            <button class="btn btn-secondary btn-sm run-now-btn" type="button">Run now</button>
+          </div>`;
+        card.querySelector('.schedule-name').textContent = title;
+        macList.prepend(card);
+        document.getElementById('sched-brief').value = '';
+      });
+
+      // 5. Collapsible tool rows in iPhone Orchestrator chat
+      document.addEventListener('click', (e) => {
+        const toolBtn = e.target.closest('.tool-row');
+        if (!toolBtn) return;
+        const wrap = toolBtn.closest('.tool-row-wrap');
+        const isOpen = wrap.classList.toggle('open');
+        toolBtn.setAttribute('aria-expanded', String(isOpen));
+      });
+
+      // 6. Lock-screen notification quick actions
+      const notifActions = document.getElementById('lock-notif-actions');
+      const notifStatus = document.getElementById('lock-notif-status');
+      notifActions.addEventListener('click', (e) => {
+        const btn = e.target.closest('.lock-action-btn');
+        if (!btn) return;
+        const reply = btn.dataset.reply;
+        notifActions.style.display = 'none';
+        notifStatus.style.display = 'block';
+        notifStatus.textContent = reply === 'Open'
+          ? 'Opening Kiln in Hecate…'
+          : 'Replied "' + reply + '" to Kiln.';
+      });
+    })();
+  </script>
+</body>
+</html>
