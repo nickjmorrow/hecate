@@ -1,0 +1,16 @@
+#!/bin/sh
+# Frontend performance baseline: seeds a throwaway hub (bench/hub-bench.ts), times the app's endpoints and the
+# stream's refresh traffic, then, while that hub is still up, runs the Swift perf tests in release on its responses.
+# Usage: bench/run [throwaway folder] [port]   (default folder: $TMPDIR/hecate-bench, port 8815; never 8803)
+# Results: <folder>/results.md (hub side) and <folder>/swift.md (app side). See bench/BASELINE.md.
+set -eu
+cd "$(dirname "$0")/.."
+DIR="${1:-${TMPDIR:-/tmp}/hecate-bench}"
+PORT="${2:-8815}"
+mkdir -p "$DIR"
+DIR="$(cd "$DIR" && pwd -P)"
+rm -f "$DIR/swift.md"
+node bench/hub-bench.ts --dir "$DIR" --port "$PORT" --runs "${HECATE_PERF_RUNS:-20}" --seconds 10 \
+    --then "HECATE_PERF_OUT='$DIR/swift.md' swift test --package-path app/UI -c release -Xswiftc -enable-testing --no-parallel --filter 'perf'"
+printf '\nApp side (release build):\n\n'
+cat "$DIR/swift.md"
