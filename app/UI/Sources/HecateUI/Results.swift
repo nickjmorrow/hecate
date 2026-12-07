@@ -36,6 +36,10 @@ public struct TaskResult: Decodable, Equatable, Sendable {
         public var passed: Bool
         public var tail: String
         public var id: String { name + "\u{0}" + command }
+        /// As the design names them: the project check by its command, the acceptance check as "Acceptance: …".
+        public var label: String { name == "acceptance" ? "Acceptance: \(command)" : command.isEmpty ? name : command }
+        /// Shown in monospace when the label is the bare command.
+        public var isCommand: Bool { name != "acceptance" && !command.isEmpty }
     }
 
     public struct File: Decodable, Equatable, Sendable, Identifiable {
@@ -330,6 +334,15 @@ final class ResultModel {
     private(set) var kick = 0
 
     var active: Bool { ships.contains(where: \.isActive) }
+
+    init() {}
+
+    /// A model already holding a result, for rendering the page from fixtures.
+    init(result: TaskResult, ships: [Ship]) {
+        self.result = result
+        diffFiles = DiffParser.parse(result.diff?.text ?? "")
+        self.ships = ships
+    }
 
     func load(_ client: HubClient?, task id: String) async {
         guard let client else { return }

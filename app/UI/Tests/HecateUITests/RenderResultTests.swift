@@ -1,0 +1,49 @@
+// Renders the result page from made-up data to PNGs, to compare with its Juice design by eye. Runs only when
+// HECATE_RENDER_DIR names a folder; otherwise it does nothing.
+#if os(macOS)
+    import AppKit
+    import Foundation
+    import SwiftUI
+    import Testing
+    @testable import HecateUI
+
+    @MainActor
+    @Test func renderResultPage() throws {
+        guard let dir = ProcessInfo.processInfo.environment["HECATE_RENDER_DIR"] else { return }
+        let json = """
+        {"task":{"id":"t1","projectId":"kiln","projectName":"Kiln","brief":"Add a dark mode toggle to Kiln's settings",
+          "state":"passed","finishedAt":"2026-12-07T20:00:00Z","commit":"3f9c2ab7d1e0","branch":null,"merged":null},
+         "verdict":{"pass":true,"reasons":["The toggle is wired into the settings panel and updates the theme at once.",
+           "The choice is stored and restored on relaunch without a flash of the light theme."],
+           "checked":["Toggle switches theme in Settings","Preference persists across relaunch","Dark screens render cleanly","Existing tests pass"]},
+         "checks":[{"name":"project check","command":"npm test","passed":true,"tail":"ok 42 tests\\nall passed"},
+                   {"name":"acceptance","command":"npm run e2e -- toggle","passed":true,"tail":"1 passing"}],
+         "files":[{"path":"src/settings/theme.ts","added":12,"removed":1,"outsideOwned":false},
+                  {"path":"src/settings/SettingsView.tsx","added":38,"removed":9,"outsideOwned":false},
+                  {"path":"README.md","added":3,"removed":2,"outsideOwned":true},
+                  {"path":"notes/todo.md","added":null,"removed":null,"outsideOwned":true,"hadOwnerEdits":true}],
+         "diff":{"base":"0a1b2c3","truncated":false,"text":"diff --git a/src/settings/theme.ts b/src/settings/theme.ts\\n--- a/src/settings/theme.ts\\n+++ b/src/settings/theme.ts\\n@@ -12,2 +12,5 @@ export type ThemeMode\\n const STORAGE_KEY = 'kiln.theme';\\n-export function loadTheme() { return 'light'; }\\n+export function loadTheme() {\\n+  const saved = localStorage.getItem(STORAGE_KEY);\\n+  return saved === 'dark' ? 'dark' : 'light';\\n+}\\n"},
+         "screenshots":[]}
+        """
+        let ships = """
+        [{"id":"s2","taskId":"t1","projectId":"kiln","trigger":"button","state":"passed","plan":["npm test","npm run build"],
+          "steps":[{"run":"npm test","exit":0,"tail":"ok","ms":4100},{"run":"npm run build","exit":0,"tail":"built","ms":28400}],
+          "note":null,"createdAt":"2026-12-07T20:05:00Z","startedAt":"2026-12-07T20:05:01Z","finishedAt":"2026-12-07T20:05:34Z"},
+         {"id":"s1","taskId":"t1","projectId":"kiln","trigger":"button","state":"refused","plan":["git push"],"steps":[],
+          "note":"privacy check: a home folder path in docs/setup.md:14","createdAt":"2026-12-04T20:05:00Z","startedAt":"2026-12-04T20:05:01Z","finishedAt":"2026-12-04T20:05:02Z"}]
+        """
+        let result = try HubJSON.decoder.decode(TaskResult.self, from: Data(json.utf8))
+        let shipList = try HubJSON.decoder.decode([Ship].self, from: Data(ships.utf8))
+        for (name, compact, size) in [("result-mac", false, CGSize(width: 900, height: 2000)), ("result-iphone", true, CGSize(width: 393, height: 2400))] {
+            let page = TaskResultPage(taskId: "t1", compact: compact, model: ResultModel(result: result, ships: shipList), scrolls: false)
+                .environment(HubStore(board: nil, inbox: []))
+                .frame(width: size.width, height: size.height)
+            let r = ImageRenderer(content: page)
+            r.scale = 2
+            guard let image = r.nsImage, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+                  let png = rep.representation(using: .png, properties: [:])
+            else { Issue.record("no image for \(name)"); continue }
+            try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+        }
+    }
+#endif

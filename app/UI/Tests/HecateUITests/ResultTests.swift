@@ -135,3 +135,10 @@ private func shipEvent(_ kind: String, _ data: String) throws -> HubEvent {
     // They show in the conversation as notes.
     #expect(Transcript.items([refused]).count == 1)
 }
+
+@Test func checkLabelsReadAsTheDesignNamesThem() throws {
+    let json = #"[{"name":"project check","command":"npm test","passed":true,"tail":""},{"name":"acceptance","command":"npm run e2e","passed":true,"tail":""}]"#
+    let checks = try HubJSON.decoder.decode([TaskResult.Check].self, from: Data(json.utf8))
+    #expect(checks.map(\.label) == ["npm test", "Acceptance: npm run e2e"])
+    #expect(checks.map(\.isCommand) == [true, false])
+}

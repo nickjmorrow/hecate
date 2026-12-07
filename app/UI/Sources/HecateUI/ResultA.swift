@@ -222,15 +222,26 @@ struct TaskResultPage: View {
     @Environment(\.dismiss) private var dismiss
     let taskId: String
     var compact = false
-    @State private var model = ResultModel()
+    @State private var model: ResultModel
     @State private var shot: ShotTarget?
     @State private var sendBackError: String?
+
+    /// Off only to render the whole page to an image (an image renderer draws nothing inside a scroll view).
+    var scrolls = true
+
+    init(taskId: String, compact: Bool = false, model: ResultModel? = nil, scrolls: Bool = true) {
+        self.taskId = taskId
+        self.scrolls = scrolls
+        self.compact = compact
+        _model = State(initialValue: model ?? ResultModel())
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             if let r = model.result {
-                ScrollView { content(r).padding(.horizontal, compact ? 14 : 28).padding(.top, compact ? 14 : 24).padding(.bottom, compact ? 20 : 32) }
+                let page = content(r).padding(.horizontal, compact ? 14 : 28).padding(.top, compact ? 14 : 24).padding(.bottom, compact ? 20 : 32)
+                if scrolls { ScrollView { page } } else { page.frame(maxHeight: .infinity, alignment: .top) }
             } else {
                 Spacer()
                 if let error = model.loadError {
@@ -392,7 +403,7 @@ struct TaskResultPage: View {
         return ResultSection(title: compact ? "Checks" : "Checks that ran", sub: compact ? nil : sub) {
             VStack(spacing: 6) {
                 ForEach(list) { c in
-                    FoldRow(dot: c.passed ? RL.done : RL.failed, title: c.name.isEmpty ? c.command : c.name, mono: c.name == c.command || c.name.isEmpty,
+                    FoldRow(dot: c.passed ? RL.done : RL.failed, title: c.label, mono: c.isCommand,
                             pill: c.passed ? "passed" : "failed", pillColor: c.passed ? RL.okInk : RL.badInk, output: c.tail, compact: compact)
                 }
             }
