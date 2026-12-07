@@ -381,7 +381,8 @@ export class Store {
   }
 
   constructor(file: string) {
-    this.db = new DatabaseSync(file);
+    // Wait up to 5 s for another connection's write lock (a second hub during a reload) instead of failing at once.
+    this.db = new DatabaseSync(file, { timeout: 5000 });
     this.migrate();
     this.db.exec(SCHEMA);
   }
