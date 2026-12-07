@@ -208,11 +208,28 @@ function modes(path: string, commit: string, files: string[]): (file: string) =>
   return (f) => map.get(f) ?? null;
 }
 
+type GitMeta = [string, string][] | null;
+
+/** The project's .git as he last approved it; undefined when nothing was ever recorded. */
+function gitBaseline(store: Store, projectId: string): GitMeta | undefined {
+  const row = store.db.prepare("SELECT meta FROM ship_git_baseline WHERE project_id = ?").get(projectId) as { meta: string } | undefined;
+  return row ? (JSON.parse(row.meta) as GitMeta) : undefined;
+}
+
+/** Records the project's .git as approved: his first recipe (only if none was recorded) or a Ship he confirmed. */
+export function approveGitMeta(store: Store, projectId: string, meta: GitMeta, onlyIfNone = false): void {
+  const sql = onlyIfNone
+    ? "INSERT INTO ship_git_baseline (project_id, meta) VALUES (?, ?) ON CONFLICT(project_id) DO NOTHING"
+    : "INSERT INTO ship_git_baseline (project_id, meta) VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET meta = excluded.meta, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+  store.db.prepare(sql).run(projectId, JSON.stringify(meta));
+}
+
 /**
- * The files the task changed that can change what its ship runs as him (riskyChanges): auto-ship refuses on any; the
- * Ship button shows them before he runs it.
+ * The files the task changed that can change what its ship runs as him (riskyChanges), and any change to the
+ * project's .git settings and hooks since he last approved them: auto-ship refuses on any; the Ship button shows them
+ * before he runs it. `now` is a snapshot already taken, so a caller can approve exactly what was checked.
  */
-export function shipWarning(store: Store, taskId: string): RiskyFile[] {
+export function shipWarning(store: Store, taskId: string, now?: GitMeta): RiskyFile[] {
   const task = store.task(taskId);
   if (!task) return [];
   const project = store.project(task.projectId)!;
@@ -221,19 +238,20 @@ export function shipWarning(store: Store, taskId: string): RiskyFile[] {
   const done = passedDone(store, taskId) ?? {};
   const commit = typeof done.commit === "string" ? done.commit : "";
   const out = changed.length ? riskyChanges(project.path, r.steps, r.privacyCheck, changed, modes(project.path, commit, changed)) : [];
-  // git's own settings and hooks never show in a diff: compared with how they were when the task started.
-  const before = task.state?.start.gitMeta;
+  // git's own settings and hooks never show in a diff, and a hook planted by one task would run in a later task's
+  // ship: compared with the project's baseline, the state he last approved, not with the task's start.
+  const before = gitBaseline(store, project.id);
   if (before === undefined) {
-    out.push({ file: ".git", why: "its settings and hooks weren't recorded when the task started, so a change there can't be ruled out" });
+    out.push({ file: ".git", why: "its settings and hooks haven't been approved yet, so a change there can't be ruled out" });
   } else {
-    for (const f of gitMetaChanged(before, gitMetaSnapshot(project.path))) out.push({ file: f, why: "git settings or hooks, changed since the task started" });
+    for (const f of gitMetaChanged(before, now === undefined ? gitMetaSnapshot(project.path) : now)) out.push({ file: f, why: "git settings or hooks, changed since you last approved them" });
   }
   return out;
 }
 
 /** Why a button ship can't go yet: warnings he hasn't confirmed (each file must be in `confirmed`), or null. */
-export function unconfirmed(store: Store, taskId: string, confirmed: unknown): string | null {
-  const warning = shipWarning(store, taskId);
+export function unconfirmed(store: Store, taskId: string, confirmed: unknown, now?: GitMeta): string | null {
+  const warning = shipWarning(store, taskId, now);
   const ok = new Set(Array.isArray(confirmed) ? confirmed.filter((f): f is string => typeof f === "string") : []);
   const open = warning.filter((w) => !ok.has(w.file));
   if (!open.length) return null;
@@ -366,14 +384,27 @@ export function shipRoutes(route: RouteFn, store: Store): void {
   // Only his app writes a recipe: a worker's session runs under the runner, whose token can't.
   route("PUT", "/v1/projects/:id/ship", ["app"], (_r, b, p) => {
     const id = project(p.id).id;
-    setRecipe(store, id, checkRecipe(b));
+    const r = checkRecipe(b);
+    store.tx(() => {
+      setRecipe(store, id, r);
+      // His first recipe approves .git as it is now; after that only a Ship he confirms moves it.
+      approveGitMeta(store, id, gitMetaSnapshot(project(id).path), true);
+    });
     return view(id);
   });
   // A ship of a task whose changes can change what runs needs his confirmation of those files, from the app.
   route("POST", "/v1/tasks/:id/ship", ["app"], (_r, b, p) => {
-    if (store.task(p.id) && !cannotShip(store, p.id)) {
-      const why = unconfirmed(store, p.id, b?.confirmed);
+    const task = store.task(p.id);
+    if (task && !cannotShip(store, p.id)) {
+      // One snapshot both checked against what he confirmed and recorded as approved.
+      const now = gitMetaSnapshot(project(task.projectId).path);
+      const why = unconfirmed(store, p.id, b?.confirmed, now);
       if (why) fail(409, why);
+      return store.tx(() => {
+        const s = requestShip(store, p.id, "button");
+        approveGitMeta(store, task.projectId, now);
+        return new Reply(201, { ship: s });
+      });
     }
     return new Reply(201, { ship: requestShip(store, p.id, "button") });
   });

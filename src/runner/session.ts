@@ -19,7 +19,6 @@ import {
 import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { taskDiff } from "./diff.ts";
 import { runProof } from "./proof.ts";
-import { gitMetaSnapshot } from "./ship.ts";
 import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
@@ -1171,10 +1170,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   async function firstState(): Promise<TaskState> {
     const files = checkedBy ? readCheckFiles(project.path, checkedBy) : null;
     const start = await startPoint(s, project.path);
-    // git's own settings and hooks in the folder ships run in (his checkout, also for a task in a clone), so a ship
-    // can tell what changed there that the task's diff doesn't show.
-    const gitMeta = gitMetaSnapshot(listed.path);
-    return { start: { commit: start.commit, dirty: [...start.dirty], who: start.commit === null ? null : repoIdentity(project.path), gitMeta }, checkFiles: toPairs(files), round: 0, park: null, interrupted: false, interrupts: 0 };
+    return { start: { commit: start.commit, dirty: [...start.dirty], who: start.commit === null ? null : repoIdentity(project.path) }, checkFiles: toPairs(files), round: 0, park: null, interrupted: false, interrupts: 0 };
   }
 
   async function saveBaseline(files: CheckFiles | null): Promise<void> {

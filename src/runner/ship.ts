@@ -593,9 +593,12 @@ export function changedAmong(changed: string[], paths: string[]): string | null 
  * What git itself would run or obey in the project, outside the tracked files a task's diff shows: the repo's config
  * (and a worktree's), everything under .git/hooks and .git/info, the folder core.hooksPath points at, and that
  * setting itself. Each entry is a name (relative to the project when inside it) and a hash of the content, with
- * ":x" for an executable. Taken when a task starts and again when it ships; any difference is a warning. Null when
- * the folder isn't a git repo.
+ * ":x" for an executable. The hub compares it with the project's approved baseline; any difference is a warning.
+ * Null when the folder isn't a git repo. Read every 2 s while a result page is open, so a file is hashed again only
+ * when its inode, size, change or modification time (in nanoseconds) moved.
  */
+const metaHashes = new Map<string, { stat: string; hash: string }>();
+
 export function gitMetaSnapshot(projectPath: string): [string, string][] | null {
   const g = (args: string[]) => {
     const r = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: projectPath, encoding: "utf8", timeout: 10_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -615,7 +618,7 @@ export function gitMetaSnapshot(projectPath: string): [string, string][] | null 
     if (budget-- <= 0) return;
     let st;
     try {
-      st = lstatSync(p);
+      st = lstatSync(p, { bigint: true });
     } catch {
       return;
     }
@@ -625,8 +628,14 @@ export function gitMetaSnapshot(projectPath: string): [string, string][] | null 
     } else if (st.isSymbolicLink()) {
       out.set(name(p), `link:${readlinkSync(p)}`);
     } else if (st.isFile()) {
-      const hash = st.size > 4 << 20 ? `size:${st.size}:${st.mtimeMs}` : createHash("sha256").update(readFileSync(p)).digest("hex");
-      out.set(name(p), `${hash}${st.mode & 0o111 ? ":x" : ""}`);
+      const stat = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+      let hash = metaHashes.get(p)?.stat === stat ? metaHashes.get(p)!.hash : null;
+      if (hash === null) {
+        hash = st.size > 4n << 20n ? `size:${st.size}:${st.mtimeNs}:${st.ctimeNs}` : createHash("sha256").update(readFileSync(p)).digest("hex");
+        if (metaHashes.size > 20_000) metaHashes.clear();
+        metaHashes.set(p, { stat, hash });
+      }
+      out.set(name(p), `${hash}${st.mode & 0o111n ? ":x" : ""}`);
     }
   };
   add(join(common, "config"));

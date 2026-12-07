@@ -66,6 +66,9 @@ export function realGit(path: string | undefined, skip: string): string {
 }
 
 /** Git commands that are built in (an alias can't take their name), so the wrapper needn't look for an alias. */
+/** What a step could set to run its own code inside the pre-push hook's node; the hook runs without them. */
+export const NODE_UNSET = ["NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH"];
+
 const BUILTINS = new Set("add am apply archive bisect blame branch bundle cat-file check-ignore checkout cherry cherry-pick clean clone commit config count-objects describe diff diff-files diff-index diff-tree fetch for-each-ref format-patch fsck gc grep hash-object help init log ls-files ls-remote ls-tree merge merge-base mv notes pull rebase reflog remote repack replace reset restore rev-list rev-parse revert rm shortlog show show-ref sparse-checkout stash status submodule switch symbolic-ref tag update-index update-ref var version worktree write-tree".split(" "));
 
 /** The `git` put first on PATH for a step: ship-git-wrapper.sh filled in. POSIX sh, so a build's many git calls stay cheap. */
@@ -121,7 +124,8 @@ export class Guard {
       const ownRuns = !!own && isExecutable(own);
       let body: string | null = null;
       // The state's path is written into the hook, never taken from the environment a step controls.
-      if (name === "pre-push") body = `#!/bin/sh\nexec ${sq(process.execPath)} ${sq(hook)} pre-push ${sq(this.stateFile)} "$@"\n`;
+      // Node by its full path, without the settings a step could use to load its own code into it.
+      if (name === "pre-push") body = `#!/bin/sh\nexec /usr/bin/env ${NODE_UNSET.map((v) => `-u ${v}`).join(" ")} ${sq(process.execPath)} ${sq(hook)} pre-push ${sq(this.stateFile)} "$@"\n`;
       // The project's own hooks run with the wrapper first on PATH (git puts its exec-path first for hooks).
       else if (ownRuns) body = `#!/bin/sh\nPATH=${sq(this.bin)}:"$PATH"; export PATH\nexec ${sq(own!)} "$@"\n`;
       if (body) writeFileSync(join(this.hooks, name), body, { mode: 0o700 });

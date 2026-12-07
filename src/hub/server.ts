@@ -163,8 +163,7 @@ export function checkState(b: any): TaskState {
     throw new HttpError(400, "state.failures must be a list of {hash, text}");
   }
   const failures = (b.failures ?? []).map((f: any) => ({ hash: f.hash.slice(0, 64), text: f.text.slice(0, 500) }));
-  const gitMeta = start.gitMeta === undefined ? {} : { gitMeta: start.gitMeta === null ? null : pairs(start.gitMeta, "start.gitMeta") };
-  return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty"), who: checkIdentity(start.who), ...gitMeta }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts, activeMs, failures };
+  return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty"), who: checkIdentity(start.who) }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts, activeMs, failures };
 }
 
 export function checkOptions(options: unknown): (Option & { picture?: unknown })[] {

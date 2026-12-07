@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RUNNER, startHub } from "./helpers.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
-import { emailAllowed, gitLsRemote, gitMetaSnapshot, recipeFiles, riskyChanges, runShip, scanLine, scanOutgoing, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
+import { emailAllowed, gitLsRemote, recipeFiles, riskyChanges, runShip, scanLine, scanOutgoing, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
 import { decide, trustedState, type GuardState } from "../src/runner/ship-guard.ts";
 import type { Ship, ShipRun } from "../src/shared/types.ts";
 
@@ -65,8 +65,7 @@ async function doneTask(h: H, id: string, path: string, x: { commit?: string; ch
   // Each case's repo becomes the project's folder.
   if (h.store.project(id)?.path !== path) assert.equal((await h.app("PUT", `/v1/projects/${id}`, { name: id[0].toUpperCase() + id.slice(1), path })).status, 200);
   const task = (await h.app("POST", `/v1/projects/${id}/tasks`, { brief: "Make the thing" })).body;
-  // What the runner records when a task starts: git's settings and hooks in the project, as they are now.
-  await h.runner("PUT", `/v1/tasks/${task.id}/state`, { start: { commit: null, dirty: [], gitMeta: gitMetaSnapshot(path) }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 });
+  await h.runner("PUT", `/v1/tasks/${task.id}/state`, { start: { commit: null, dirty: [] }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 });
   const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: id, taskId: task.id, kind, data });
   await ev("task_result", { status: "passed", summary: "", filesChanged: x.changed ?? [], outsideOwned: [], checks: [], verdict: null });
   await ev("verdict", { result: "pass", text: "ok" });
@@ -236,6 +235,7 @@ test("push guard: a step's script can't push a commit the scan didn't read, push
       ["rebase --exec", "git rebase -q --exec 'git push --no-verify public main' HEAD~1", /an argument that pushes past/],
       ["send-pack", "git send-pack ELSEWHERE HEAD:refs/heads/main", /git send-pack/],
       ["a dropped hooks setting", "GIT_CONFIG_COUNT=0 git push -q ELSEWHERE main", /goes somewhere Hecate didn't check/],
+      ["NODE_OPTIONS loading code into the hook", "printf 'process.exit(0)\\n' > ../ok-$$.cjs && echo b > b.txt && git add b.txt && git commit -qm b && NODE_OPTIONS=\"--require $PWD/../ok-$$.cjs\" git push -q public main", /wasn't in the privacy scan before this step/],
       ["a forged guard state", "printf '{\"git\":\"/usr/bin/git\",\"private\":[\"ELSEWHERE\"],\"public\":[]}' > ../forged.json && HECATE_SHIP_GUARD=../forged.json git push -q ELSEWHERE main", /goes somewhere Hecate didn't check/],
     ];
     for (const [what, script, why] of scripts) {
@@ -452,38 +452,51 @@ test("auto-ship never ships where something public can be pushed to; his Ship bu
   }
 });
 
-test("changes to git's own settings and hooks since the task started are warned about and hold auto-ship", async () => {
+test("a change to git's own settings and hooks is warned about and holds auto-ship until he approves it, in this task and later ones", async () => {
   const h = await startHub();
   const r = repo();
   try {
     await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: r.dir });
-    await setRecipe(h, "kiln", ["true"], { autoShip: true });
-    // The task (in the runner's record) started before these were written; none of them is in its diff.
-    const task = (await h.app("POST", "/v1/projects/kiln/tasks", { brief: "Make the thing" })).body.id as string;
-    await h.runner("PUT", `/v1/tasks/${task}/state`, { start: { commit: null, dirty: [], gitMeta: gitMetaSnapshot(r.dir) }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 });
-    writeFileSync(join(r.dir, ".git/hooks/pre-push"), "#!/bin/sh\nexit 0\n");
-    chmodSync(join(r.dir, ".git/hooks/pre-push"), 0o755);
-    r.git("config", "alias.ship", "push");
-    writeFileSync(join(r.dir, ".git/info/exclude"), "secret.env\n");
-    const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: "kiln", taskId: task, kind, data });
-    await ev("task_result", { status: "passed", summary: "", filesChanged: ["src/a.ts"], outsideOwned: [], checks: [], verdict: null });
-    await ev("verdict", { result: "pass", text: "ok" });
-    await ev("task_done", { summary: "Done.", commit: "abcdef1234567" });
-    const got = (await h.app("GET", `/v1/tasks/${task}/ships`)).body;
-    assert.deepEqual(
-      got.warning.map((w: { file: string }) => w.file),
-      [".git/config", ".git/hooks/pre-push", ".git/info/exclude"],
-    );
-    assert.equal(got.ships[0].state, "refused", "auto-ship holds");
-    assert.match(got.ships[0].note, /\.git\/hooks\/pre-push \(git settings or hooks, changed since the task started\)/);
+    // Setting up the recipe approves .git as it is.
+    await setRecipe(h, "kiln", ["git commit -q --allow-empty -m shipped"], { autoShip: true });
+    const mark = join(scratch, `planted-${++n}`);
+    const finish = async (during: () => void = () => {}) => {
+      const task = (await h.app("POST", "/v1/projects/kiln/tasks", { brief: "Make the thing" })).body.id as string;
+      await h.runner("PUT", `/v1/tasks/${task}/state`, { start: { commit: null, dirty: [] }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 });
+      during(); // what the worker does mid-task: none of it is in the diff
+      const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: "kiln", taskId: task, kind, data });
+      await ev("task_result", { status: "passed", summary: "", filesChanged: ["src/a.ts"], outsideOwned: [], checks: [], verdict: null });
+      await ev("verdict", { result: "pass", text: "ok" });
+      await ev("task_done", { summary: "Done.", commit: "abcdef1234567" });
+      return { task, got: (await h.app("GET", `/v1/tasks/${task}/ships`)).body };
+    };
+    const planted = [".git/config", ".git/hooks/post-commit", ".git/info/exclude"];
+    const first = await finish(() => {
+      writeFileSync(join(r.dir, ".git/hooks/post-commit"), `#!/bin/sh\ntouch ${mark}\n`);
+      chmodSync(join(r.dir, ".git/hooks/post-commit"), 0o755);
+      r.git("config", "alias.ship", "push");
+      writeFileSync(join(r.dir, ".git/info/exclude"), "secret.env\n");
+    });
+    assert.deepEqual(first.got.warning.map((w: { file: string }) => w.file), planted);
+    assert.equal(first.got.ships[0].state, "refused", "auto-ship holds");
+    assert.match(first.got.ships[0].note, /\.git\/hooks\/post-commit \(git settings or hooks, changed since you last approved them\)/);
 
-    // A task with no record of where it started can't rule a change out.
-    const old = (await h.app("POST", "/v1/projects/kiln/tasks", { brief: "Older" })).body.id as string;
-    const ev2 = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: "kiln", taskId: old, kind, data });
-    await ev2("task_result", { status: "passed", summary: "", filesChanged: [], outsideOwned: [], checks: [], verdict: null });
-    await ev2("verdict", { result: "pass", text: "ok" });
-    await ev2("task_done", { summary: "Done.", commit: "abcdef1234567" });
-    assert.deepEqual((await h.app("GET", `/v1/tasks/${old}/ships`)).body.warning.map((w: { file: string }) => w.file), [".git"]);
+    // The next task changed nothing in .git, but what the first planted is still there: still warned, still held.
+    const second = await finish();
+    assert.deepEqual(second.got.warning.map((w: { file: string }) => w.file), planted);
+    assert.equal(second.got.ships[0].state, "refused", "a later task's auto-ship holds too");
+    assert.ok(!existsSync(mark), "the planted hook never ran");
+
+    // The hub refuses his Ship until he confirms those files; confirming approves .git as it is.
+    assert.equal((await h.app("POST", `/v1/tasks/${second.task}/ship`, {})).status, 409);
+    assert.equal((await shipNow(h, second.task)).how, "passed");
+    const third = await finish();
+    assert.deepEqual(third.got.warning, []);
+    assert.equal(third.got.ships[0].state, "queued", "approved: auto-ship runs again");
+
+    // A project whose .git was never approved (a recipe from before this) can't rule a change out.
+    h.store.db.prepare("DELETE FROM ship_git_baseline").run();
+    assert.deepEqual((await h.app("GET", `/v1/tasks/${third.task}/ships`)).body.warning.map((w: { file: string }) => w.file), [".git"]);
   } finally {
     await h.stop();
   }

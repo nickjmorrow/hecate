@@ -125,11 +125,10 @@ export interface CommitIdentity {
  */
 export interface TaskState {
   /**
-   * Where the task started: the commit, the files already changed then (with a hash of each), the repo's git
-   * identity, and a hash of git's own settings and hooks for the folder ships run in (gitMetaSnapshot; the last two
-   * missing in a task saved by an older runner).
+   * Where the task started: the commit, the files already changed then (with a hash of each), and the repo's git
+   * identity (missing in a task saved by an older runner).
    */
-  start: { commit: string | null; dirty: [string, string][]; who?: CommitIdentity | null; gitMeta?: [string, string][] | null };
+  start: { commit: string | null; dirty: [string, string][]; who?: CommitIdentity | null };
   /** The files that define the check, as they were at the start (or as he last accepted them). */
   checkFiles: { run: [string, string][]; tests: [string, string][] } | null;
   /** Which round of the work this is (a send-back starts the next). */

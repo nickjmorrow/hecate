@@ -284,6 +284,13 @@ CREATE TABLE IF NOT EXISTS ship_recipes (
   allow_emails TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(allow_emails)),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
+-- A project's .git settings and hooks as he last approved them (gitMetaSnapshot, as JSON): recorded when he first
+-- sets a recipe and on each Ship he confirms. A ship warns, and auto-ship refuses, while .git differs from it.
+CREATE TABLE IF NOT EXISTS ship_git_baseline (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id),
+  meta TEXT NOT NULL CHECK (json_valid(meta)),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
 -- Each run of a recipe for a passed task (via: his Ship button or auto-ship), with what each step did.
 CREATE TABLE IF NOT EXISTS ships (
   id TEXT PRIMARY KEY,

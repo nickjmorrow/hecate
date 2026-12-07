@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { RUNNER, startHub, until } from "./helpers.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
-import { gitLsRemote, gitMetaSnapshot, pushTarget, pushes, pushesElsewhere, retry, runShip, runStep, scanDiff, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
+import { gitLsRemote, pushTarget, pushes, pushesElsewhere, retry, runShip, runStep, scanDiff, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
 import { OWN_RECIPE, seedOwnRecipe } from "../src/hub/ship.ts";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
@@ -48,7 +48,7 @@ async function doneTask(h: H, id: string, path: string, x: { pass?: boolean; com
   if (!h.store.project(id)) await h.app("PUT", `/v1/projects/${id}`, { name: id[0].toUpperCase() + id.slice(1), path });
   const task = (await h.app("POST", `/v1/projects/${id}/tasks`, { brief: "Make the thing" })).body;
   // What the runner records when a task starts: git's settings and hooks in the project, as they are now.
-  await h.runner("PUT", `/v1/tasks/${task.id}/state`, { start: { commit: null, dirty: [], gitMeta: gitMetaSnapshot(path) }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 });
+  await h.runner("PUT", `/v1/tasks/${task.id}/state`, { start: { commit: null, dirty: [] }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 });
   const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: id, taskId: task.id, kind, data });
   const status = x.pass === false ? "failed" : "passed";
   await ev("task_result", { status, summary: "", filesChanged: x.changed ?? [], outsideOwned: [], checks: [], verdict: null });
