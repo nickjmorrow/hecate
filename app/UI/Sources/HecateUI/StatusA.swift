@@ -487,13 +487,13 @@
             .accessibilityLabel("\(p.name): suggested \(s.status.label), \(s.why)")
         }
     }
-
-    /// Sidebar order: active projects as the hub lists them, then inactive ones; archived ones go in the fold.
-    enum SidebarOrder {
-        static func split(_ projects: [ProjectRow], filter: ProjectStatus?) -> (shown: [ProjectRow], archived: [ProjectRow]) {
-            let archived = projects.filter { $0.shownStatus == .archived }
-            let rest = projects.filter { $0.shownStatus != .archived && (filter == nil || $0.shownStatus == filter) }
-            return (rest.filter { !$0.shownStatus.resting } + rest.filter { $0.shownStatus.resting }, archived)
-        }
-    }
 #endif
+
+/// Sidebar order: active projects as the hub lists them, then inactive ones; archived ones go in the fold.
+enum SidebarOrder {
+    static func split(_ projects: [ProjectRow], filter: ProjectStatus?) -> (shown: [ProjectRow], archived: [ProjectRow]) {
+        let archived = projects.filter { $0.shownStatus == .archived }
+        let rest = projects.filter { $0.shownStatus != .archived && (filter == nil || $0.shownStatus == filter) }
+        return (rest.filter { !$0.shownStatus.resting } + rest.filter { $0.shownStatus.resting }, archived)
+    }
+}
