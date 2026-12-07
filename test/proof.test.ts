@@ -2,7 +2,7 @@
 // left, the result page's screenshots and comments, and the next task's brief.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHub } from "./helpers.ts";
@@ -226,6 +226,80 @@ test("sending back: comments are checked, a running task is refused, and the nex
     assert.match(result.comments[0].createdAt, /^\d{4}-\d\d-\d\dT/);
     // While that task is open, another send-back is refused (one task per project at a time).
     assert.equal((await send(good)).status, 409);
+  } finally {
+    await s.done();
+  }
+});
+
+test("shots attacks: a symlinked shots folder, a ../ path and a lookalike folder outside the temp dir are refused", async () => {
+  const s = await setup();
+  const made: string[] = [];
+  try {
+    const t = (await s.h.app("POST", "/v1/projects/kiln/tasks", { brief: "x" })).body;
+    const post = (dir: string) => s.h.runner("POST", `/v1/tasks/${t.id}/shots`, { dir });
+    // A real check-run folder to build on, in the temp dir like the runner's.
+    const run = mkdtempSync(join(tmpdir(), "hecate-check-"));
+    made.push(run);
+    mkdirSync(join(run, "shots"));
+    writeFileSync(join(run, "shots/a.png"), png());
+    assert.equal((await post(join(run, "shots"))).status, 200);
+    // shots is a link to a folder elsewhere that holds an image.
+    const elsewhere = join(s.base, "shots");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, "secret.png"), png());
+    const linked = mkdtempSync(join(tmpdir(), "hecate-check-"));
+    made.push(linked);
+    symlinkSync(elsewhere, join(linked, "shots"));
+    assert.equal((await post(join(linked, "shots"))).status, 400);
+    // ../ out of the folder to something that is not a shots folder, and to a folder named shots elsewhere.
+    assert.equal((await post(join(run, "shots", ".."))).status, 400);
+    assert.equal((await post(join(run, "shots", "..", "..", "..", "..", s.base.slice(1), "shots"))).status, 400);
+    // The right names, but not under the temp dir.
+    const fake = join(s.base, "hecate-check-x", "shots");
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(fake, "a.png"), png());
+    assert.equal((await post(fake)).status, 400);
+  } finally {
+    for (const d of made) rmSync(d, { recursive: true, force: true });
+    await s.done();
+  }
+});
+
+test("a comment's line and paragraph separators become spaces, so it stays one line of the brief", async () => {
+  const s = await setup();
+  try {
+    const id = await finishedTask(s.h);
+    const ok = await s.h.app("POST", `/v1/tasks/${id}/sendback`, { comments: [{ on: "task", text: "a\rb\nc\u2028d\u2029e\u0085f\vg\fh" }] });
+    assert.equal(ok.status, 200);
+    const brief = (await s.h.app("GET", `/v1/tasks/${ok.body.taskId}`)).body.brief as string;
+    assert.ok(brief.endsWith("\n- a b c d e f g h"));
+    assert.equal(brief.split(/[\r\n\v\f\u0085\u2028\u2029]/).length, 4);
+  } finally {
+    await s.done();
+  }
+});
+
+test("sending back an orchestrator's task keeps its origin and request; two send-backs in a row", async () => {
+  const s = await setup();
+  try {
+    const id = await finishedTask(s.h);
+    s.h.store.db.prepare("UPDATE tasks SET origin = 'orchestrator', request_id = 'req-1' WHERE id = ?").run(id);
+    const row = (tid: string) => ({ ...(s.h.store.db.prepare("SELECT origin, request_id FROM tasks WHERE id = ?").get(tid) as any) });
+    const first = await s.h.app("POST", `/v1/tasks/${id}/sendback`, { comments: [{ on: "task", text: "one" }] });
+    assert.equal(first.status, 200);
+    assert.deepEqual(row(first.body.taskId), { origin: "orchestrator", request_id: "req-1" });
+    // The first one's task is open: a second send-back of the same task is refused.
+    assert.equal((await s.h.app("POST", `/v1/tasks/${id}/sendback`, { comments: [{ on: "task", text: "two" }] })).status, 409);
+    // It ends with a result; now it can be sent back again, and keeps the earlier comments in its brief.
+    const base = { projectId: "kiln", taskId: first.body.taskId };
+    await s.h.runner("POST", "/v1/events", { ...base, kind: "task_result", data: { status: "passed", summary: "Done.", filesChanged: [], outsideOwned: [], checks: [], verdict: { pass: true, reasons: [], checked: [] } } });
+    await s.h.runner("POST", "/v1/events", { ...base, kind: "task_done", data: { summary: "Done." } });
+    const second = await s.h.app("POST", `/v1/tasks/${first.body.taskId}/sendback`, { comments: [{ on: "task", text: "two" }] });
+    assert.equal(second.status, 200);
+    assert.deepEqual(row(second.body.taskId), { origin: "orchestrator", request_id: "req-1" });
+    const brief = (await s.h.app("GET", `/v1/tasks/${second.body.taskId}`)).body.brief as string;
+    assert.equal(brief.split("He sent it back with these comments:").length, 3);
+    assert.ok(brief.endsWith("- two"));
   } finally {
     await s.done();
   }

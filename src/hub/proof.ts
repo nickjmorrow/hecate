@@ -3,7 +3,7 @@
 // picture checks as a question's). He reads the result, comments on the diff, a screenshot or the whole task, and the
 // comments go back to the agent as the next task's brief.
 import { randomUUID } from "node:crypto";
-import { realpathSync, readdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, sep } from "node:path";
 import type { Role } from "./config.ts";
@@ -95,25 +95,48 @@ export function storeShots(store: Store, dir: string): { screenshots: Screenshot
   }
   const tmp = realpathSync(tmpdir());
   if (basename(real) !== "shots" || !basename(dirname(real)).startsWith("hecate-check-") || dirname(dirname(real)) !== tmp || !real.startsWith(tmp + sep)) fail(400, "not a shots folder of a check run");
-  // A symlink's entry is not a file here, so a link to something elsewhere is never opened.
-  const names = readdirSync(real, { withFileTypes: true })
-    .filter((e) => e.isFile())
-    .map((e) => e.name)
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    .slice(0, SHOTS_LOOKED_AT);
-  const screenshots: Screenshot[] = [];
-  let skipped = 0;
-  for (const n of names) {
-    if (screenshots.length >= SHOTS_MAX) break;
-    try {
-      // The shots folder is the root: the realpath, O_NOFOLLOW, size and image checks are the question pictures'.
-      screenshots.push({ picture: storePicture(store, real, n), name: n.slice(0, n.length - extname(n).length) || n });
-    } catch (e) {
-      if (!(e instanceof HttpError)) throw e;
-      skipped++;
-    }
+  // Held open as a folder (never a link), so a swap of it for another folder while reading is noticed below.
+  let fd: number;
+  try {
+    fd = openSync(real, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  } catch {
+    return fail(400, "not a shots folder of a check run");
   }
-  return { screenshots, skipped };
+  try {
+    const before = fstatSync(fd);
+    // All or nothing: a folder that moved midway keeps none of the pictures stored for it.
+    return store.tx(() => {
+      // A symlink's entry is not a file here, so a link to something elsewhere is never opened.
+      const names = readdirSync(real, { withFileTypes: true })
+        .filter((e) => e.isFile())
+        .map((e) => e.name)
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+        .slice(0, SHOTS_LOOKED_AT);
+      const screenshots: Screenshot[] = [];
+      let skipped = 0;
+      for (const n of names) {
+        if (screenshots.length >= SHOTS_MAX) break;
+        try {
+          // The shots folder is the root: the realpath, O_NOFOLLOW, size and image checks are the question pictures'.
+          screenshots.push({ picture: storePicture(store, real, n), name: n.slice(0, n.length - extname(n).length) || n });
+        } catch (e) {
+          if (!(e instanceof HttpError)) throw e;
+          skipped++;
+        }
+      }
+      let moved = false;
+      try {
+        const now = statSync(real);
+        moved = realpathSync(dir) !== real || now.ino !== before.ino || now.dev !== before.dev;
+      } catch {
+        moved = true;
+      }
+      if (moved) fail(400, "the shots folder changed while it was read");
+      return { screenshots, skipped };
+    });
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function listComments(store: Store, taskId: string): Comment[] {
@@ -155,9 +178,9 @@ function readComments(b: any, files: Set<string>, pictures: Map<string, string>)
   });
 }
 
-/** The brief's section for his comments, one line each (a comment's own line breaks become spaces). */
+/** The brief's section for his comments, one line each (a comment's own line and paragraph breaks become spaces). */
 export function commentsBrief(comments: Asked[], names: Map<string, string>): string {
-  const one = (t: string) => t.replace(/\s*\n\s*/g, " ");
+  const one = (t: string) => t.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
   const lines = comments.map((c) =>
     c.on === "diff" ? `- ${c.file}:${c.line} (${c.side}): ${one(c.text)}` : c.on === "screenshot" ? `- screenshot ${JSON.stringify(names.get(c.picture!) ?? "")}: ${one(c.text)}` : `- ${one(c.text)}`,
   );
