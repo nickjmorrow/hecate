@@ -19,6 +19,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { taskDiff } from "./diff.ts";
+import { runProof } from "./proof.ts";
 import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
@@ -999,6 +1000,16 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         return;
       }
       const failedCheck = result.checks.find((c) => !c.ok);
+      // Checks passed: the project's screenshot command, if it has one. It never fails the task.
+      if (!failedCheck) {
+        const proof = await runProof(hub, { projectId: project.id, taskId: task.id, projectPath: project.path, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
+        if (proof.screenshots.length) result.screenshots = proof.screenshots;
+        if (proof.note) result.screenshotNote = proof.note;
+        if (stoppedByOwner || abort.signal.aborted) {
+          await stopped(state);
+          return;
+        }
+      }
       let verdict: Verdict;
       if (failedCheck) {
         verdict = { pass: false, reasons: [failedCheck.name === "acceptance" ? `The brief's acceptance command (${failedCheck.command}) failed:\n${failedCheck.output}` : failedCheck.output], checked: [failedCheck.command] };

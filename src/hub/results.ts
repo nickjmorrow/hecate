@@ -4,6 +4,7 @@ import type { HubEvent } from "../shared/types.ts";
 import { derive, runnerOnline } from "./board.ts";
 import { HttpError, type Store } from "./db.ts";
 import type { Role } from "./config.ts";
+import { listComments, proofRoutes, type Screenshot } from "./proof.ts";
 
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
 type Row = Record<string, unknown>;
@@ -90,12 +91,15 @@ export function taskResult(store: Store, taskId: string) {
     checks: (result?.checks ?? []).map((c) => ({ name: c.name, command: c.command, passed: c.ok, tail: c.output })),
     files,
     diff: stored ? { base: String(stored.base), text: String(stored.text), truncated: Number(stored.truncated) === 1 } : null,
-    // A later batch fills these with picture ids.
-    screenshots: [] as string[],
+    // The proof command's images (ids for GET /v1/pictures/:id) and why there are none, if it failed.
+    screenshots: (result?.screenshots ?? []) as Screenshot[],
+    screenshotNote: result?.screenshotNote ?? null,
+    comments: listComments(store, taskId),
   };
 }
 
 export function resultRoutes(route: RouteFn, store: Store): void {
+  proofRoutes(route, store);
   route("GET", "/v1/tasks/:id/result", ["app", "runner"], (_r, _b, p) => taskResult(store, p.id) ?? fail(404, "no such task"));
 
   // The runner replaces the task's diff each round it reaches its review.

@@ -65,6 +65,14 @@ export class HubClient {
   diff(taskId: string, d: { base: string; text: string; truncated: boolean; files: { path: string; added: number | null; removed: number | null; outsideOwned: boolean; hadOwnerEdits: boolean }[] }): Promise<unknown> {
     return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/diff`, d);
   }
+  /** The project's screenshot command, or null when it takes none. */
+  proof(projectId: string): Promise<{ command: string | null }> {
+    return this.call("GET", `/v1/projects/${encodeURIComponent(projectId)}/proof`);
+  }
+  /** Has the hub keep the images in a check run's shots folder; the ids come back with the names. */
+  shots(taskId: string, dir: string): Promise<{ screenshots: { picture: string; name: string }[]; skipped: number }> {
+    return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/shots`, { dir });
+  }
   /** The task's own last worker session, for a run that picks it up again. */
   resume(taskId: string): Promise<{ sdkSessionId: string | null; costTotal: number }> {
     return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/resume`);

@@ -388,6 +388,11 @@ function toTask(r: Row): Task {
 
 export class Store {
   readonly db: DatabaseSync;
+  /** Called (not awaited) with each inbox item as it opens; phone push listens here. */
+  private inboxListeners: ((item: InboxItem) => unknown)[] = [];
+  onInbox(fn: (item: InboxItem) => unknown): void {
+    this.inboxListeners.push(fn);
+  }
 
   constructor(file: string) {
     this.db = new DatabaseSync(file);
@@ -681,14 +686,14 @@ export class Store {
 
   /** `fromMessages`: the brief is messages he already typed, which the conversation shows once already. */
   /** `model`: the choice for this task; left out, it takes the project's default. */
-  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean; model?: string; chat?: string | null }): Task {
+  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean; model?: string; chat?: string | null; schedule?: string }): Task {
     return this.tx(() => {
       const id = randomUUID();
       const model = t.model ?? this.project(t.projectId)?.model ?? "auto";
       this.db
         .prepare("INSERT INTO tasks (id, project_id, goal_id, brief, spec, model, chat) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(id, t.projectId, t.goalId ?? null, t.brief, t.spec ? JSON.stringify(t.spec) : null, model, t.chat ?? null);
-      const data = { brief: t.brief, goalId: t.goalId ?? null, ...(t.spec ? { spec: true } : {}), ...(t.fromMessages ? { fromMessages: true } : {}), ...(t.chat ? { chat: t.chat } : {}) };
+      const data = { brief: t.brief, goalId: t.goalId ?? null, ...(t.spec ? { spec: true } : {}), ...(t.fromMessages ? { fromMessages: true } : {}), ...(t.chat ? { chat: t.chat } : {}), ...(t.schedule ? { schedule: t.schedule } : {}) };
       this.addEvent({ projectId: t.projectId, taskId: id, kind: "task_queued", data });
       return this.task(id)!;
     });
@@ -1027,7 +1032,9 @@ export class Store {
           x.image ?? null,
         );
       this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
-      return this.item(id)!;
+      const item = this.item(id)!;
+      for (const fn of this.inboxListeners) Promise.resolve().then(() => fn(item)).catch(() => {});
+      return item;
     });
   }
 

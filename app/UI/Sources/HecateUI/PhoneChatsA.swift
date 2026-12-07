@@ -1,0 +1,784 @@
+import Foundation
+
+/// The words on the iPhone's chat list (design/juice/setup-schedules-phone.html, "iPhone — Project chats"): one line
+/// of last activity per project, a short time, and the header's spend. Plain logic, so the tests can reach it.
+enum PhoneChatLine {
+    /// "Asks: …", "Verdict passed · Ready to ship", "Failed: …", "Queued · …": where a project stands, in one line.
+    /// `asking` is the open question or approval of the project, if it has one.
+    static func preview(_ p: ProjectRow, asking: InboxItem?) -> String {
+        if let asking { return "Asks: \(asking.title)" }
+        let said = [p.doing, p.lastDone].compactMap { $0 }.first { !$0.isEmpty }
+        switch p.state {
+        case .failed:
+            return "Failed: \(p.endReason ?? said ?? "the task did not finish")"
+        case .stopped:
+            return p.endReason.map { "Stopped · \($0)" } ?? "Stopped"
+        case .queued:
+            return said.map { "Queued · \($0)" } ?? "Queued"
+        case .stuck:
+            return "Stuck: \(p.endReason ?? said ?? "no progress")"
+        case .paused:
+            return said.map { "Paused · \($0)" } ?? "Paused"
+        case .waiting:
+            return "Waiting on you"
+        case .checking:
+            return said.map { "Checking · \($0)" } ?? "Checking the work"
+        case .working:
+            return said ?? "Working"
+        case .done, .idle:
+            if let v = p.verdict { return v.passed ? "Verdict passed · Ready to ship" : "Verdict failed: \(v.text)" }
+            return said ?? "No conversation yet"
+        }
+    }
+
+    /// "now", "2m", "1h", "3d", "2w": the list's time column.
+    static func short(_ date: Date, now: Date = .now) -> String {
+        let s = max(0, now.timeIntervalSince(date))
+        switch s {
+        case ..<60: return "now"
+        case ..<3600: return "\(Int(s / 60))m"
+        case ..<86400: return "\(Int(s / 3600))h"
+        case ..<1_209_600: return "\(Int(s / 86400))d"
+        default: return "\(Int(s / 604_800))w"
+        }
+    }
+
+    /// When a project last did something: its state's time, else its last finished work.
+    static func time(_ p: ProjectRow) -> Date? { p.stateAt ?? p.lastDoneAt }
+
+    /// The orchestrator's row: what it last said (or, with nothing yet, what it is for), on one line.
+    static func orchestratorPreview(_ chat: [ChatMessage]) -> String {
+        guard let last = chat.last(where: { !$0.isStep }) else { return "Ask for anything" }
+        return last.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? last.text
+    }
+
+    /// "$4.12 / $25": the month's spend against its cap, the list header's right side.
+    static func spend(month: Double, cap: Double) -> String {
+        let capText = cap == cap.rounded() ? String(format: "$%.0f", cap) : Money.usd(cap)
+        return "\(Money.usd(month)) / \(capText)"
+    }
+
+    /// "1 active task", "2 active tasks", nil for none: the orchestrator header's subtitle.
+    static func activeTasks(_ n: Int) -> String? {
+        n == 0 ? nil : n == 1 ? "1 active task" : "\(n) active tasks"
+    }
+}
+
+#if !os(macOS)
+    import SharedUI
+    import SwiftUI
+
+    // MARK: Look
+
+    /// The iPhone's look for chats: the Mac's look A grounds, lines and status colors (the .hecate theme's extras),
+    /// at the sizes of the drawing's phone frames, with text as Dynamic Type styles.
+    enum PhoneLook {
+        static let window = ThemeExtra("aWindow")
+        static let bubble = ThemeExtra("aBubble")
+        static let input = ThemeExtra("aInput")
+        static let tool = ThemeExtra("aSidebar")
+        static let card = ThemeExtra("aTaskCard")
+        static let pinned = ThemeExtra("aNewButton")
+        static let cardBorder = ThemeExtra("aTaskCardBorder")
+        static let pinnedBorder = ThemeExtra("aRule")
+        static let headerRule = ThemeExtra("aHeaderRule")
+        static let inputBorder = ThemeExtra("aInputBorder")
+        static let ink = ThemeExtra("aInk")
+        static let row = ThemeExtra("aRowText")
+        static let secondary = ThemeExtra("aSecondary")
+        static let header = ThemeExtra("aHeader")
+        static let label = ThemeExtra("aLabel")
+        static let placeholder = ThemeExtra("aPlaceholder")
+        static let time = ThemeExtra("aTime")
+        static let muted = ThemeExtra("aMuted")
+        static let working = ThemeExtra("aWorking")
+        static let waiting = ThemeExtra("aWaiting")
+        static let done = ThemeExtra("aDone")
+        static let failed = ThemeExtra("aFailed")
+
+        /// A project's dot: working blue, waiting amber, done green, failed red, else grey.
+        static func color(_ state: ProjectState) -> ThemeExtra {
+            switch state {
+            case .working, .checking: working
+            case .waiting, .stuck: waiting
+            case .done: done
+            case .failed: failed
+            case .idle, .queued, .paused, .stopped: muted
+            }
+        }
+    }
+
+    /// The drawing's status dot: 8 pt, pulsing while live.
+    private struct PhoneDot: View {
+        let color: ThemeExtra
+        var live = false
+        @State private var dim = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            Circle().fill(color).frame(width: Look.dot, height: Look.dot)
+                .opacity(live && dim ? 0.45 : 1)
+                .onAppear {
+                    guard live, !reduceMotion else { return }
+                    withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { dim = true }
+                }
+                .accessibilityHidden(true)
+        }
+    }
+
+    // MARK: Tabs
+
+    /// The iPhone's tabs, as the drawing's tab bar: Chats, Schedules, Inbox; and More for the screens the drawing's bar
+    /// has no room for (Work, Board, Costs, How it works).
+    enum PhoneTab: Hashable {
+        case chats, schedules, inbox, more
+
+        /// The tab a `hecate://open?tab=` link opens, and the screen inside More it pushes, if any.
+        static func opening(_ tab: AppTab) -> (PhoneTab, AppTab?) {
+            switch tab {
+            case .orchestrator: (.chats, nil)
+            case .inbox: (.inbox, nil)
+            case .graph, .board, .costs, .how: (.more, tab)
+            }
+        }
+    }
+
+    /// Where a push in the Chats tab goes.
+    enum PhoneChatRoute: Hashable {
+        case orchestrator
+        case project(String)
+    }
+
+    // MARK: Chats list
+
+    /// 04b: the list of conversations: the orchestrator pinned, then every project with its status.
+    struct PhoneChatsTab: View {
+        @Environment(HubStore.self) private var store
+        @State private var path: [PhoneChatRoute] = []
+        @State private var archivedOpen = false
+
+        var body: some View {
+            NavigationStack(path: $path) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        row(.orchestrator, dot: store.chat.awaitsReply ? PhoneLook.working : PhoneLook.muted, live: store.chat.awaitsReply,
+                            name: "Orchestrator", time: store.chat.last.map { PhoneChatLine.short($0.at) },
+                            preview: PhoneChatLine.orchestratorPreview(store.chat), pinned: true)
+                        Text("Projects").textRole(.footnote).foregroundStyle(PhoneLook.label)
+                            .padding(.horizontal, 2).padding(.top, 4)
+                            .accessibilityAddTraits(.isHeader)
+                        let (shown, archived) = SidebarOrder.split(store.board?.projects ?? [], filter: nil)
+                        ForEach(shown) { projectRow($0, dimmed: $0.shownStatus.resting) }
+                        if !archived.isEmpty {
+                            Button { withAnimation(.easeOut(duration: 0.15)) { archivedOpen.toggle() } } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "chevron.right").textRole(.fine, weight: .semibold)
+                                        .rotationEffect(.degrees(archivedOpen ? 90 : 0))
+                                    Text("Archived (\(archived.count))").textRole(.footnote)
+                                    Spacer(minLength: 0)
+                                }
+                                .foregroundStyle(PhoneLook.label)
+                                .padding(.horizontal, 2).padding(.vertical, 6)
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(archivedOpen ? "Showing" : "Hidden")
+                            if archivedOpen { ForEach(archived) { projectRow($0, dimmed: true) } }
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
+                }
+                .background(PhoneLook.window)
+                .safeAreaInset(edge: .top, spacing: 0) { header }
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: PhoneChatRoute.self) { route in
+                    switch route {
+                    case .orchestrator: PhoneOrchestratorChat(open: { path.append(.project($0)) })
+                    case let .project(id): PhoneProjectChat(projectID: id)
+                    }
+                }
+            }
+        }
+
+        /// The brand mark and name on the left, the month's spend on the right.
+        private var header: some View {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "h.square")
+                        Text("Hecate").textRole(.secondary, weight: .semibold)
+                    }
+                    .foregroundStyle(PhoneLook.ink)
+                    .accessibilityElement(children: .combine)
+                    Spacer(minLength: 10)
+                    if let spend = store.board?.spend {
+                        Text(PhoneChatLine.spend(month: spend.monthUsd, cap: spend.monthCapUsd))
+                            .textRole(.caption).monospacedDigit().foregroundStyle(PhoneLook.header)
+                            .accessibilityLabel("\(Money.usd(spend.monthUsd)) of \(Money.usd(spend.monthCapUsd)) this month")
+                    }
+                }
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+                Rectangle().fill(PhoneLook.headerRule).frame(height: 1)
+            }
+            .background(PhoneLook.window)
+        }
+
+        private func projectRow(_ p: ProjectRow, dimmed: Bool) -> some View {
+            let asking = store.inbox.first { $0.projectId == p.id }
+            return row(.project(p.id), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking,
+                       name: p.name, time: PhoneChatLine.time(p).map { PhoneChatLine.short($0) },
+                       preview: PhoneChatLine.preview(p, asking: asking), pinned: false)
+                .opacity(dimmed ? 0.6 : 1)
+        }
+
+        private func row(_ route: PhoneChatRoute, dot: ThemeExtra, live: Bool, name: String, time: String?, preview: String, pinned: Bool) -> some View {
+            NavigationLink(value: route) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            PhoneDot(color: dot, live: live)
+                            Text(name).textRole(.secondary, weight: .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        if let time { Text(time).textRole(.fine).foregroundStyle(PhoneLook.time) }
+                    }
+                    Text(preview).textRole(.footnote).foregroundStyle(PhoneLook.secondary).lineLimit(1).truncationMode(.tail)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(pinned ? PhoneLook.pinned : PhoneLook.card, in: .rect(cornerRadius: Radius.control, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(pinned ? PhoneLook.pinnedBorder : PhoneLook.cardBorder))
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    // MARK: Schedules (seam)
+
+    /// The Schedules tab. Another change builds the screen; until then it says there is nothing here.
+    struct PhoneSchedulesTab: View {
+        var body: some View {
+            NavigationStack {
+                EmptyState("No schedules yet", systemImage: "clock",
+                           message: "Work you set to run on its own, such as every morning, will be listed here.") {}
+                    .screenSurface()
+                    .navigationTitle("Schedules")
+            }
+        }
+    }
+
+    // MARK: More
+
+    /// The screens the three-tab bar has no room for.
+    struct PhoneMoreTab: View {
+        @Binding var path: [AppTab]
+
+        var body: some View {
+            NavigationStack(path: $path) {
+                List {
+                    link(.graph, "Work", "flowchart")
+                    link(.board, "Board", "square.grid.2x2")
+                    link(.costs, "Costs", "dollarsign.circle")
+                    link(.how, "How it works", "point.3.connected.trianglepath.dotted")
+                    Section("Notifications") { PhoneNotificationsRow() }
+                }
+                .navigationTitle("More")
+                .navigationDestination(for: AppTab.self) { tab in
+                    switch tab {
+                    case .graph: GraphView()
+                    case .board: BoardView()
+                    case .costs: CostsView()
+                    case .how: HowItWorksView()
+                    case .orchestrator, .inbox: EmptyView()
+                    }
+                }
+            }
+        }
+
+        private func link(_ tab: AppTab, _ title: String, _ symbol: String) -> some View {
+            NavigationLink(value: tab) { Label(title, systemImage: symbol) }
+        }
+    }
+
+    // MARK: Orchestrator chat
+
+    /// 04a: the orchestrator's chat. Its title, its open tasks and model above; his messages as bubbles and its replies
+    /// as flat text; what it did as tool rows; the tasks it started and their questions under each request; the box.
+    struct PhoneOrchestratorChat: View {
+        @Environment(HubStore.self) private var store
+        let open: (String) -> Void
+        @State private var draft = ""
+
+        private var thinking: Bool { store.chat.awaitsReply }
+
+        private var activeCount: Int {
+            let all = (store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])
+            return all.filter { !$0.ended }.count
+        }
+
+        var body: some View {
+            let subtitle = PhoneChatLine.activeTasks(activeCount)
+            let busy = thinking || activeCount > 0
+            return PhoneChatScroll(trailingKey: "\(store.chat.count)-\(store.inbox.count)", empty: store.chat.isEmpty,
+                                   emptyTitle: "Ask for anything",
+                                   emptyMessage: "Say what you want done. The orchestrator picks the projects, writes the briefs, starts the agents and tells you how it went.") {
+                ForEach(turns) { turn in
+                    switch turn {
+                    case let .owner(m): PhoneBubble(text: m.text, time: m.at)
+                    case let .reply(m): PhoneAgentText(text: Transcript.styled(m.text))
+                    case let .work(_, tasks, steps): work(tasks, steps)
+                    }
+                }
+                if thinking {
+                    Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
+                          systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
+                        .textRole(.caption).foregroundStyle(PhoneLook.muted)
+                }
+            } composer: {
+                PhoneComposer(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
+                              busy: store.sending.contains("chat"), stop: nil, send: send)
+            }
+            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy,
+                            trailing: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed))
+            .task {
+                store.graphWatchers += 1
+                await store.loadGraph()
+                await store.loadModels()
+            }
+            .onChange(of: store.chat.count) { Task { await store.loadModels() } }
+            .onDisappear { store.graphWatchers -= 1 }
+        }
+
+        /// What it did for a request: its steps as tool rows, the tasks it started, and their open questions.
+        private func work(_ tasks: [GraphTask], _ steps: [ChatMessage]) -> some View {
+            VStack(alignment: .leading, spacing: 10) {
+                if !steps.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(steps) { PhoneToolRow(symbol: PhoneToolRow.symbol(forStep: $0.text), title: $0.text, detail: $0.detail) }
+                    }
+                }
+                if !tasks.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(tasks) { t in Button { open(t.projectId) } label: { PhoneTaskRow(task: t) }.buttonStyle(.plain) }
+                    }
+                }
+                // A project has one open task at a time, so an open item of a project whose task here is open is that task's.
+                ForEach(store.inbox.filter { item in tasks.contains { !$0.ended && $0.projectId == item.projectId } }) { InboxCard(item: $0) }
+            }
+        }
+
+        /// The conversation with each request's tasks and the orchestrator's steps for it placed after its replies,
+        /// before his next message (as on the Mac).
+        private var turns: [Turn] {
+            let byRequest = Dictionary((store.graph?.requests ?? []).map { ($0.id, $0.tasks) }, uniquingKeysWith: { a, _ in a })
+            var out: [Turn] = []
+            var request: String?
+            var steps: [ChatMessage] = []
+            func close() {
+                let tasks = request.flatMap { byRequest[$0] } ?? []
+                if !tasks.isEmpty || !steps.isEmpty { out.append(.work(request ?? steps[0].id, tasks, steps)) }
+                steps = []
+            }
+            for m in store.chat {
+                if m.isOwner {
+                    close()
+                    request = m.id
+                    out.append(.owner(m))
+                } else if m.isStep {
+                    steps.append(m)
+                } else {
+                    out.append(.reply(m))
+                }
+            }
+            close()
+            return out
+        }
+
+        private enum Turn: Identifiable {
+            case owner(ChatMessage)
+            case reply(ChatMessage)
+            case work(String, [GraphTask], [ChatMessage])
+
+            var id: String {
+                switch self {
+                case let .owner(m), let .reply(m): m.id
+                case let .work(r, _, _): "work-\(r)"
+                }
+            }
+        }
+
+        private func send() {
+            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            draft = ""
+            // Refused (the hub is down, or the text is too long): give the text back so nothing is lost.
+            Task { if await !store.say(text) { draft = text } }
+        }
+    }
+
+    // MARK: Project chat
+
+    /// One project's conversation with its agent: the transcript as on the Mac, in the phone's size, and the box.
+    /// Typing to a running agent hands it the message; with no task open the text starts a new one.
+    struct PhoneProjectChat: View {
+        @Environment(HubStore.self) private var store
+        let projectID: String
+        @State private var events: [HubEvent] = []
+        @State private var draft = ""
+        /// Set when the draft holds a message the agent never read (the task stopped first).
+        @State private var returned = false
+
+        private static let shown = 300
+
+        var body: some View {
+            Group {
+                if let p = store.project(projectID) {
+                    chat(p)
+                } else {
+                    EmptyState("Project not found", systemImage: "questionmark.folder", message: "The hub no longer lists this project.") {}
+                }
+            }
+            .background(PhoneLook.window)
+            .task(id: "\(projectID)-\(store.board?.seq ?? 0)") {
+                if let client = store.client, let e = try? await client.latestEvents(project: projectID, count: Self.shown) {
+                    events = e
+                    putBackUnsent()
+                }
+            }
+        }
+
+        private func taskOpen(_ p: ProjectRow) -> Bool { p.state.isLive || p.state == .queued || p.state == .stuck }
+
+        private func chat(_ p: ProjectRow) -> some View {
+            let items = Transcript.items(events)
+            let open = taskOpen(p)
+            var stop: (() -> Void)?
+            if open, let task = p.taskId, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
+            let detail: ProjectState? = [.failed, .stuck, .stopped, .queued].contains(p.state) ? p.state : nil
+            return PhoneChatScroll(trailingKey: "\(items.count)-\(p.state.rawValue)", empty: items.isEmpty,
+                                   emptyTitle: "No conversation yet", emptyMessage: "Type below to give \(p.name) a task.") {
+                if let suggestion = p.suggestion {
+                    Text("Suggested status: \(suggestion.status.label). \(suggestion.why)").textRole(.footnote).foregroundStyle(PhoneLook.secondary)
+                }
+                ForEach(items) { item in
+                    row(item, project: p)
+                }
+                if p.state.isLive {
+                    HStack(spacing: 8) {
+                        PhoneDot(color: PhoneLook.color(p.state), live: true)
+                        Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
+                    }
+                    .textRole(.caption).foregroundStyle(PhoneLook.muted)
+                }
+            } composer: {
+                PhoneComposer(draft: $draft, placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
+                              fieldName: open ? "Message to \(p.name)" : "New task for \(p.name)",
+                              busy: store.sending.contains("message-\(projectID)"), stop: stop, send: send,
+                              warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
+            }
+            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking,
+                            trailing: [Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · "))
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        NavigationLink { ProjectDetailView(projectID: p.id) } label: { Label("Project details", systemImage: "info.circle") }
+                        NavigationLink { ShipRecipePage(projectId: p.id) } label: { Label("Ship recipe", systemImage: "shippingbox") }
+                        if let task = p.taskId, !open, p.state.canRetry {
+                            Button { Task { await store.retry(task: task) } } label: { Label("Retry", systemImage: "arrow.clockwise") }
+                                .disabled(store.sending.contains("retry-\(task)"))
+                        }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("More for \(p.name)")
+                }
+            }
+        }
+
+        private func model(_ p: ProjectRow) -> String? {
+            p.taskId == nil ? nil : ModelText.label(choice: p.taskModel, used: p.taskModelUsed)
+        }
+
+        @ViewBuilder private func row(_ item: TranscriptItem, project _: ProjectRow) -> some View {
+            switch item {
+            case let .owner(_, text):
+                PhoneBubble(text: text, time: nil)
+            case let .agent(_, text):
+                PhoneAgentText(text: Transcript.styled(text))
+            case let .tool(_, title, result, failed):
+                PhoneToolRow(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : PhoneToolRow.symbol(forTool: title), title: title, detail: result)
+            case let .asked(_, itemId, approval, title, answer):
+                if answer == nil, let open = store.inbox.first(where: { $0.id == itemId }) {
+                    InboxCard(item: open)
+                } else {
+                    PhoneToolRow(symbol: approval ? "hand.raised" : "questionmark", title: "\(approval ? "Approval" : "Asked you") — \(title)",
+                                 detail: answer.map { approval ? "You chose \($0)" : "You answered \u{201C}\($0)\u{201D}" } ?? "Withdrawn")
+                }
+            case let .verdict(id, passed, text, _):
+                VStack(alignment: .leading, spacing: 4) {
+                    PhoneToolRow(symbol: passed ? "checkmark.seal" : "xmark.seal", title: passed ? "Check passed" : "Check failed", detail: text)
+                    if let task = events.first(where: { $0.seq == id })?.taskId { openResult(task) }
+                }
+            case let .note(id, title, detail, kind):
+                VStack(alignment: .leading, spacing: 4) {
+                    PhoneToolRow(symbol: Self.noteSymbol(kind), title: title, detail: detail)
+                    if kind == "task_done", let task = events.first(where: { $0.seq == id })?.taskId { openResult(task) }
+                }
+            }
+        }
+
+        private func openResult(_ task: String) -> some View {
+            ResultLink(taskId: task, title: "Open result").textRole(.caption, weight: .medium).foregroundStyle(PhoneLook.working).padding(.leading, 10)
+        }
+
+        private static func noteSymbol(_ kind: String) -> String {
+            switch kind {
+            case "task_stopped": "stop"
+            case "task_done": "checkmark"
+            case "ship_started", "ship_done": "shippingbox"
+            default: "exclamationmark.triangle"
+            }
+        }
+
+        /// A message the agent never read comes back into the box, once, ahead of anything he has typed since.
+        private func putBackUnsent() {
+            guard let unsent = Transcript.unsent(events) else { return }
+            let fresh = unsent.seqs.filter { !store.returnedUnsent.contains($0) }
+            guard !fresh.isEmpty else { return }
+            store.returnedUnsent.formUnion(fresh)
+            draft = draft.isEmpty ? unsent.text : unsent.text + "\n\n" + draft
+            returned = true
+        }
+
+        private func send() {
+            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            draft = ""
+            returned = false
+            Task { if await !store.message(project: projectID, text: text) { draft = text } }
+        }
+    }
+
+    // MARK: Pieces
+
+    private extension View {
+        /// The chat's header: a dot, the title and a grey subtitle on the left, a fact on the right (the drawing's
+        /// header), in the navigation bar so the system's back button stays.
+        func phoneChatTitle(title: String, subtitle: String?, dot: ThemeExtra, live: Bool, trailing: String) -> some View {
+            navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        HStack(spacing: 8) {
+                            PhoneDot(color: dot, live: live)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(title).textRole(.secondary, weight: .semibold).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                                if let subtitle { Text(subtitle).textRole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1) }
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isHeader)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Text(trailing).textRole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
+                    }
+                }
+        }
+    }
+
+    /// A transcript that opens at its end, follows new lines, lets a drag down hide the keyboard, and keeps the box
+    /// (which rides above the keyboard) under it.
+    private struct PhoneChatScroll<Content: View, Composer: View>: View {
+        let trailingKey: String
+        let empty: Bool
+        let emptyTitle: String
+        let emptyMessage: String
+        @ViewBuilder var content: Content
+        @ViewBuilder var composer: Composer
+        private static var end: String { "end" }
+
+        var body: some View {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        content
+                        Color.clear.frame(height: 0).id(Self.end)
+                    }
+                    .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .defaultScrollAnchor(.bottom)
+                .overlay { if empty { EmptyState(emptyTitle, systemImage: "bubble.left.and.bubble.right", message: emptyMessage) {} } }
+                .onChange(of: trailingKey) { withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) } }
+                .onAppear { proxy.scrollTo(Self.end, anchor: .bottom) }
+            }
+            .background(PhoneLook.window)
+            .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+        }
+    }
+
+    /// His message: a bubble on the right, at most 88% wide, with the time under it.
+    private struct PhoneBubble: View {
+        let text: String
+        let time: Date?
+
+        var body: some View {
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(text).textRole(.footnote).lineSpacing(5).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
+                    .padding(.horizontal, 13).padding(.vertical, 10)
+                    .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.card, style: .continuous))
+                    .containerRelativeFrame(.horizontal, alignment: .trailing) { w, _ in w * 0.88 }
+                if let time { Text(time.formatted(date: .omitted, time: .shortened)).textRole(.fine).foregroundStyle(PhoneLook.time) }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("You: \(text)")
+        }
+    }
+
+    /// Its words: flat text on the window, no bubble.
+    private struct PhoneAgentText: View {
+        let text: AttributedString
+
+        var body: some View {
+            Text(text).textRole(.footnote).lineSpacing(6).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// A tool call or step: an icon and a line, a chevron when there is more, which opens in mono underneath.
+    private struct PhoneToolRow: View {
+        let symbol: String
+        let title: String
+        var detail: String?
+        @State private var expanded = false
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 0) {
+                Button { if detail?.isEmpty == false { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } } label: {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 7) {
+                            Image(systemName: symbol).textRole(.fine).foregroundStyle(PhoneLook.muted).frame(width: 14)
+                            Text(title).textRole(.footnote).foregroundStyle(PhoneLook.row).multilineTextAlignment(.leading)
+                        }
+                        Spacer(minLength: 8)
+                        if detail?.isEmpty == false {
+                            Image(systemName: "chevron.right").textRole(.fine).foregroundStyle(PhoneLook.muted)
+                                .rotationEffect(.degrees(expanded ? 90 : 0))
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                if expanded, let detail {
+                    Text(detail).mono(.fine).foregroundStyle(PhoneLook.muted).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 31).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 9)
+                        .overlay(alignment: .top) { Rectangle().fill(PhoneLook.cardBorder).frame(height: 1) }
+                }
+            }
+            .background(PhoneLook.tool, in: .rect(cornerRadius: Radius.small, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityValue(detail?.isEmpty == false ? (expanded ? "Expanded" : "Collapsed") : "")
+        }
+
+        static func symbol(forStep step: String) -> String {
+            if step.hasPrefix("Started") { return "chevron.forward" }
+            if step.hasPrefix("Read") || step.hasPrefix("Looked") { return "checkmark" }
+            if step.hasPrefix("Stopped") { return "stop" }
+            if step.hasPrefix("Asked") { return "questionmark" }
+            return "text.bubble"
+        }
+
+        static func symbol(forTool title: String) -> String {
+            title.hasPrefix("Edit") || title.hasPrefix("Write") ? "pencil" : title.hasPrefix("Ran") || title.hasPrefix("Bash") ? "apple.terminal" : "checkmark"
+        }
+    }
+
+    /// A task the orchestrator started: its dot, the project and what it was asked, then where it stands.
+    private struct PhoneTaskRow: View {
+        let task: GraphTask
+
+        var body: some View {
+            let stage = task.current
+            let (word, color, live): (String, ThemeExtra, Bool) = switch (stage?.key, stage?.status) {
+            case (_, .waiting?): ("waiting on you", PhoneLook.waiting, false)
+            case (.done?, .done?): ("done", PhoneLook.done, false)
+            case (_, .failed?): ("failed", PhoneLook.failed, false)
+            case (_, .halted?): ("stopped", PhoneLook.muted, false)
+            case (.check?, _): ("checking", PhoneLook.working, true)
+            case (.work?, .active?): ("working", PhoneLook.working, true)
+            default: ("queued", PhoneLook.muted, false)
+            }
+            return VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    PhoneDot(color: color, live: live)
+                    Text(task.project).textRole(.secondary, weight: .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(word).textRole(.fine).foregroundStyle(PhoneLook.time)
+                }
+                Text(task.objective).textRole(.footnote).foregroundStyle(PhoneLook.secondary).lineLimit(2)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PhoneLook.card, in: .rect(cornerRadius: Radius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(PhoneLook.cardBorder))
+            .contentShape(.rect)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Opens the project's chat")
+        }
+    }
+
+    /// The message box: a field and a send button on a bar (stop beside it while a task runs). No paperclip: the
+    /// app has no attachments yet.
+    private struct PhoneComposer: View {
+        @Binding var draft: String
+        let placeholder: String
+        let fieldName: String
+        let busy: Bool
+        let stop: (() -> Void)?
+        let send: () -> Void
+        var warning: String?
+        @FocusState private var focused: Bool
+
+        private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                if let warning { Text(warning).textRole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, 4) }
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField(fieldName, text: $draft, prompt: Text(placeholder).foregroundStyle(PhoneLook.placeholder), axis: .vertical)
+                        .textRole(.footnote).foregroundStyle(PhoneLook.ink)
+                        .lineLimit(1...6)
+                        .focused($focused)
+                        .submitLabel(.send)
+                        .padding(.vertical, 5)
+                    if let stop {
+                        Button(action: stop) {
+                            Image(systemName: "stop.fill").textRole(.fine, weight: .bold)
+                                .frame(width: 28, height: 28)
+                                .foregroundStyle(PhoneLook.ink)
+                                .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.control, style: .continuous))
+                        }
+                        .accessibilityLabel("Stop the task")
+                    }
+                    Button(action: send) {
+                        Image(systemName: "arrow.up").textRole(.fine, weight: .bold)
+                            .frame(width: 28, height: 28)
+                            .foregroundStyle(PhoneLook.window)
+                            .background(PhoneLook.ink, in: .rect(cornerRadius: Radius.control, style: .continuous))
+                    }
+                    .disabled(empty || busy)
+                    .opacity(empty || busy ? 0.4 : 1)
+                    .accessibilityLabel("Send")
+                }
+                .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 6)
+                .background(PhoneLook.input, in: .rect(cornerRadius: Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(PhoneLook.inputBorder))
+            }
+            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 10)
+            .background(PhoneLook.window.opacity(0.96))
+            .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
+        }
+    }
+#endif

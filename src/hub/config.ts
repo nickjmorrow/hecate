@@ -4,6 +4,18 @@ import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+export interface PushConfig {
+  enabled: boolean;
+  /** The APNs key (.p8), mode 600, outside any repo. */
+  keyFile: string;
+  keyId: string;
+  teamId: string;
+  /** The app's bundle id. */
+  topic: string;
+}
+
+export const PUSH_DEFAULTS: PushConfig = { enabled: false, keyFile: "~/.hecate/apns-key.p8", keyId: "", teamId: "", topic: "" };
+
 export interface Config {
   port: number;
   /** Hard cap on the API key's estimated spend per calendar month (UTC), all projects together; plan use is not counted. */
@@ -51,6 +63,8 @@ export interface Config {
   agentCommitIdentity: { name: string; email: string } | null;
   /** Workers and the reviewer load his Claude Code CLAUDE.md, rules and skills (copied into their own config folder). The app can override it. */
   ownerSetup: boolean;
+  /** Phone push (off by default): see README. */
+  push: PushConfig;
 }
 
 export const DEFAULTS: Config = {
@@ -85,6 +99,7 @@ export const DEFAULTS: Config = {
   ].join("\n"),
   agentCommitIdentity: null,
   ownerSetup: true,
+  push: PUSH_DEFAULTS,
 };
 
 export function home(): string {
@@ -105,7 +120,13 @@ export function ensureHome(): string {
 export function loadConfig(): Config {
   const file = join(home(), "config.json");
   const given = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-  const config = { ...DEFAULTS, ...given };
+  if ("push" in given) {
+    const g = given.push;
+    if (typeof g !== "object" || g === null || Array.isArray(g)) throw new Error(`${file}: push must be an object like { "enabled": false, "keyId": "…", "teamId": "…", "topic": "…" }`);
+    const unknown = Object.keys(g).filter((k) => !(k in PUSH_DEFAULTS));
+    if (unknown.length) throw new Error(`${file}: push has no setting "${unknown[0]}" (known: ${Object.keys(PUSH_DEFAULTS).join(", ")})`);
+  }
+  const config = { ...DEFAULTS, ...given, push: { ...PUSH_DEFAULTS, ...(given.push ?? {}) } };
   // A limit of 0, a negative one or a word would stop every task at once or never: refuse to start instead.
   for (const k of ["taskTimeLimitMin", "taskIdleLimitMin", "staleAfterHours", "inactiveAfterDays", "maxRounds", "orchestratorTurnCapUsd"] as const) {
     if (typeof config[k] !== "number" || !(config[k] > 0)) throw new Error(`${file}: ${k} must be a number above 0`);
@@ -121,6 +142,10 @@ export function loadConfig(): Config {
     throw new Error(`${file}: agentCommitIdentity must be null or { "name": "…", "email": "…@…" }`);
   }
   if (typeof config.ownerSetup !== "boolean") throw new Error(`${file}: ownerSetup must be true or false`);
+  const push = config.push;
+  if (typeof push.enabled !== "boolean" || ["keyFile", "keyId", "teamId", "topic"].some((k) => typeof (push as any)[k] !== "string")) {
+    throw new Error(`${file}: push must be { "enabled": true|false, "keyFile": "…", "keyId": "…", "teamId": "…", "topic": "…" }`);
+  }
   return config;
 }
 
