@@ -33,7 +33,9 @@ struct UpdatesState: Decodable {
 
 public extension HubClient {
     internal func updates(limit: Int = 10) async throws -> UpdatesState {
-        try await send(request("GET", "/v1/updates?limit=\(limit)"), as: UpdatesState.self)
+        var r = request("GET", "/v1/updates")
+        r.url = r.url?.appending(queryItems: [URLQueryItem(name: "limit", value: String(limit))])
+        return try await send(r, as: UpdatesState.self)
     }
 
     func setAutoReload(_ on: Bool) async throws {

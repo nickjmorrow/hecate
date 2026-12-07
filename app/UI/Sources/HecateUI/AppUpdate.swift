@@ -225,7 +225,12 @@
             sendingNotes = true
             defer { sendingNotes = false }
             while let n = pending.first {
-                guard (try? await client.reportAppUpdate(from: n.from, to: n.to, outcome: n.outcome, reason: n.reason)) != nil else { return }
+                do {
+                    try await client.reportAppUpdate(from: n.from, to: n.to, outcome: n.outcome, reason: n.reason)
+                } catch {
+                    Self.log.error("could not leave the update note: \(error.localizedDescription, privacy: .public)")
+                    return
+                }
                 pending.removeFirst()
             }
         }
