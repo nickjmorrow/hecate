@@ -16,6 +16,7 @@ import { haikuClassifier } from "./classify.ts";
 import { RULES, type Classifier } from "../shared/models.ts";
 import { Billing } from "./billing.ts";
 import { runShip, type Lookup } from "./ship.ts";
+import { refreshOwnerSetup } from "./setup-sync.ts";
 import type { Ship, ShipRun } from "../shared/types.ts";
 
 const MODEL_LIST_TRIES = 5;
@@ -143,6 +144,8 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
         void hub.putBilling(billing.state()).catch(() => {});
         // The pickers' list, from Claude Code itself; without it his choices are not checked against a list.
         void reportModels();
+        // His rules and skills, copied now so the app can show them before the first task (and again before each session).
+        if (o.env.CLAUDE_CONFIG_DIR) void refreshOwnerSetup(hub, o.env.CLAUDE_CONFIG_DIR).catch((e) => log(`could not copy his rules and skills: ${e instanceof Error ? e.message : e}`));
       } catch {
         return; // hub not up yet
       }

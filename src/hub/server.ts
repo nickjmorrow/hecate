@@ -21,6 +21,8 @@ import { basename, resolve } from "node:path";
 import { setupView } from "./setup.ts";
 import { graphView } from "./graph.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
+import { addAttachments, attachmentBytes, attachmentRoutes, attachments, checkAttachments, copyAttachments } from "./attachments.ts";
+import { ownerSetupView, toolRoutes } from "./tools.ts";
 import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState, type CommitIdentity } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
@@ -379,6 +381,9 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   };
   route("POST", "/v1/projects/:id/tasks", ["app"], (_r, b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
+    // Files he attached: checked before anything is made, kept with the task in one go.
+    const files = checkAttachments(b.attachments);
+    const withFiles = (t: Task) => (addAttachments(store, t.id, null, files), t);
     if (b.spec !== undefined) {
       const spec = checkSpec(b.spec);
       if (spec.budgetUsd !== null) {
@@ -386,10 +391,10 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
         if (config.perTaskCapUsd < left.remainingUsd) Object.assign(left, { remainingUsd: config.perTaskCapUsd, reason: "the per-task cap" });
         if (spec.budgetUsd > left.remainingUsd) fail(400, `the brief asks for $${spec.budgetUsd} but ${left.reason} leaves $${left.remainingUsd}`);
       }
-      return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: briefText(spec), spec, model: given(b.model) });
+      return store.tx(() => withFiles(store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: briefText(spec), spec, model: given(b.model) })));
     }
     if (typeof b.brief !== "string" || !b.brief.trim()) fail(400, "brief is required");
-    return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: b.brief.trim(), model: given(b.model) });
+    return store.tx(() => withFiles(store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: b.brief.trim(), model: given(b.model) })));
   });
 
   /**
@@ -403,11 +408,19 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (text.length > MAX_MESSAGE) fail(400, `text is longer than ${MAX_MESSAGE} characters`);
     const open = store.openTask(p.id);
     if (open) {
-      store.addMessage(open, text);
+      // Names unique within the task, beside the files it already has.
+      const files = checkAttachments(b.attachments, attachments(store, open.id).map((a) => a.name));
+      store.tx(() => addAttachments(store, open.id, store.addMessage(open, text, files.map((f) => f.name)), files));
       return { taskId: open.id, started: false };
     }
     // A new task runs on the model he picked in the box, else the project's default.
-    return { taskId: store.addTask({ projectId: p.id, goalId: null, brief: text, model: given(b.model) }).id, started: true };
+    const files = checkAttachments(b.attachments);
+    const task = store.tx(() => {
+      const t = store.addTask({ projectId: p.id, goalId: null, brief: text, model: given(b.model) });
+      addAttachments(store, t.id, null, files);
+      return t;
+    });
+    return { taskId: task.id, started: true };
   });
 
   route("POST", "/v1/tasks/:id/stop", ["app"], (_r, _b, p) => {
@@ -447,13 +460,19 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: given(b.model) ?? task.model });
     // A retry of the orchestrator's task stays its own (it is told when it ends) and stays with the same request.
     store.db.prepare("UPDATE tasks SET origin = (SELECT origin FROM tasks WHERE id = ?), request_id = (SELECT request_id FROM tasks WHERE id = ?) WHERE id = ?").run(task.id, task.id, again.id);
+    copyAttachments(store, task.id, again.id);
     return again;
   });
 
   /** A task with its brief and the result of its latest round, worked out by the runner. */
   route("GET", "/v1/tasks/:id", ["app", "runner"], (_r, _b, p) => {
     const task = store.task(p.id) ?? fail(404, "no such task");
-    return { ...task, ended: store.taskEnded(task.id), result: store.latestResult(task.id) };
+    return { ...task, ended: store.taskEnded(task.id), result: store.latestResult(task.id), attachments: attachments(store, task.id) };
+  });
+  /** A file he attached, for his devices only. */
+  route("GET", "/v1/attachments/:id", ["app"], (_r, _b, p) => {
+    const a = attachmentBytes(store, p.id);
+    return new RawBody(a.type, a.data);
   });
 
   route("POST", "/v1/tasks/:id/messages/return", ["runner"], (_r, b, p) => {
@@ -734,7 +753,10 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   resultRoutes(route, store);
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
   shipRoutes(route, store);
-  route("GET", "/v1/setup", ["app"], () => setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel));
+  // How it works, and what of his own setup workers load (the runner reads whether that is on).
+  route("GET", "/v1/setup", ["app", "runner"], () => ({ ...setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel), ...ownerSetupView(store, config) }));
+  toolRoutes(route, store, config);
+  attachmentRoutes(route, store);
   route("GET", "/v1/graph", ["app"], () => graphView(store));
 
   const server = createServer(async (req, res) => {
@@ -825,8 +847,9 @@ function send(res: ServerResponse, status: number, body: unknown) {
 }
 
 async function readJson(req: IncomingMessage): Promise<any> {
-  // A task's diff can be larger than anything else the runner posts.
-  const limit = req.url?.endsWith("/diff") ? 4_000_000 : 1_000_000;
+  // A task's diff can be larger than anything else the runner posts; a task or message with files (base64) larger still.
+  const withFiles = /^\/v1\/projects\/[^/]+\/(tasks|messages)(\?|$)/.test(req.url ?? "");
+  const limit = withFiles ? 21_000_000 : req.url?.endsWith("/diff") ? 4_000_000 : 1_000_000;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {

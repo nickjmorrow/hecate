@@ -49,6 +49,8 @@ export interface Config {
    * { name, email } to commit as a separate agent identity instead; those commits are unsigned.
    */
   agentCommitIdentity: { name: string; email: string } | null;
+  /** Workers and the reviewer load his Claude Code CLAUDE.md, rules and skills (copied into their own config folder). The app can override it. */
+  ownerSetup: boolean;
 }
 
 export const DEFAULTS: Config = {
@@ -82,6 +84,7 @@ export const DEFAULTS: Config = {
     "Drop status chatter, tool output already in the hub, retries and anything the board shows. Mark anything you are unsure of UNVERIFIED.",
   ].join("\n"),
   agentCommitIdentity: null,
+  ownerSetup: true,
 };
 
 export function home(): string {
@@ -117,6 +120,7 @@ export function loadConfig(): Config {
   if (agent !== null && !(typeof agent?.name === "string" && agent.name.trim() && typeof agent?.email === "string" && agent.email.includes("@"))) {
     throw new Error(`${file}: agentCommitIdentity must be null or { "name": "…", "email": "…@…" }`);
   }
+  if (typeof config.ownerSetup !== "boolean") throw new Error(`${file}: ownerSetup must be true or false`);
   return config;
 }
 

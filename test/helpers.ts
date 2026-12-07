@@ -6,6 +6,12 @@ import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
 import { DEFAULTS, type Config, type Role } from "../src/hub/config.ts";
 
+// Tests never read his own Claude Code setup or MCP servers: empty stand-ins, unless a test points at its own.
+const standIn = mkdtempSync(join(tmpdir(), "hecate-claude-"));
+process.env.HECATE_CLAUDE_SOURCE ??= join(standIn, "claude");
+process.env.HECATE_CLAUDE_JSON ??= join(standIn, "claude.json");
+process.on("exit", () => rmSync(standIn, { recursive: true, force: true }));
+
 export const APP = "app-token-for-tests";
 export const RUNNER = "runner-token-for-tests";
 export const ORCH = "orchestrator-token-for-tests";

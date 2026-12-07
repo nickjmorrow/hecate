@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 // Decides, before every tool call, whether it may run as is, needs the owner's yes in the inbox, or is refused.
-// Pure, so it is easy to test. The hook that uses it lives in session.ts.
+// Pure (bar following links for his attachments), so it is easy to test. The hook that uses it lives in session.ts.
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 
 export type GuardAction = "pass" | "approve" | "deny";
@@ -14,9 +15,13 @@ export interface GuardContext {
   hecateHome: string; // the hub's data and tokens
   hubPort: number;
   home: string;
+  /** His MCP servers this project runs in "allow" mode; any other mcp__ tool asks him first. */
+  allowedMcp?: string[];
 }
 
 const EDIT_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+/** Tools that only read: the ones that may open his attachments in the project's .hecate folder. */
+const READ_TOOLS = new Set(["Read", "Glob", "Grep"]);
 const PATH_FIELDS = ["file_path", "path", "notebook_path"];
 
 /** The owner's Ask-first list, as command patterns. Each needs a yes in the inbox. */
@@ -41,6 +46,17 @@ function within(child: string, parent: string): boolean {
   return c === p || c.startsWith(p.endsWith("/") ? p : p + "/");
 }
 
+/** Inside the project's .hecate/attachments, links followed: his attached files, which the agent may read. */
+function attachment(abs: string, projectPath: string): boolean {
+  const dir = resolve(projectPath, ".hecate", "attachments");
+  if (!within(abs, dir)) return false;
+  try {
+    return within(realpathSync(abs), realpathSync(dir));
+  } catch {
+    return false; // not there (yet): nothing to read, so nothing is let through
+  }
+}
+
 function expandHome(p: string, home: string): string {
   return p.startsWith("~/") ? home + p.slice(1) : p;
 }
@@ -51,7 +67,14 @@ export function classify(tool: string, input: Record<string, unknown>, ctx: Guar
 
   for (const p of paths) {
     const abs = resolve(ctx.projectPath, p);
+    if (READ_TOOLS.has(tool) && attachment(abs, ctx.projectPath)) continue;
     if (within(abs, ctx.hecateHome) || /\/\.hecate(\/|$)/.test(abs)) return { action: "deny", reason: offLimits };
+  }
+
+  // His connected tools run outside the sandbox, as him: only a server he set to "allow" runs without his yes.
+  if (tool.startsWith("mcp__")) {
+    if ((ctx.allowedMcp ?? []).some((n) => tool.startsWith(`mcp__${n}__`))) return { action: "pass", reason: "" };
+    return { action: "approve", reason: "It uses one of your connected tools, which asks you first." };
   }
 
   if (tool === "Bash" || tool === "BashOutput" || tool === "Monitor") {

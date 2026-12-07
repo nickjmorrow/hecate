@@ -8,6 +8,7 @@ import { join } from "node:path";
 import {
   query,
   type CanUseTool,
+  type McpServerConfig,
   type HookCallback,
   type PostToolUseHookInput,
   type PreToolUseHookInput,
@@ -24,6 +25,9 @@ import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
 import { OWN_REPO, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
+import { refreshOwnerSetup } from "./setup-sync.ts";
+import { mcpFor, type ToolChoice } from "../hub/tools.ts";
+import { attachmentNote, fetchAttachments, isAttachmentPath, writeAttachments } from "./attachments.ts";
 
 /** How long a stopped session gets to end its turn before it is aborted. */
 const STOP_GRACE_MS = 15_000;
@@ -205,6 +209,34 @@ const WORKER_ALLOWED = [
   "Bash(scripts/check:*)",
 ];
 const VERIFIER_TOOLS = ["Read", "Glob", "Grep"];
+
+/** His MCP servers a worker session gets: their definitions, and the ones that run without asking him. */
+export interface McpGrant {
+  servers: Record<string, McpServerConfig>;
+  allow: string[];
+}
+
+/**
+ * Which settings, tools and MCP servers a session gets. His rules and skills (copied into the session's own config
+ * folder by setup-sync.ts) load as user settings, for workers and the reviewer; never for a turn of his own chat, which
+ * runs in his own folder. Only a worker gets MCP servers, only the ones switched on for its project, and no others.
+ */
+export function sessionScope(role: "worker" | "verifier", x: { settingSources: SettingSource[]; chat: boolean; ownerSetup: boolean; mcp: McpGrant | null }) {
+  const settingSources: SettingSource[] = x.ownerSetup && !x.chat && !x.settingSources.includes("user") ? [...x.settingSources, "user"] : x.settingSources;
+  if (role === "verifier") return { settingSources, allowedTools: VERIFIER_TOOLS, tools: VERIFIER_TOOLS as string[] | undefined, strictMcpConfig: true as boolean | undefined, mcpServers: undefined };
+  // His own MCP servers (in his Claude Code config) are not given to a chat run: only the sandboxed tools.
+  if (x.chat) return { settingSources, allowedTools: WORKER_ALLOWED, tools: undefined, strictMcpConfig: true, mcpServers: undefined };
+  const servers = x.mcp && Object.keys(x.mcp.servers).length ? x.mcp.servers : undefined;
+  return {
+    settingSources,
+    // An "ask" server's tools are not listed, so each call comes to his inbox (the guard, then canUseTool).
+    allowedTools: servers ? [...WORKER_ALLOWED, ...x.mcp!.allow.flatMap((n) => [`mcp__${n}`, `mcp__${n}__*`])] : WORKER_ALLOWED,
+    tools: undefined,
+    strictMcpConfig: servers ? true : undefined,
+    mcpServers: servers,
+  };
+}
+
 const CHECK_SEND_BACK = "Send it back";
 const CHECK_ACCEPT = "Run the check";
 
@@ -377,12 +409,16 @@ async function runSession(
     doneCheck?: () => Promise<{ ok: boolean; text: string } | null>;
     /** A turn of his own Claude Code chat: run in his Claude Code folder, and it may end with a question to him. */
     chat?: { configDir: string } | null;
+    /** His MCP servers switched on for this project (a worker's only). */
+    tools?: ToolChoice[];
   },
 ): Promise<SessionResult> {
   const { hub } = s;
   const { project, task, hubSessionId, role } = ctx;
   const ids = { projectId: project.id, taskId: task.id, sessionId: hubSessionId };
-  const guardCtx: GuardContext = { projectPath: project.path, hecateHome: s.hecateHome, hubPort: s.hubPort, home: s.home };
+  // The servers' definitions are read from his config as the session starts, for exactly the names switched on.
+  const mcp: McpGrant | null = role === "worker" && !opts.chat && opts.tools?.length ? mcpFor(opts.tools) : null;
+  const guardCtx: GuardContext = { projectPath: project.path, hecateHome: s.hecateHome, hubPort: s.hubPort, home: s.home, allowedMcp: mcp?.allow ?? [] };
 
   // Waiting for him ends the session: the first item parks it, every later call is refused, and the input closes
   // so the turn that asked is its last.
@@ -525,6 +561,14 @@ async function runSession(
   // Seen: the plan said it reached its limit. planLimited: the session was cut short by it and needs carrying on.
   let planSeen = false;
   let planLimited = false;
+  // His rules and skills, copied fresh into the session's config folder; if that fails, the session runs without them.
+  const ownerSetup = opts.chat
+    ? false
+    : await refreshOwnerSetup(hub, cred.env.CLAUDE_CONFIG_DIR ?? join(s.hecateHome, "claude")).catch((e) => {
+        s.log(`[${project.id}] his rules and skills were not copied: ${e instanceof Error ? e.message : e}`);
+        return false;
+      });
+  const scope = sessionScope(role, { settingSources: s.settingSources, chat: !!opts.chat, ownerSetup, mcp });
   const q = query({
     prompt: opts.conversation ?? prompt,
     options: {
@@ -532,12 +576,8 @@ async function runSession(
       model: ctx.model.model,
       resume: opts.resume ?? undefined,
       env: opts.chat ? chatEnv(cred.env, opts.chat.configDir) : cred.env,
-      // His own MCP servers (in his Claude Code config) are not given to a chat run: only the sandboxed tools.
-      strictMcpConfig: opts.chat ? true : undefined,
-      settingSources: s.settingSources,
+      ...scope,
       permissionMode: role === "worker" ? "acceptEdits" : "dontAsk",
-      allowedTools: role === "worker" ? WORKER_ALLOWED : VERIFIER_TOOLS,
-      tools: role === "verifier" ? VERIFIER_TOOLS : undefined,
       maxBudgetUsd: cred.paidBy === "api" ? opts.budgetUsd : undefined,
       maxTurns: role === "worker" ? 200 : 25,
       systemPrompt: { type: "preset", preset: "claude_code", append: role === "verifier" ? VERIFIER_APPEND : opts.chat ? CHAT_APPEND : WORKER_APPEND },
@@ -583,7 +623,9 @@ async function runSession(
         await opts.onInit?.(x.session_id);
         if (typeof x.model === "string" && x.model) usedModel = x.model;
         if (role === "worker") {
-          const data = { sdkSessionId: x.session_id, model: x.model, chosen: ctx.model.model, why: ctx.model.why, engine: ctx.model.engine, resumed: !!opts.resume, paidBy: cred.paidBy };
+          // The skills it was offered, as Claude Code reports them (his, when his setup is on).
+          const skills = Array.isArray(x.skills) ? x.skills.filter((k: unknown) => typeof k === "string").slice(0, 200) : [];
+          const data = { sdkSessionId: x.session_id, model: x.model, chosen: ctx.model.model, why: ctx.model.why, engine: ctx.model.engine, resumed: !!opts.resume, paidBy: cred.paidBy, skills };
           await hub.event({ ...ids, kind: "session_started", data });
         }
       } else if (x.type === "assistant" && !x.parent_tool_use_id) {
@@ -677,6 +719,13 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       return;
     }
   }
+  // His MCP servers switched on for this project (none for a turn of his chat). Unknown when the hub can't say: none.
+  const tools: ToolChoice[] = chat
+    ? []
+    : await hub.call<{ tools: (ToolChoice & { available: boolean })[] }>("GET", `/v1/projects/${encodeURIComponent(listed.id)}/tools`).then(
+        (r) => r.tools.filter((t) => t.available).map(({ name, mode }) => ({ name, mode })),
+        () => [],
+      );
   // What judges the work: the project's check and the brief's acceptance command. The files they name are guarded.
   const checkedBy = [project.checkCommand, task.spec?.acceptance].filter((c): c is string => !!c).join(" ; ");
 
@@ -740,7 +789,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         } else abort.abort();
       }
       // Stop wins: messages that came with it go back to the hub (and so to him), never into the session.
-      const missed = c.messages.filter((m) => stoppedByOwner || !open?.push(m.text, m.id)).map((m) => m.id);
+      const missed: string[] = [];
+      for (const m of c.messages) {
+        if (stoppedByOwner || !open?.push(await withFiles(m), m.id)) missed.push(m.id);
+      }
       if (missed.length) void giveBack(missed);
     } catch {
       // hub restarting: try again on the next tick
@@ -771,6 +823,13 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     const notes = sdkSessionId ? null : (await hub.handoff(task.id)).text;
     // In his chat, his words are the message, as if he typed them in Claude Code.
     let prompt = chat ? task.brief : `${task.brief}\n\n(Task from Hecate for the project ${project.name}.)${notes ? `\n\n${notes}` : ""}`;
+    // His attached files go into the project on every run (a resumed one finds them there); the task's own are named
+    // in its first prompt, a message's when that message is handed over.
+    const files = await fetchAttachments(hub, task.id).catch((e) => (s.log(`[${project.id}] could not fetch the task's files: ${e instanceof Error ? e.message : e}`), []));
+    const written = writeAttachments(project.path, task.id, files);
+    const own = new Set(files.filter((f) => f.messageId === null).map((f) => f.name));
+    const note = attachmentNote(written.filter((w) => own.has(w.name)).map((w) => w.path));
+    if (note) prompt += `\n\n${note}`;
     let grant: { tool: string; inputHash: string } | null = null;
     // The park stays in the hub until the resumed session has acted on his answer (its first turn, or the grant
     // used), so a crash in between resumes with the answer again rather than asking him twice.
@@ -818,6 +877,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         onMessage: () => (lastSign = Date.now()),
         doneCheck: checkedBy && !chat ? doneCheck : undefined,
         chat,
+        tools,
         grant,
         onGrantUsed: answerTaken,
         onInit: async (id) => {
@@ -898,7 +958,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       if (chat) {
         const { outside } = await hub.chatSeen(task.id, chat.size).catch(() => ({ outside: 0 }));
         chatSeenDone = true;
-        const changed = (await changedFiles(s, project.path, start)) ?? [];
+        const changed = ((await changedFiles(s, project.path, start)) ?? []).filter((f) => !isAttachmentPath(f));
         const note = outside ? ` (Something else wrote ${outside} line${outside > 1 ? "s" : ""} to this chat while Hecate replied: read it before going on.)` : "";
         await hub.event({ ...base, kind: "task_done", data: { summary: (oneLine(r.text) || "Replied.") + note, chat: chat.sessionId, filesChanged: changed.length, ...(outside ? { outsideDuring: outside } : {}) } });
         return;
@@ -915,7 +975,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // What the work changed, read before the check and the acceptance command can add files of their own (coverage,
       // build output).
       // Files the check made as the worker finished (the Stop hook) are left out the same way.
-      const changed = (await changedFiles(s, project.path, start))?.filter((f) => !checkMade.has(f)) ?? null;
+      // His attached files are never the task's work, even if git was told to stop ignoring them.
+      const changed = (await changedFiles(s, project.path, start))?.filter((f) => !checkMade.has(f) && !isAttachmentPath(f)) ?? null;
       // The full diff for his result page, read now for the same reason; it never fails the task.
       // `start` is the task's own, kept in the hub since its first run, so every round and resume diffs from the same base.
       const diff = changed ? await taskDiff(s, project.path, start.commit, changed, task.spec?.owns ?? null, new Set(start.dirty.keys())).catch(() => null) : null;
@@ -1099,6 +1160,18 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     }
     if (!project.checkCommand) return null;
     return runCheck({ command: project.checkCommand, projectPath: project.path, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
+  }
+
+  /** A message as the session reads it: with the files he attached to it written into the project and named. */
+  async function withFiles(m: { id: string; text: string }): Promise<string> {
+    try {
+      const files = await fetchAttachments(hub, task.id, m.id);
+      const note = attachmentNote(writeAttachments(project.path, task.id, files).map((w) => w.path));
+      return note ? `${m.text}\n\n${note}` : m.text;
+    } catch (e) {
+      s.log(`[${project.id}] could not write the files attached to a message: ${e instanceof Error ? e.message : e}`);
+      return m.text;
+    }
   }
 
   /** Hands messages the session never read back to the hub, which has them marked delivered; retried through a hub
