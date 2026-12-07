@@ -13,6 +13,9 @@ export interface PushOptions {
   /** Where APNs is, per environment (tests point it at a local server). */
   authority?: (env: "sandbox" | "production") => string;
   now?: () => number;
+  /** The stalled-connection limit (default 10 s) and the HTTP/2 connect function (tests). */
+  timeoutMs?: number;
+  connect?: typeof connect;
 }
 
 /** The category an alert asks the app to show: approvals carry Yes / No / Open; a question's options vary, so it carries Open only. */
@@ -30,12 +33,15 @@ export function makeJwt(key: KeyObject, keyId: string, teamId: string, iatSecond
   return `${head}.${claims}.${b64(sig)}`;
 }
 
-/** The alert for an item. No sound key: the alert is silent. */
+/**
+ * The alert for an item. It names the project and the kind and nothing else: no title, command, path or task text
+ * leaves the machine. The app fetches the details from the hub by `inboxId`. No sound key: the alert is silent.
+ */
 export function payloadFor(item: InboxItem, projectName: string | null) {
   const who = projectName ?? item.projectId;
   return {
     aps: {
-      alert: { title: item.kind === "approval" ? `${who} needs your OK` : `${who} asks`, body: item.title },
+      alert: { title: "Hecate", body: item.kind === "approval" ? `Approval needed in ${who}` : `Question in ${who}` },
       category: item.kind === "approval" ? APPROVAL_CATEGORY : QUESTION_CATEGORY,
       "thread-id": item.projectId,
     },
@@ -47,19 +53,54 @@ const APNS = (env: "sandbox" | "production") => (env === "production" ? "https:/
 
 type RouteFn = (method: string, path: string, roles: any, handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
 
-/** What is missing when push is on, in plain words (empty when it is off or complete). Logged at start; never fatal. */
-export function pushProblems(push: PushConfig): string[] {
+/**
+ * What is missing when push is on, in plain words (empty when it is off or complete). Logged at start; never fatal.
+ * The key file is touched only once the key id, team id and topic are all set.
+ */
+export function pushProblems(push: PushConfig, fs: { statSync: typeof statSync; readFileSync: typeof readFileSync } = { statSync, readFileSync }): string[] {
   if (!push.enabled) return [];
   const missing: string[] = [];
   for (const k of ["keyId", "teamId", "topic"] as const) if (!push[k]) missing.push(k);
+  if (missing.length) return missing;
   try {
     const file = expand(push.keyFile);
-    if (statSync(file).mode & 0o077) missing.push("a key file readable by you only (mode 600)");
-    else createPrivateKey(readFileSync(file));
+    if (fs.statSync(file).mode & 0o077) missing.push("a key file readable by you only (mode 600)");
+    else createPrivateKey(fs.readFileSync(file));
   } catch {
     missing.push("a readable key file at push.keyFile");
   }
   return missing;
+}
+
+/** One alert to APNs over HTTP/2. A connection that stalls is destroyed after `timeoutMs` and the send rejects. */
+export function sendApns(host: string, token: string, headers: Record<string, string>, body: string, opts: { timeoutMs?: number; connect?: typeof connect } = {}) {
+  return new Promise<{ status: number; reason: string }>((resolve, reject) => {
+    const client = (opts.connect ?? connect)(host);
+    const done = (fn: () => void) => {
+      client.close();
+      fn();
+    };
+    client.setTimeout(opts.timeoutMs ?? 10_000, () => {
+      client.destroy();
+      reject(new Error("timed out"));
+    });
+    client.on("error", (e) => done(() => reject(e)));
+    const req = client.request({ ":method": "POST", ":path": `/3/device/${token}`, ...headers });
+    let status = 0;
+    let text = "";
+    req.setEncoding("utf8");
+    req.on("response", (h) => (status = Number(h[":status"] ?? 0)));
+    req.on("data", (c) => (text += c));
+    req.on("end", () => {
+      let reason = "";
+      try {
+        reason = String(JSON.parse(text).reason ?? "");
+      } catch {}
+      done(() => resolve({ status, reason }));
+    });
+    req.on("error", (e) => done(() => reject(e)));
+    req.end(body);
+  });
 }
 
 export function pushRoutes(route: RouteFn, store: Store, config: Config, opts: PushOptions = {}): void {
@@ -92,6 +133,7 @@ export function pushRoutes(route: RouteFn, store: Store, config: Config, opts: P
   });
 
   // The provider token is reused for up to 50 minutes (Apple wants 20 to 60).
+  let keyReported = false;
   let jwt: { value: string; at: number; id: string } | null = null;
   const provider = (p: PushConfig): string | null => {
     const id = `${p.keyId}/${p.teamId}/${p.keyFile}`;
@@ -99,46 +141,20 @@ export function pushRoutes(route: RouteFn, store: Store, config: Config, opts: P
     try {
       const file = expand(p.keyFile);
       if (statSync(file).mode & 0o077) {
-        console.error("push: the key file must be readable by you only (mode 600)");
+        if (!keyReported) console.error("push: the key file must be readable by you only (mode 600)");
+        keyReported = true;
         return null;
       }
       const key = createPrivateKey(readFileSync(file));
+      keyReported = false;
       jwt = { value: makeJwt(key, p.keyId, p.teamId, Math.floor(now() / 1000)), at: now(), id };
       return jwt.value;
     } catch {
-      console.error("push: the key could not be read");
+      if (!keyReported) console.error("push: the key could not be read");
+      keyReported = true;
       return null;
     }
   };
-
-  const send = (host: string, token: string, headers: Record<string, string>, body: string) =>
-    new Promise<{ status: number; reason: string }>((resolve, reject) => {
-      const client = connect(host);
-      const done = (fn: () => void) => {
-        client.close();
-        fn();
-      };
-      client.setTimeout(10_000, () => {
-        client.destroy();
-        reject(new Error("timed out"));
-      });
-      client.on("error", (e) => done(() => reject(e)));
-      const req = client.request({ ":method": "POST", ":path": `/3/device/${token}`, ...headers });
-      let status = 0;
-      let text = "";
-      req.setEncoding("utf8");
-      req.on("response", (h) => (status = Number(h[":status"] ?? 0)));
-      req.on("data", (c) => (text += c));
-      req.on("end", () => {
-        let reason = "";
-        try {
-          reason = String(JSON.parse(text).reason ?? "");
-        } catch {}
-        done(() => resolve({ status, reason }));
-      });
-      req.on("error", (e) => done(() => reject(e)));
-      req.end(body);
-    });
 
   store.onInbox(async (item) => {
     const p: PushConfig = { ...PUSH_DEFAULTS, ...(config.push ?? {}) };
@@ -150,11 +166,12 @@ export function pushRoutes(route: RouteFn, store: Store, config: Config, opts: P
     const body = JSON.stringify(payloadFor(item, store.project(item.projectId)?.name ?? null));
     for (const d of devices) {
       try {
-        const r = await send(
+        const r = await sendApns(
           authority(d.env),
           d.device_token,
           { authorization: `bearer ${auth}`, "apns-topic": p.topic, "apns-push-type": "alert", "apns-priority": "10", "apns-collapse-id": item.id, "content-type": "application/json" },
           body,
+          { timeoutMs: opts.timeoutMs, connect: opts.connect },
         );
         // Apple says this token is dead: drop it, so nothing is sent to it again.
         if (r.status === 410 || (r.status === 400 && r.reason === "BadDeviceToken")) store.db.prepare("DELETE FROM push_devices WHERE app_hash = ?").run(d.app_hash);
