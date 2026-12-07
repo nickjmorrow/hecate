@@ -42,18 +42,19 @@
     private final class Tick { var n = 0 }
 
     private struct ConversationStandIn: View {
-        let events: [HubEvent]
+        /// What ConversationPane keeps in state (a ConversationFeed): the items and each agent row's styled text.
+        let feed: ConversationFeed
         let tick: Tick
 
         var body: some View {
             _ = tick.n
-            let items = Transcript.items(events)
+            let items = feed.items
             return ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
                     ForEach(items) { item in
                         switch item {
                         case let .owner(_, text): UserBubbleA(text: text)
-                        case let .agent(_, text): AgentTextA(text: Transcript.styled(text))
+                        case let .agent(id, text): AgentTextA(text: feed.styled[id] ?? Transcript.styled(text))
                         case let .tool(_, title, result, _): ToolRowA(symbol: "checkmark", title: title, detail: result)
                         case let .asked(_, _, _, title, answer): ToolRowA(symbol: "questionmark", title: title, detail: answer)
                         case let .verdict(_, _, text, _): ToolRowA(symbol: "checkmark.seal", title: "Check passed", detail: text)
@@ -177,9 +178,16 @@
         log.time("result page: settle with nothing changed (baseline)") { settle(opened) }
 
         // The conversation, laid out, and run again as on a refresh that replaced the board.
+        var feed = ConversationFeed()
+        feed.load(project: "p", boardSeq: 1, events: events)
+        log.time("ConversationFeed: refresh with nothing new (append of [])") { _ = feed.append(boardSeq: 2, events: []) }
+        log.time("ConversationFeed: full load (300 events: items and styled text)") {
+            var f = ConversationFeed()
+            f.load(project: "p", boardSeq: 1, events: events)
+        }
         let tick = Tick()
-        log.time("conversation first layout (300 events, lazy)", runs: max(3, runs / 2)) { _ = host(ConversationStandIn(events: events, tick: tick), size) }
-        let convo = host(ConversationStandIn(events: events, tick: tick), size)
+        log.time("conversation first layout (300 events, lazy)", runs: max(3, runs / 2)) { _ = host(ConversationStandIn(feed: feed, tick: tick), size) }
+        let convo = host(ConversationStandIn(feed: feed, tick: tick), size)
         log.time("conversation: one refresh that re-runs its body") {
             tick.n += 1
             settle(convo)
