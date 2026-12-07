@@ -1,22 +1,31 @@
 // Runs a ship: the project's recipe, his own commands, one after another with /bin/sh in the project folder, as him
-// and outside the worker sandbox (he chose them; no agent wrote them). The first step that fails ends it.
+// and outside the worker sandbox (he chose them; no agent wrote them). The first step that fails ends it. Steps get
+// an allow-listed environment (no keys or tokens unless the recipe names a variable to pass through).
 //
 // The privacy gate: before every step, it works out whether any repo the project can push to is public (each of its
 // remotes, and where a push step names). Anything it can't tell counts as public. A step can push without saying so
 // (an npm script, make, an alias, a hook), and a step can bring commits in, so while anything is public the gate runs
-// before each step: the project's own privacy check (a non-zero exit refuses), then a built-in scan of every commit
-// that could be pushed to each public remote (its added lines and its message, tags included) for things that must
-// never be public: home folder paths, tailnet hosts and addresses, Gmail addresses, Anthropic keys, GitHub tokens,
-// private keys. A hit, or a scan that can't run or goes over its limits, refuses the ship before the step: the note
-// names the commit, file and line and the rule, and never holds the value itself.
+// before each step: the project's own privacy check (a non-zero exit refuses), then a built-in scan (ship-rules.ts)
+// of every commit any ref could push to each public remote (every ref under refs/: branches, tags, notes, the stash,
+// remote-tracking refs): each commit's added lines, message, author and committer, and each annotated tag's tagger
+// and message. A hit, or a scan that can't run or goes over its limits, refuses the ship before the step: the note
+// names the commit, file and line and the rule, and never holds the value itself. The step then runs with a git-level
+// guard (ship-guard.ts): a push it makes goes through only to a URL the gate checked, and only with commits the scan
+// covered.
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { SAFE_GIT } from "./check.ts";
+import { home } from "../hub/config.ts";
+import { Guard, githubRepo, type GuardState } from "./ship-guard.ts";
+import { RULES, emailAllowed, scanDiff, scanLine, scrub, type Hit, type ScanContext } from "./ship-rules.ts";
 import type { HubClient } from "./hub-client.ts";
 import type { Ship, ShipRun } from "../shared/types.ts";
+
+export { RULES, emailAllowed, githubRepo, scanDiff, scanLine, scrub, type Hit };
 
 const run = promisify(execFile);
 
@@ -50,6 +59,8 @@ export interface ShipOptions {
   lsRemote?: LsRemote;
   /** First wait between report retries (tests). */
   retryMs?: number;
+  /** Where the ship's push guard is written (default: under Hecate's home, which no worker can write). */
+  guardRoot?: string;
 }
 
 /** Whether a step pushes somewhere by its own words: a git push anywhere in it, or the gh commands that publish. */
@@ -91,12 +102,6 @@ export function pushTarget(command: string): { repo: string } | { remote: string
   return { remote: "origin" };
 }
 
-/** owner/repo from a GitHub URL (https, ssh or scp form), or null for anything else. */
-export function githubRepo(url: string): { owner: string; repo: string } | null {
-  const m = url.trim().match(/^(?:https?:\/\/(?:[^@/\s]+@)?|ssh:\/\/(?:[^@/\s]+@)?|[^@/\s]+@)?github\.com[:/]+([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
-  return m ? { owner: m[1], repo: m[2] } : null;
-}
-
 /** Asks GitHub (through gh, as him) whether a repo is private. Anything but a clear answer is unknown. */
 export const ghLookup: Lookup = async (owner, repo) => {
   if (!/^[\w.-]+$/.test(owner) || !/^[\w.-]+$/.test(repo)) return "unknown";
@@ -127,13 +132,16 @@ export interface PublicTarget {
 }
 
 /** Visibility of one URL, asked once per ship. */
-async function urlIsPublic(url: string, lookup: Lookup, cache: Map<string, Promise<Visibility>>): Promise<string | null> {
+async function urlIsPublic(url: string, lookup: Lookup, cache: Map<string, Promise<Visibility>>, privateUrls?: Set<string>): Promise<string | null> {
   const gh = githubRepo(url);
   if (!gh) return "a repo that isn't on GitHub";
   const key = `${gh.owner}/${gh.repo}`.toLowerCase();
   if (!cache.has(key)) cache.set(key, lookup(gh.owner, gh.repo).catch(() => "unknown" as const));
   const v = await cache.get(key)!;
-  if (v === "private") return null;
+  if (v === "private") {
+    privateUrls?.add(url);
+    return null;
+  }
   return `github.com/${gh.owner}/${gh.repo}${v === "unknown" ? ", whose visibility couldn't be checked" : ""}`;
 }
 
@@ -141,7 +149,7 @@ async function urlIsPublic(url: string, lookup: Lookup, cache: Map<string, Promi
  * Every public place the project could push to before this step: each remote with any push URL that isn't a
  * GitHub repo GitHub calls private, and the place the step itself names. Empty when everything is private.
  */
-export async function publicTargets(cwd: string, command: string, lookup: Lookup, cache = new Map<string, Promise<Visibility>>()): Promise<PublicTarget[]> {
+export async function publicTargets(cwd: string, command: string, lookup: Lookup, cache = new Map<string, Promise<Visibility>>(), privateUrls?: Set<string>): Promise<PublicTarget[]> {
   const out: PublicTarget[] = [];
   const isRepo = (await gitOr(cwd, ["rev-parse", "--git-dir"])) !== null;
   let remotes: string[] = [];
@@ -160,7 +168,7 @@ export async function publicTargets(cwd: string, command: string, lookup: Lookup
       continue;
     }
     for (const url of urls) {
-      const where = await urlIsPublic(url, lookup, cache);
+      const where = await urlIsPublic(url, lookup, cache, privateUrls);
       if (where) {
         out.push({ remote, urls, where: `remote ${remote} (${where})` });
         break;
@@ -171,105 +179,16 @@ export async function publicTargets(cwd: string, command: string, lookup: Lookup
     const t = pushTarget(command);
     if ("repo" in t) {
       const url = `https://github.com/${t.repo}`;
-      const where = await urlIsPublic(url, lookup, cache);
+      const where = await urlIsPublic(url, lookup, cache, privateUrls);
       if (where) out.push({ remote: null, urls: [url], where });
     } else if (/[/:]/.test(t.remote)) {
-      const where = await urlIsPublic(t.remote, lookup, cache);
+      const where = await urlIsPublic(t.remote, lookup, cache, privateUrls);
       if (where) out.push({ remote: null, urls: [t.remote], where });
     } else if (!remotes.includes(t.remote)) {
       out.push({ remote: null, urls: [], where: `remote ${t.remote}, whose address couldn't be read` });
     }
   }
   return out;
-}
-
-interface Rule {
-  name: string;
-  re: RegExp;
-  /** What of a match may be shown: its well-known shape, never the part that identifies or unlocks anything. */
-  show: (v: string) => string;
-}
-
-/** Folder names used as stand-ins in examples and tests, not anyone's own. */
-const PLACEHOLDER_HOMES = new Set(["me", "you", "user", "username", "name", "example", "shared"]);
-
-export const RULES: Rule[] = [
-  { name: "a home folder path", re: /\/Users\/([A-Za-z0-9._-]+)\//g, show: () => "/Users/…/" },
-  { name: "a tailnet host name", re: /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net\b/gi, show: () => "….ts" + ".net" },
-  { name: "a tailnet address", re: /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/g, show: () => "100.…" },
-  { name: "a Gmail address", re: /[A-Za-z0-9._%+-]+@gmail\.com\b/gi, show: () => "…@gmail" + ".com" },
-  { name: "an Anthropic API key", re: /\bsk-ant-[A-Za-z0-9_-]{16,}/g, show: () => "sk-" + "ant-…" },
-  { name: "a GitHub token", re: /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, show: (v) => (v.startsWith("ghp") ? "ghp" + "_…" : "github" + "_pat_…") },
-  { name: "a private key", re: /-{5}BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-{5}/g, show: () => "a BEGIN … PRIVATE KEY line" },
-];
-
-const placeholder = (r: Rule, m: RegExpMatchArray) => r.name === "a home folder path" && PLACEHOLDER_HOMES.has(m[1].toLowerCase());
-const masked = (r: Rule, v: string) => `${r.show(v)} (${v.length} characters)`;
-
-export interface Hit {
-  /** commit, file:line, or the commit whose message it is in. */
-  where: string;
-  rule: string;
-  /** The match with what identifies it taken out, and its length. */
-  masked: string;
-}
-
-/** The rules' hits in one line of text. */
-export function scanLine(text: string, where: string): Hit[] {
-  const hits: Hit[] = [];
-  for (const r of RULES) {
-    for (const m of text.matchAll(r.re)) if (!placeholder(r, m)) hits.push({ where, rule: r.name, masked: masked(r, m[0]) });
-  }
-  return hits;
-}
-
-/** Text with every match masked the way a note shows it (a step's output is kept like this). */
-export function scrub(text: string): string {
-  let out = text;
-  for (const r of RULES) out = out.replace(r.re, (...a) => (placeholder(r, a as unknown as RegExpMatchArray) ? a[0] : `[${masked(r, a[0])}]`));
-  return out;
-}
-
-/**
- * The hits in the added lines of a diff (unified, or combined for a merge), each with its file and line in the new
- * version. `at` names the commit.
- */
-export function scanDiff(diff: string, at = ""): Hit[] {
-  const hits: Hit[] = [];
-  const prefix = at ? `${at} ` : "";
-  let file = "";
-  let line = 0;
-  let header = false;
-  /** Prefix columns: 1 for a plain diff, one per parent for a merge's. */
-  let cols = 1;
-  const hunk = (l: string) => l.match(/^(@{2,}) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,\d+)? @{2,}/);
-  for (const l of diff.split("\n")) {
-    if (l.startsWith("diff --git ") || l.startsWith("diff --cc ") || l.startsWith("diff --combined ")) {
-      header = true;
-      continue;
-    }
-    if (header) {
-      if (l.startsWith("+++ ")) file = unquote(l.slice(4)).replace(/^b\//, "");
-      const h = hunk(l);
-      if (h) {
-        header = false;
-        cols = h[1].length - 1;
-        line = Number(h[2]);
-      }
-      continue;
-    }
-    const h = hunk(l);
-    if (h) {
-      cols = h[1].length - 1;
-      line = Number(h[2]);
-      continue;
-    }
-    const mark = l.slice(0, cols);
-    if (mark.length < cols || /[^ +-]/.test(mark) || mark.includes("-")) continue;
-    if (mark.includes("+")) hits.push(...scanLine(l.slice(cols), `${prefix}${file}:${line}`));
-    line++;
-  }
-  return hits;
 }
 
 /** `-c` settings that turn off every filter driver the repo's config names. */
@@ -281,8 +200,6 @@ async function blankFilters(cwd: string): Promise<string[]> {
     .filter((n): n is string => !!n);
   return [...new Set(names)].flatMap((n) => ["-c", `filter.${n}.clean=`, "-c", `filter.${n}.smudge=`, "-c", `filter.${n}.process=`]);
 }
-
-const COMMIT = "\x1eHECATE-COMMIT\x1f";
 
 /** What a remote URL has now (the shas of its branches and tags), or null when it can't be asked. Injectable. */
 export type LsRemote = (cwd: string, url: string) => Promise<string[] | null>;
@@ -348,20 +265,43 @@ async function existing(cwd: string, shas: string[]): Promise<string[]> {
     .filter((s): s is string => s !== null);
 }
 
+export interface ScanResult {
+  hits: Hit[];
+  commits: number;
+  whole: boolean;
+  /** What the remote already has (left out of the scan), and every commit and annotated tag the scan read. */
+  have: string[];
+  covered: string[];
+}
+
 /**
- * Scans every commit that could be pushed to a remote: everything reachable from the local branches, tags and HEAD
- * that the remote's own refs don't already hold (all of it when it has none, or for a URL). Each commit's added lines
- * (a merge's too) and its message. Throws when git can't say or it goes over its limits (the caller refuses).
+ * Scans everything a push to a remote could send: every commit reachable from any ref under refs/ (branches, tags,
+ * notes, the stash, remote-tracking refs) and HEAD that the remote's own refs don't already hold (all of it when it
+ * has none, or for a URL). Each commit's added lines (a merge's too), its message, its author and committer; and each
+ * annotated tag's tagger and message. Throws when git can't say or it goes over its limits (the caller refuses).
  */
-export async function scanOutgoing(cwd: string, urls: string[], limits = SCAN_LIMITS, lsRemote: LsRemote = gitLsRemote): Promise<{ hits: Hit[]; commits: number; whole: boolean }> {
+export async function scanOutgoing(cwd: string, urls: string[], limits = SCAN_LIMITS, lsRemote: LsRemote = gitLsRemote, ctx: ScanContext = {}): Promise<ScanResult> {
   const have = await remoteHas(cwd, urls, lsRemote);
+  return scanLog(cwd, ["--all"], have ?? [], limits, ctx);
+}
+
+/**
+ * The scan itself over `revs` (minus `have`). Fields are cut with a separator made fresh for each scan, so nothing in
+ * a commit (its message, a file's bytes) can forge a boundary and hide what follows it.
+ */
+export async function scanLog(cwd: string, revs: string[], have: string[], limits = SCAN_LIMITS, ctx: ScanContext = {}): Promise<ScanResult> {
+  const nonce = randomBytes(12).toString("hex");
+  const COMMIT = `\x1e${nonce}C\x1e`;
+  const SEP = `\x1f${nonce}\x1f`;
   // Textconv, external diff, filters, hooks and the pager are off, so the repo's own config can't change what is
   // scanned; only the repo's own config is read.
-  const args = [...SAFE_GIT, ...(await blankFilters(cwd)), "-c", "core.quotePath=false", "log", "-p", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0", "--src-prefix=a/", "--dst-prefix=b/", `--format=${COMMIT}%h%x1f%B%x1f`, "--branches", "--tags", "HEAD"];
-  if (have) args.push("--not", ...have);
+  const fmt = ["%H", "%h", "%an", "%ae", "%cn", "%ce", "%B"].join(SEP.replace(/\x1f/g, "%x1f"));
+  const args = [...SAFE_GIT, ...(await blankFilters(cwd)), "-c", "core.quotePath=false", "log", "-p", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0", "--src-prefix=a/", "--dst-prefix=b/", `--format=${COMMIT.replace(/\x1e/g, "%x1e")}${fmt}${SEP.replace(/\x1f/g, "%x1f")}`, ...revs, "HEAD"];
+  if (have.length) args.push("--not", ...have);
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
   let out: string;
   try {
-    out = (await run("git", args, { cwd, encoding: "utf8", maxBuffer: limits.bytes, timeout: limits.ms, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } })).stdout;
+    out = (await run("git", args, { cwd, encoding: "utf8", maxBuffer: limits.bytes, timeout: limits.ms, env })).stdout;
   } catch (e) {
     const x = e as { killed?: boolean; code?: string; signal?: string };
     if (x.killed || x.signal || x.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
@@ -370,22 +310,56 @@ export async function scanOutgoing(cwd: string, urls: string[], limits = SCAN_LI
     throw e;
   }
   const hits: Hit[] = [];
+  const covered: string[] = [];
   let commits = 0;
+  const identity = (who: string, name: string, email: string, where: string) => {
+    hits.push(...scanLine(name, where, ctx));
+    if (!emailAllowed(email, ctx.allowEmails)) hits.push({ where, rule: `${who} email that isn't a GitHub noreply address or one allowed in the recipe`, masked: `…@… (${email.length} characters)` });
+  };
   for (const c of out.split(COMMIT).slice(1)) {
-    const [sha, body, diff] = c.split("\x1f");
+    const parts = c.split(SEP);
+    const [full, sha, an, ae, cn, ce, body] = parts;
+    const diff = parts.slice(7).join(SEP);
     commits++;
-    for (const l of (body ?? "").split("\n")) hits.push(...scanLine(l, `the message of commit ${sha}`));
-    hits.push(...scanDiff(diff ?? "", `commit ${sha}`));
+    covered.push(full);
+    identity("an author", an ?? "", ae ?? "", `the author of commit ${sha}`);
+    identity("a committer", cn ?? "", ce ?? "", `the committer of commit ${sha}`);
+    for (const l of (body ?? "").split("\n")) hits.push(...scanLine(l, `the message of commit ${sha}`, ctx));
+    hits.push(...scanDiff(diff ?? "", `commit ${sha}`, ctx));
   }
-  return { hits, commits, whole: !have };
+  // Annotated tags: their own tagger and message go with them.
+  const haveSet = new Set(have);
+  const tagFmt = ["%(objectname)", "%(objecttype)", "%(refname:short)", "%(taggername)", "%(taggeremail:trim)", "%(contents)"].join(SEP.replace(/\x1f/g, "%1f"));
+  const tagsOut = await run("git", [...SAFE_GIT, "for-each-ref", `--format=${COMMIT.replace(/\x1e/g, "%1e")}${tagFmt}`, "refs/"], { cwd, encoding: "utf8", maxBuffer: 64 << 20, timeout: limits.ms, env }).then((r) => r.stdout);
+  for (const t of tagsOut.split(COMMIT).slice(1)) {
+    const [obj, type, name, tn, te, ...rest] = t.split(SEP);
+    if (type !== "tag" || haveSet.has(obj)) continue;
+    covered.push(obj);
+    identity("a tagger", tn ?? "", te ?? "", `the tagger of tag ${name}`);
+    for (const l of rest.join(SEP).split("\n")) hits.push(...scanLine(l, `the message of tag ${name}`, ctx));
+  }
+  return { hits, commits, whole: have.length === 0, have, covered };
 }
 
-/** One command, with /bin/sh in the project, as him; its exit (null when stopped) and the last lines of its output. */
-export async function runStep(command: string, cwd: string, env: Record<string, string>, timeoutMs: number, signal?: AbortSignal): Promise<{ exit: number | null; tail: string; ms: number; timedOut: boolean }> {
+/** The step environment's base: what a worker session gets from this process, and the ssh agent (for git over ssh). */
+export const STEP_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "SSH_AUTH_SOCK"];
+
+/** A step's environment: the allow-list, then the variables the recipe names to pass through, then Hecate's own. */
+export function stepEnv(extra: Record<string, string>, passEnv: readonly string[] = []): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const k of [...STEP_ENV, ...passEnv]) if (process.env[k] !== undefined) env[k] = process.env[k]!;
+  return { ...env, ...extra };
+}
+
+/**
+ * One command, with /bin/sh in the project, as him; its exit (null when stopped) and the last lines of its output.
+ * Its environment is the allow-list plus `env` (never the runner's whole environment).
+ */
+export async function runStep(command: string, cwd: string, env: Record<string, string>, timeoutMs: number, signal?: AbortSignal, passEnv: readonly string[] = []): Promise<{ exit: number | null; tail: string; ms: number; timedOut: boolean }> {
   const t0 = Date.now();
   let out = "";
   let timedOut = false;
-  const child = spawn("/bin/sh", ["-c", command], { cwd, env: { ...process.env, ...env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn("/bin/sh", ["-c", command], { cwd, env: stepEnv(env, passEnv), detached: true, stdio: ["ignore", "pipe", "pipe"] });
   const take = (c: Buffer) => {
     out += c.toString();
     // Masked before it is cut, so the cut never splits a secret into an unmasked part. The newest few KB wait:
@@ -440,20 +414,75 @@ export function namedPaths(projectPath: string, command: string): string[] {
   return [...out];
 }
 
+/** package.json's scripts in the project folder, or none. */
+function npmScripts(projectPath: string): Record<string, string> {
+  try {
+    const s = JSON.parse(readFileSync(join(projectPath, "package.json"), "utf8")).scripts;
+    return s && typeof s === "object" ? Object.fromEntries(Object.entries(s).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The npm script a command part runs (npm test, npm run x, yarn x, pnpm run x), with npm's own lifecycle names. */
+function scriptNames(words: string[]): string[] {
+  const [tool, sub, name] = words;
+  if (!["npm", "yarn", "pnpm", "bun"].includes(tool)) return [];
+  if (["run", "run-script", "rum", "urn"].includes(sub ?? "")) return name && !name.startsWith("-") ? [name] : [];
+  if (["test", "t", "tst", "start", "stop", "restart"].includes(sub ?? "")) return [{ t: "test", tst: "test" }[sub as "t"] ?? sub!];
+  if (["install", "i", "ci", "add"].includes(sub ?? "") || (tool !== "npm" && !sub)) return ["preinstall", "install", "postinstall", "prepare"];
+  if (tool !== "npm" && sub && !sub.startsWith("-")) return [sub];
+  return [];
+}
+
+/** A file small enough to read for the paths it names (a shell script a step runs). */
+function scriptText(projectPath: string, rel: string): string | null {
+  try {
+    const p = join(projectPath, rel);
+    const st = statSync(p);
+    if (!st.isFile() || st.size > 64 * 1024) return null;
+    const text = readFileSync(p, "utf8");
+    return /^#!/.test(text) || /\.(?:sh|bash|zsh|command)$/.test(rel) ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * The files a recipe runs: every word of a step that is a path in the project, plus package.json for a step that
- * starts with npm, npx or node, and the Makefile for one that starts with make.
+ * The files a recipe runs, as far as can be followed: every word of a step that is a path in the project (and the
+ * paths a shell script so named names in turn, two levels), package.json and .npmrc for a step that runs npm, npx,
+ * node, yarn, pnpm or bun, the npm scripts it names (with their pre and post scripts, followed through `npm run`
+ * inside them, and the files they name), and the Makefile for make.
  */
 export function recipeFiles(projectPath: string, steps: string[]): string[] {
   const out = new Set<string>();
-  for (const step of steps) {
-    for (const p of namedPaths(projectPath, step)) out.add(p);
-    for (const part of step.split(/&&|\|\||[;|&()]/)) {
-      const first = part.trim().split(/\s+/)[0];
-      if (["npm", "npx", "node"].includes(first)) out.add("package.json");
-      if (first === "make") out.add("Makefile");
+  const scripts = npmScripts(projectPath);
+  const seenScripts = new Set<string>();
+  const follow = (command: string, depth: number) => {
+    for (const p of namedPaths(projectPath, command)) {
+      if (out.has(p)) continue;
+      out.add(p);
+      const text = depth < 2 ? scriptText(projectPath, p) : null;
+      if (text) follow(text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n"), depth + 1);
     }
-  }
+    for (const part of command.split(/&&|\|\||[;|&()\n]/)) {
+      const words = part.trim().split(/\s+/).filter((w) => !/^\w+=/.test(w));
+      const first = words[0];
+      if (["npm", "npx", "node", "yarn", "pnpm", "bun"].includes(first)) {
+        out.add("package.json");
+        if (existsSync(join(projectPath, ".npmrc"))) out.add(".npmrc");
+      }
+      if (first === "make" || first === "gmake") for (const m of ["Makefile", "makefile", "GNUmakefile"]) if (existsSync(join(projectPath, m))) out.add(m);
+      for (const name of scriptNames(words)) {
+        for (const n of [`pre${name}`, name, `post${name}`]) {
+          if (seenScripts.has(n) || !(n in scripts) || depth > 4) continue;
+          seenScripts.add(n);
+          follow(scripts[n], depth + 1);
+        }
+      }
+    }
+  };
+  for (const step of steps) follow(step, 0);
   return [...out];
 }
 
@@ -466,14 +495,71 @@ export function changedAmong(changed: string[], paths: string[]): string | null 
   return null;
 }
 
+/** Files that decide what runs as him, whatever the recipe says: build scripts, hooks, CI. */
+const ALWAYS_RISKY: [RegExp, string][] = [
+  [/(?:^|\/)package\.json$/, "npm scripts and dependencies"],
+  [/(?:^|\/)\.npmrc$/, "npm settings"],
+  [/(?:^|\/)(?:GNUmakefile|[Mm]akefile)$|\.mk$/, "make"],
+  [/(?:^|\/)\.(?:githooks|husky)\//, "git hooks"],
+  [/^\.git\/hooks\//, "git hooks"],
+  [/(?:^|\/)(?:\.pre-commit-config\.ya?ml|lefthook(?:-local)?\.ya?ml|\.lefthook(?:-local)?\.ya?ml|\.simple-git-hooks(?:\.c?js|\.json)?)$/, "git hooks"],
+  [/^\.github\/(?:workflows|actions)\//, "CI"],
+  [/^(?:\.gitlab-ci\.ya?ml|\.travis\.ya?ml|azure-pipelines\.ya?ml|bitbucket-pipelines\.ya?ml|Jenkinsfile|\.drone\.ya?ml|appveyor\.ya?ml|codemagic\.ya?ml)$/, "CI"],
+  [/^\.(?:circleci|buildkite)\//, "CI"],
+];
+
+export interface RiskyFile {
+  file: string;
+  why: string;
+}
+
+/**
+ * The files a task changed that can change what a ship runs as him: anything executable (or a symlink), npm's
+ * package.json and .npmrc, Makefiles, git hook folders and hook managers' settings, CI settings, and the files the
+ * recipe's steps and privacy check resolve to (recipeFiles). `mode` gives a file's git mode in the task's commit
+ * (100755, 120000), when known; otherwise the file in the folder is looked at.
+ */
+export function riskyChanges(projectPath: string, steps: string[], privacyCheck: string | null, changed: string[], mode?: (file: string) => string | null): RiskyFile[] {
+  const out = new Map<string, string>();
+  const runs = recipeFiles(projectPath, privacyCheck ? [...steps, privacyCheck] : steps);
+  for (const f of changed) {
+    const named = runs.find((p) => f === p || f.startsWith(p + "/"));
+    if (named) {
+      out.set(f, "the recipe runs it");
+      continue;
+    }
+    const rule = ALWAYS_RISKY.find(([re]) => re.test(f));
+    if (rule) {
+      out.set(f, rule[1]);
+      continue;
+    }
+    const m = mode?.(f) ?? null;
+    if (m === "100755") out.set(f, "executable");
+    else if (m === "120000") out.set(f, "a symlink");
+    else if (m === null) {
+      try {
+        const st = statSync(join(projectPath, f), { throwIfNoEntry: false });
+        if (st?.isFile() && st.mode & 0o111) out.set(f, "executable");
+      } catch {
+        // gone
+      }
+    }
+  }
+  return [...out].map(([file, why]) => ({ file, why }));
+}
+
 /** Before a step: null to go ahead, or why it is refused (with nothing secret in it). */
 export async function privacyGate(
   command: string,
   r: ShipRun,
-  o: { lookup: Lookup; stepTimeoutMs: number; signal?: AbortSignal; scanLimits?: { ms: number; bytes: number }; cache?: Map<string, Promise<Visibility>>; lsRemote?: LsRemote },
+  o: { lookup: Lookup; stepTimeoutMs: number; signal?: AbortSignal; scanLimits?: { ms: number; bytes: number }; cache?: Map<string, Promise<Visibility>>; lsRemote?: LsRemote; guard?: Guard },
 ): Promise<string | null> {
   if (pushesElsewhere(command)) return "pushes from another folder aren't checked; put that in that project's own recipe";
-  const targets = await publicTargets(r.path, command, o.lookup, o.cache);
+  const privateUrls = new Set<string>();
+  const targets = await publicTargets(r.path, command, o.lookup, o.cache, privateUrls);
+  const state: Omit<GuardState, "git" | "ownHooks"> = { private: [...privateUrls], public: [] };
+  // Until a scan passes, the guard lets a push go only to the private remotes.
+  o.guard?.write(state, r.path, process.env.PATH);
   if (!targets.length) return null;
   const why = `it can push to ${targets.map((t) => t.where).join("; ")}, which counts as public`;
   if (r.privacyCheck) {
@@ -481,23 +567,29 @@ export async function privacyGate(
     const touched = changedAmong(r.changed ?? [], recipeFiles(r.path, [r.privacyCheck]));
     if (touched) return `${why}, and the task changed the privacy check (${touched}). Read the change, then fix the check or ship by hand.`;
     // Its output isn't kept: it may quote what it found.
-    const c = await runStep(r.privacyCheck, r.path, r.env, o.stepTimeoutMs, o.signal);
+    const c = await runStep(r.privacyCheck, r.path, { ...r.env, ...(o.guard?.env(process.env.PATH) ?? {}) }, o.stepTimeoutMs, o.signal, r.passEnv ?? []);
     if (c.exit !== 0) return `${why}, and the project's privacy check (${r.privacyCheck}) ${c.exit === null ? "didn't finish" : `exited ${c.exit}`}. Run it yourself to see what it found.`;
   }
   const hits: Hit[] = [];
   const seen = new Set<string>();
+  const ctx: ScanContext = { allowEmails: r.allowEmails ?? [] };
   for (const t of targets) {
     const key = t.urls.join("\n");
     if (seen.has(key)) continue;
     seen.add(key);
     try {
-      hits.push(...(await scanOutgoing(r.path, t.urls, o.scanLimits, o.lsRemote)).hits);
+      const s = await scanOutgoing(r.path, t.urls, o.scanLimits, o.lsRemote, ctx);
+      hits.push(...s.hits);
+      if (t.urls.length) state.public.push({ urls: t.urls, have: s.have, covered: s.covered });
     } catch (e) {
       const first = String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200);
       return `${why}, and the privacy scan couldn't run (${first}), so nothing more was run.`;
     }
   }
-  if (!hits.length) return null;
+  if (!hits.length) {
+    o.guard?.write(state, r.path, process.env.PATH);
+    return null;
+  }
   const unique = [...new Map(hits.map((h) => [`${h.where}|${h.rule}|${h.masked}`, h])).values()];
   const named = unique.slice(0, NOTE_HITS).map((h) => `${h.where}: ${h.rule}, ${h.masked}`);
   const more = unique.length > NOTE_HITS ? `; and ${unique.length - NOTE_HITS} more` : "";
@@ -509,6 +601,9 @@ export async function runShip(hub: HubClient, ship: Ship, r: ShipRun, o: ShipOpt
   const lookup = o.lookup ?? ghLookup;
   const stepTimeoutMs = o.stepTimeoutMs ?? STEP_TIMEOUT_MS;
   const cache = new Map<string, Promise<Visibility>>();
+  // A folder only Hecate writes (under its home, which the worker sandbox can't reach): the git wrapper, the hooks,
+  // and what the pre-push hook allows.
+  const guard = new Guard(join(o.guardRoot ?? join(home(), "ship-guard"), `${ship.id.replace(/[^\w-]/g, "")}-${randomUUID().slice(0, 8)}`));
   // While the runner is alive a report is retried until the hub takes it; once it stops, a few more tries.
   const post = (path: string, body: unknown) => retry(() => hub.call("POST", `/v1/ships/${ship.id}/${path}`, body), () => !o.signal?.aborted, o.retryMs);
   const finish = async (state: "passed" | "failed" | "refused", step: number | null, note: string | null) => {
@@ -516,24 +611,28 @@ export async function runShip(hub: HubClient, ship: Ship, r: ShipRun, o: ShipOpt
     return state;
   };
   const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
-  for (const [i, command] of r.steps.entries()) {
-    const label = `Step ${i + 1} (${command})`;
-    if (o.signal?.aborted) return finish("failed", i, `The runner stopped before ${lower(label)}.`);
-    let refused: string | null;
-    try {
-      refused = await privacyGate(command, r, { lookup, stepTimeoutMs, signal: o.signal, scanLimits: o.scanLimits, cache, lsRemote: o.lsRemote });
-    } catch (e) {
-      refused = `the privacy gate couldn't decide (${String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200)})`;
+  try {
+    for (const [i, command] of r.steps.entries()) {
+      const label = `Step ${i + 1} (${command})`;
+      if (o.signal?.aborted) return await finish("failed", i, `The runner stopped before ${lower(label)}.`);
+      let refused: string | null;
+      try {
+        refused = await privacyGate(command, r, { lookup, stepTimeoutMs, signal: o.signal, scanLimits: o.scanLimits, cache, lsRemote: o.lsRemote, guard });
+      } catch (e) {
+        refused = `the privacy gate couldn't decide (${String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200)})`;
+      }
+      if (refused) return await finish("refused", i, `Refused before ${lower(label)}: ${refused}`);
+      const s = await runStep(command, r.path, { ...r.env, ...guard.env(process.env.PATH) }, stepTimeoutMs, o.signal, r.passEnv ?? []);
+      await post("steps", { run: command, exit: s.exit, tail: s.tail, ms: s.ms });
+      if (s.exit !== 0) {
+        const how = s.timedOut ? `took longer than ${Math.round(stepTimeoutMs / 60_000) || "a few"} minutes and was stopped` : s.exit === null ? "was stopped (the runner stopped)" : `failed with exit ${s.exit}`;
+        return await finish("failed", i, `${label} ${how}; nothing after it ran.`);
+      }
     }
-    if (refused) return finish("refused", i, `Refused before ${lower(label)}: ${refused}`);
-    const s = await runStep(command, r.path, r.env, stepTimeoutMs, o.signal);
-    await post("steps", { run: command, exit: s.exit, tail: s.tail, ms: s.ms });
-    if (s.exit !== 0) {
-      const how = s.timedOut ? `took longer than ${Math.round(stepTimeoutMs / 60_000) || "a few"} minutes and was stopped` : s.exit === null ? "was stopped (the runner stopped)" : `failed with exit ${s.exit}`;
-      return finish("failed", i, `${label} ${how}; nothing after it ran.`);
-    }
+    return await finish("passed", null, null);
+  } finally {
+    guard.remove();
   }
-  return finish("passed", null, null);
 }
 
 /**

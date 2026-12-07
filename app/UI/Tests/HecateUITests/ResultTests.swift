@@ -64,6 +64,15 @@ let shipJSON = #"""
     #expect(ShipText.summary(queued) == "Waiting to ship · 1 step")
 }
 
+@Test func theRecipesListsAndTheShipWarning() throws {
+    let json = #"{"steps":[],"autoShip":false,"privacyCheck":null,"passEnv":["NPM_TOKEN"],"allowEmails":["@acme.org"],"updatedAt":null,"ships":[]}"#
+    let recipe = try HubJSON.decoder.decode(ShipRecipe.self, from: Data(json.utf8))
+    #expect(recipe.passEnv == ["NPM_TOKEN"] && recipe.allowEmails == ["@acme.org"])
+    #expect(ShipText.words(" NPM_TOKEN, GH_HOST\nX ") == ["NPM_TOKEN", "GH_HOST", "X"])
+    let warning = try HubJSON.decoder.decode([ShipWarningFile].self, from: Data(#"[{"file":"bin/run","why":"executable"}]"#.utf8))
+    #expect(warning == [ShipWarningFile(file: "bin/run", why: "executable")])
+}
+
 @Test func shipDurationsAndTheReasonShipIsOff() {
     #expect(ShipText.duration(ms: 4100) == "4.1s")
     #expect(ShipText.duration(ms: 91000) == "1m 31s")

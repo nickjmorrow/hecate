@@ -280,6 +280,8 @@ CREATE TABLE IF NOT EXISTS ship_recipes (
   steps TEXT NOT NULL CHECK (json_valid(steps) AND json_type(steps) = 'array'),
   auto_ship INTEGER NOT NULL DEFAULT 0 CHECK (auto_ship IN (0,1)),
   privacy_check TEXT,
+  pass_env TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(pass_env)),
+  allow_emails TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(allow_emails)),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 -- Each run of a recipe for a passed task (via: his Ship button or auto-ship), with what each step did.
@@ -426,6 +428,11 @@ export class Store {
     }
     if (tasks.length && !tasks.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");
+    }
+    const recipes = this.db.prepare("PRAGMA table_info(ship_recipes)").all() as Row[];
+    if (recipes.length && !recipes.some((c) => c.name === "pass_env")) {
+      this.db.exec(`ALTER TABLE ship_recipes ADD COLUMN pass_env TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(pass_env));
+        ALTER TABLE ship_recipes ADD COLUMN allow_emails TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(allow_emails));`);
     }
     const seenCols = this.db.prepare("PRAGMA table_info(chat_seen)").all() as Row[];
     if (seenCols.length && !seenCols.some((c) => c.name === "written")) this.db.exec("ALTER TABLE chat_seen ADD COLUMN written INTEGER");

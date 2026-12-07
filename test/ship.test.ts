@@ -56,8 +56,14 @@ async function doneTask(h: H, id: string, path: string, x: { pass?: boolean; com
   return task.id as string;
 }
 
-const setRecipe = (h: H, id: string, steps: string[], more: { autoShip?: boolean; privacyCheck?: string | null } = {}) =>
-  h.app("PUT", `/v1/projects/${id}/ship`, { steps, autoShip: more.autoShip ?? false, privacyCheck: more.privacyCheck ?? null });
+const setRecipe = (h: H, id: string, steps: string[], more: { autoShip?: boolean; privacyCheck?: string | null; passEnv?: string[]; allowEmails?: string[] } = {}) =>
+  h.app("PUT", `/v1/projects/${id}/ship`, {
+    steps,
+    autoShip: more.autoShip ?? false,
+    privacyCheck: more.privacyCheck ?? null,
+    ...(more.passEnv ? { passEnv: more.passEnv } : {}),
+    ...(more.allowEmails ? { allowEmails: more.allowEmails } : {}),
+  });
 
 /** Remotes are asked what they have for real, except made-up GitHub ones (no network in tests): those can't say. */
 const offline: LsRemote = (cwd, url) => (/github\.com/.test(url) ? Promise.resolve(null) : gitLsRemote(cwd, url));
@@ -622,7 +628,7 @@ test("auto-ship is skipped when the task changed a file the recipe runs; his Shi
       const task = await doneTask(h, "kiln", r.dir, { changed: ["src/a.ts", file] });
       const [s] = (await h.app("GET", `/v1/tasks/${task}/ships`)).body.ships;
       assert.deepEqual([s.state, s.trigger], ["refused", "auto"], why);
-      assert.equal(s.note, `Auto-ship skipped: the task changed ${file}, which the recipe runs; press Ship after reading the diff.`);
+      assert.equal(s.note, `Auto-ship skipped: the task changed ${file} (the recipe runs it), which can change what the recipe runs; press Ship after reading the diff.`);
       const ev = (await h.app("GET", "/v1/projects/kiln/events")).body.at(-1);
       assert.deepEqual([ev.kind, ev.data.shipId], ["ship_refused", s.id]);
       if (file === "deploy.sh") assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`)).status, 201, "he may still ship it");
@@ -643,7 +649,8 @@ test("a step's output is kept with secrets masked, and reports are retried until
   const r = repo();
   try {
     const task = await doneTask(h, "kiln", r.dir);
-    await setRecipe(h, "kiln", [`echo "the key: $SHIP_TEST_KEY"`]);
+    // Steps get only an allow-listed environment: a variable reaches them when the recipe names it.
+    await setRecipe(h, "kiln", [`echo "the key: $SHIP_TEST_KEY"`], { passEnv: ["SHIP_TEST_KEY"] });
     process.env.SHIP_TEST_KEY = KEY;
     const s = await shipNow(h, task, never);
     delete process.env.SHIP_TEST_KEY;

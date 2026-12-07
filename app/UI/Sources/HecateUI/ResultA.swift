@@ -228,6 +228,7 @@ struct TaskResultPage: View {
     @State private var shot: ShotTarget?
     /// The note box under Send back.
     @State private var sendBackOpen = false
+    @State private var shipConfirm = false
 
     /// Off only to render the whole page to an image (an image renderer draws nothing inside a scroll view).
     var scrolls = true
@@ -351,10 +352,13 @@ struct TaskResultPage: View {
             .disabled(!canSendBack)
             .help(model.drafts.isEmpty ? "Send this task back with a note" : "Send this task back with your \(model.drafts.count) \(model.drafts.count == 1 ? "comment" : "comments")")
             .popover(isPresented: $sendBackOpen, arrowEdge: .bottom) { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "") }
-        Button("Ship") { Task { await model.ship(store.client, task: taskId) } }
+        Button("Ship") {
+            if model.shipWarning.isEmpty { Task { await model.ship(store.client, task: taskId) } } else { shipConfirm = true }
+        }
             .buttonStyle(ResultButtonStyle(kind: .primary, wide: compact))
             .disabled(shipBlocked != nil || model.result == nil)
             .help(shipBlocked ?? "Run the project's ship recipe on this task's code")
+            .shipWarning(isPresented: $shipConfirm, files: model.shipWarning) { Task { await model.ship(store.client, task: taskId) } }
     }
 
     /// Why Ship is off, or what the hub said when it refused (plain words, near the button); after Send back, where it went.
