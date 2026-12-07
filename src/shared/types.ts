@@ -190,6 +190,10 @@ export interface TaskResult {
   outsideOwned: string[];
   checks: { name: "project check" | "acceptance"; command: string; ok: boolean; output: string }[];
   verdict: Verdict | null;
+  /** Images the project's screenshot command left (ids of stored pictures; the name is the file's, without extension). */
+  screenshots?: { picture: string; name: string }[];
+  /** Why there are none, when the screenshot command failed or made nothing. It never fails the task. */
+  screenshotNote?: string;
 }
 
 export interface Project {
