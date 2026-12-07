@@ -45,7 +45,11 @@ function realDir(p: string): boolean {
  */
 export function writeAttachments(projectPath: string, taskId: string, files: { name: string; data: string }[]): { name: string; path: string }[] {
   if (!files.length || !/^[0-9a-f-]{8,64}$/i.test(taskId)) return [];
-  excludeHecate(projectPath);
+  try {
+    excludeHecate(projectPath);
+  } catch {
+    // An exclude file that can't be written (a link in its place): the task's changed files still leave them out.
+  }
   const parts = [".hecate", "attachments", taskId];
   let dir = projectPath;
   for (const part of parts) {
