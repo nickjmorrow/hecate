@@ -14,6 +14,14 @@ public struct Board: Codable, Equatable, Sendable {
         public var lastSeen: Date?
     }
 
+    /// Equal apart from `at` (the hub's clock at the read) and `runner.lastSeen`, which differ on every read.
+    public func sameShown(as other: Board?) -> Bool {
+        guard var o = other else { return false }
+        o.at = at
+        o.runner.lastSeen = runner.lastSeen
+        return o == self
+    }
+
     public struct Spend: Codable, Equatable, Sendable {
         public var monthUsd: Double
         public var monthCapUsd: Double
@@ -370,11 +378,11 @@ public enum HubJSON {
         return d
     }()
 
+    private static let withFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let plain = Date.ISO8601FormatStyle()
+
     static func parse(_ s: String) -> Date? {
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFraction.date(from: s) { return d }
-        return ISO8601DateFormatter().date(from: s)
+        (try? Date(s, strategy: withFraction)) ?? (try? Date(s, strategy: plain))
     }
 }
 
