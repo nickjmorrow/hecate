@@ -14,8 +14,8 @@
 // covered.
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { SAFE_GIT } from "./check.ts";
@@ -598,35 +598,58 @@ export function changedAmong(changed: string[], paths: string[]): string | null 
  * when its inode, size, change or modification time (in nanoseconds) moved.
  */
 const metaHashes = new Map<string, { stat: string; hash: string }>();
+const META_BUDGET = 2000;
+/** The entry a snapshot gets when .git held more than it reads: it differs every time, so a ship always warns. */
+export const META_TRUNCATED = `.git (more than ${META_BUDGET} files; not all read)`;
 
 export function gitMetaSnapshot(projectPath: string): [string, string][] | null {
   const g = (args: string[]) => {
-    const r = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: projectPath, encoding: "utf8", timeout: 10_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
-    return r.status === 0 ? r.stdout.trim() : null;
+    const r = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], {
+      cwd: projectPath,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
+    return r.status === 0 ? r.stdout : null;
   };
-  const gitDir = g(["rev-parse", "--absolute-git-dir"]);
+  const gitDir = g(["rev-parse", "--absolute-git-dir"])?.trim();
   if (!gitDir) return null;
-  const common = resolve(projectPath, g(["rev-parse", "--git-common-dir"]) ?? gitDir);
-  const hooks = resolve(projectPath, g(["rev-parse", "--git-path", "hooks"]) ?? join(common, "hooks"));
+  const common = resolve(projectPath, g(["rev-parse", "--git-common-dir"])?.trim() || gitDir);
+  const hooks = resolve(projectPath, g(["rev-parse", "--git-path", "hooks"])?.trim() || join(common, "hooks"));
   const out = new Map<string, string>();
   const name = (p: string) => {
     const rel = relative(projectPath, p);
     return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : p;
   };
-  let budget = 2000;
+  let budget = META_BUDGET;
+  let truncated = false;
+  const seenDirs = new Set<string>();
+  // Links are followed (a linked hooks folder or file is read where it points), each folder once.
   const add = (p: string, depth = 0) => {
-    if (budget-- <= 0) return;
+    if (budget-- <= 0) {
+      truncated = true;
+      return;
+    }
     let st;
     try {
       st = lstatSync(p, { bigint: true });
+      if (st.isSymbolicLink()) {
+        out.set(`${name(p)} (link)`, readlinkSync(p));
+        st = statSync(p, { bigint: true });
+      }
     } catch {
       return;
     }
     if (st.isDirectory()) {
-      if (depth > 4) return;
+      let real: string;
+      try {
+        real = realpathSync(p);
+      } catch {
+        return;
+      }
+      if (depth > 4 || seenDirs.has(real)) return;
+      seenDirs.add(real);
       for (const e of readdirSync(p).sort()) add(join(p, e), depth + 1);
-    } else if (st.isSymbolicLink()) {
-      out.set(name(p), `link:${readlinkSync(p)}`);
     } else if (st.isFile()) {
       const stat = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
       let hash = metaHashes.get(p)?.stat === stat ? metaHashes.get(p)!.hash : null;
@@ -638,13 +661,42 @@ export function gitMetaSnapshot(projectPath: string): [string, string][] | null 
       out.set(name(p), `${hash}${st.mode & 0o111n ? ":x" : ""}`);
     }
   };
+  // What decides what runs first (config, the files it includes, hooks, submodules' own), info/ last, so filling
+  // info/ can't use up the budget before the hooks are read.
   add(join(common, "config"));
   add(join(common, "config.worktree"));
   add(join(gitDir, "config.worktree"));
-  add(join(common, "info"));
+  // Files the repo's config includes (include.path, includeIf.*.path), named even before they exist.
+  const listed = (g(["config", "--includes", "--list", "--show-origin", "-z"]) ?? "").split("\0");
+  for (let i = 0; i + 1 < listed.length; i += 2) {
+    const origin = listed[i].startsWith("file:") ? resolve(projectPath, listed[i].slice(5)) : null;
+    if (origin && origin !== join(common, "config")) add(origin);
+    const [key, ...rest] = listed[i + 1].split("\n");
+    const value = rest.join("\n");
+    if (origin && /^include(?:if\..*)?\.path$/i.test(key) && value && !value.startsWith("~")) add(resolve(dirname(origin), value));
+  }
   add(join(common, "hooks"));
   if (hooks !== join(common, "hooks")) add(hooks);
+  // Submodules keep their own config and hooks under .git/modules/<name>/ (and nested ones under its modules/).
+  const modules = (dir: string, depth: number) => {
+    if (depth > 3) return;
+    let names: string[];
+    try {
+      names = readdirSync(dir).sort();
+    } catch {
+      return;
+    }
+    for (const m of names) {
+      add(join(dir, m, "config"));
+      add(join(dir, m, "hooks"));
+      modules(join(dir, m, "modules"), depth + 1);
+    }
+  };
+  modules(join(common, "modules"), 0);
+  add(join(common, "info"));
   out.set("core.hooksPath", name(hooks));
+  // Too many files to read them all: never the same twice, so it always warns and auto-ship holds.
+  if (truncated) out.set(META_TRUNCATED, `unread:${randomUUID()}`);
   return [...out].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
