@@ -13,7 +13,8 @@ export interface TaskDiff {
   base: string;
   text: string;
   truncated: boolean;
-  files: { path: string; added: number; removed: number; outsideOwned: boolean }[];
+  /** A file he had already changed when the task started: its counts and hunks are not told apart from the agent's. */
+  files: { path: string; added: number | null; removed: number | null; outsideOwned: boolean; hadOwnerEdits: boolean }[];
 }
 
 /** Lines added and removed in one file's unified diff; a binary file counts as none. */
@@ -40,6 +41,7 @@ export async function taskDiff(
   base: string | null,
   files: string[],
   owns: string[] | null,
+  dirtyAtStart: ReadonlySet<string> = new Set(),
 ): Promise<TaskDiff | null> {
   if (base === null || !existsSync(join(path, ".git"))) return null;
   try {
@@ -51,16 +53,23 @@ export async function taskDiff(
     const outside = new Set(owns ? outsideOwned(files, owns) : []);
     const out: TaskDiff = { base, text: "", truncated: false, files: [] };
     for (const f of files.slice(0, MAX_FILES)) {
+      // A file he had changed before the task and the agent also touched: git cannot say which hunks are whose, so
+      // none are shown.
+      if (dirtyAtStart.has(f)) {
+        out.files.push({ path: f, added: null, removed: null, outsideOwned: outside.has(f), hadOwnerEdits: true });
+        out.text += `# ${f}: changed by him before the task started, so its changes are not shown here\n`;
+        continue;
+      }
       // A new file is compared with nothing (--no-index exits 1 when the files differ, so the exit code is no signal).
       const r = isNew.has(f)
         ? await git([...blank, "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--", "/dev/null", f])
         : await git([...blank, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--", `:(literal)${f}`]);
       if (!isNew.has(f) && !r.ok) return null;
-      out.files.push({ path: f, ...countLines(r.stdout), outsideOwned: outside.has(f) });
+      out.files.push({ path: f, ...countLines(r.stdout), outsideOwned: outside.has(f), hadOwnerEdits: false });
       if (out.text.length <= MAX_DIFF_CHARS) out.text += r.stdout;
     }
     // Files beyond the cap are listed without counts.
-    for (const f of files.slice(MAX_FILES, 1000)) out.files.push({ path: f, added: 0, removed: 0, outsideOwned: outside.has(f) });
+    for (const f of files.slice(MAX_FILES, 1000)) out.files.push({ path: f, added: 0, removed: 0, outsideOwned: outside.has(f), hadOwnerEdits: dirtyAtStart.has(f) });
     if (out.text.length > MAX_DIFF_CHARS || files.length > MAX_FILES) {
       out.text = out.text.slice(0, MAX_DIFF_CHARS);
       out.truncated = true;

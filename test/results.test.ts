@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startHub } from "./helpers.ts";
+import { RUNNER, startHub } from "./helpers.ts";
 import { startPoint } from "../src/runner/check.ts";
 import { changedFiles } from "../src/runner/check.ts";
 import { taskDiff } from "../src/runner/diff.ts";
@@ -38,9 +38,9 @@ test("the diff counts a modified file, a new untracked file and a file outside t
     assert.equal(d.base, start.commit);
     assert.equal(d.truncated, false);
     assert.deepEqual(d.files, [
-      { path: "atlas.md", added: 1, removed: 1, outsideOwned: true },
-      { path: "src/kiln.ts", added: 2, removed: 1, outsideOwned: false },
-      { path: "src/orchard.ts", added: 3, removed: 0, outsideOwned: false },
+      { path: "atlas.md", added: 1, removed: 1, outsideOwned: true, hadOwnerEdits: false },
+      { path: "src/kiln.ts", added: 2, removed: 1, outsideOwned: false, hadOwnerEdits: false },
+      { path: "src/orchard.ts", added: 3, removed: 0, outsideOwned: false, hadOwnerEdits: false },
     ]);
     assert.match(d.text, /new file mode/);
     assert.match(d.text, /\+TWO/);
@@ -84,7 +84,7 @@ test("POST /v1/tasks/:id/diff: the runner stores it and a later one replaces it;
     assert.equal((await h.app("POST", `/v1/tasks/${id}/diff`, body)).status, 403);
     assert.equal((await h.runner("POST", `/v1/tasks/${id}/diff`, body)).status, 200);
     assert.equal((await h.app("GET", `/v1/tasks/${id}/result`)).body.diff.text, body.text);
-    const again = { ...body, base: "def456", text: "second\n", truncated: true, files: [{ path: "y", added: 0, removed: 2, outsideOwned: true }] };
+    const again = { ...body, base: "def456", text: "second\n", truncated: true, files: [{ path: "y", added: 0, removed: 2, outsideOwned: true, hadOwnerEdits: false }] };
     assert.equal((await h.runner("POST", `/v1/tasks/${id}/diff`, again)).status, 200);
     const got = (await h.app("GET", `/v1/tasks/${id}/result`)).body;
     assert.deepEqual(got.diff, { base: "def456", text: "second\n", truncated: true });
@@ -135,11 +135,11 @@ test("GET /v1/tasks/:id/result gathers verdict, checks, files and diff; 404 for 
     const noDiff = (await h.app("GET", `/v1/tasks/${id}/result`)).body;
     assert.equal(noDiff.diff, null);
     assert.deepEqual(noDiff.files, [
-      { path: "src/kiln.ts", added: 0, removed: 0, outsideOwned: false },
-      { path: "atlas.md", added: 0, removed: 0, outsideOwned: true },
+      { path: "src/kiln.ts", added: 0, removed: 0, outsideOwned: false, hadOwnerEdits: false },
+      { path: "atlas.md", added: 0, removed: 0, outsideOwned: true, hadOwnerEdits: false },
     ]);
 
-    const files = [{ path: "src/kiln.ts", added: 4, removed: 1, outsideOwned: false }, { path: "atlas.md", added: 1, removed: 1, outsideOwned: true }];
+    const files = [{ path: "src/kiln.ts", added: 4, removed: 1, outsideOwned: false, hadOwnerEdits: false }, { path: "atlas.md", added: 1, removed: 1, outsideOwned: true, hadOwnerEdits: false }];
     await h.runner("POST", `/v1/tasks/${id}/diff`, { base: "abc", text: "diff --git\n", truncated: false, files });
     const r = (await h.runner("GET", `/v1/tasks/${id}/result`)).body;
     assert.equal(r.task.id, id);
@@ -177,6 +177,96 @@ test("a failed task shows state failed and falls back to the verdict event when 
     const r = (await h.app("GET", `/v1/tasks/${id}/result`)).body;
     assert.equal(r.task.state, "failed");
     assert.deepEqual(r.verdict, { pass: false, reasons: ["Orchard is broken"], checked: [] });
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a file he had changed before the task, which the worker also edited, is flagged and its hunks are left out", async () => {
+  const r = repo();
+  try {
+    writeFileSync(join(r.dir, "atlas.md"), "keep\nhis own line\n"); // tracked, dirty at the start
+    writeFileSync(join(r.dir, "orchard-notes.txt"), "his\nnotes\n"); // untracked at the start
+    const start = await startPoint(sb(r.priv), r.dir);
+    writeFileSync(join(r.dir, "atlas.md"), "keep\nhis own line\nagent line\n");
+    writeFileSync(join(r.dir, "orchard-notes.txt"), "his\nnotes\nmore\n");
+    writeFileSync(join(r.dir, "src/kiln.ts"), "one\ntwo\n");
+    const changed = (await changedFiles(sb(r.priv), r.dir, start))!;
+    assert.deepEqual(changed, ["atlas.md", "orchard-notes.txt", "src/kiln.ts"]);
+    const d = (await taskDiff(sb(r.priv), r.dir, start.commit, changed, null, new Set(start.dirty.keys())))!;
+    assert.deepEqual(d.files, [
+      { path: "atlas.md", added: null, removed: null, outsideOwned: false, hadOwnerEdits: true },
+      { path: "orchard-notes.txt", added: null, removed: null, outsideOwned: false, hadOwnerEdits: true },
+      { path: "src/kiln.ts", added: 0, removed: 1, outsideOwned: false, hadOwnerEdits: false },
+    ]);
+    assert.doesNotMatch(d.text, /his own line|agent line|\+more/);
+    assert.match(d.text, /atlas\.md: changed by him before the task started/);
+    assert.match(d.text, /-three/);
+  } finally {
+    r.done();
+  }
+});
+
+test("the diff is from the task's first start, so a second round shows the first round's work too", async () => {
+  const r = repo();
+  try {
+    const start = await startPoint(sb(r.priv), r.dir); // kept by the runner for every round and resume
+    writeFileSync(join(r.dir, "src/kiln.ts"), "one\ntwo\nthree\nround one\n");
+    const first = (await taskDiff(sb(r.priv), r.dir, start.commit, ["src/kiln.ts"], null))!;
+    assert.deepEqual(first.files.map((f) => f.path), ["src/kiln.ts"]);
+    writeFileSync(join(r.dir, "src/orchard.ts"), "round two\n");
+    const changed = (await changedFiles(sb(r.priv), r.dir, start))!;
+    const second = (await taskDiff(sb(r.priv), r.dir, start.commit, changed, null))!;
+    assert.equal(second.base, first.base);
+    assert.deepEqual(second.files.map((f) => f.path), ["src/kiln.ts", "src/orchard.ts"]);
+    assert.match(second.text, /\+round one/);
+    assert.match(second.text, /\+round two/);
+  } finally {
+    r.done();
+  }
+});
+
+test("a planted textconv, filter or hook in the repo does not run while the diff is read", async () => {
+  const r = repo();
+  try {
+    const git = (...a: string[]) => execFileSync("git", ["-C", r.dir, ...a], { encoding: "utf8" });
+    writeFileSync(join(r.dir, ".gitattributes"), "*.txt filter=evil diff=evil\n");
+    writeFileSync(join(r.dir, "a.txt"), "x\n");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "attrs");
+    const marker = join(r.dir, "RAN");
+    git("config", "filter.evil.clean", `touch ${marker}; cat`);
+    git("config", "filter.evil.smudge", `touch ${marker}; cat`);
+    git("config", "diff.evil.textconv", `sh -c 'touch ${marker}; cat "$1"' x`);
+    git("config", "core.fsmonitor", `touch ${marker}; false`);
+    git("config", "core.pager", `touch ${marker}; cat`);
+    const start = await startPoint(sb(r.priv), r.dir);
+    rmSync(marker, { force: true }); // startPoint's own git calls (not changed here) may run a filter; taskDiff must not
+    writeFileSync(join(r.dir, "a.txt"), "y\n");
+    writeFileSync(join(r.dir, "b.txt"), "new\n");
+    const d = (await taskDiff(sb(r.priv), r.dir, start.commit, ["a.txt", "b.txt"], null))!;
+    assert.deepEqual(d.files.map((f) => [f.path, f.added, f.removed]), [["a.txt", 1, 1], ["b.txt", 1, 0]]);
+    assert.equal(existsSync(marker), false);
+  } finally {
+    r.done();
+  }
+});
+
+test("bodies: /diff takes up to 4 MB and refuses more; any other route keeps the 1 MB limit", async () => {
+  const h = await startHub();
+  try {
+    const id = await taskWith(h);
+    const post = async (path: string, body: string) => {
+      try {
+        return (await fetch(h.url + path, { method: "POST", headers: { authorization: `Bearer ${RUNNER}`, "content-type": "application/json" }, body })).status;
+      } catch {
+        return 413; // the hub may close the connection as it refuses a body
+      }
+    };
+    assert.equal(await post(`/v1/tasks/${id}/diff`, JSON.stringify({ x: "a".repeat(4_100_000) })), 413);
+    assert.equal(await post(`/v1/tasks/${id}/diff`, JSON.stringify({ x: "a".repeat(2_000_000) })), 400, "under the limit: reaches validation");
+    assert.equal(await post(`/v1/tasks/${id}/messages/return`, JSON.stringify({ x: "a".repeat(1_100_000) })), 413);
+    assert.notEqual(await post(`/v1/tasks/${id}/messages/return`, JSON.stringify({ x: "a".repeat(100) })), 413);
   } finally {
     await h.stop();
   }

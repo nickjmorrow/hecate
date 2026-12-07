@@ -62,7 +62,7 @@ export class HubClient {
     return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/chat/seen`, { fromSize });
   }
   /** The task's full diff for its result page. */
-  diff(taskId: string, d: { base: string; text: string; truncated: boolean; files: { path: string; added: number; removed: number; outsideOwned: boolean }[] }): Promise<unknown> {
+  diff(taskId: string, d: { base: string; text: string; truncated: boolean; files: { path: string; added: number | null; removed: number | null; outsideOwned: boolean; hadOwnerEdits: boolean }[] }): Promise<unknown> {
     return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/diff`, d);
   }
   /** The task's own last worker session, for a run that picks it up again. */

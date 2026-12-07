@@ -14,9 +14,11 @@ const MAX_FILES = 1000;
 
 export interface DiffFile {
   path: string;
-  added: number;
-  removed: number;
+  added: number | null;
+  removed: number | null;
   outsideOwned: boolean;
+  /** He had already changed it when the task started, so its counts and hunks are left out (null). */
+  hadOwnerEdits: boolean;
 }
 
 const fail = (status: number, message: string): never => {
@@ -34,8 +36,10 @@ function readDiff(b: any): { base: string; text: string; truncated: boolean; fil
   if (typeof b.truncated !== "boolean") fail(400, "truncated must be true or false");
   if (!Array.isArray(b.files) || b.files.length > MAX_FILES) fail(400, `files must be a list of at most ${MAX_FILES}`);
   const files = b.files.map((f: any): DiffFile => {
-    if (!f || typeof f.path !== "string" || !f.path || !count(f.added) || !count(f.removed) || typeof f.outsideOwned !== "boolean") fail(400, "each file needs path, added, removed and outsideOwned");
-    return { path: f.path, added: f.added, removed: f.removed, outsideOwned: f.outsideOwned };
+    const owner = f?.hadOwnerEdits === true;
+    const counted = owner ? (v: unknown) => v === null : count;
+    if (!f || typeof f.path !== "string" || !f.path || !counted(f.added) || !counted(f.removed) || typeof f.outsideOwned !== "boolean" || (f.hadOwnerEdits !== undefined && typeof f.hadOwnerEdits !== "boolean")) fail(400, "each file needs path, added, removed (null when hadOwnerEdits) and outsideOwned");
+    return { path: f.path, added: f.added, removed: f.removed, outsideOwned: f.outsideOwned, hadOwnerEdits: owner };
   });
   return { base: b.base, text: b.text, truncated: b.truncated, files };
 }
@@ -68,8 +72,8 @@ export function taskResult(store: Store, taskId: string) {
       : null;
   const stored = store.db.prepare("SELECT base, text, truncated, files FROM task_diffs WHERE task_id = ?").get(taskId) as Row | undefined;
   const files: DiffFile[] = stored
-    ? JSON.parse(String(stored.files))
-    : (result?.filesChanged ?? []).map((path) => ({ path, added: 0, removed: 0, outsideOwned: result!.outsideOwned.includes(path) }));
+    ? (JSON.parse(String(stored.files)) as DiffFile[]).map((f) => ({ ...f, hadOwnerEdits: f.hadOwnerEdits ?? false }))
+    : (result?.filesChanged ?? []).map((path) => ({ path, added: 0, removed: 0, outsideOwned: result!.outsideOwned.includes(path), hadOwnerEdits: false }));
   return {
     task: {
       id: task.id,

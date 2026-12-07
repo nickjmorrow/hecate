@@ -917,7 +917,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // Files the check made as the worker finished (the Stop hook) are left out the same way.
       const changed = (await changedFiles(s, project.path, start))?.filter((f) => !checkMade.has(f)) ?? null;
       // The full diff for his result page, read now for the same reason; it never fails the task.
-      const diff = await taskDiff(s, project.path, start.commit, changed ?? [], task.spec?.owns ?? null).catch(() => null);
+      // `start` is the task's own, kept in the hub since its first run, so every round and resume diffs from the same base.
+      const diff = changed ? await taskDiff(s, project.path, start.commit, changed, task.spec?.owns ?? null, new Set(start.dirty.keys())).catch(() => null) : null;
       if (diff) await hub.diff(task.id, diff).catch(() => undefined);
       const det = await projectCheck(worker.id, baseline);
       if (stoppedByOwner || abort.signal.aborted) {
