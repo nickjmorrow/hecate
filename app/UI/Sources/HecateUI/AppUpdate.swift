@@ -23,8 +23,12 @@
 
         /// Whether a complete new build is staged beside this copy.
         public private(set) var ready = false
-        /// His setting (from the hub): swap it in on its own when he's idle.
-        var autoReload = true
+        /// His setting (from the hub, kept here too so a launch with the hub down still honours it): swap it in on
+        /// its own when he's idle.
+        var autoReload = UserDefaults.standard.object(forKey: AppUpdate.autoReloadKey) as? Bool ?? true {
+            didSet { UserDefaults.standard.set(autoReload, forKey: Self.autoReloadKey) }
+        }
+        static let autoReloadKey = "hecate.autoReload"
         /// The hub, for the notes this copy owes it (set by the store once it has refreshed).
         @ObservationIgnored var client: HubClient?
 
@@ -156,6 +160,8 @@
             }
             NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [app] _ in
                 // Only now, as it quits: the running copy is never moved while it can still go on running.
+                // A copy he quits on purpose before its probation is up still counted as working: keep it.
+                MainActor.assumeIsolated { AppUpdate.shared.keepThisCopy() }
                 let (restart, background) = MainActor.assumeIsolated { (AppUpdate.shared.restartAfterQuit, AppUpdate.shared.background) }
                 if Self.swapIn(app), restart { Self.relaunch(app, background: background, watch: true) }
             }
@@ -184,13 +190,18 @@
             ready && on && !held && !busy && !sheet && (!active || idleSeconds >= quietFor)
         }
 
+        /// The previous copy goes: this one has run long enough, or quit normally.
+        private func keepThisCopy() {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: Self.probation(for: app).path) else { return }
+            try? fm.removeItem(at: Self.probation(for: app))
+            try? fm.removeItem(at: Self.previous(for: app))
+        }
+
         /// This copy has run long enough: the previous one goes, and the hub hears what moved.
         private func healthy() {
             let fm = FileManager.default
-            if fm.fileExists(atPath: Self.probation(for: app).path) {
-                try? fm.removeItem(at: Self.probation(for: app))
-                try? fm.removeItem(at: Self.previous(for: app))
-            }
+            keepThisCopy()
             let mine = Self.commit(of: app)
             if let text = try? String(contentsOf: Self.rolledBack(for: app), encoding: .utf8) {
                 try? fm.removeItem(at: Self.rolledBack(for: app))

@@ -73,6 +73,9 @@ public extension HubStore {
 
     func setAutoReload(_ on: Bool) async {
         autoReload = on
+        #if os(macOS)
+            AppUpdate.shared.autoReload = on
+        #endif
         _ = await send("autoReload") { try await $0.setAutoReload(on) }
     }
 

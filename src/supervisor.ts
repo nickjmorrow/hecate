@@ -29,6 +29,8 @@ export interface SupervisorOptions {
   upMs?: number;
   /** How long a new version must stay up before it counts as good and the old copy may go (default 60 s). */
   provingMs?: number;
+  /** How long after a version fails before it is tried once more (default 10 minutes); a second failure is final. */
+  retryMs?: number;
   /** Ends this process once both children have stopped (default process.exit). */
   exit?: (code: number) => void;
 }
@@ -36,8 +38,10 @@ export interface SupervisorOptions {
 interface State {
   /** The last version that proved itself. */
   good: string | null;
-  /** Versions that failed: never tried again. */
+  /** Versions that failed twice: never tried again. */
   bad: string[];
+  /** Versions that failed once (a slow start can be bad luck): when, to try once more after retryMs. */
+  failed: Record<string, string>;
   /** Versions that can't load on their own (their packages changed): told once. */
   skipped: string[];
 }
@@ -62,7 +66,7 @@ export class Supervisor {
   private busyLogged = false;
 
   constructor(o: SupervisorOptions) {
-    this.o = { log: (s) => console.log(s), pollMs: 30_000, upMs: 30_000, provingMs: 60_000, runnerArgs: [], exit: (c) => process.exit(c), ...o };
+    this.o = { log: (s) => console.log(s), pollMs: 30_000, upMs: 30_000, provingMs: 60_000, retryMs: 600_000, runnerArgs: [], exit: (c) => process.exit(c), ...o };
   }
 
   private get versions() {
@@ -72,7 +76,7 @@ export class Supervisor {
   private state(): State {
     const f = join(this.versions, "state.json");
     const s = existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as Partial<State>) : {};
-    return { good: s.good ?? null, bad: s.bad ?? [], skipped: s.skipped ?? [] };
+    return { good: s.good ?? null, bad: s.bad ?? [], failed: s.failed ?? {}, skipped: s.skipped ?? [] };
   }
 
   private save(change: Partial<State>) {
@@ -190,6 +194,7 @@ export class Supervisor {
       const t = setTimeout(() => res("the runner didn't come up"), this.o.upMs);
       runner.on("message", (m: { ready?: boolean }) => m?.ready && (clearTimeout(t), res(null)));
       runner.once("exit", (c, s) => (clearTimeout(t), res(`the runner stopped as it started (${s ?? `exit ${c}`})`)));
+      hub.once("exit", (c, s) => (clearTimeout(t), res(`the hub stopped as the runner started (${s ?? `exit ${c}`})`)));
     });
     if (ready) return this.withTail(ready);
     this.current = v;
@@ -235,6 +240,21 @@ export class Supervisor {
     });
   }
 
+  /** A first failure waits retryMs and is tried once more; a second one is final. */
+  private markFailed(sha: string) {
+    const s = this.state();
+    if (s.failed[sha]) {
+      const { [sha]: _, ...rest } = s.failed;
+      this.save({ bad: [...new Set([...s.bad, sha])], failed: rest });
+    } else this.save({ failed: { ...s.failed, [sha]: new Date().toISOString() } });
+  }
+
+  private blocked(s: State, sha: string): boolean {
+    if (s.bad.includes(sha)) return true;
+    const at = s.failed[sha];
+    return !!at && Date.now() - Date.parse(at) < this.o.retryMs;
+  }
+
   private async hubCall(method: string, path: string, body?: unknown): Promise<any> {
     const r = await fetch(`http://127.0.0.1:${this.o.port}${path}`, {
       method,
@@ -275,7 +295,7 @@ export class Supervisor {
     this.o.log(`version ${failed.sha.slice(0, 7)} failed (${why}); going back to ${prev.sha.slice(0, 7)}`);
     this.phase = "swapping";
     await this.stopChildren();
-    this.save({ bad: [...new Set([...this.state().bad, failed.sha])] });
+    this.markFailed(failed.sha);
     const again = await this.launch(prev);
     if (again) {
       this.o.log(`the version before failed too (${again}); stopping`);
@@ -289,7 +309,7 @@ export class Supervisor {
   async start() {
     const s = this.state();
     const head = this.head();
-    const candidates = [head && !s.bad.includes(head) ? head : null, s.good].filter((x, i, a): x is string => !!x && a.indexOf(x) === i);
+    const candidates = [head && !this.blocked(s, head) ? head : null, s.good].filter((x, i, a): x is string => !!x && a.indexOf(x) === i);
     let started: Version | null = null;
     let failed: { v: Version; why: string } | null = null;
     for (const sha of candidates) {
@@ -306,7 +326,7 @@ export class Supervisor {
       this.o.log(`version ${sha.slice(0, 7)} didn't come up: ${why}`);
       failed ??= { v, why };
       await this.stopChildren();
-      this.save({ bad: [...new Set([...this.state().bad, sha])] });
+      this.markFailed(sha);
     }
     if (!started) {
       this.o.log("no version came up; stopping");
@@ -338,7 +358,7 @@ export class Supervisor {
     try {
       const head = this.head();
       const s = this.state();
-      if (!head || head === this.current.sha || s.bad.includes(head) || s.skipped.includes(head)) return;
+      if (!head || head === this.current.sha || this.blocked(s, head) || s.skipped.includes(head)) return;
       if (!this.isAfter(this.current.sha, head)) return;
       const on = await this.hubCall("GET", "/v1/updates?limit=1").then((r) => r.autoReload !== false, () => false);
       if (!on) return;

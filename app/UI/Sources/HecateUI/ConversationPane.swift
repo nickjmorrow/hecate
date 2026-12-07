@@ -154,7 +154,9 @@
             if let at = resumeAt, items.contains(where: { $0.id == at }) {
                 resumeAt = nil
                 proxy.scrollTo(at, anchor: .top)
-            } else if resumeAt == nil {
+            } else if resumeAt == nil || !items.isEmpty {
+                // Nothing to go back to (the message is gone): the end, as before.
+                resumeAt = nil
                 proxy.scrollTo(Self.end, anchor: .bottom)
             }
         }

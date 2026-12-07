@@ -103,7 +103,8 @@ test("the supervisor moves to a newer commit only when nothing is mid-turn, and 
     assert.equal(notes().at(-1).to, c);
     assert.match(notes().at(-1).reason, /hub stopped as it started.*Error: boom at start\)?$/);
     assert.deepEqual(lines("started").slice(-1), [b], "the version before runs again");
-    assert.ok(state().bad.includes(c));
+    assert.ok(state().failed[c], "one failure: tried once more after a while, not at once");
+    assert.ok(!state().bad.includes(c));
     // One that comes up and then falls over while proving itself: the same.
     const d = commit("late-crash", "Wobbly version");
     await until(() => notes().length === 3, 8000);

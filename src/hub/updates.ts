@@ -75,13 +75,13 @@ export function plain(subject: string): string {
 }
 
 /** The commit shas already told in earlier notes, so a change is never told twice (the hub's and the app's). */
-function told(store: Store): Set<string> {
-  return new Set(JSON.parse(store.setting("updatesTold") ?? "[]") as string[]);
+function told(store: Store, part: Part): Set<string> {
+  return new Set(JSON.parse(store.setting(`updatesTold.${part}`) ?? "[]") as string[]);
 }
 
-function remember(store: Store, shas: string[]): void {
-  const all = [...told(store), ...shas].slice(-500);
-  store.setSetting("updatesTold", JSON.stringify(all));
+function remember(store: Store, part: Part, shas: string[]): void {
+  const all = [...told(store, part), ...shas].slice(-500);
+  store.setSetting(`updatesTold.${part}`, JSON.stringify(all));
 }
 
 const short = (sha: string | null) => (sha ? sha.slice(0, 7) : "unknown");
@@ -94,14 +94,14 @@ export function recordUpdate(store: Store, repo: string, x: { part: Part; from: 
   if (x.outcome === "rolled_back") {
     title = `${who} went back to the version it had before`;
     const why = x.reason?.trim() ? ` (${x.reason.trim().slice(0, 200)})` : "";
-    lines = [`The new version (${short(x.to)}) did not start properly${why}. Nothing was lost; it will try again when a newer version arrives.`];
+    lines = [`The new version (${short(x.to)}) did not start properly${why}. Nothing was lost; it tries it once more later, and moves on when a newer version arrives.`];
   } else if (x.outcome === "needs_restart") {
     title = `A new version of ${x.part === "hub" ? "Hecate" : "the Mac app"} needs a restart by hand`;
     lines = [x.reason?.trim() || "It can't load on its own."];
   } else {
-    const before = told(store);
+    const before = told(store, x.part);
     const commits = commitsBetween(repo, x.from, x.to).filter((c) => !before.has(c.sha) && c.files.some((f) => PATHS[x.part].some((p) => f.startsWith(p))));
-    remember(store, commits.map((c) => c.sha));
+    remember(store, x.part, commits.map((c) => c.sha));
     title = x.part === "hub" ? "Hecate updated" : "The Mac app updated";
     lines = commits.map((c) => plain(c.subject)).filter(Boolean);
     if (!lines.length) lines = ["Small fixes behind the scenes."];
