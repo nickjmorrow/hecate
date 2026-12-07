@@ -340,7 +340,7 @@ let inboxJSON = """
 #endif
 
 #if os(macOS)
-    /// A staged build goes in only when whole, and a swap leaves the new copy in place and nothing behind.
+    /// A staged build goes in only when whole; the old copy is kept until the new one is healthy, and comes back if not.
     @Test func stagedBuildSwapsIn() throws {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("hecate-update-\(UUID().uuidString)")
@@ -367,7 +367,13 @@ let inboxJSON = """
         #expect(AppUpdate.swapIn(app))
         #expect(try String(contentsOf: app.appendingPathComponent("Contents/Info.plist"), encoding: .utf8) == "new")
         #expect(!fm.fileExists(atPath: staged.path))
-        #expect(try fm.contentsOfDirectory(atPath: dir.path) == ["Hecate.app"])
+        // The copy it replaced stays until the new one is healthy, with the marker that says it is on probation.
+        #expect(try fm.contentsOfDirectory(atPath: dir.path).sorted() == [".Hecate.app.previous", ".Hecate.app.probation", "Hecate.app"])
+        // A new copy that didn't come up goes back to the previous one and leaves word for it to report.
+        #expect(AppUpdate.rollBack(app, why: "it did not start"))
+        #expect(try String(contentsOf: app.appendingPathComponent("Contents/Info.plist"), encoding: .utf8) == "old")
+        #expect(try fm.contentsOfDirectory(atPath: dir.path).sorted() == [".Hecate.app.rolledback", "Hecate.app"])
+        #expect(try String(contentsOf: AppUpdate.rolledBack(for: app), encoding: .utf8) == "unknown\nit did not start\n")
     }
 #endif
 
@@ -449,5 +455,35 @@ let inboxJSON = """
     @Test func projectMenuShortcuts() {
         #expect(MacShortcut.items(in: .project) == [.archive, .markInactive, .pause, .makeActive])
         #expect(MacShortcut.label(MacShortcut.archive.key) == "⌃⌘A")
+    }
+
+    /// Automatic reload: only when one is ready, it's on, nothing holds it, and he isn't using Hecate.
+    @Test func reloadWaitsForHim() {
+        func may(ready: Bool = true, on: Bool = true, held: Bool = false, busy: Bool = false, sheet: Bool = false, active: Bool = true, idle: Double = 300) -> Bool {
+            AppUpdate.mayReload(ready: ready, on: on, held: held, busy: busy, sheet: sheet, active: active, idleSeconds: idle)
+        }
+        #expect(may())
+        #expect(may(active: false, idle: 0), "in the background it may go at once")
+        #expect(!may(idle: 30), "in front and touched in the last two minutes: waits")
+        #expect(!may(busy: true), "a draft, dictation or a picked answer holds it")
+        #expect(!may(sheet: true))
+        #expect(!may(held: true))
+        #expect(!may(on: false), "off: only by hand")
+        #expect(!may(ready: false))
+    }
+
+    @Test func placeAndNotes() throws {
+        #expect(MacPick(saved: MacPick.project("forge").saved) == .project("forge"))
+        #expect(MacPick(saved: MacPick.tab(.inbox).saved) == .tab(.inbox))
+        #expect(MacPick(saved: "tab:nope") == nil)
+        let now = Date()
+        #expect(UpdatesLook.ago(now.addingTimeInterval(-125), now: now) == "2 min ago")
+        #expect(UpdatesLook.ago(now.addingTimeInterval(-100_000), now: now) == "Yesterday")
+        let json = """
+        {"id":"n","part":"hub","from":"abcdef0","to":"4f2a91c0","outcome":"rolled_back","title":"Hecate went back to the version it had before",
+         "items":["The new version (4f2a91c) did not start properly."],"more":0,"at":"2026-12-07T21:00:00.000Z","seen":false}
+        """
+        let note = try HubJSON.decoder.decode(UpdateNote.self, from: Data(json.utf8))
+        #expect(note.isWarning && note.shortTo == "4f2a91c")
     }
 #endif

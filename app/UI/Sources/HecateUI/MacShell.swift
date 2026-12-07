@@ -65,6 +65,9 @@
                 case .finder: ProjectFinder(projects: store.board?.projects ?? []) { pick = .project($0) }
                 }
             }
+            // After an automatic reload: back to the screen he was on.
+            .onAppear { if let saved = Place.shared.takePick().flatMap(MacPick.init(saved:)) { pick = saved } }
+            .onChange(of: pick, initial: true) { Place.shared.pick = pick.saved }
             .onChange(of: pick) {
                 switch pick {
                 case let .tab(t): if t != tab { tab = t }
@@ -195,6 +198,15 @@
     private struct MacInbox: View {
         @Environment(HubStore.self) private var store
 
+        /// "2 notices · 1 question", when there are notes about new versions.
+        private var subtitle: String? {
+            let n = store.unseenUpdates.count
+            guard n > 0 else { return nil }
+            let q = store.inbox.count
+            let notes = n == 1 ? "1 notice" : "\(n) notices"
+            return q == 0 ? notes : "\(notes) · \(q == 1 ? "1 question" : "\(q) questions")"
+        }
+
         /// The item the Inbox keys act on.
         private var marked: String? {
             InboxCursor.marked(store.inbox.filter { $0.status == .open }.map(\.id), InboxCursor.shared.current)
@@ -202,17 +214,26 @@
 
         var body: some View {
             VStack(spacing: 0) {
-                HeaderA(title: "Inbox") {
-                    if store.inbox.contains(where: { $0.kind == .question }) { UseAllSuggestions() }
+                HeaderA(title: "Inbox", subtitle: subtitle) {
+                    HStack(spacing: 12) {
+                        if store.inbox.contains(where: { $0.kind == .question }) { UseAllSuggestions() }
+                        SettingsButtonA()
+                    }
                 }
                 ScrollViewReader { proxy in
-                    ScrollView { InboxList(marked: marked).lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l) }
+                    ScrollView {
+                        VStack(spacing: 14) {
+                            UpdateNoticesA()
+                            InboxList(marked: marked)
+                        }
+                        .lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l)
+                    }
                         .onChange(of: marked) { if let marked { withAnimation { proxy.scrollTo(marked, anchor: .center) } } }
                         // The mark stays on its item: one that arrives at the top doesn't take it over.
                         .onChange(of: marked, initial: true) { if InboxCursor.shared.current != marked { InboxCursor.shared.current = marked } }
                 }
                     .overlay {
-                        if store.inbox.isEmpty, store.answered.isEmpty, store.board != nil {
+                        if store.inbox.isEmpty, store.answered.isEmpty, store.unseenUpdates.isEmpty, store.board != nil {
                             EmptyState("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
                         }
                     }

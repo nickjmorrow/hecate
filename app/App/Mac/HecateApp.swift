@@ -30,6 +30,11 @@ struct HecateApp: App {
         .defaultSize(width: 1280, height: 800)
         .commands { HecateCommands() }
 
+        // ⌘,: automatic reload and the recent update notes.
+        Settings {
+            UpdatesSettingsA().environment(store).sharedTheme(.hecate)
+        }
+
         MenuBarExtra {
             MenuBarMenu().environment(store)
         } label: {

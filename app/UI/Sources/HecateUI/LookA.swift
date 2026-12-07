@@ -340,6 +340,8 @@
         var warning: String?
         @FocusState private var focused: Bool
         @State private var dictation = Dictation()
+        /// This box's hold on an automatic reload while it has words in it or is listening.
+        @State private var holdKey = "box-\(UUID().uuidString)"
 
         private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -405,6 +407,8 @@
             .padding(.horizontal, 28).padding(.bottom, 22)
             .frame(maxWidth: .infinity)
             .pushToTalk(dictation, draft: $draft)
+            .onChange(of: !empty || dictation.isActive, initial: true) { AppActivity.shared.mark(holdKey, $1) }
+            .onDisappear { AppActivity.shared.mark(holdKey, false) }
             .onAppear { focused = true }
             .onChange(of: BoxFocus.shared.asks) { focused = true }
             .onChange(of: TalkRequest.shared.asks) {

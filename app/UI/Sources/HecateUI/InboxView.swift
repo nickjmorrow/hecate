@@ -92,6 +92,10 @@ struct InboxCard: View {
     let item: InboxItem
     var isMarked = false
     @State private var choice: String?
+    #if os(macOS)
+        /// An option picked but not sent yet holds an automatic reload.
+        @State private var holdKey = "answer-\(UUID().uuidString)"
+    #endif
 
     private var selected: String { choice ?? item.defaultLabel }
     private var busy: Bool { store.sending.contains(item.id) }
@@ -155,6 +159,10 @@ struct InboxCard: View {
         }
         .modifier(MarkedCard(isMarked: isMarked))
         .accessibilityAddTraits(isMarked ? .isSelected : [])
+        #if os(macOS)
+            .onChange(of: choice != nil, initial: true) { AppActivity.shared.mark(holdKey, $1) }
+            .onDisappear { AppActivity.shared.mark(holdKey, false) }
+        #endif
     }
 }
 

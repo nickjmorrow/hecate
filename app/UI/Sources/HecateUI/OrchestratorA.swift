@@ -9,6 +9,10 @@
         @Environment(HubStore.self) private var store
         @Binding var pick: MacPick
         @Binding var draft: String
+        /// The turns showing, for the place kept across an automatic reload; and the one to scroll back to.
+        @State private var showing: Set<String> = []
+        @State private var resumeAt: String?
+        private static let placeKey = "orchestrator"
 
         private var thinking: Bool { store.chat.awaitsReply }
 
@@ -62,15 +66,31 @@
             }
         }
 
+        /// To the end, or once after an automatic reload, back to the turn that was at the top.
+        private func scroll(_ proxy: ScrollViewProxy) {
+            if let at = resumeAt, turns.contains(where: { $0.id == at }) {
+                resumeAt = nil
+                proxy.scrollTo(at, anchor: .top)
+            } else if resumeAt == nil {
+                proxy.scrollTo("end", anchor: .bottom)
+            }
+        }
+
         private var transcript: some View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         ForEach(turns) { turn in
-                            switch turn {
-                            case let .owner(m): UserBubbleA(text: m.text, time: m.at)
-                            case let .reply(m): AgentTextA(text: Transcript.styled(m.text))
-                            case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: $pick)
+                            Group {
+                                switch turn {
+                                case let .owner(m): UserBubbleA(text: m.text, time: m.at)
+                                case let .reply(m): AgentTextA(text: Transcript.styled(m.text))
+                                case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: $pick)
+                                }
+                            }
+                            .onScrollVisibilityChange(threshold: 0.3) { seen in
+                                if seen { showing.insert(turn.id) } else { showing.remove(turn.id) }
+                                Place.shared.anchors[Self.placeKey] = turns.first { showing.contains($0.id) }?.id
                             }
                         }
                         if thinking {
@@ -94,10 +114,13 @@
                         .frame(maxWidth: 420)
                     }
                 }
-                .onChange(of: store.chat.count) { proxy.scrollTo("end", anchor: .bottom) }
-                .onChange(of: turns.count) { proxy.scrollTo("end", anchor: .bottom) }
-                .onChange(of: store.inbox.count) { proxy.scrollTo("end", anchor: .bottom) }
-                .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: store.chat.count) { scroll(proxy) }
+                .onChange(of: turns.count) { scroll(proxy) }
+                .onChange(of: store.inbox.count) { scroll(proxy) }
+                .onAppear {
+                    resumeAt = Place.shared.takeAnchor(Self.placeKey)
+                    scroll(proxy)
+                }
             }
         }
 

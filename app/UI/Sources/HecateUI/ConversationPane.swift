@@ -18,6 +18,9 @@
         @State private var nextModel: String?
         /// One of his Claude Code chats, open in a sheet.
         @State private var openChat: ClaudeChat?
+        /// The messages showing, for the place kept across an automatic reload; and the one to scroll back to.
+        @State private var showing: Set<Int> = []
+        @State private var resumeAt: Int?
 
         private static let shown = 300
 
@@ -107,7 +110,13 @@
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(items) { TranscriptRow(item: $0, project: p.name) }
+                        ForEach(items) { item in
+                            TranscriptRow(item: item, project: p.name)
+                                .onScrollVisibilityChange(threshold: 0.3) { seen in
+                                    if seen { showing.insert(item.id) } else { showing.remove(item.id) }
+                                    Place.shared.anchors[placeKey] = items.first { showing.contains($0.id) }.map { String($0.id) }
+                                }
+                        }
                         if p.state.isLive {
                             HStack(spacing: 8) {
                                 DotA(color: LookA.color(p.state), live: true)
@@ -129,12 +138,26 @@
                         }
                     }
                 }
-                .onChange(of: items.count) { proxy.scrollTo(Self.end, anchor: .bottom) }
-                .onAppear { proxy.scrollTo(Self.end, anchor: .bottom) }
+                .onChange(of: items.count) { scroll(proxy, items) }
+                .onAppear {
+                    resumeAt = Place.shared.takeAnchor(placeKey).flatMap(Int.init)
+                    scroll(proxy, items)
+                }
             }
         }
 
         private static let end = "end"
+        private var placeKey: String { "project:\(projectID)" }
+
+        /// To the end, or once after an automatic reload, back to the message that was at the top.
+        private func scroll(_ proxy: ScrollViewProxy, _ items: [TranscriptItem]) {
+            if let at = resumeAt, items.contains(where: { $0.id == at }) {
+                resumeAt = nil
+                proxy.scrollTo(at, anchor: .top)
+            } else if resumeAt == nil {
+                proxy.scrollTo(Self.end, anchor: .bottom)
+            }
+        }
 
         // MARK: Composer
 

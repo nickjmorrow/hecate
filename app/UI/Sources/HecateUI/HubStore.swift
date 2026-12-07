@@ -14,6 +14,9 @@ public final class HubStore {
     public private(set) var setup: Setup?
     public private(set) var graph: Graph?
     public private(set) var models: ModelsInfo?
+    /// Notes about new versions (newest first) and whether Hecate reloads on its own (Updates.swift).
+    public internal(set) var updates: [UpdateNote] = []
+    public internal(set) var autoReload = true
     /// How many screens showing the graph are open: while any is, it is refreshed with everything else.
     var graphWatchers = 0
     public private(set) var live = false
@@ -90,6 +93,7 @@ public final class HubStore {
             let recent = Array(answered.prefix(20))
             if recent != self.answered { self.answered = recent }
             lastError = nil
+            await refreshUpdates(client)
             // After the board, so a task's Retry is judged against the same refresh.
             if graphWatchers > 0, let g = try? await client.graph(), g != graph { graph = g }
         } catch {
@@ -226,7 +230,7 @@ public final class HubStore {
     }
 
     @discardableResult
-    private func send(_ key: String, _ call: @escaping (HubClient) async throws -> some Any) async -> Bool {
+    func send(_ key: String, _ call: @escaping (HubClient) async throws -> some Any) async -> Bool {
         guard let client else { return false }
         sending.insert(key)
         defer { sending.remove(key) }

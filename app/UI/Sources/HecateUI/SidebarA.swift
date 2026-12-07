@@ -6,6 +6,21 @@
     enum MacPick: Hashable {
         case tab(AppTab)
         case project(String)
+
+        /// As kept across an automatic reload.
+        var saved: String {
+            switch self {
+            case let .tab(t): "tab:\(t.rawValue)"
+            case let .project(id): "project:\(id)"
+            }
+        }
+
+        init?(saved: String) {
+            if saved.hasPrefix("project:") { self = .project(String(saved.dropFirst(8))) } else if saved.hasPrefix("tab:"),
+                                                                                                    let t = AppTab(rawValue: String(saved.dropFirst(4))) {
+                self = .tab(t)
+            } else { return nil }
+        }
     }
 
     /// Look A's sidebar (design/juice/orch-a.html): the window controls' row with "Hecate" on the right, New, the
