@@ -21,6 +21,8 @@ export interface ScheduleDeps {
   briefText: (spec: BriefSpec) => string;
   /** A model choice checked (throws 400); undefined when none was given. */
   given: (v: unknown) => string | undefined;
+  /** Refuses (400) a spec whose budget the caps no longer leave, as a new task would be. */
+  checkBrief: (spec: BriefSpec, projectId: string, goalId: string | null) => void;
   clock?: () => Date;
   /** IANA time zone for times of day; default is the process's. */
   timeZone?: string;
@@ -68,8 +70,24 @@ function offsetAt(ms: number, tz: string): number {
 /** The UTC instant at which the zone's wall clock reads this date and time (a time a clock change skips moves forward). */
 export function localToUtc(y: number, m: number, d: number, h: number, min: number, tz: string): number {
   const wall = Date.UTC(y, m, d, h, min);
-  const first = wall - offsetAt(wall, tz);
-  return wall - offsetAt(first, tz);
+  const o1 = offsetAt(wall - 86_400_000, tz); // the offset before any change that day
+  const o2 = offsetAt(wall + 86_400_000, tz); // and after
+  const t1 = wall - o1;
+  const t2 = wall - o2;
+  if (o1 === o2) return t1;
+  const ok = (t: number, o: number) => offsetAt(t, tz) === o;
+  // A time that happens twice (clocks went back) is the first one; one that never happens (clocks went forward)
+  // becomes the moment the clocks jumped, the first valid time after it.
+  const valid = [ok(t1, o1) ? t1 : null, ok(t2, o2) ? t2 : null].filter((t): t is number => t !== null);
+  if (valid.length) return Math.min(...valid);
+  let lo = Math.min(t1, t2);
+  let hi = Math.max(t1, t2);
+  while (hi - lo > 1000) {
+    const mid = Math.floor((lo + hi) / 2000) * 1000;
+    if (offsetAt(mid, tz) === o1) lo = mid;
+    else hi = mid;
+  }
+  return hi;
 }
 
 /** Year, month (0-11) and day of the zone's calendar at an instant. */
@@ -81,9 +99,14 @@ function localDate(ms: number, tz: string): [number, number, number] {
 type Timing = Pick<Schedule, "repeat" | "at" | "weekday" | "everyHours" | "onceAt">;
 
 /** The first run after `after` (an instant, ms), as an ISO UTC string; null when there is none (a once that has passed). */
-export function nextRun(s: Timing, after: number, tz: string = systemZone()): string | null {
+export function nextRun(s: Timing, after: number, tz: string = systemZone(), anchor?: number): string | null {
   if (s.repeat === "once") return s.onceAt && Date.parse(s.onceAt) > after ? new Date(s.onceAt).toISOString() : null;
-  if (s.repeat === "hours") return new Date(after + s.everyHours! * 3_600_000).toISOString();
+  if (s.repeat === "hours") {
+    // Steps from the anchor (the time it was due), so a late tick never moves the grid.
+    const step = s.everyHours! * 3_600_000;
+    const from = anchor ?? after;
+    return new Date(from + (Math.floor((after - from) / step) + 1) * step).toISOString();
+  }
   const [h, min] = s.at!.split(":").map(Number);
   const [y, m, d] = localDate(after, tz);
   for (let i = 0; i < 9; i++) {
@@ -171,17 +194,33 @@ export function scheduleRoutes(route: RouteFn, store: Store, deps: ScheduleDeps)
     const due = store.db.prepare("SELECT * FROM schedules WHERE enabled = 1 AND deleted_at IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at").all(iso) as Row[];
     let started = 0;
     for (const r of due) {
-      const late = now - Date.parse(String(r.next_run_at));
-      const note = late > MISSED_WINDOW_MS ? "skipped: missed while Hecate was not running" : blocked(store, String(r.project_id));
+      // One bad row never starves the rest: whatever goes wrong is a note, and the schedule moves on.
       const once = r.repeat === "once";
-      const next = once ? null : nextRun(toSchedule(store, r), now, zone());
-      store.tx(() => {
-        const task = note ? null : start(r);
-        store.db
-          .prepare("UPDATE schedules SET next_run_at = ?, enabled = ?, last_note = ?, last_run_at = COALESCE(?, last_run_at), last_task_id = COALESCE(?, last_task_id), updated_at = ? WHERE id = ?")
-          .run(next, once ? 0 : 1, note, task ? iso : null, task?.id ?? null, iso, String(r.id));
-        if (task) started++;
-      });
+      let next: string | null = null;
+      let enabled = once ? 0 : 1;
+      try {
+        next = once ? null : nextRun(toSchedule(store, r), now, zone(), Date.parse(String(r.next_run_at)));
+      } catch (e) {
+        console.error("schedule", r.id, e);
+        enabled = 0; // a timetable that can't be worked out would come due again on every tick
+      }
+      let note: string | null = null;
+      let taskId: string | null = null;
+      try {
+        const late = now - Date.parse(String(r.next_run_at));
+        note = late > MISSED_WINDOW_MS ? "skipped: missed while Hecate was not running" : blocked(store, String(r.project_id));
+        if (!note) {
+          if (r.spec) deps.checkBrief(JSON.parse(String(r.spec)), String(r.project_id), null);
+          taskId = store.tx(() => start(r)).id;
+          started++;
+        }
+      } catch (e) {
+        note = `skipped: ${e instanceof HttpError ? e.message : "something went wrong starting it"}`;
+        if (!(e instanceof HttpError)) console.error("schedule", r.id, e);
+      }
+      store.db
+        .prepare("UPDATE schedules SET next_run_at = ?, enabled = ?, last_note = ?, last_run_at = COALESCE(?, last_run_at), last_task_id = COALESCE(?, last_task_id), updated_at = ? WHERE id = ?")
+        .run(next, enabled, note, taskId ? iso : null, taskId, iso, String(r.id));
     }
     return started;
   };
@@ -264,6 +303,7 @@ export function scheduleRoutes(route: RouteFn, store: Store, deps: ScheduleDeps)
     const r = live(store, p.id);
     const why = blocked(store, String(r.project_id));
     if (why) fail(409, why.replace(/^skipped: /, "Not started: "));
+    if (r.spec) deps.checkBrief(JSON.parse(String(r.spec)), String(r.project_id), null);
     const task = start(r);
     store.db.prepare("UPDATE schedules SET last_run_at = ?, last_task_id = ?, last_note = NULL, updated_at = ? WHERE id = ?").run(stamp(), task.id, stamp(), p.id);
     return new Reply(201, { task, schedule: toSchedule(store, live(store, p.id)) });

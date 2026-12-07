@@ -381,15 +381,18 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       return fail(400, (e as Error).message);
     }
   };
+  /** Refuses (400) a spec whose budget is more than the caps leave; shared by new tasks and schedules. */
+  function checkBrief(spec: BriefSpec, projectId: string, goalId: string | null): void {
+    if (spec.budgetUsd === null) return;
+    const left = budgetFor(store, config, { projectId, goalId });
+    if (config.perTaskCapUsd < left.remainingUsd) Object.assign(left, { remainingUsd: config.perTaskCapUsd, reason: "the per-task cap" });
+    if (spec.budgetUsd > left.remainingUsd) fail(400, `the brief asks for $${spec.budgetUsd} but ${left.reason} leaves $${left.remainingUsd}`);
+  }
   route("POST", "/v1/projects/:id/tasks", ["app"], (_r, b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
     if (b.spec !== undefined) {
       const spec = checkSpec(b.spec);
-      if (spec.budgetUsd !== null) {
-        const left = budgetFor(store, config, { projectId: p.id, goalId: b.goalId ?? null });
-        if (config.perTaskCapUsd < left.remainingUsd) Object.assign(left, { remainingUsd: config.perTaskCapUsd, reason: "the per-task cap" });
-        if (spec.budgetUsd > left.remainingUsd) fail(400, `the brief asks for $${spec.budgetUsd} but ${left.reason} leaves $${left.remainingUsd}`);
-      }
+      checkBrief(spec, p.id, b.goalId ?? null);
       return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: briefText(spec), spec, model: given(b.model) });
     }
     if (typeof b.brief !== "string" || !b.brief.trim()) fail(400, "brief is required");
@@ -738,7 +741,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   resultRoutes(route, store);
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
   shipRoutes(route, store);
-  const timetable = scheduleRoutes(route, store, { checkSpec, briefText, given, clock: opts.clock, timeZone: opts.timeZone });
+  const timetable = scheduleRoutes(route, store, { checkSpec, briefText, given, checkBrief, clock: opts.clock, timeZone: opts.timeZone });
   route("GET", "/v1/setup", ["app"], () => setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel));
   route("GET", "/v1/graph", ["app"], () => graphView(store));
 

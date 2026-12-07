@@ -14,12 +14,12 @@ const TZ = "America/Winnipeg";
 const at = (iso: string) => Date.parse(iso);
 
 /** A hub on a clock the test moves, with the Winnipeg time zone and two made-up projects. */
-async function start(now = "2026-12-07T15:00:00Z") {
+async function start(now = "2026-12-07T15:00:00Z", config: Partial<typeof DEFAULTS> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hecate-sched-"));
   const store = new Store(join(dir, "hub.sqlite"));
   let t = new Date(now);
   const auth = (k: string | undefined): Role | null => (k === APP ? "app" : k === RUNNER ? "runner" : k === ORCH ? "orchestrator" : null);
-  const hub = createHub({ store, config: DEFAULTS, auth, clock: () => t, timeZone: TZ, shipSeedRepo: null });
+  const hub = createHub({ store, config: { ...DEFAULTS, ...config }, auth, clock: () => t, timeZone: TZ, shipSeedRepo: null });
   await new Promise<void>((r) => hub.server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(hub.server.address() as AddressInfo).port}`;
   const call = async (token: string, method: string, path: string, body?: unknown) => {
@@ -35,6 +35,8 @@ async function start(now = "2026-12-07T15:00:00Z") {
     orch: (m: string, p: string, b?: unknown) => call(ORCH, m, p, b),
     set: (iso: string) => void (t = new Date(iso)),
     tick: () => hub.tick(),
+    /** A second hub on the same database (a restart, or two ticking at once). */
+    another: () => createHub({ store, config: { ...DEFAULTS, ...config }, auth, clock: () => t, timeZone: TZ, shipSeedRepo: null }),
     async stop() {
       await hub.close();
       store.close();
@@ -273,6 +275,122 @@ test("runs missed while the hub was down: one run if within 12 hours, none (and 
     assert.equal(s.nextRunAt, "2026-12-08T12:00:00.000Z");
     assert.equal(s.lastRun.state, "stopped");
     assert.ok(s.lastRun.finishedAt);
+  } finally {
+    await h.stop();
+  }
+});
+
+const count = (h: { store: Store }) => (h.store.db.prepare("SELECT COUNT(*) AS n FROM tasks").get() as any).n;
+
+test("a time the clocks skip moves to the first valid time after it; one they repeat fires once, at the first", () => {
+  const d = { repeat: "daily" as const, weekday: null, everyHours: null, onceAt: null };
+  // 02:30 does not exist on 8 March 2026 in Winnipeg: 03:00 CDT is 08:00Z. Other days are plain.
+  assert.equal(nextRun({ ...d, at: "02:30" }, at("2026-03-07T20:00:00Z"), TZ), "2026-03-08T08:00:00.000Z");
+  assert.equal(nextRun({ ...d, at: "02:30" }, at("2026-03-08T08:00:00Z"), TZ), "2026-03-09T07:30:00.000Z");
+  assert.equal(nextRun({ ...d, at: "02:30" }, at("2026-03-06T20:00:00Z"), TZ), "2026-03-07T08:30:00.000Z");
+  // 01:30 happens twice on 1 November 2026: the first (CDT) is 06:30Z; once it has fired the next is the next day's.
+  assert.equal(nextRun({ ...d, at: "01:30" }, at("2026-10-31T20:00:00Z"), TZ), "2026-11-01T06:30:00.000Z");
+  assert.equal(nextRun({ ...d, at: "01:30" }, at("2026-11-01T06:30:00Z"), TZ), "2026-11-02T07:30:00.000Z");
+  assert.equal(nextRun({ ...d, at: "01:30" }, at("2026-11-01T07:30:00Z"), TZ), "2026-11-02T07:30:00.000Z");
+});
+
+test("an hourly schedule stays on its grid however late the ticks are", async () => {
+  const h = await start(); // made at 15:00Z, so due at 16:00Z, 17:00Z, ...
+  try {
+    await h.app("POST", "/v1/schedules", { projectId: "kiln", brief: "Hourly.", repeat: "hours", everyHours: 1 });
+    const next = async () => (await h.app("GET", "/v1/schedules")).body.schedules[0].nextRunAt;
+    for (const [now, want] of [["16:07", "17:00"], ["17:20", "18:00"], ["18:59", "19:00"], ["19:00", "20:00"]]) {
+      h.set(`2026-12-07T${now}:00Z`);
+      for (const t of h.store.db.prepare("SELECT id FROM tasks").all() as any[]) {
+        if (!h.store.taskEnded(t.id)) h.store.addEvent({ projectId: "kiln", taskId: t.id, kind: "task_stopped", data: {} });
+      }
+      assert.equal(h.tick(), 1, now);
+      assert.equal(await next(), `2026-12-07T${want}:00.000Z`);
+    }
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a brief's budget is held to the caps at fire time, as a new task's is", async () => {
+  const h = await start("2026-12-07T15:00:00Z", { perTaskCapUsd: 1 });
+  try {
+    const spec = { objective: "Tidy.", acceptance: "npm test", owns: ["docs/"], budgetUsd: 2 };
+    const made = (await h.app("POST", "/v1/schedules", { projectId: "kiln", spec, repeat: "daily", at: "09:00" })).body;
+    // The same spec is refused as a task, run now is refused, and a tick skips it with a note and moves on.
+    assert.equal((await h.app("POST", "/v1/projects/kiln/tasks", { spec })).status, 400);
+    assert.equal((await h.app("POST", `/v1/schedules/${made.id}/run`)).status, 400);
+    h.set("2026-12-08T15:00:10Z");
+    assert.equal(h.tick(), 0);
+    const s = (await h.app("GET", "/v1/schedules")).body.schedules[0];
+    assert.match(s.lastNote, /^skipped: the brief asks for \$2 but the per-task cap leaves \$1/);
+    assert.equal(s.nextRunAt, "2026-12-09T15:00:00.000Z");
+    assert.equal(count(h), 0);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a row whose start throws is noted and moved on, and the others still run", async () => {
+  const h = await start();
+  try {
+    await h.app("POST", "/v1/schedules", daily);
+    await h.app("POST", "/v1/schedules", { ...daily, projectId: "atlas" });
+    h.set("2026-12-08T15:00:10Z");
+    const real = h.store.addTask.bind(h.store);
+    h.store.addTask = ((t: any) => {
+      if (t.projectId === "kiln") throw new Error("disk full");
+      return real(t);
+    }) as typeof h.store.addTask;
+    const quiet = console.error;
+    console.error = () => {};
+    try {
+      assert.equal(h.tick(), 1);
+    } finally {
+      console.error = quiet;
+    }
+    const list = (await h.app("GET", "/v1/schedules")).body.schedules;
+    const kiln = list.find((s: any) => s.projectName === "Kiln");
+    assert.equal(kiln.lastNote, "skipped: something went wrong starting it");
+    assert.equal(kiln.nextRunAt, "2026-12-09T15:00:00.000Z");
+    assert.equal(kiln.lastTaskId, null);
+    assert.ok(list.find((s: any) => s.projectName === "Atlas").lastTaskId);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a due schedule makes one task however it is ticked: twice, or from a fresh hub on the same database", async () => {
+  const h = await start();
+  try {
+    await h.app("POST", "/v1/schedules", daily);
+    h.set("2026-12-08T15:00:10Z");
+    assert.equal(h.tick(), 1);
+    assert.equal(h.tick(), 0);
+    assert.equal(h.another().tick(), 0);
+    assert.equal(count(h), 1);
+    // A restart: a new hub at the same time starts what is due once, and the old one does not start it again.
+    await h.app("POST", "/v1/schedules", { ...daily, projectId: "atlas" });
+    h.set("2026-12-09T15:00:10Z");
+    assert.equal(h.another().tick(), 1);
+    assert.equal(h.tick(), 0);
+    assert.equal(count(h), 2);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("moving a schedule that is already due means the next tick does not start it", async () => {
+  const h = await start();
+  try {
+    const made = (await h.app("POST", "/v1/schedules", daily)).body; // due 8 Dec 15:00Z
+    h.set("2026-12-08T15:00:10Z");
+    const moved = await h.app("PUT", `/v1/schedules/${made.id}`, { at: "18:00" });
+    assert.equal(moved.body.nextRunAt, "2026-12-09T00:00:00.000Z");
+    assert.equal(h.tick(), 0);
+    assert.equal(count(h), 0);
+    h.set("2026-12-09T00:00:10Z");
+    assert.equal(h.tick(), 1);
   } finally {
     await h.stop();
   }
