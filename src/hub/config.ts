@@ -117,6 +117,12 @@ export function ensureHome(): string {
 export function loadConfig(): Config {
   const file = join(home(), "config.json");
   const given = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  if ("push" in given) {
+    const g = given.push;
+    if (typeof g !== "object" || g === null || Array.isArray(g)) throw new Error(`${file}: push must be an object like { "enabled": false, "keyId": "…", "teamId": "…", "topic": "…" }`);
+    const unknown = Object.keys(g).filter((k) => !(k in PUSH_DEFAULTS));
+    if (unknown.length) throw new Error(`${file}: push has no setting "${unknown[0]}" (known: ${Object.keys(PUSH_DEFAULTS).join(", ")})`);
+  }
   const config = { ...DEFAULTS, ...given, push: { ...PUSH_DEFAULTS, ...(given.push ?? {}) } };
   // A limit of 0, a negative one or a word would stop every task at once or never: refuse to start instead.
   for (const k of ["taskTimeLimitMin", "taskIdleLimitMin", "staleAfterHours", "inactiveAfterDays", "maxRounds", "orchestratorTurnCapUsd"] as const) {

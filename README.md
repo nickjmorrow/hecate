@@ -111,7 +111,7 @@ Both apps show a silent notification for each new question or approval while Hec
 3. Put it on the hub's Mac: `install -m 600 AuthKey_XXXX.p8 ~/.hecate/apns-key.p8`.
 4. In `~/.hecate/config.json` set `"push": { "enabled": true, "keyId": "…", "teamId": "…", "topic": "<the app's bundle id>" }`, and restart the hub.
 5. Add the `aps-environment` entitlement to the iPhone target in `app/App/project.yml` (an `entitlements` block with `aps-environment: development`, or `production` for a release build), then rebuild with `app/scripts/build-ios.sh device <device-id>`.
-6. On the phone, turn on "Phone notifications" in settings. Without the entitlement the app says "Push needs setup on the Mac: see README".
+6. On the phone, open the More tab and turn on "Phone notifications". Without the entitlement the app says "Push needs setup on the Mac: see README".
 
 The phone registers its token at `POST /v1/devices/push` (`{token, platform: "ios", env: "sandbox"|"production"}`) and `DELETE /v1/devices/push` removes it; both need an app token. The key and the tokens are never logged.
 

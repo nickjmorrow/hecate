@@ -91,6 +91,11 @@ enum NotifyActions {
         }
     }
 
+    /// The inbox item a delivered notification is about, whether we posted it or the hub pushed it.
+    static func inboxId(_ n: UNNotification) -> String? {
+        n.request.content.userInfo["inboxId"] as? String
+    }
+
     static func userInfo(_ item: InboxItem, _ plan: Plan) -> [String: Any] {
         ["inboxId": item.id, "projectId": item.projectId, "options": plan.labels]
     }
@@ -108,6 +113,8 @@ enum NotifyActions {
     private var asked = false
     /// Categories made for questions so far, kept so each notification's buttons exist when it is posted.
     private var made: [String: UNNotificationCategory] = [:]
+    /// The order they were made in, so the oldest go first.
+    private var madeOrder: [String] = []
     /// Opens the Inbox in the window, set by the window; with none, the hecate:// link does it (Mac).
     var openInbox: (() -> Void)?
 
@@ -156,23 +163,37 @@ enum NotifyActions {
         // an earlier run, answered while the app was closed.
         if let seen {
             let gone = seen.subtracting(ids)
-            if !gone.isEmpty { center.removeDeliveredNotifications(withIdentifiers: Array(gone)) }
+            if !gone.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: Array(gone))
+                Task { await Notifier.clear(gone) }
+            }
         } else {
             Task {
-                let left = await center.deliveredNotifications().map(\.request.identifier).filter { !ids.contains($0) }
-                if !left.isEmpty { center.removeDeliveredNotifications(withIdentifiers: left) }
+                let left = await center.deliveredNotifications().filter { !ids.contains($0.request.identifier) && !ids.contains(NotifyActions.inboxId($0) ?? "") }
+                if !left.isEmpty { center.removeDeliveredNotifications(withIdentifiers: left.map(\.request.identifier)) }
             }
         }
         let new = Self.fresh(open, seen: seen, resting: resting)
         seen = ids
         // Nothing new, or he is looking at Hecate: the badge and the cards say it.
         guard !new.isEmpty, !inFront else { return }
-        for item in new {
-            let (title, body) = Self.words(item, project: projectName(item.projectId))
+        let names = Dictionary(uniqueKeysWithValues: new.map { ($0.id, projectName($0.projectId)) })
+        Task {
+            // A pushed alert for the same item may already be showing: don't add a second.
+            let shown = Set(await center.deliveredNotifications().compactMap { NotifyActions.inboxId($0) })
+            for item in new where !shown.contains(item.id) { post(item, projectName: names[item.id] ?? nil) }
+        }
+    }
+
+    private func post(_ item: InboxItem, projectName: String?) {
+        let center = UNUserNotificationCenter.current()
+            let (title, body) = Self.words(item, project: projectName)
             let plan = NotifyActions.plan(for: item)
             if plan.category != NotifyActions.approvalCategory, plan.category != NotifyActions.questionCategory, made[plan.category] == nil {
-                if made.count >= 30 { made.removeAll() }
+                // Only the oldest layouts go, so recent notifications keep their buttons.
+                while madeOrder.count >= 30 { made[madeOrder.removeFirst()] = nil }
                 made[plan.category] = NotifyActions.category(plan)
+                madeOrder.append(plan.category)
             }
             center.setNotificationCategories(Set(NotifyActions.fixed + made.values))
             let content = UNMutableNotificationContent()
@@ -183,7 +204,6 @@ enum NotifyActions {
             content.categoryIdentifier = plan.category
             content.userInfo = NotifyActions.userInfo(item, plan)
             center.add(UNNotificationRequest(identifier: item.id, content: content, trigger: nil))
-        }
     }
 
     #if os(iOS)
@@ -233,7 +253,15 @@ enum NotifyActions {
             try? await center.add(UNNotificationRequest(identifier: "failed.\(id)", content: content, trigger: nil))
             return
         }
-        center.removeDeliveredNotifications(withIdentifiers: [id])
+        await clear([id])
+    }
+
+    /// Takes away every delivered notification for these items, ours (named by the item) and a pushed one (named by Apple, carrying the item in `inboxId`).
+    nonisolated static func clear(_ ids: Set<String>) async {
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: Array(ids))
+        let pushed = await center.deliveredNotifications().filter { ids.contains(NotifyActions.inboxId($0) ?? "") }.map(\.request.identifier)
+        if !pushed.isEmpty { center.removeDeliveredNotifications(withIdentifiers: pushed) }
     }
 
     public nonisolated func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

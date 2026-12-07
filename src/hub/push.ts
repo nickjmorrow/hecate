@@ -6,6 +6,7 @@ import { connect } from "node:http2";
 import { readFileSync, statSync } from "node:fs";
 import { PUSH_DEFAULTS, expand, type Config, type PushConfig } from "./config.ts";
 import { HttpError, type Store } from "./db.ts";
+import { isResting } from "./status.ts";
 import type { InboxItem } from "../shared/types.ts";
 
 export interface PushOptions {
@@ -45,6 +46,21 @@ export function payloadFor(item: InboxItem, projectName: string | null) {
 const APNS = (env: "sandbox" | "production") => (env === "production" ? "https://api.push.apple.com" : "https://api.sandbox.push.apple.com");
 
 type RouteFn = (method: string, path: string, roles: any, handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
+
+/** What is missing when push is on, in plain words (empty when it is off or complete). Logged at start; never fatal. */
+export function pushProblems(push: PushConfig): string[] {
+  if (!push.enabled) return [];
+  const missing: string[] = [];
+  for (const k of ["keyId", "teamId", "topic"] as const) if (!push[k]) missing.push(k);
+  try {
+    const file = expand(push.keyFile);
+    if (statSync(file).mode & 0o077) missing.push("a key file readable by you only (mode 600)");
+    else createPrivateKey(readFileSync(file));
+  } catch {
+    missing.push("a readable key file at push.keyFile");
+  }
+  return missing;
+}
 
 export function pushRoutes(route: RouteFn, store: Store, config: Config, opts: PushOptions = {}): void {
   store.db.exec(`CREATE TABLE IF NOT EXISTS push_devices (
@@ -102,7 +118,10 @@ export function pushRoutes(route: RouteFn, store: Store, config: Config, opts: P
         client.close();
         fn();
       };
-      client.setTimeout(10_000, () => done(() => reject(new Error("timed out"))));
+      client.setTimeout(10_000, () => {
+        client.destroy();
+        reject(new Error("timed out"));
+      });
       client.on("error", (e) => done(() => reject(e)));
       const req = client.request({ ":method": "POST", ":path": `/3/device/${token}`, ...headers });
       let status = 0;
@@ -125,7 +144,7 @@ export function pushRoutes(route: RouteFn, store: Store, config: Config, opts: P
     const p: PushConfig = { ...PUSH_DEFAULTS, ...(config.push ?? {}) };
     if (p.enabled !== true || !p.keyId || !p.teamId || !p.topic) return;
     const devices = store.db.prepare("SELECT app_hash, device_token, env FROM push_devices").all() as { app_hash: string; device_token: string; env: "sandbox" | "production" }[];
-    if (devices.length === 0) return;
+    if (devices.length === 0 || isResting(store, item.projectId)) return; // as the app's own notifications skip them
     const auth = provider(p);
     if (!auth) return;
     const body = JSON.stringify(payloadFor(item, store.project(item.projectId)?.name ?? null));

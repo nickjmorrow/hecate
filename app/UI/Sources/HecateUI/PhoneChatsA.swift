@@ -282,6 +282,7 @@ enum PhoneChatLine {
                     link(.board, "Board", "square.grid.2x2")
                     link(.costs, "Costs", "dollarsign.circle")
                     link(.how, "How it works", "point.3.connected.trianglepath.dotted")
+                    Section("Notifications") { PhoneNotificationsRow() }
                 }
                 .navigationTitle("More")
                 .navigationDestination(for: AppTab.self) { tab in

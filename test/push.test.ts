@@ -2,14 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { createServer as createH2, type Http2Server, type Http2Session, type ServerHttp2Stream } from "node:http2";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
 import { DEFAULTS, type Config, type Role } from "../src/hub/config.ts";
-import { makeJwt, payloadFor } from "../src/hub/push.ts";
+import { makeJwt, payloadFor, pushProblems } from "../src/hub/push.ts";
+import { PUSH_DEFAULTS, loadConfig } from "../src/hub/config.ts";
+import { setStatuses } from "../src/hub/status.ts";
 import { APP, RUNNER, until } from "./helpers.ts";
 import { rmSync } from "node:fs";
 
@@ -188,4 +190,64 @@ test("the alert's shape for an approval and for a question", () => {
   assert.deepEqual(payloadFor(item, "Atlas"), { aps: { alert: { title: "Atlas asks", body: "Which layout?" }, category: "hecate.question", "thread-id": "atlas" }, inboxId: "i1" });
   assert.equal(payloadFor({ ...item, kind: "approval" }, null).aps.alert.title, "atlas needs your OK");
   assert.equal(payloadFor({ ...item, kind: "approval" }, null).aps.category, "hecate.approval");
+});
+
+test("no alert for an item from an inactive or archived project", async () => {
+  const apns = await fakeApns();
+  const h = await hub({}, apns.url);
+  try {
+    await h.app("POST", "/v1/devices/push", { token: TOKEN, platform: "ios", env: "sandbox" });
+    setStatuses(h.store, [{ projectId: "kiln", status: "inactive" }], "owner", null);
+    await ask(h, "question");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(apns.calls.length, 0);
+    setStatuses(h.store, [{ projectId: "kiln", status: null }], "owner", null);
+    await ask(h, "question");
+    await until(() => apns.calls.length === 1);
+  } finally {
+    await h.stop();
+    await apns.close();
+  }
+});
+
+test("the config refuses a push setting that isn't an object or names an unknown key", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hecate-config-"));
+  const was = process.env.HECATE_HOME;
+  process.env.HECATE_HOME = dir;
+  try {
+    const write = (c: unknown) => writeFileSync(join(dir, "config.json"), JSON.stringify(c));
+    for (const bad of [true, null, "yes", ["enabled"], 3]) {
+      write({ push: bad });
+      assert.throws(loadConfig, /push must be an object/, JSON.stringify(bad));
+    }
+    write({ push: { enable: true } });
+    assert.throws(loadConfig, /no setting "enable"/);
+    write({ push: { enabled: "yes" } });
+    assert.throws(loadConfig, /push must be/);
+    write({ push: { keyId: "K" } });
+    assert.deepEqual(loadConfig().push, { ...PUSH_DEFAULTS, keyId: "K" });
+    write({});
+    assert.equal(loadConfig().push.enabled, false);
+  } finally {
+    if (was === undefined) delete process.env.HECATE_HOME;
+    else process.env.HECATE_HOME = was;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("push on without what it needs is named at start, and off says nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hecate-push-"));
+  try {
+    assert.deepEqual(pushProblems({ ...PUSH_DEFAULTS, keyFile: join(dir, "none") }), []);
+    const on = { ...PUSH_DEFAULTS, enabled: true, keyFile: join(dir, "none") };
+    assert.deepEqual(pushProblems(on), ["keyId", "teamId", "topic", "a readable key file at push.keyFile"]);
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const key = join(dir, "k.p8");
+    writeFileSync(key, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o644 });
+    assert.deepEqual(pushProblems({ ...on, keyFile: key, keyId: "K", teamId: "T", topic: "x" }), ["a key file readable by you only (mode 600)"]);
+    chmodSync(key, 0o600);
+    assert.deepEqual(pushProblems({ ...on, keyFile: key, keyId: "K", teamId: "T", topic: "x" }), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
