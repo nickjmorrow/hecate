@@ -103,18 +103,79 @@ function leftOutFor(name: string): string | null {
   return COPIED_KINDS.has(extname(name).toLowerCase()) ? null : "not a kind that is copied";
 }
 
-/** Text that is a credential however the file is named: key headers and the shapes of common tokens. */
-const SECRET_TEXT = /-----BEGIN [A-Z0-9 ]*-----|sk-ant-|\b(ghp|gho|ghu|ghs)_[A-Za-z0-9]{8,}|github_pat_|\bAKIA[0-9A-Z]{16}\b|\bxox[abpr]-|\beyJ[\w-]+\.eyJ[\w-]+\./;
-/** JSON keys that hold a login or a secret (as keys only: prose that mentions a password is fine). */
-const SECRET_JSON_KEY = /"(cookies|refresh[_-]?token|access[_-]?token|id[_-]?token|password|passwd|private[_-]?key|client[_-]?secret|secret|otp|totp|mnemonic|seed[_-]?phrase)"\s*:/i;
+/**
+ * Text that is a credential however the file is named: private key headers (not public keys or certificates), and
+ * known token prefixes followed by a token's length, so prose that only names a prefix ("starts with sk-ant-") is kept.
+ * AWS's documented example keys (…EXAMPLE) are prose too.
+ */
+const SECRET_TEXT = new RegExp(
+  [
+    "-{4,}\\s*BEGIN\\s+(?![A-Z ]*PUBLIC KEY|\\s*CERTIFICATE)[A-Z0-9 ]*-{4,}",
+    "sk-ant-[\\w-]{20,}", "sk-(proj|live|test)-[\\w-]{10,}", "sk_(live|test)_[\\w]{10,}",
+    "\\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}", "github_pat_[\\w]{20,}", "glpat-[\\w-]{20,}",
+    "\\bAKIA(?![0-9A-Z]*EXAMPLE)[0-9A-Z]{16}\\b", "\\bAIza[0-9A-Za-z_-]{30,}", "\\bhf_[A-Za-z]{30,}", "\\bnpm_[A-Za-z0-9]{30,}",
+    "\\bxox[abpre]-[A-Za-z0-9-]{10,}", "\\beyJ[\\w-]{10,}\\.eyJ[\\w-]{10,}\\.",
+  ].join("|"),
+  "i",
+);
+/**
+ * A line that sets a key, token, secret or password to a real value (`API_KEY=…`, `aws_secret = …`): quoted, or bare
+ * with a digit in it, 8+ characters; never `$VAR`, `${VAR}` or `<placeholder>`, and not code (`tokenCount = count(x)`).
+ */
+const SECRET_ASSIGNMENT = /(^|[^A-Za-z0-9_])(export\s+)?[A-Za-z0-9_]*(key|token|secret|pass(word)?)[A-Za-z0-9_]*\s*[=:]\s*(?![$<{])(['"](?![$<{])[^\s'"]{8,}['"]|(?=[^\s'"]*\d)[\w\-./+=:]{8,}(?=[\s;,]|$))/im;
+/** YAML and TOML: any password set to something. */
+const CONFIG_PASSWORD = /(^|\s)['"]?password['"]?\s*[:=]\s*\S/im;
+/** JSON keys that hold a login whatever their value: cookies and browser storage, refresh and id tokens, seeds. */
+const LOGIN_KEY = /^(cookies|localstorage|sessionstorage|refresh[_-]?token|access[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key(_id)?|mnemonic|seed[_-]?phrase|otp|totp)$/i;
+/** JSON keys whose string value is a secret (a password at any length, others at a token's). */
+const PASSWORD_KEY = /(^|[_-])pass(w(or)?d)?$|passw(or)?d$/i;
+const SECRET_KEY = /token|secret|passw(or)?d|pass|api[_-]?key|private[_-]?key/i;
+/** A key under which any string is a secret ("auth": {"tokens": {"refresh": "…"}}). */
+const SECRET_PARENT = /auth|token|secret|credential/i;
 const PICTURES = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+
+/** Whether parsed JSON holds a login or a secret: by key, at any depth; a schema's `"password": {"type": …}` is not one. */
+function jsonHoldsSecret(v: unknown, underSecret = false): boolean {
+  if (Array.isArray(v)) return v.some((x) => jsonHoldsSecret(x, underSecret));
+  if (!v || typeof v !== "object") return false;
+  const o = v as Record<string, unknown>;
+  if (o.type === "service_account") return true; // a Google service account key file
+  return Object.entries(o).some(([k, x]) => {
+    const filled = typeof x === "string" ? x.length > 0 : Array.isArray(x) ? x.length > 0 : !!x && typeof x === "object" && !("type" in (x as object));
+    if (LOGIN_KEY.test(k) && filled) return true;
+    if (typeof x === "string" && x.length > 0 && !/^[$<{]/.test(x)) {
+      if (PASSWORD_KEY.test(k) || underSecret) return true;
+      if (SECRET_KEY.test(k) && x.length >= 8) return true;
+    }
+    return jsonHoldsSecret(x, underSecret || SECRET_PARENT.test(k));
+  });
+}
+
+function parseJsonish(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    try {
+      return JSON.parse(text.replace(/'/g, '"')); // single-quoted, as some tools write it
+    } catch {
+      return undefined;
+    }
+  }
+}
 
 /** Whether a file's text looks like it holds a secret (pictures aren't read). */
 export function holdsSecret(name: string, data: Buffer | string): boolean {
   const ext = extname(name).toLowerCase();
   if (PICTURES.has(ext)) return false;
   const text = typeof data === "string" ? data : data.toString("utf8");
-  return SECRET_TEXT.test(text) || (ext === ".json" && SECRET_JSON_KEY.test(text));
+  if (SECRET_TEXT.test(text) || SECRET_ASSIGNMENT.test(text)) return true;
+  if ([".yaml", ".yml", ".toml"].includes(ext) && CONFIG_PASSWORD.test(text)) return true;
+  if (ext === ".json") {
+    const parsed = parseJsonish(text);
+    // Unreadable JSON: its keys are looked at as text.
+    return parsed === undefined ? /["'](cookies|refresh[_-]?token|password|passwd|private[_-]?key|client[_-]?secret)["']\s*:\s*["'][^"']+/i.test(text) : jsonHoldsSecret(parsed);
+  }
+  return false;
 }
 const SECRET_INSIDE = "looks like it holds a secret";
 
@@ -175,7 +236,7 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
 /** Asks the hub whether his setup is on, syncs it into `configDir`, and tells the hub what is there. */
 export async function refreshOwnerSetup(hub: HubClient, configDir: string): Promise<boolean> {
   const { ownerSetup } = await hub.call<{ ownerSetup: boolean }>("GET", "/v1/setup");
-  const summary = syncOwnerSetup({ source: claudeSource(), dest: configDir, on: ownerSetup !== false });
+  const summary = syncOwnerSetup({ source: claudeSource(), dest: configDir, on: ownerSetup === true });
   await hub.call("PUT", "/v1/runner/setup", summary).catch(() => {});
   return summary.ownerSetup;
 }

@@ -152,7 +152,9 @@ test("GET /v1/setup says whether his setup is on and what was copied; only his d
   const h = await startHub();
   try {
     let setup = (await h.runner("GET", "/v1/setup")).body;
-    assert.deepEqual([setup.ownerSetup, setup.skills, setup.rules, setup.claudeMd, setup.syncedAt], [true, [], 0, false, null]);
+    // Off until he turns it on: what is copied is readable by every worker.
+    assert.deepEqual([setup.ownerSetup, setup.skills, setup.rules, setup.claudeMd, setup.syncedAt], [false, [], 0, false, null]);
+    assert.equal((await h.app("PUT", "/v1/setup", { ownerSetup: true })).body.ownerSetup, true);
     assert.ok(setup.loop.length, "still the How it works view");
     assert.equal((await h.runner("PUT", "/v1/runner/setup", { ownerSetup: true, skills: ["atlas"], rules: 2, claudeMd: true, syncedAt: "2026-12-01T10:00:00Z" })).status, 200);
     setup = (await h.app("GET", "/v1/setup")).body;
@@ -164,10 +166,10 @@ test("GET /v1/setup says whether his setup is on and what was copied; only his d
   } finally {
     await h.stop();
   }
-  const off = await startHub({ ownerSetup: false });
+  const on = await startHub({ ownerSetup: true });
   try {
-    assert.equal((await off.runner("GET", "/v1/setup")).body.ownerSetup, false, "the config's default");
+    assert.equal((await on.runner("GET", "/v1/setup")).body.ownerSetup, true, "a config that sets it keeps its value");
   } finally {
-    await off.stop();
+    await on.stop();
   }
 });

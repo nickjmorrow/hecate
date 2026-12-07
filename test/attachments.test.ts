@@ -274,7 +274,7 @@ test("end to end: the files are in the project when the worker starts, its first
   const fake = await startFakeModel();
   const was = process.env.HECATE_HOME;
   process.env.HECATE_HOME = join(scratch, "home");
-  const h = await startHub();
+  const h = await startHub({ ownerSetup: true }); // off by default; he turned it on
   const dir = join(scratch, "project kiln");
   mkdirSync(dir, { recursive: true });
   const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir, encoding: "utf8" });

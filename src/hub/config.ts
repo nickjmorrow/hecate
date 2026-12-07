@@ -98,7 +98,8 @@ export const DEFAULTS: Config = {
     "Drop status chatter, tool output already in the hub, retries and anything the board shows. Mark anything you are unsure of UNVERIFIED.",
   ].join("\n"),
   agentCommitIdentity: null,
-  ownerSetup: true,
+  // Off until he turns it on: what is copied is readable by every worker.
+  ownerSetup: false,
   push: PUSH_DEFAULTS,
 };
 

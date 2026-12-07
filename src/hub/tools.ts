@@ -110,7 +110,7 @@ export function projectTools(store: Store, projectId: string): ToolChoice[] {
 /** Whether workers load his setup: his choice in the app, else the config's. */
 export function ownerSetupOn(store: Store, config: Config): boolean {
   const v = store.setting("ownerSetup");
-  return v === null ? config.ownerSetup !== false : v === "true";
+  return v === null ? config.ownerSetup === true : v === "true";
 }
 
 /** His setup as the runner last copied it, for GET /v1/setup. */

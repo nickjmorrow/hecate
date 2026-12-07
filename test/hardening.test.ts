@@ -155,11 +155,11 @@ test("what was left out of his rules and skills is listed by path and why, never
   mkdirSync(join(src, "rules"), { recursive: true });
   // Stand-in credentials, built in pieces so no scanner takes this file for one.
   const fake = {
-    anthropic: "sk-" + "ant-STANDIN-0000",
-    github: "gh" + "p_STANDINSTANDIN0000",
-    fine: "github" + "_pat_STANDIN",
+    anthropic: "sk-" + "ant-STANDIN-0000000000000000",
+    github: "gh" + "p_STANDINSTANDIN0000000000",
+    fine: "github" + "_pat_STANDIN0000000000000",
     aws: "AK" + "IASTANDINSTANDIN00",
-    slack: "xo" + "xb-STANDIN",
+    slack: "xo" + "xb-STANDIN-0000",
     jwt: "ey" + "JhbGciOiJub25lIn0.ey" + "JzdWIiOiJ4In0.",
     pem: "-----BEGIN " + "OPENSSH PRIVATE KEY-----",
   };
@@ -216,13 +216,54 @@ test("what was left out of his rules and skills is listed by path and why, never
   }
 });
 
+test("secrets are found by content: assignments, config passwords, JSON at any depth, token prefixes of real length", () => {
+  const p = (a: string, b: string) => a + b; // built in pieces so no scanner takes this file for one
+  const secret: [string, string][] = [
+    ["nested.json", '{"auth":{"tokens":{"refresh":"abc"}},"x":1}'],
+    ["nested2.json", '{"profile":{"apiKey":"abc123def456"}}'],
+    ["pw.json", '{"user":"n","pass":"hunter2"}'],
+    ["single.json", "{'password': 'x'}"],
+    ["google.json", '{"type":"service_account","private_key_id":"x"}'],
+    ["cookie.json", '{"Cookies":[{"name":"session-id","value":"1"}]}'],
+    ["pw-state.json", '{"origins":[{"localStorage":[{"name":"auth","value":"x"}]}]}'],
+    ["conf.yaml", "db:\n  password: hunter2\n"],
+    ["conf.toml", 'password = "hunter2"\n'],
+    ["vars.txt", p("OPENAI_API_KEY=sk-", "proj-abcdefghijklmnop\n")],
+    ["env.sh", p("export STRIPE_SECRET_KEY=sk", "_live_abcdefgh123456\n")],
+    ["slack.sh", p("TOKEN=xo", "xb-123-456-abc\n")],
+    ["aws.txt", "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYzz12"],
+    ["npmrc.txt", p("//registry.npmjs.org/:_authToken=np", "m_abcdefghijklmnopqrstuvwxyz0123456789")],
+    ["pem-odd.txt", p("-----BEGIN  RSA PRIVATE ", "KEY-----\nMII\n")],
+    ["pem-lower.txt", p("-----begin private ", "key-----\n")],
+    ["pem-4dash.txt", p("----BEGIN PRIVATE ", "KEY----\n")],
+    ["ghfine.txt", p("token gh", "p_") + "a".repeat(36)],
+    ["glpat.sh", p("GITLAB=gl", "pat-abcdefghijklmnopqrst")],
+    ["google2.py", p('KEY="AI', 'zaSyA1234567890abcdefghijklmnopqrstu"')],
+    ["hf.py", p('tok = "h', 'f_abcdefghijklmnopqrstuvwxyzABCDEF"')],
+    ["anth.md", p("Mine is sk-", "ant-api03-abcdefghijklmnopqrstuv")],
+  ];
+  for (const [n, t] of secret) assert.ok(holdsSecret(n, t), n);
+  const ordinary: [string, string][] = [
+    ["SKILL.md", "Set ANTHROPIC_API_KEY to your key (it starts with sk-ant-). Fine-grained tokens start with github_pat_. Access keys start with AKIA, e.g. AKIAIOSFODNN7EXAMPLE."],
+    ["jwt-doc.md", "A JWT looks like eyJhbGciOi.eyJzdWIiOi.sig"],
+    ["pem-doc.md", "Paste the block starting with -----BEGIN PUBLIC KEY----- here, or -----BEGIN CERTIFICATE-----."],
+    ["skill-schema.json", '{"properties":{"password":{"type":"string"}}}'],
+    ["eslint.json", '{"rules":{"no-secret":"off"},"secret":false}'],
+    ["run.py", "tokenCount = count_tokens(text)\nkey = os.environ['API_KEY']\npassword = input()\n"],
+    ["env.sh", 'export API_KEY="$API_KEY"\nTOKEN=${TOKEN}\nSECRET=<your secret>\n'],
+    ["notes.md", "password: ask him\n"],
+  ];
+  for (const [n, t] of ordinary) assert.ok(!holdsSecret(n, t), n);
+});
+
 test("the secret check reads JSON keys in JSON only; token shapes anywhere", () => {
   assert.ok(!holdsSecret("SKILL.md", '"password": "x" is how the form posts it'), "prose quoting a key is not JSON");
   assert.ok(holdsSecret("a.json", '{"Password" : "x"}'));
   assert.ok(holdsSecret("a.json", '{"nested": {"id_token": "x"}}'));
   assert.ok(!holdsSecret("a.json", '{"passwordHint": "x", "tokens": 3}'));
-  assert.ok(holdsSecret("a.txt", "x " + "sk-" + "ant-abc"));
-  assert.ok(!holdsSecret("shot.png", Buffer.from("sk-" + "ant-abc")), "pictures are not read");
+  assert.ok(holdsSecret("a.txt", "x " + "sk-" + "ant-abcdefghijklmnopqrstuvwxyz"));
+  assert.ok(!holdsSecret("a.txt", "x " + "sk-" + "ant-abc"), "a prefix alone is prose");
+  assert.ok(!holdsSecret("shot.png", Buffer.from("sk-" + "ant-abcdefghijklmnopqrstuvwxyz")), "pictures are not read");
   assert.ok(!holdsSecret("a.md", "Keys look like AKIA followed by 16 letters."));
 });
 test("Claude Code's private folders and secret-named files are never copied, whatever their case", () => {
@@ -272,7 +313,7 @@ test("end to end: a worker reads his skill's own files where they were copied, n
   writeFileSync(join(source, "skills", "atlas", "SKILL.md"), "---\nname: atlas\ndescription: Draw maps of the orchard.\n---\nSee references/guide.md.\n");
   writeFileSync(join(source, "skills", "atlas", "references", "guide.md"), "ATLAS-GUIDE-TEXT\n");
   process.env.HECATE_CLAUDE_SOURCE = source;
-  const h = await startHub();
+  const h = await startHub({ ownerSetup: true }); // off by default; he turned it on
   const dir = join(scratch, "e2e-orchard");
   mkdirSync(dir, { recursive: true });
   const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir, encoding: "utf8" });
