@@ -3,9 +3,12 @@ import { join } from "node:path";
 import { Store } from "./db.ts";
 import { createHub } from "./server.ts";
 import { ensureHome, loadConfig } from "./config.ts";
+import { pushProblems } from "./push.ts";
 
 const dir = ensureHome();
 const config = loadConfig();
+const missing = pushProblems(config.push);
+if (missing.length) console.error(`push is on but can't send: missing ${missing.join(", ")}`);
 const store = new Store(join(dir, "hub.sqlite"));
 const hub = createHub({ store, config });
 hub.server.listen(config.port, "127.0.0.1", () => {

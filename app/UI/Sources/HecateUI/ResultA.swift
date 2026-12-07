@@ -37,6 +37,8 @@ enum RL {
     static let output = RGB(0x090B0A).color
     static let buttonFill = RGB(0x1C1E1D).color
     static let buttonBorder = RGB(0x353837).color
+    /// Under the file list: Hecate does not tell the owner's edits during a task from the agent's.
+    static let editsNote = "Edits you make in this project while a task runs are included here and aren't marked."
     static let r4: CGFloat = 4
     static let r6: CGFloat = 6
     static let r7: CGFloat = 7
@@ -485,6 +487,7 @@ struct TaskResultPage: View {
                 }
             }
             .resultCard()
+            Text(RL.editsNote).font(RL.text(12)).foregroundStyle(RL.muted)
         }
     }
 

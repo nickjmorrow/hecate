@@ -128,6 +128,24 @@ public struct HubClient: Sendable {
         return data
     }
 
+    public func schedules() async throws -> [Schedule] {
+        struct Out: Decodable { let schedules: [Schedule] }
+        return try await send(request("GET", "/v1/schedules"), as: Out.self).schedules
+    }
+    /// A new schedule (`id` nil) or a change to one: the fields the hub's schedule rules take (brief, projectId, repeat, at, ...).
+    public func saveSchedule(_ id: String?, _ fields: [String: Any]) async throws -> Schedule {
+        try await send(request(id == nil ? "POST" : "PUT", id.map { "/v1/schedules/\($0)" } ?? "/v1/schedules", body: fields), as: Schedule.self)
+    }
+    public func deleteSchedule(_ id: String) async throws {
+        struct OK: Decodable { let ok: Bool }
+        _ = try await send(request("DELETE", "/v1/schedules/\(id)"), as: OK.self)
+    }
+    /// Starts the schedule's task now; the timetable does not move. The hub says in plain words (409) why it can't.
+    public func runSchedule(_ id: String) async throws -> Schedule {
+        struct Out: Decodable { let schedule: Schedule }
+        return try await send(request("POST", "/v1/schedules/\(id)/run", body: [:]), as: Out.self).schedule
+    }
+
     public func setup() async throws -> Setup { try await send(request("GET", "/v1/setup"), as: Setup.self) }
     public func graph() async throws -> Graph { try await send(request("GET", "/v1/graph"), as: Graph.self) }
 

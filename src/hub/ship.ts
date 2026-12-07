@@ -256,11 +256,15 @@ export function autoShip(store: Store, taskId: string): Ship | null {
   if (!task || !recipe(store, task.projectId).autoShip || cannotShip(store, taskId)) return null;
   const project = store.project(task.projectId)!;
   const steps = recipe(store, project.id).steps;
-  const warning = shipWarning(store, taskId).filter((w) => !w.warnOnly);
-  if (!warning.length) return requestShip(store, taskId, "auto");
+  // A task a schedule started never ships on its own: nobody was there to ask for it.
+  const scheduled = store.db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'task_queued' AND json_extract(data, '$.schedule') IS NOT NULL").get(taskId) !== undefined;
+  const warning = scheduled ? [] : shipWarning(store, taskId).filter((w) => !w.warnOnly);
+  if (!scheduled && !warning.length) return requestShip(store, taskId, "auto");
   return store.tx(() => {
     const id = randomUUID();
-    const note = `Auto-ship skipped: the task changed ${warningWords(warning)}, which can change what the recipe runs; press Ship after reading the diff.`;
+    const note = scheduled
+      ? "Auto-ship skipped: started by a schedule; press Ship after reading the diff."
+      : `Auto-ship skipped: the task changed ${warningWords(warning)}, which can change what the recipe runs; press Ship after reading the diff.`;
     store.db
       .prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, note, finished_at) VALUES (?, ?, ?, 'auto', 'refused', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
       .run(id, taskId, project.id, JSON.stringify(steps), note);

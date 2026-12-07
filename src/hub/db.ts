@@ -376,9 +376,15 @@ function toTask(r: Row): Task {
 
 export class Store {
   readonly db: DatabaseSync;
+  /** Called (not awaited) with each inbox item as it opens; phone push listens here. */
+  private inboxListeners: ((item: InboxItem) => unknown)[] = [];
+  onInbox(fn: (item: InboxItem) => unknown): void {
+    this.inboxListeners.push(fn);
+  }
 
   constructor(file: string) {
-    this.db = new DatabaseSync(file);
+    // Wait up to 5 s for another connection's write lock (a second hub during a reload) instead of failing at once.
+    this.db = new DatabaseSync(file, { timeout: 5000 });
     this.migrate();
     this.db.exec(SCHEMA);
   }
@@ -1020,7 +1026,9 @@ export class Store {
           x.image ?? null,
         );
       this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
-      return this.item(id)!;
+      const item = this.item(id)!;
+      for (const fn of this.inboxListeners) Promise.resolve().then(() => fn(item)).catch(() => {});
+      return item;
     });
   }
 

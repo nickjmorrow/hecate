@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { derive } from "../src/hub/board.ts";
 import { graphView, stagesFor } from "../src/hub/graph.ts";
 import type { HubEvent } from "../src/shared/types.ts";
-import { APP, RUNNER, startHub } from "./helpers.ts";
+import { APP, RUNNER, pngOf, startHub } from "./helpers.ts";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -867,7 +867,7 @@ test("pictures in questions: copied from inside the project's folder, real image
   const h = await startHub();
   const project = mkdtempSync(join(tmpdir(), "hecate-pics-"));
   const outside = mkdtempSync(join(tmpdir(), "hecate-outside-"));
-  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("rest of a tiny png")]);
+  const png = pngOf(2, 2, 18);
   try {
     mkdirSync(join(project, "mockups"));
     writeFileSync(join(project, "mockups", "warm.png"), png);

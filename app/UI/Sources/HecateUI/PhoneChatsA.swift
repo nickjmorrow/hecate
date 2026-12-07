@@ -138,6 +138,7 @@ enum PhoneChatLine {
             switch tab {
             case .orchestrator: (.chats, nil)
             case .inbox: (.inbox, nil)
+            case .schedules: (.schedules, nil)
             case .graph, .board, .costs, .how: (.more, tab)
             }
         }
@@ -255,20 +256,6 @@ enum PhoneChatLine {
         }
     }
 
-    // MARK: Schedules (seam)
-
-    /// The Schedules tab. Another change builds the screen; until then it says there is nothing here.
-    struct PhoneSchedulesTab: View {
-        var body: some View {
-            NavigationStack {
-                EmptyState("No schedules yet", systemImage: "clock",
-                           message: "Work you set to run on its own, such as every morning, will be listed here.") {}
-                    .screenSurface()
-                    .navigationTitle("Schedules")
-            }
-        }
-    }
-
     // MARK: More
 
     /// The screens the three-tab bar has no room for.
@@ -282,6 +269,7 @@ enum PhoneChatLine {
                     link(.board, "Board", "square.grid.2x2")
                     link(.costs, "Costs", "dollarsign.circle")
                     link(.how, "How it works", "point.3.connected.trianglepath.dotted")
+                    Section("Notifications") { PhoneNotificationsRow() }
                 }
                 .navigationTitle("More")
                 .navigationDestination(for: AppTab.self) { tab in
@@ -290,7 +278,7 @@ enum PhoneChatLine {
                     case .board: BoardView()
                     case .costs: CostsView()
                     case .how: HowItWorksView()
-                    case .orchestrator, .inbox: EmptyView()
+                    case .orchestrator, .inbox, .schedules: EmptyView()
                     }
                 }
             }
