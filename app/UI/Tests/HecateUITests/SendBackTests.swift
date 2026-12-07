@@ -86,3 +86,29 @@ private func fixtureResult() throws -> TaskResult {
     #expect(r.screenshots.map(\.picture) == ["p9"] && r.screenshots[0].name.isEmpty)
     #expect(r.comments.isEmpty && r.screenshotNote == nil)
 }
+
+@MainActor
+@Test func theLineIndexFollowsDraftsAddedAndRemoved() throws {
+    let model = ResultModel(result: try fixtureResult(), ships: [], holdKey: "result-test-index")
+    let a = LineKey(file: "a.ts", line: 3, side: "new")
+    let b = LineKey(file: "a.ts", line: 4, side: "new")
+    model.addDraft(.line(a), "one")
+    model.addDraft(.line(a), "two")
+    model.addDraft(.line(b), "other")
+    model.addDraft(.screenshot("p1"), "picture")
+    #expect(model.drafts(on: a).map(\.text) == ["one", "two"])
+    #expect(model.drafts(on: b).map(\.text) == ["other"])
+    #expect(model.draftsByLine.count == 2)
+    model.removeDraft(model.drafts(on: a)[0].id)
+    #expect(model.drafts(on: a).map(\.text) == ["two"])
+    #expect(model.sentComments(on: b).isEmpty)
+}
+
+@Test @MainActor func aComposerTakesFocusOnceWhenOpened() throws {
+    let model = ResultModel(result: try fixtureResult(), ships: [], holdKey: "result-test-focus")
+    let key = LineKey(file: "a.ts", line: 3, side: "new")
+    model.toggleComposer(key)
+    #expect(model.composerWantsFocus)
+    model.toggleComposer(key)
+    #expect(!model.composerWantsFocus, "closing it asks for no focus")
+}
