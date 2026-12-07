@@ -181,8 +181,11 @@ function readComments(b: any, files: Set<string>, pictures: Map<string, string>)
 /** The brief's section for his comments, one line each (a comment's own line and paragraph breaks become spaces). */
 export function commentsBrief(comments: Asked[], names: Map<string, string>): string {
   const one = (t: string) => t.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
+  // A file's name is the worker's (the diff lists it): control characters and line separators in it are written as
+  // \uXXXX escapes, so it can never add a line to the brief.
+  const name = (t: string) => t.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   const lines = comments.map((c) =>
-    c.on === "diff" ? `- ${c.file}:${c.line} (${c.side}): ${one(c.text)}` : c.on === "screenshot" ? `- screenshot ${JSON.stringify(names.get(c.picture!) ?? "")}: ${one(c.text)}` : `- ${one(c.text)}`,
+    c.on === "diff" ? `- ${name(c.file!)}:${c.line} (${c.side}): ${one(c.text)}` : c.on === "screenshot" ? `- screenshot ${name(JSON.stringify(names.get(c.picture!) ?? ""))}: ${one(c.text)}` : `- ${one(c.text)}`,
   );
   return `He sent it back with these comments:\n${lines.join("\n")}`;
 }
