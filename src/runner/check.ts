@@ -11,7 +11,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { CommitIdentity } from "../shared/types.ts";
 import { createHash } from "node:crypto";
-import { existsSync, globSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, matchesGlob, normalize } from "node:path";
 
@@ -185,10 +185,13 @@ export interface Sandboxed {
  */
 export async function sandboxedExec(
   argv: string[],
-  x: Sandboxed & { timeoutMs: number; maxBuffer: number; env?: Record<string, string> },
+  x: Sandboxed & { timeoutMs: number; maxBuffer: number; env?: Record<string, string>; collectShots?: (dir: string) => Promise<void> },
 ): Promise<{ ok: boolean; code: number | null; out: string; stdout: string }> {
   const tmp = mkdtempSync(join(tmpdir(), "hecate-check-"));
-  const env: Record<string, string> = { TMPDIR: tmp, HECATE_SESSION: "1", ...x.env };
+  // Screenshots: an empty folder in the writable temp area, named in HECATE_SHOTS and read before the area is removed.
+  const shots = x.collectShots ? join(tmp, "shots") : null;
+  if (shots) mkdirSync(shots);
+  const env: Record<string, string> = { TMPDIR: tmp, HECATE_SESSION: "1", ...x.env, ...(shots ? { HECATE_SHOTS: shots } : {}) };
   for (const k of ENV_KEPT) if (process.env[k]) env[k] = process.env[k]!;
   const profile = checkProfile({ projectPath: x.projectPath, tmp, privatePaths: x.privatePaths, hubPort: x.hubPort });
   const child = spawn("/usr/bin/sandbox-exec", ["-p", profile, ...argv], { cwd: x.projectPath, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -220,6 +223,7 @@ export async function sandboxedExec(
         resolve(c);
       });
     });
+    if (shots) await x.collectShots!(shots).catch(() => undefined);
     return { ok: code === 0, code, out, stdout };
   } finally {
     clearTimeout(timer);
