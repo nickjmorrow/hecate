@@ -531,9 +531,13 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("GET", "/v1/inbox", ["app", "runner"], (_r, _b, _p, url) => {
     const status = url.searchParams.get("status") ?? "open";
     if (!["open", "answered", "all"].includes(status)) fail(400, "bad status");
+    // `limit` caps the list (newest first for answered); without it the store's default of 200, as before.
+    const limitText = url.searchParams.get("limit");
+    const limit = limitText === null ? null : Number(limitText);
+    if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 1000)) fail(400, "limit must be a whole number from 1 to 1000");
     // An item open longer than staleAfterHours is marked, so the app can raise it; it never answers itself.
     const before = Date.now() - config.staleAfterHours * 3_600_000;
-    return store.inbox(status as "open" | "answered" | "all").map((i) => ({ ...i, stale: i.status === "open" && Date.parse(i.createdAt) < before }));
+    return store.inbox(status as "open" | "answered" | "all", limit ?? undefined).map((i) => ({ ...i, stale: i.status === "open" && Date.parse(i.createdAt) < before }));
   });
 
   route("POST", "/v1/inbox", ["runner"], (_r, b) => {
@@ -771,6 +775,9 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       const m = url.pathname.match(r.pattern)!;
       const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
       const body = req.method === "GET" ? {} : await readJson(req);
+      // What a write request can change, read before and after: the event seq, rows written (the runner's heartbeat
+      // rows aside), and whether the runner counts as online. Only a change reaches the stream.
+      const before = req.method === "GET" ? null : { seq: store.lastSeq(), rows: store.changeCount(), online: runnerOnline(store) };
       const out = await r.handler(req, body, params, url, role);
       if (req.method !== "GET") {
         try {
@@ -786,7 +793,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       }
       if (out instanceof Reply) send(res, out.status, out.body);
       else send(res, 200, out);
-      if (req.method !== "GET") notify();
+      if (before && (store.lastSeq() !== before.seq || store.changeCount() !== before.rows || runnerOnline(store) !== before.online)) notify();
     } catch (e) {
       const status = e instanceof HttpError ? e.status : /constraint|ABORT|default must/i.test(String(e)) ? 400 : 500;
       if (status === 500) console.error(e);

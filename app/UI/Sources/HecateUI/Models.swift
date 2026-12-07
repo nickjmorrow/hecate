@@ -14,6 +14,14 @@ public struct Board: Codable, Equatable, Sendable {
         public var lastSeen: Date?
     }
 
+    /// Equal apart from `at` (the hub's clock at the read) and `runner.lastSeen`, which differ on every read.
+    public func sameShown(as other: Board?) -> Bool {
+        guard var o = other else { return false }
+        o.at = at
+        o.runner.lastSeen = runner.lastSeen
+        return o == self
+    }
+
     public struct Spend: Codable, Equatable, Sendable {
         public var monthUsd: Double
         public var monthCapUsd: Double
@@ -370,11 +378,17 @@ public enum HubJSON {
         return d
     }()
 
+    /// Kept, not made per date: building an ISO8601DateFormatter costs more than parsing with it. They are only read
+    /// from after they are made.
+    private nonisolated(unsafe) static let withFraction: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private nonisolated(unsafe) static let plain = ISO8601DateFormatter()
+
     static func parse(_ s: String) -> Date? {
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFraction.date(from: s) { return d }
-        return ISO8601DateFormatter().date(from: s)
+        withFraction.date(from: s) ?? plain.date(from: s)
     }
 }
 

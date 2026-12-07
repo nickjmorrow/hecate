@@ -31,6 +31,10 @@ public final class HubStore {
     /// Pictures in questions, by id: a picture never changes once stored, so each is fetched once.
     @ObservationIgnored private var pictures: [String: Data] = [:]
     private var streamTask: Task<Void, Never>?
+    private var minuteTask: Task<Void, Never>?
+    /// A refresh is running / another notice came while it ran (the stream's notices are folded into one more run).
+    private var refreshing = false
+    private var refreshAgain = false
 
     public init() {
         if let (url, token) = Credentials.load() { client = HubClient(baseURL: url, token: token) }
@@ -60,14 +64,23 @@ public final class HubStore {
 
     public func start() {
         streamTask?.cancel()
+        minuteTask?.cancel()
         guard let client else { return }
+        // The board is no longer replaced on every refresh, so the "2 min ago" texts that read it are redrawn here,
+        // once a minute, which is as often as they can change.
+        minuteTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                if let self, !Task.isCancelled, let b = board { board = b }
+            }
+        }
         streamTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
                 do {
                     try await client.stream { [weak self] in
                         await self?.setLive(true)
-                        await self?.refresh()
+                        await self?.refreshForNotice()
                     }
                 } catch {}
                 await self?.setLive(false)
@@ -79,21 +92,43 @@ public final class HubStore {
     public func stop() {
         streamTask?.cancel()
         streamTask = nil
+        minuteTask?.cancel()
+        minuteTask = nil
         live = false
     }
 
     private func setLive(_ value: Bool) { live = value }
 
-    public func refresh() async {
+    /// A notice from the stream. One arriving while a stream refresh runs does not start a second in parallel: it asks the
+    /// running one to go round once more when it ends, so a burst of notices costs one trailing refresh.
+    func refreshForNotice() async {
+        if refreshing {
+            refreshAgain = true
+            return
+        }
+        refreshing = true
+        defer { refreshing = false }
+        repeat {
+            refreshAgain = false
+            await refresh()
+        } while refreshAgain
+    }
+
+    /// Reads everything again, now (pull to refresh, after his own change).
+    public func refresh() async { await refreshOnce() }
+
+    private func refreshOnce() async {
         guard let client else { return }
         do {
             async let b = client.board()
             async let open = client.inbox(status: "open")
-            async let done = client.inbox(status: "answered")
+            async let done = client.inbox(status: "answered", limit: 20)
             async let talk = client.chat()
             let (board, inbox, answered, chat) = try await (b, open, done, talk)
             if chat != self.chat { self.chat = chat }
-            if board != self.board { self.board = board }
+            // `at` and `runner.lastSeen` change on every read and are drawn nowhere: ignoring them, an unchanged
+            // board is not assigned, so views reading it are not redrawn for nothing.
+            if !board.sameShown(as: self.board) { self.board = board }
             if inbox != self.inbox { self.inbox = inbox }
             let recent = Array(answered.prefix(20))
             if recent != self.answered { self.answered = recent }
