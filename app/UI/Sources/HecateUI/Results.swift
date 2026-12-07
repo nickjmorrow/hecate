@@ -426,10 +426,11 @@ extension HubClient {
         return (out.ships, out.warning ?? [])
     }
 
-    /// Starts a ship for a task. The hub says in plain words (409) why it can't.
-    func ship(task id: String) async throws -> Ship {
+    /// Starts a ship for a task, naming the warned files he confirmed (the hub refuses, 409, while any warned file
+    /// isn't named). The hub says in plain words why it can't.
+    func ship(task id: String, confirmed: [String] = []) async throws -> Ship {
         struct Out: Decodable { let ship: Ship }
-        return try await send(request("POST", "/v1/tasks/\(id)/ship"), as: Out.self).ship
+        return try await send(request("POST", "/v1/tasks/\(id)/ship", body: ["confirmed": confirmed]), as: Out.self).ship
     }
 
     /// Sends a task back with comments: the hub starts a new task from them.
@@ -615,12 +616,19 @@ final class ResultModel {
         if polled, !Task.isCancelled, let r = try? await client.taskResult(id) { result = r }
     }
 
-    func ship(_ client: HubClient?, task id: String) async {
-        guard let client, !starting else { return }
+    /// Ship. Without `confirmed` it reads the warning fresh first and, when there is one, returns true without
+    /// shipping so the view can ask; if the warning can't be read it shows the error and doesn't ship.
+    @discardableResult
+    func ship(_ client: HubClient?, task id: String, confirmed: [ShipWarningFile]? = nil) async -> Bool {
+        guard let client, !starting else { return false }
         starting = true
         defer { starting = false }
         do {
-            let s = try await client.ship(task: id)
+            if confirmed == nil {
+                shipWarning = try await client.shipsAndWarning(task: id).warning
+                if !shipWarning.isEmpty { return true }
+            }
+            let s = try await client.ship(task: id, confirmed: (confirmed ?? []).map(\.file))
             shipError = nil
             ships.removeAll { $0.id == s.id }
             ships.insert(s, at: 0)
@@ -628,5 +636,6 @@ final class ResultModel {
         } catch {
             shipError = error.plainWords
         }
+        return false
     }
 }

@@ -153,7 +153,7 @@ struct ShipRecipeView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Pass these variables to steps").font(RL.text(12, .medium)).foregroundStyle(RL.label)
                 field("None (e.g. NPM_TOKEN)", text: $passEnv, label: "Variables passed to steps")
-                Text("Steps get only PATH, HOME, USER, LOGNAME, SHELL, LANG, TMPDIR, SSH_AUTH_SOCK and the HECATE_ values; no key or token unless named here.")
+                Text(ShipText.passEnvNote)
                     .font(RL.text(12)).lineSpacing(4).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 10) {
@@ -324,7 +324,10 @@ struct ShipRecipeView: View {
 
 extension ShipText {
     /// What the privacy gate covers and doesn't, in the words the recipe screen shows.
-    static let gateCovers = "While any remote is public, before every step: your privacy check, then a scan of every commit any branch, tag, note or stash could push (added lines, messages, author and committer emails, tag messages) for keys, tokens, home paths, private hosts and addresses, emails and long random strings. A hit refuses the ship. A step's push goes through only to a checked remote with scanned commits. Not covered: files' old contents that a commit didn't add, what a step sends any other way (gh, curl, the GitHub API, git by its full path with its own hook settings). A step's own scripts are trusted code: builds and tests run the task's code as you."
+    static let gateCovers = "While any remote is public, before every step: your privacy check, then a scan of every commit any branch, tag, note or stash could push (added lines, messages, author and committer emails, tag messages) for keys, tokens, home paths, private hosts and addresses, emails and long random strings. A hit refuses the ship, and auto-ship never ships while a remote is public: only your Ship does. An ordinary git push from a step goes through only to a checked remote with scanned commits. Not covered: files' old contents that a commit didn't add, and secrets written in disguise (split, encoded). Steps, and the task code they run (tests, builds, install scripts), are trusted: they run as you and can push anything by many routes the guard doesn't see, such as git by its full path, a cleared environment, another language's git library, gh, curl or the GitHub API. The guard stops ordinary pushes, not a determined script."
+
+    /// What steps get from his environment, and what they can read anyway.
+    static let passEnvNote = "Steps get only PATH, HOME, USER, LOGNAME, SHELL, LANG, TMPDIR, SSH_AUTH_SOCK, the HECATE_ values and what's named here (not git's, Hecate's, Claude's or Node's own settings). They run as you with your HOME, so they can still read any file in it, Hecate's own key files included."
 
     /// Names or addresses typed separated by spaces or commas.
     static func words(_ text: String) -> [String] {

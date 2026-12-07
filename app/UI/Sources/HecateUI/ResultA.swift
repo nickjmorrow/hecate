@@ -353,12 +353,14 @@ struct TaskResultPage: View {
             .help(model.drafts.isEmpty ? "Send this task back with a note" : "Send this task back with your \(model.drafts.count) \(model.drafts.count == 1 ? "comment" : "comments")")
             .popover(isPresented: $sendBackOpen, arrowEdge: .bottom) { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "") }
         Button("Ship") {
-            if model.shipWarning.isEmpty { Task { await model.ship(store.client, task: taskId) } } else { shipConfirm = true }
+            Task { if await model.ship(store.client, task: taskId) { shipConfirm = true } }
         }
             .buttonStyle(ResultButtonStyle(kind: .primary, wide: compact))
             .disabled(shipBlocked != nil || model.result == nil)
             .help(shipBlocked ?? "Run the project's ship recipe on this task's code")
-            .shipWarning(isPresented: $shipConfirm, files: model.shipWarning) { Task { await model.ship(store.client, task: taskId) } }
+            .shipWarning(isPresented: $shipConfirm, files: model.shipWarning) {
+                Task { await model.ship(store.client, task: taskId, confirmed: model.shipWarning) }
+            }
     }
 
     /// Why Ship is off, or what the hub said when it refused (plain words, near the button); after Send back, where it went.

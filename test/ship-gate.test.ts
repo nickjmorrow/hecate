@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RUNNER, startHub } from "./helpers.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
-import { emailAllowed, gitLsRemote, recipeFiles, riskyChanges, runShip, scanLine, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
-import { decide, type GuardState } from "../src/runner/ship-guard.ts";
+import { emailAllowed, gitLsRemote, gitMetaSnapshot, recipeFiles, riskyChanges, runShip, scanLine, scanOutgoing, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
+import { decide, trustedState, type GuardState } from "../src/runner/ship-guard.ts";
 import type { Ship, ShipRun } from "../src/shared/types.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "hecate-shipgate-"));
@@ -65,6 +65,8 @@ async function doneTask(h: H, id: string, path: string, x: { commit?: string; ch
   // Each case's repo becomes the project's folder.
   if (h.store.project(id)?.path !== path) assert.equal((await h.app("PUT", `/v1/projects/${id}`, { name: id[0].toUpperCase() + id.slice(1), path })).status, 200);
   const task = (await h.app("POST", `/v1/projects/${id}/tasks`, { brief: "Make the thing" })).body;
+  // What the runner records when a task starts: git's settings and hooks in the project, as they are now.
+  await h.runner("PUT", `/v1/tasks/${task.id}/state`, { start: { commit: null, dirty: [], gitMeta: gitMetaSnapshot(path) }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 });
   const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: id, taskId: task.id, kind, data });
   await ev("task_result", { status: "passed", summary: "", filesChanged: x.changed ?? [], outsideOwned: [], checks: [], verdict: null });
   await ev("verdict", { result: "pass", text: "ok" });
@@ -84,7 +86,9 @@ const never: Lookup = async () => {
   throw new Error("not asked");
 };
 async function shipNow(h: H, taskId: string, lookup: Lookup = never) {
-  const asked = await h.app("POST", `/v1/tasks/${taskId}/ship`);
+  // He has read what the Ship button warns about and confirms it.
+  const warning = (await h.app("GET", `/v1/tasks/${taskId}/ships`)).body.warning as { file: string }[];
+  const asked = await h.app("POST", `/v1/tasks/${taskId}/ship`, { confirmed: warning.map((w) => w.file) });
   assert.equal(asked.status, 201, JSON.stringify(asked.body));
   const claimed = (await h.runner("POST", "/v1/ships/claim")).body as { ship: Ship; run: ShipRun };
   const how = await runShip(new HubClient(h.url, RUNNER), claimed.ship, claimed.run, { lookup, lsRemote: offline });
@@ -220,17 +224,26 @@ test("push guard: a step's script can't push a commit the scan didn't read, push
     const scripts: [string, string, RegExp][] = [
       ["a commit made in the step", "echo b > b.txt && git add b.txt && git commit -qm b && git push -q public main", /wasn't in the privacy scan before this step/],
       ["a URL no remote has", "git push -q ELSEWHERE main", /goes somewhere Hecate didn't check/],
-      ["--no-verify", "git push -q --no-verify public main", /must run Hecate's pre-push check/],
-      ["its own hooks path", "git -c core.hooksPath=/dev/null push -q public main", /must run Hecate's pre-push check/],
-      ["an alias", "git config alias.out 'push --no-verify' && git out -q public main", /an alias that pushes/],
+      ["--no-verify", "git push -q --no-verify public main", /git push --no-verify/],
+      ["an abbreviated --no-verify", "git push -q --no-verif public main", /git push --no-verify/],
+      ["its own hooks path", "git -c core.hooksPath=/dev/null push -q public main", /a hooks path, alias or include of its own/],
+      ["an include with a hooks path", "printf '[core]\\n\\thooksPath = /dev/null\\n' > ../inc-$$ && git -c include.path=../inc-$$ push -q public main", /a hooks path, alias or include of its own/],
+      ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/dev/null'\" git push -q public main", /GIT_CONFIG_PARAMETERS/],
+      ["an alias", "git config alias.out 'push --no-verify' && git out -q public main", /an alias that pushes|pushes past Hecate/],
+      ["a quoted alias", "git config alias.out 'p\"u\"sh --no-verify' && git out -q public main", /an alias that pushes|pushes past Hecate/],
+      ["an alias set with -c", "git -c alias.out='push --no-verify' out -q public main", /a hooks path, alias or include of its own/],
+      ["a shell alias", "git -c alias.x='!git push --no-verify public main' x", /a hooks path, alias or include of its own/],
+      ["rebase --exec", "git rebase -q --exec 'git push --no-verify public main' HEAD~1", /an argument that pushes past/],
+      ["send-pack", "git send-pack ELSEWHERE HEAD:refs/heads/main", /git send-pack/],
       ["a dropped hooks setting", "GIT_CONFIG_COUNT=0 git push -q ELSEWHERE main", /goes somewhere Hecate didn't check/],
+      ["a forged guard state", "printf '{\"git\":\"/usr/bin/git\",\"private\":[\"ELSEWHERE\"],\"public\":[]}' > ../forged.json && HECATE_SHIP_GUARD=../forged.json git push -q ELSEWHERE main", /goes somewhere Hecate didn't check/],
     ];
     for (const [what, script, why] of scripts) {
       const r = repo({ "README.md": "Kiln\n", "package.json": JSON.stringify({ name: "kiln", scripts: { release: "sh release.sh" } }) });
       const bare = remote(r, "public");
       const elsewhere = join(scratch, `elsewhere-${++n}.git`);
       execFileSync("git", ["init", "-q", "--bare", elsewhere]);
-      writeFileSync(join(r.dir, "release.sh"), script.replace("ELSEWHERE", elsewhere) + "\n");
+      writeFileSync(join(r.dir, "release.sh"), script.replaceAll("ELSEWHERE", elsewhere) + "\n");
       r.git("add", ".");
       r.git("commit", "-qm", "Release script");
       const task = await doneTask(h, "kiln", r.dir);
@@ -330,7 +343,11 @@ test("what can change what a recipe runs: auto-ship refuses, the Ship button's w
     ]);
     assert.equal(got.ships[0].state, "refused");
     assert.equal(got.ships[0].note, "Auto-ship skipped: the task changed bin/run (executable), .github/workflows/ci.yml (CI), which can change what the recipe runs; press Ship after reading the diff.");
-    assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`)).status, 201, "his click still ships it");
+    const held = await h.app("POST", `/v1/tasks/${task}/ship`);
+    assert.equal(held.status, 409, "the hub holds it until he confirms the files");
+    assert.match(held.body.error, /bin\/run \(executable\), \.github\/workflows\/ci\.yml \(CI\)/);
+    assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`, { confirmed: ["bin/run"] })).status, 409, "every file must be confirmed");
+    assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`, { confirmed: ["bin/run", ".github/workflows/ci.yml"] })).status, 201, "his click still ships it");
 
     const fine = await doneTask(h, "kiln", r.dir, { commit: head, changed: ["src/a.ts", "tools/other.js"] });
     const ok = (await h.app("GET", `/v1/tasks/${fine}/ships`)).body;
@@ -368,4 +385,148 @@ test("steps get an allow-listed environment: no runner secrets unless the recipe
     else process.env.SSH_AUTH_SOCK = saved.sock;
     await h.stop();
   }
+});
+
+const KEY = "sk-" + "ant-" + "api03-" + RANDOM + RANDOM.slice(0, 8);
+
+test("the scan can't be blinded by settings a worker can write in .git: replace refs, log.showRoot, log encoding", async () => {
+  // A root commit holding a key, with log.showRoot off; a message holding one, with the log written as UTF-16.
+  const root = repo({ "README.md": `Kiln\nkey ${KEY}\n` });
+  root.git("config", "log.showRoot", "false");
+  root.git("config", "i18n.logOutputEncoding", "UTF-16");
+  root.git("commit", "-q", "--allow-empty", "-m", `note ${AWS}`);
+  root.git("config", "core.bigFileThreshold", "10");
+  root.git("config", "diff.relative", "true");
+  const s = await scanOutgoing(root.dir, [], undefined, offline, {});
+  const rules = s.hits.map((x) => x.rule);
+  assert.ok(rules.includes("an Anthropic API key"), "the root commit's lines are read");
+  assert.ok(rules.includes("an AWS access key"), "the message is read in UTF-8");
+
+  // A replace ref shows a clean commit in place of one with a key; the push would send the real one.
+  const h = await startHub();
+  try {
+    const r = repo();
+    const bare = remote(r, "origin");
+    const bad = commit(r, "a.txt", `k=${KEY}\n`, "Work");
+    const badFull = r.git("rev-parse", "HEAD");
+    r.git("checkout", "-q", "HEAD~1");
+    commit(r, "a.txt", "clean\n", "Work");
+    const good = r.git("rev-parse", "HEAD");
+    r.git("checkout", "-q", "main");
+    r.git("replace", badFull, good);
+    assert.ok(!r.git("show", "HEAD:a.txt").includes("sk-"), "git itself now shows the clean one");
+    const task = await doneTask(h, "kiln", r.dir);
+    await setRecipe(h, "kiln", ["git push -q origin main"]);
+    const shipped = await shipNow(h, task);
+    assert.equal(shipped.how, "refused");
+    assert.match(shipped.ship.note!, new RegExp(`commit ${bad} a\\.txt:1: an Anthropic API key`));
+    assert.notEqual(remoteMain(bare), badFull, "nothing was pushed");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("auto-ship never ships where something public can be pushed to; his Ship button does", async () => {
+  const h = await startHub();
+  const r = repo();
+  remote(r, "origin");
+  try {
+    await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: r.dir });
+    await setRecipe(h, "kiln", ["touch shipped.txt"], { autoShip: true });
+    // A new test file is warned about but doesn't hold auto-ship by itself.
+    const task = await doneTask(h, "kiln", r.dir, { changed: ["test/a.test.ts"] });
+    const got = (await h.app("GET", `/v1/tasks/${task}/ships`)).body;
+    assert.deepEqual(got.warning, [{ file: "test/a.test.ts", why: "a test (the test step runs it as you)", warnOnly: true }]);
+    assert.equal(got.ships[0].state, "queued");
+    const claimed = (await h.runner("POST", "/v1/ships/claim")).body as { ship: Ship; run: ShipRun };
+    assert.equal(claimed.ship.trigger, "auto");
+    const how = await runShip(new HubClient(h.url, RUNNER), claimed.ship, claimed.run, { lookup: never, lsRemote: offline });
+    assert.equal(how, "refused");
+    const ship = (await h.app("GET", `/v1/tasks/${task}/ships`)).body.ships[0] as Ship;
+    assert.match(ship.note!, /auto-ship never ships where something public can be pushed to\. Press Ship/);
+    assert.ok(!existsSync(join(r.dir, "shipped.txt")));
+    assert.equal((await shipNow(h, task)).how, "passed", "the button runs it");
+    assert.ok(existsSync(join(r.dir, "shipped.txt")));
+  } finally {
+    await h.stop();
+  }
+});
+
+test("changes to git's own settings and hooks since the task started are warned about and hold auto-ship", async () => {
+  const h = await startHub();
+  const r = repo();
+  try {
+    await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: r.dir });
+    await setRecipe(h, "kiln", ["true"], { autoShip: true });
+    // The task (in the runner's record) started before these were written; none of them is in its diff.
+    const task = (await h.app("POST", "/v1/projects/kiln/tasks", { brief: "Make the thing" })).body.id as string;
+    await h.runner("PUT", `/v1/tasks/${task}/state`, { start: { commit: null, dirty: [], gitMeta: gitMetaSnapshot(r.dir) }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 });
+    writeFileSync(join(r.dir, ".git/hooks/pre-push"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(r.dir, ".git/hooks/pre-push"), 0o755);
+    r.git("config", "alias.ship", "push");
+    writeFileSync(join(r.dir, ".git/info/exclude"), "secret.env\n");
+    const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: "kiln", taskId: task, kind, data });
+    await ev("task_result", { status: "passed", summary: "", filesChanged: ["src/a.ts"], outsideOwned: [], checks: [], verdict: null });
+    await ev("verdict", { result: "pass", text: "ok" });
+    await ev("task_done", { summary: "Done.", commit: "abcdef1234567" });
+    const got = (await h.app("GET", `/v1/tasks/${task}/ships`)).body;
+    assert.deepEqual(
+      got.warning.map((w: { file: string }) => w.file),
+      [".git/config", ".git/hooks/pre-push", ".git/info/exclude"],
+    );
+    assert.equal(got.ships[0].state, "refused", "auto-ship holds");
+    assert.match(got.ships[0].note, /\.git\/hooks\/pre-push \(git settings or hooks, changed since the task started\)/);
+
+    // A task with no record of where it started can't rule a change out.
+    const old = (await h.app("POST", "/v1/projects/kiln/tasks", { brief: "Older" })).body.id as string;
+    const ev2 = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: "kiln", taskId: old, kind, data });
+    await ev2("task_result", { status: "passed", summary: "", filesChanged: [], outsideOwned: [], checks: [], verdict: null });
+    await ev2("verdict", { result: "pass", text: "ok" });
+    await ev2("task_done", { summary: "Done.", commit: "abcdef1234567" });
+    assert.deepEqual((await h.app("GET", `/v1/tasks/${old}/ships`)).body.warning.map((w: { file: string }) => w.file), [".git"]);
+  } finally {
+    await h.stop();
+  }
+
+  // Build settings and dependency lists are as much code as a script.
+  assert.deepEqual(
+    riskyChanges(scratch, [], null, ["tsconfig.json", "vite.config.ts", "app/Package.swift", "build.rs", "setup.py", ".gitmodules", "package-lock.json", "src/x.spec.ts", "README.md"]).map((x) => `${x.file}: ${x.why}`),
+    [
+      "tsconfig.json: build settings",
+      "vite.config.ts: build settings",
+      "app/Package.swift: build settings",
+      "build.rs: build settings",
+      "setup.py: build settings",
+      ".gitmodules: build settings",
+      "package-lock.json: dependencies (their install scripts run)",
+      "src/x.spec.ts: a test (the test step runs it as you)",
+    ],
+  );
+});
+
+test("a recipe can't pass Hecate's, git's or Claude's variables to steps; the guard's state is trusted only where Hecate wrote it", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: scratch });
+    for (const name of ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "HECATE_RUNNER_TOKEN", "GIT_CONFIG_PARAMETERS", "GIT_SSH_COMMAND", "NODE_OPTIONS", "PATH", "HOME", "DYLD_INSERT_LIBRARIES", "BASH_ENV"]) {
+      const r = await setRecipe(h, "kiln", ["true"], { passEnv: [name] });
+      assert.equal(r.status, 400, name);
+      assert.match(r.body.error, new RegExp(`passEnv: ${name} can't be passed to steps`));
+    }
+    assert.equal((await setRecipe(h, "kiln", ["true"], { passEnv: ["NPM_TOKEN", "SENTRY_AUTH_TOKEN"] })).status, 200);
+  } finally {
+    await h.stop();
+  }
+  const dir = join(scratch, "ship-guard", "s1");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const state = join(dir, "state.json");
+  writeFileSync(state, JSON.stringify({ git: "git", private: [], public: [], ownHooks: null }), { mode: 0o600 });
+  assert.ok(trustedState(state));
+  chmodSync(state, 0o644);
+  assert.equal(trustedState(state), null, "readable by others");
+  chmodSync(state, 0o600);
+  const forged = join(scratch, "forged", "state.json");
+  mkdirSync(join(forged, ".."), { recursive: true, mode: 0o700 });
+  writeFileSync(forged, "{}", { mode: 0o600 });
+  assert.equal(trustedState(forged), null, "not in a ship-guard folder");
 });

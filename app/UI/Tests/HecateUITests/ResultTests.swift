@@ -73,6 +73,14 @@ let shipJSON = #"""
     #expect(warning == [ShipWarningFile(file: "bin/run", why: "executable")])
 }
 
+/// Ship fails closed: if the warning can't be read, it shows why and ships nothing.
+@MainActor @Test func shipDoesNotRunWhenTheWarningCantBeRead() async throws {
+    let model = ResultModel()
+    let client = try HubClient(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: "t")
+    let asked = await model.ship(client, task: "t1")
+    #expect(!asked && model.ships.isEmpty && model.shipError != nil)
+}
+
 @Test func shipDurationsAndTheReasonShipIsOff() {
     #expect(ShipText.duration(ms: 4100) == "4.1s")
     #expect(ShipText.duration(ms: 91000) == "1m 31s")

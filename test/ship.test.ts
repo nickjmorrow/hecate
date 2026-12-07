@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { RUNNER, startHub, until } from "./helpers.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
-import { gitLsRemote, pushTarget, pushes, pushesElsewhere, retry, runShip, runStep, scanDiff, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
+import { gitLsRemote, gitMetaSnapshot, pushTarget, pushes, pushesElsewhere, retry, runShip, runStep, scanDiff, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
 import { OWN_RECIPE, seedOwnRecipe } from "../src/hub/ship.ts";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
@@ -47,6 +47,8 @@ type H = Awaited<ReturnType<typeof startHub>>;
 async function doneTask(h: H, id: string, path: string, x: { pass?: boolean; commit?: string; branch?: string; changed?: string[] } = {}) {
   if (!h.store.project(id)) await h.app("PUT", `/v1/projects/${id}`, { name: id[0].toUpperCase() + id.slice(1), path });
   const task = (await h.app("POST", `/v1/projects/${id}/tasks`, { brief: "Make the thing" })).body;
+  // What the runner records when a task starts: git's settings and hooks in the project, as they are now.
+  await h.runner("PUT", `/v1/tasks/${task.id}/state`, { start: { commit: null, dirty: [], gitMeta: gitMetaSnapshot(path) }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 });
   const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: id, taskId: task.id, kind, data });
   const status = x.pass === false ? "failed" : "passed";
   await ev("task_result", { status, summary: "", filesChanged: x.changed ?? [], outsideOwned: [], checks: [], verdict: null });
@@ -70,7 +72,9 @@ const offline: LsRemote = (cwd, url) => (/github\.com/.test(url) ? Promise.resol
 
 /** Asks for a ship, claims it as the runner would and runs it here. */
 async function shipNow(h: H, taskId: string, lookup: Lookup) {
-  const asked = await h.app("POST", `/v1/tasks/${taskId}/ship`);
+  // He has read what the Ship button warns about and confirms it.
+  const warning = (await h.app("GET", `/v1/tasks/${taskId}/ships`)).body.warning as { file: string }[];
+  const asked = await h.app("POST", `/v1/tasks/${taskId}/ship`, { confirmed: warning.map((w) => w.file) });
   assert.equal(asked.status, 201, JSON.stringify(asked.body));
   const claimed = (await h.runner("POST", "/v1/ships/claim")).body as { ship: Ship; run: ShipRun };
   const how = await runShip(new HubClient(h.url, RUNNER), claimed.ship, claimed.run, { lookup, lsRemote: offline });
@@ -631,7 +635,12 @@ test("auto-ship is skipped when the task changed a file the recipe runs; his Shi
       assert.equal(s.note, `Auto-ship skipped: the task changed ${file} (the recipe runs it), which can change what the recipe runs; press Ship after reading the diff.`);
       const ev = (await h.app("GET", "/v1/projects/kiln/events")).body.at(-1);
       assert.deepEqual([ev.kind, ev.data.shipId], ["ship_refused", s.id]);
-      if (file === "deploy.sh") assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`)).status, 201, "he may still ship it");
+      if (file === "deploy.sh") {
+        const held = await h.app("POST", `/v1/tasks/${task}/ship`);
+        assert.equal(held.status, 409, "not without confirming what it changed");
+        assert.match(held.body.error, /deploy\.sh \(the recipe runs it\)/);
+        assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`, { confirmed: ["deploy.sh"] })).status, 201, "he may still ship it");
+      }
       if (file === "deploy.sh") {
         const c = (await h.runner("POST", "/v1/ships/claim")).body;
         await h.runner("POST", `/v1/ships/${c.ship.id}/finish`, { state: "passed" });

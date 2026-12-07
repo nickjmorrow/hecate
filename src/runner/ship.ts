@@ -12,9 +12,9 @@
 // names the commit, file and line and the rule, and never holds the value itself. The step then runs with a git-level
 // guard (ship-guard.ts): a push it makes goes through only to a URL the gate checked, and only with commits the scan
 // covered.
-import { execFile, spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
@@ -191,14 +191,79 @@ export async function publicTargets(cwd: string, command: string, lookup: Lookup
   return out;
 }
 
-/** `-c` settings that turn off every filter driver the repo's config names. */
-async function blankFilters(cwd: string): Promise<string[]> {
-  const out = (await gitOr(cwd, ["config", "--get-regexp", "^filter\\."])) ?? "";
-  const names = out
+/**
+ * git as the scan runs it. The scan reads a shadow of the repo (shadowRepo): a fresh bare repo that borrows the
+ * project's objects and copies its refs, so nothing a worker can write into the repo's own config (log.showRoot,
+ * i18n.logOutputEncoding, diff.relative, filters, textconv, core.bigFileThreshold, …), its replace refs, its grafts or
+ * its commit-graph can change what is read. These settings are pinned on top for good measure, and system and
+ * global config are ignored.
+ */
+export const SCAN_GIT = [
+  ...SAFE_GIT,
+  "-c", "core.commitGraph=false",
+  "-c", "log.showRoot=true",
+  "-c", "i18n.logOutputEncoding=UTF-8",
+  "-c", "core.quotePath=false",
+  "-c", "diff.relative=false",
+  "-c", "diff.noprefix=false",
+  "-c", "log.mailmap=false",
+  "-c", "core.bigFileThreshold=2047m",
+]; // prettier-ignore
+
+/** The environment every git the scan and the pre-push hook run gets. */
+export function scanEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
+  for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_REPLACE_REF_BASE"]) delete env[k];
+  return env;
+}
+
+/** git with input on stdin; its output, or a throw. */
+function gitIn(cwd: string, args: string[], input: string, timeoutMs = 60_000): Promise<string> {
+  return new Promise((res, rej) => {
+    const child = spawn("git", args, { cwd, env: scanEnv(), stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (c: Buffer) => (out += c.toString()));
+    child.stderr.on("data", (c: Buffer) => (err += c.toString()));
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    child.on("error", (e) => (clearTimeout(timer), rej(e)));
+    child.on("close", (code) => (clearTimeout(timer), code === 0 ? res(out) : rej(new Error(err.trim().split("\n")[0] || `git ${args[0]} exited ${code}`))));
+    child.stdin.end(input);
+  });
+}
+
+/** A fresh bare repo that reads the project's objects and holds a copy of its refs (no replace refs) and HEAD. */
+export interface Shadow {
+  dir: string;
+  /** The ref standing for the project's HEAD, or null when it has none. */
+  head: string | null;
+  remove: () => void;
+}
+
+export async function shadowRepo(cwd: string): Promise<Shadow> {
+  const g = async (args: string[]) => (await run("git", [...SCAN_GIT, ...args], { cwd, encoding: "utf8", env: scanEnv(), maxBuffer: 256 << 20, timeout: 60_000 })).stdout;
+  const common = resolve(cwd, (await g(["rev-parse", "--git-common-dir"])).trim());
+  const refs = (await g(["for-each-ref", "--format=%(objectname) %(refname)"]))
     .split("\n")
-    .map((l) => l.split(/\s/)[0].match(/^filter\.(.+)\.[^.]+$/)?.[1])
-    .filter((n): n is string => !!n);
-  return [...new Set(names)].flatMap((n) => ["-c", `filter.${n}.clean=`, "-c", `filter.${n}.smudge=`, "-c", `filter.${n}.process=`]);
+    .map((l) => l.split(" "))
+    .filter(([sha, ref]) => sha && ref && !ref.startsWith("refs/replace/"));
+  const head = (await g(["rev-parse", "--verify", "--quiet", "HEAD"]).catch(() => "")).trim();
+  const dir = mkdtempSync(join(tmpdir(), "hecate-scan-"));
+  const remove = () => rmSync(dir, { recursive: true, force: true });
+  try {
+    await run("git", ["init", "-q", "--bare", "--template=", dir], { env: scanEnv(), timeout: 60_000 });
+    mkdirSync(join(dir, "objects", "info"), { recursive: true });
+    writeFileSync(join(dir, "objects", "info", "alternates"), join(common, "objects") + "\n");
+    // A shallow repo's boundary is kept: past it there is nothing to read (and nothing a push could send).
+    if (existsSync(join(common, "shallow"))) writeFileSync(join(dir, "shallow"), readFileSync(join(common, "shallow")));
+    const headRef = /^[0-9a-f]{40,64}$/.test(head) ? "refs/hecate-scan/HEAD" : null;
+    const lines = [...refs.map(([sha, ref]) => `create ${ref} ${sha}`), ...(headRef ? [`create ${headRef} ${head}`] : [])];
+    if (lines.length) await gitIn(dir, [...SCAN_GIT, "update-ref", "--stdin"], lines.join("\n") + "\n");
+    return { dir, head: headRef, remove };
+  } catch (e) {
+    remove();
+    throw e;
+  }
 }
 
 /** What a remote URL has now (the shas of its branches and tags), or null when it can't be asked. Injectable. */
@@ -233,7 +298,7 @@ export const gitLsRemote: LsRemote = async (cwd, url) => {
  * write, so it is never trusted), and kept only when they exist here. Null when any URL can't say: then everything
  * reachable is scanned.
  */
-async function remoteHas(cwd: string, urls: string[], lsRemote: LsRemote): Promise<string[] | null> {
+async function remoteHas(cwd: string, urls: string[], lsRemote: LsRemote, shadow: string): Promise<string[] | null> {
   if (!urls.length) return null;
   let common: Set<string> | null = null;
   for (const url of urls) {
@@ -244,13 +309,13 @@ async function remoteHas(cwd: string, urls: string[], lsRemote: LsRemote): Promi
   const want = [...(common ?? [])];
   if (!want.length || want.length > MAX_BASE) return null;
   // Only commits that exist here can be left out of the scan.
-  const present = await existing(cwd, want);
+  const present = await existing(shadow, want);
   return present.length ? present : null;
 }
 
 /** Which of these shas name a commit (or a tag of one) in this repo, asked in one `git cat-file --batch-check`. */
 async function existing(cwd: string, shas: string[]): Promise<string[]> {
-  const child = spawn("git", [...SAFE_GIT, "cat-file", "--batch-check=%(objectname) %(objecttype)"], { cwd, stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn("git", [...SCAN_GIT, "cat-file", "--batch-check=%(objectname) %(objecttype)"], { cwd, env: scanEnv(), stdio: ["pipe", "pipe", "ignore"] });
   let out = "";
   child.stdout.on("data", (c: Buffer) => (out += c.toString()));
   const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
@@ -281,8 +346,13 @@ export interface ScanResult {
  * annotated tag's tagger and message. Throws when git can't say or it goes over its limits (the caller refuses).
  */
 export async function scanOutgoing(cwd: string, urls: string[], limits = SCAN_LIMITS, lsRemote: LsRemote = gitLsRemote, ctx: ScanContext = {}): Promise<ScanResult> {
-  const have = await remoteHas(cwd, urls, lsRemote);
-  return scanLog(cwd, ["--all"], have ?? [], limits, ctx);
+  const shadow = await shadowRepo(cwd);
+  try {
+    const have = await remoteHas(cwd, urls, lsRemote, shadow.dir);
+    return await scanShadow(shadow, ["--all"], have ?? [], limits, ctx);
+  } finally {
+    shadow.remove();
+  }
 }
 
 /**
@@ -290,15 +360,26 @@ export async function scanOutgoing(cwd: string, urls: string[], limits = SCAN_LI
  * a commit (its message, a file's bytes) can forge a boundary and hide what follows it.
  */
 export async function scanLog(cwd: string, revs: string[], have: string[], limits = SCAN_LIMITS, ctx: ScanContext = {}): Promise<ScanResult> {
+  const shadow = await shadowRepo(cwd);
+  try {
+    return await scanShadow(shadow, revs, have, limits, ctx);
+  } finally {
+    shadow.remove();
+  }
+}
+
+async function scanShadow(shadow: Shadow, revs: string[], have: string[], limits: { ms: number; bytes: number }, ctx: ScanContext): Promise<ScanResult> {
+  const cwd = shadow.dir;
+  const head = shadow.head;
   const nonce = randomBytes(12).toString("hex");
   const COMMIT = `\x1e${nonce}C\x1e`;
   const SEP = `\x1f${nonce}\x1f`;
-  // Textconv, external diff, filters, hooks and the pager are off, so the repo's own config can't change what is
-  // scanned; only the repo's own config is read.
+  // In the shadow, with textconv, external diff, hooks and the pager off: the repo's own config isn't read at all.
   const fmt = ["%H", "%h", "%an", "%ae", "%cn", "%ce", "%B"].join(SEP.replace(/\x1f/g, "%x1f"));
-  const args = [...SAFE_GIT, ...(await blankFilters(cwd)), "-c", "core.quotePath=false", "log", "-p", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0", "--src-prefix=a/", "--dst-prefix=b/", `--format=${COMMIT.replace(/\x1e/g, "%x1e")}${fmt}${SEP.replace(/\x1f/g, "%x1f")}`, ...revs, "HEAD"];
+  const revList = [...revs.map((r) => (head ? r.replace(/\bHEAD\b/g, head) : r)), ...(head ? [head] : [])];
+  const args = [...SCAN_GIT, "log", "-p", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--encoding=UTF-8", "-U0", "--src-prefix=a/", "--dst-prefix=b/", `--format=${COMMIT.replace(/\x1e/g, "%x1e")}${fmt}${SEP.replace(/\x1f/g, "%x1f")}`, ...revList];
   if (have.length) args.push("--not", ...have);
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  const env = scanEnv();
   let out: string;
   try {
     out = (await run("git", args, { cwd, encoding: "utf8", maxBuffer: limits.bytes, timeout: limits.ms, env })).stdout;
@@ -330,7 +411,7 @@ export async function scanLog(cwd: string, revs: string[], have: string[], limit
   // Annotated tags: their own tagger and message go with them.
   const haveSet = new Set(have);
   const tagFmt = ["%(objectname)", "%(objecttype)", "%(refname:short)", "%(taggername)", "%(taggeremail:trim)", "%(contents)"].join(SEP.replace(/\x1f/g, "%1f"));
-  const tagsOut = await run("git", [...SAFE_GIT, "for-each-ref", `--format=${COMMIT.replace(/\x1e/g, "%1e")}${tagFmt}`, "refs/"], { cwd, encoding: "utf8", maxBuffer: 64 << 20, timeout: limits.ms, env }).then((r) => r.stdout);
+  const tagsOut = await run("git", [...SCAN_GIT, "for-each-ref", `--format=${COMMIT.replace(/\x1e/g, "%1e")}${tagFmt}`, "refs/"], { cwd, encoding: "utf8", maxBuffer: 64 << 20, timeout: limits.ms, env }).then((r) => r.stdout);
   for (const t of tagsOut.split(COMMIT).slice(1)) {
     const [obj, type, name, tn, te, ...rest] = t.split(SEP);
     if (type !== "tag" || haveSet.has(obj)) continue;
@@ -344,10 +425,23 @@ export async function scanLog(cwd: string, revs: string[], have: string[], limit
 /** The step environment's base: what a worker session gets from this process, and the ssh agent (for git over ssh). */
 export const STEP_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "SSH_AUTH_SOCK"];
 
+/**
+ * Why a variable may not be passed through to steps, or null when it may: none that steer Hecate, git, node or the
+ * dynamic loader, none of Hecate's or Claude's credentials, and none the allow-list already sets.
+ */
+export function passEnvRefused(name: string): string | null {
+  if (STEP_ENV.includes(name)) return "it is always passed";
+  if (/^(?:HECATE_|GIT_|ANTHROPIC_|CLAUDE_|NODE_|NPM_CONFIG_|DYLD_|LD_)/i.test(name)) return "it steers Hecate, git, node or the loader, or holds Hecate's or Claude's credentials";
+  if (["IFS", "PS4", "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PERL5LIB", "PERL5OPT", "PERLLIB", "RUBYOPT", "RUBYLIB", "SSH_ASKPASS"].includes(name.toUpperCase())) {
+    return "it changes what a shell or interpreter runs";
+  }
+  return null;
+}
+
 /** A step's environment: the allow-list, then the variables the recipe names to pass through, then Hecate's own. */
 export function stepEnv(extra: Record<string, string>, passEnv: readonly string[] = []): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const k of [...STEP_ENV, ...passEnv]) if (process.env[k] !== undefined) env[k] = process.env[k]!;
+  for (const k of [...STEP_ENV, ...passEnv.filter((n) => !passEnvRefused(n))]) if (process.env[k] !== undefined) env[k] = process.env[k]!;
   return { ...env, ...extra };
 }
 
@@ -495,6 +589,63 @@ export function changedAmong(changed: string[], paths: string[]): string | null 
   return null;
 }
 
+/**
+ * What git itself would run or obey in the project, outside the tracked files a task's diff shows: the repo's config
+ * (and a worktree's), everything under .git/hooks and .git/info, the folder core.hooksPath points at, and that
+ * setting itself. Each entry is a name (relative to the project when inside it) and a hash of the content, with
+ * ":x" for an executable. Taken when a task starts and again when it ships; any difference is a warning. Null when
+ * the folder isn't a git repo.
+ */
+export function gitMetaSnapshot(projectPath: string): [string, string][] | null {
+  const g = (args: string[]) => {
+    const r = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: projectPath, encoding: "utf8", timeout: 10_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+  const gitDir = g(["rev-parse", "--absolute-git-dir"]);
+  if (!gitDir) return null;
+  const common = resolve(projectPath, g(["rev-parse", "--git-common-dir"]) ?? gitDir);
+  const hooks = resolve(projectPath, g(["rev-parse", "--git-path", "hooks"]) ?? join(common, "hooks"));
+  const out = new Map<string, string>();
+  const name = (p: string) => {
+    const rel = relative(projectPath, p);
+    return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : p;
+  };
+  let budget = 2000;
+  const add = (p: string, depth = 0) => {
+    if (budget-- <= 0) return;
+    let st;
+    try {
+      st = lstatSync(p);
+    } catch {
+      return;
+    }
+    if (st.isDirectory()) {
+      if (depth > 4) return;
+      for (const e of readdirSync(p).sort()) add(join(p, e), depth + 1);
+    } else if (st.isSymbolicLink()) {
+      out.set(name(p), `link:${readlinkSync(p)}`);
+    } else if (st.isFile()) {
+      const hash = st.size > 4 << 20 ? `size:${st.size}:${st.mtimeMs}` : createHash("sha256").update(readFileSync(p)).digest("hex");
+      out.set(name(p), `${hash}${st.mode & 0o111 ? ":x" : ""}`);
+    }
+  };
+  add(join(common, "config"));
+  add(join(common, "config.worktree"));
+  add(join(gitDir, "config.worktree"));
+  add(join(common, "info"));
+  add(join(common, "hooks"));
+  if (hooks !== join(common, "hooks")) add(hooks);
+  out.set("core.hooksPath", name(hooks));
+  return [...out].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** The entries of two snapshots that differ (added, removed or changed). */
+export function gitMetaChanged(before: [string, string][] | null, now: [string, string][] | null): string[] {
+  const a = new Map(before ?? []);
+  const b = new Map(now ?? []);
+  return [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k)).sort();
+}
+
 /** Files that decide what runs as him, whatever the recipe says: build scripts, hooks, CI. */
 const ALWAYS_RISKY: [RegExp, string][] = [
   [/(?:^|\/)package\.json$/, "npm scripts and dependencies"],
@@ -506,11 +657,19 @@ const ALWAYS_RISKY: [RegExp, string][] = [
   [/^\.github\/(?:workflows|actions)\//, "CI"],
   [/^(?:\.gitlab-ci\.ya?ml|\.travis\.ya?ml|azure-pipelines\.ya?ml|bitbucket-pipelines\.ya?ml|Jenkinsfile|\.drone\.ya?ml|appveyor\.ya?ml|codemagic\.ya?ml)$/, "CI"],
   [/^\.(?:circleci|buildkite)\//, "CI"],
+  [/(?:^|\/)(?:tsconfig[^/]*\.json|jsconfig\.json|(?:vite|vitest|webpack|rollup|esbuild|babel|jest|playwright|eslint|postcss|tailwind|next|nuxt|svelte|astro|metro)\.config\.[cm]?[jt]s|\.babelrc(?:\.[a-z]+)?|\.eslintrc(?:\.[a-z]+)?)$/, "build settings"],
+  [/(?:^|\/)(?:Package\.swift|project\.yml|[^/]+\.xcconfig|build\.rs|Cargo\.toml|setup\.py|setup\.cfg|pyproject\.toml|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|CMakeLists\.txt|Rakefile|Gemfile|\.envrc|\.gitmodules|\.gitattributes)$/, "build settings"],
+  [/(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|Package\.resolved)$/, "dependencies (their install scripts run)"],
 ];
+
+/** Tests the recipe's test step runs as him: warned about, not a reason to hold auto-ship (they are the task's code by design). */
+const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?|Tests)\/|\.(?:test|spec)\.[^/]+$|(?:^|\/)test_[^/]+\.py$|_test\.(?:go|py|rb|[cm]?[jt]s)$/;
 
 export interface RiskyFile {
   file: string;
   why: string;
+  /** Shown before Ship runs, but no reason for auto-ship to hold back (a test file). */
+  warnOnly?: true;
 }
 
 /**
@@ -544,15 +703,16 @@ export function riskyChanges(projectPath: string, steps: string[], privacyCheck:
         // gone
       }
     }
+    if (!out.has(f) && TEST_FILE.test(f)) out.set(f, "a test (the test step runs it as you)");
   }
-  return [...out].map(([file, why]) => ({ file, why }));
+  return [...out].map(([file, why]) => (why.startsWith("a test") ? { file, why, warnOnly: true as const } : { file, why }));
 }
 
 /** Before a step: null to go ahead, or why it is refused (with nothing secret in it). */
 export async function privacyGate(
   command: string,
   r: ShipRun,
-  o: { lookup: Lookup; stepTimeoutMs: number; signal?: AbortSignal; scanLimits?: { ms: number; bytes: number }; cache?: Map<string, Promise<Visibility>>; lsRemote?: LsRemote; guard?: Guard },
+  o: { lookup: Lookup; stepTimeoutMs: number; signal?: AbortSignal; scanLimits?: { ms: number; bytes: number }; cache?: Map<string, Promise<Visibility>>; lsRemote?: LsRemote; guard?: Guard; auto?: boolean },
 ): Promise<string | null> {
   if (pushesElsewhere(command)) return "pushes from another folder aren't checked; put that in that project's own recipe";
   const privateUrls = new Set<string>();
@@ -562,6 +722,9 @@ export async function privacyGate(
   o.guard?.write(state, r.path, process.env.PATH);
   if (!targets.length) return null;
   const why = `it can push to ${targets.map((t) => t.where).join("; ")}, which counts as public`;
+  // A step's scripts and the task code it runs can push past any check, so nothing reaches a public repo unless he
+  // pressed Ship himself.
+  if (o.auto) return `${why}, and auto-ship never ships where something public can be pushed to. Press Ship to run it yourself.`;
   if (r.privacyCheck) {
     // The worker can't weaken the check by rewriting it.
     const touched = changedAmong(r.changed ?? [], recipeFiles(r.path, [r.privacyCheck]));
@@ -617,7 +780,7 @@ export async function runShip(hub: HubClient, ship: Ship, r: ShipRun, o: ShipOpt
       if (o.signal?.aborted) return await finish("failed", i, `The runner stopped before ${lower(label)}.`);
       let refused: string | null;
       try {
-        refused = await privacyGate(command, r, { lookup, stepTimeoutMs, signal: o.signal, scanLimits: o.scanLimits, cache, lsRemote: o.lsRemote, guard });
+        refused = await privacyGate(command, r, { lookup, stepTimeoutMs, signal: o.signal, scanLimits: o.scanLimits, cache, lsRemote: o.lsRemote, guard, auto: ship.trigger === "auto" });
       } catch (e) {
         refused = `the privacy gate couldn't decide (${String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200)})`;
       }

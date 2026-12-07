@@ -431,8 +431,16 @@ export class Store {
     }
     const recipes = this.db.prepare("PRAGMA table_info(ship_recipes)").all() as Row[];
     if (recipes.length && !recipes.some((c) => c.name === "pass_env")) {
-      this.db.exec(`ALTER TABLE ship_recipes ADD COLUMN pass_env TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(pass_env));
-        ALTER TABLE ship_recipes ADD COLUMN allow_emails TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(allow_emails));`);
+      // Both columns or neither: a half-done upgrade would never be finished (this checks for the first).
+      this.db.exec("BEGIN");
+      try {
+        this.db.exec(`ALTER TABLE ship_recipes ADD COLUMN pass_env TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(pass_env));
+          ALTER TABLE ship_recipes ADD COLUMN allow_emails TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(allow_emails));`);
+        this.db.exec("COMMIT");
+      } catch (e) {
+        this.db.exec("ROLLBACK");
+        throw e;
+      }
     }
     const seenCols = this.db.prepare("PRAGMA table_info(chat_seen)").all() as Row[];
     if (seenCols.length && !seenCols.some((c) => c.name === "written")) this.db.exec("ALTER TABLE chat_seen ADD COLUMN written INTEGER");

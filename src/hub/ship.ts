@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { HttpError, type Store } from "./db.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
 import { SAFE_GIT } from "../runner/check.ts";
-import { recipeFiles, riskyChanges, scrub, type RiskyFile } from "../runner/ship.ts";
+import { gitMetaChanged, gitMetaSnapshot, passEnvRefused, recipeFiles, riskyChanges, scrub, type RiskyFile } from "../runner/ship.ts";
 
 export { recipeFiles };
 import type { Role } from "./config.ts";
@@ -116,6 +116,10 @@ export function checkRecipe(b: any): RecipeInput {
   if (typeof b.autoShip !== "boolean") fail(400, "autoShip must be true or false");
   const privacyCheck = b.privacyCheck === null || b.privacyCheck === undefined ? null : command(b.privacyCheck, "privacyCheck");
   const passEnv = words(b.passEnv, "passEnv", MAX_PASS_ENV, /^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "environment variable names");
+  for (const name of passEnv ?? []) {
+    const why = passEnvRefused(name);
+    if (why) fail(400, `passEnv: ${name} can't be passed to steps: ${why}`);
+  }
   const allowEmails = words(b.allowEmails, "allowEmails", MAX_ALLOW_EMAILS, /^(?:[^\s@]{1,64})?@[^\s@]+\.[^\s@]+$/, "email addresses or @domains");
   return { steps, autoShip: b.autoShip, privacyCheck, passEnv, allowEmails };
 }
@@ -214,10 +218,26 @@ export function shipWarning(store: Store, taskId: string): RiskyFile[] {
   const project = store.project(task.projectId)!;
   const r = recipe(store, project.id);
   const changed = store.latestResult(taskId)?.filesChanged ?? [];
-  if (!changed.length) return [];
   const done = passedDone(store, taskId) ?? {};
   const commit = typeof done.commit === "string" ? done.commit : "";
-  return riskyChanges(project.path, r.steps, r.privacyCheck, changed, modes(project.path, commit, changed));
+  const out = changed.length ? riskyChanges(project.path, r.steps, r.privacyCheck, changed, modes(project.path, commit, changed)) : [];
+  // git's own settings and hooks never show in a diff: compared with how they were when the task started.
+  const before = task.state?.start.gitMeta;
+  if (before === undefined) {
+    out.push({ file: ".git", why: "its settings and hooks weren't recorded when the task started, so a change there can't be ruled out" });
+  } else {
+    for (const f of gitMetaChanged(before, gitMetaSnapshot(project.path))) out.push({ file: f, why: "git settings or hooks, changed since the task started" });
+  }
+  return out;
+}
+
+/** Why a button ship can't go yet: warnings he hasn't confirmed (each file must be in `confirmed`), or null. */
+export function unconfirmed(store: Store, taskId: string, confirmed: unknown): string | null {
+  const warning = shipWarning(store, taskId);
+  const ok = new Set(Array.isArray(confirmed) ? confirmed.filter((f): f is string => typeof f === "string") : []);
+  const open = warning.filter((w) => !ok.has(w.file));
+  if (!open.length) return null;
+  return `This task changed files that can change what the ship runs as you: ${warningWords(open)}. Read them in the diff, then confirm to ship.`;
 }
 
 /** "a.sh (executable), package.json (npm scripts and dependencies)" with the rest counted. */
@@ -236,7 +256,7 @@ export function autoShip(store: Store, taskId: string): Ship | null {
   if (!task || !recipe(store, task.projectId).autoShip || cannotShip(store, taskId)) return null;
   const project = store.project(task.projectId)!;
   const steps = recipe(store, project.id).steps;
-  const warning = shipWarning(store, taskId);
+  const warning = shipWarning(store, taskId).filter((w) => !w.warnOnly);
   if (!warning.length) return requestShip(store, taskId, "auto");
   return store.tx(() => {
     const id = randomUUID();
@@ -345,7 +365,14 @@ export function shipRoutes(route: RouteFn, store: Store): void {
     setRecipe(store, id, checkRecipe(b));
     return view(id);
   });
-  route("POST", "/v1/tasks/:id/ship", ["app"], (_r, _b, p) => new Reply(201, { ship: requestShip(store, p.id, "button") }));
+  // A ship of a task whose changes can change what runs needs his confirmation of those files, from the app.
+  route("POST", "/v1/tasks/:id/ship", ["app"], (_r, b, p) => {
+    if (store.task(p.id) && !cannotShip(store, p.id)) {
+      const why = unconfirmed(store, p.id, b?.confirmed);
+      if (why) fail(409, why);
+    }
+    return new Reply(201, { ship: requestShip(store, p.id, "button") });
+  });
   route("GET", "/v1/tasks/:id/ships", ["app", "runner"], (_r, _b, p) => {
     if (!store.task(p.id)) fail(404, "no such task");
     // What the Ship button shows before he runs it: changed files that can change what the recipe runs.
