@@ -57,7 +57,7 @@ export async function taskDiff(
       // none are shown.
       if (dirtyAtStart.has(f)) {
         out.files.push({ path: f, added: null, removed: null, outsideOwned: outside.has(f), hadOwnerEdits: true });
-        out.text += `# ${f}: changed by him before the task started, so its changes are not shown here\n`;
+        out.text += `# ${f}: changed by you before the task started, so its changes are not shown here\n`;
         continue;
       }
       // A new file is compared with nothing (--no-index exits 1 when the files differ, so the exit code is no signal).

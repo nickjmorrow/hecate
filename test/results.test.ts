@@ -200,7 +200,7 @@ test("a file he had changed before the task, which the worker also edited, is fl
       { path: "src/kiln.ts", added: 0, removed: 1, outsideOwned: false, hadOwnerEdits: false },
     ]);
     assert.doesNotMatch(d.text, /his own line|agent line|\+more/);
-    assert.match(d.text, /atlas\.md: changed by him before the task started/);
+    assert.match(d.text, /atlas\.md: changed by you before the task started/);
     assert.match(d.text, /-three/);
   } finally {
     r.done();
