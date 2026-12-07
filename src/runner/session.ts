@@ -17,6 +17,7 @@ import {
   type StopHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
 import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
+import { taskDiff } from "./diff.ts";
 import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
@@ -915,6 +916,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // build output).
       // Files the check made as the worker finished (the Stop hook) are left out the same way.
       const changed = (await changedFiles(s, project.path, start))?.filter((f) => !checkMade.has(f)) ?? null;
+      // The full diff for his result page, read now for the same reason; it never fails the task.
+      const diff = await taskDiff(s, project.path, start.commit, changed ?? [], task.spec?.owns ?? null).catch(() => null);
+      if (diff) await hub.diff(task.id, diff).catch(() => undefined);
       const det = await projectCheck(worker.id, baseline);
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);

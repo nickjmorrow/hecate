@@ -61,6 +61,10 @@ export class HubClient {
   chatSeen(taskId: string, fromSize: number): Promise<{ outside: number }> {
     return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/chat/seen`, { fromSize });
   }
+  /** The task's full diff for its result page. */
+  diff(taskId: string, d: { base: string; text: string; truncated: boolean; files: { path: string; added: number; removed: number; outsideOwned: boolean }[] }): Promise<unknown> {
+    return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/diff`, d);
+  }
   /** The task's own last worker session, for a run that picks it up again. */
   resume(taskId: string): Promise<{ sdkSessionId: string | null; costTotal: number }> {
     return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/resume`);
