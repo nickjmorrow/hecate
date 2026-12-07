@@ -50,3 +50,11 @@ private func event(_ seq: Int, _ kind: String = "assistant_text", _ data: String
     #expect(feed.events.count == ConversationFeed.cap && feed.events.first?.seq == 102 && feed.events.last?.seq == 401)
     #expect(feed.styled.count == ConversationFeed.cap, "styled text of rows that left the window is dropped")
 }
+
+@Test func conversationFeedDropsALateReadForAProjectItLeft() throws {
+    var feed = ConversationFeed()
+    feed.load(project: "b", boardSeq: 5, events: try [event(4)])
+    let changed = feed.apply(.after(1), project: "a", boardSeq: 6, events: try [event(5)])
+    #expect(!changed)
+    #expect(feed.project == "b" && feed.events.map(\.seq) == [4])
+}

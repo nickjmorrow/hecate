@@ -42,8 +42,8 @@
                 guard let client = store.client else { return }
                 let seq = store.board?.seq ?? 0
                 let plan = feed.plan(project: projectID, boardSeq: seq)
-                guard let e = await ConversationFeed.fetch(plan, client: client, project: projectID) else { return }
-                if feed.apply(plan, project: projectID, boardSeq: seq, events: e) { putBackUnsent() }
+                guard let (done, e) = await ConversationFeed.fetch(plan, client: client, project: projectID) else { return }
+                if feed.apply(done, project: projectID, boardSeq: seq, events: e) { putBackUnsent() }
             }
         }
 

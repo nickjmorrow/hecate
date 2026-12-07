@@ -137,12 +137,16 @@ public struct ConversationFeed: Equatable, Sendable {
 
     public func event(_ seq: Int) -> HubEvent? { events.first { $0.seq == seq } }
 
-    /// Reads from the hub what the plan calls for; nil if the read failed (nothing changes then).
-    public static func fetch(_ plan: Plan, client: HubClient, project: String) async -> [HubEvent]? {
-        switch plan {
-        case .full: try? await client.latestEvents(project: project, count: cap)
-        case let .after(seq): try? await client.events(project: project, after: seq)
+    /// Reads from the hub what the plan calls for, with the plan it ended up following; nil if the read failed
+    /// (nothing changes then). A gap of a window or more (the hub pages `after` reads) is read as the latest instead,
+    /// so the newest events always show.
+    public static func fetch(_ plan: Plan, client: HubClient, project: String) async -> (Plan, [HubEvent])? {
+        if case let .after(seq) = plan {
+            guard let new = try? await client.events(project: project, after: seq) else { return nil }
+            if new.count < cap { return (plan, new) }
         }
+        guard let all = try? await client.latestEvents(project: project, count: cap) else { return nil }
+        return (.full, all)
     }
 
     /// Applies what `fetch` returned for `plan`; true if the events changed.
@@ -152,6 +156,8 @@ public struct ConversationFeed: Equatable, Sendable {
             load(project: project, boardSeq: boardSeq, events: fetched)
             return true
         case .after:
+            // A late read for a project this feed has since left is dropped.
+            guard self.project == project else { return false }
             return append(boardSeq: boardSeq, events: fetched)
         }
     }
