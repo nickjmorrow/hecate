@@ -12,6 +12,11 @@ import { SCHEDULE_REPEATS, TASK_ENDS, type BriefSpec, type Schedule, type Schedu
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown) => void;
 type Row = Record<string, unknown>;
 
+/** SQLite's "database is locked" (SQLITE_BUSY, code 5), after the busy timeout ran out. */
+function isBusy(e: unknown): boolean {
+  return (e as { errcode?: number } | null)?.errcode === 5 || /database is locked/i.test(String((e as Error | null)?.message));
+}
+
 /** A run missed by longer than this (the hub was down) is skipped, not made up. */
 export const MISSED_WINDOW_MS = 12 * 3_600_000;
 const MAX_BRIEF = 20_000;
@@ -245,6 +250,8 @@ export function scheduleRoutes(route: RouteFn, store: Store, deps: ScheduleDeps)
         });
         return taskId !== null;
       } catch (e) {
+        // The database was busy (another hub holds the write lock): leave the row as it is for the next tick.
+        if (isBusy(e)) return false;
         why = `skipped: ${e instanceof HttpError ? e.message : "something went wrong starting it"}`;
         if (!(e instanceof HttpError)) console.error("schedule", r.id, e);
       }

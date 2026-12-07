@@ -426,6 +426,28 @@ test("two hubs with their own connections to one file, ticking at the same momen
   }
 });
 
+test("a repeating run whose start hits a locked database is left due for the next tick, not skipped", async () => {
+  const h = await start();
+  try {
+    const made = (await h.app("POST", "/v1/schedules", daily)).body;
+    h.set("2026-12-08T15:00:10Z");
+    const real = h.store.tx.bind(h.store);
+    let locked = 0;
+    h.store.tx = ((fn: () => unknown) => {
+      if (!locked++) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+      return real(fn);
+    }) as typeof h.store.tx;
+    assert.equal(h.tick(), 0);
+    const s = (await h.app("GET", "/v1/schedules")).body.schedules.find((x: any) => x.id === made.id);
+    assert.deepEqual([s.nextRunAt, s.lastNote ?? null], [made.nextRunAt, made.lastNote ?? null]);
+    assert.equal(count(h), 0);
+    assert.equal(h.tick(), 1);
+    assert.equal(count(h), 1);
+  } finally {
+    await h.stop();
+  }
+});
+
 test("a once schedule whose project is busy stays on and retries; past the 12-hour window it is marked missed", async () => {
   const h = await start();
   try {
