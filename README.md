@@ -70,6 +70,8 @@ bin/hecate start                        # hub + runner on the real model (needs 
 
 `start` runs a copy of the checkout's current commit and reloads onto newer ones when idle (see Updates without restarts); `--here` runs the folder as it is, uncommitted changes included, with no reloads. `HECATE_RELOAD_POLL_MS` and `HECATE_PROVING_MS` shorten the 30-second look for new commits and the minute a new version must stay up (for tests).
 
+To keep the hub running when no terminal is open, `bin/hecate login-item install` adds a per-user LaunchAgent (`com.hecate.hub`, in `~/Library/LaunchAgents`) that runs `start` at login and starts it again if it stops, logging to `~/Library/Logs/hecate.log`. It refuses while another hub holds the port, so stop that one first. The plist holds only the checkout's path and a `PATH`; the hub still reads its key and token files at run time. `bin/hecate login-item status` shows whether it is installed and loaded, and `bin/hecate login-item uninstall` stops the hub and removes the agent.
+
 Other commands: `bin/hecate project <id> <name> <path>`, `bin/hecate goal <id> <title> --projects a,b`, `bin/hecate task <project> <brief>`, and `bin/hecate pair <device>`, which prints a `hecate://pair?…` link that gives one app install its own token.
 
 Hub data lives in `~/.hecate/` (database, token hashes). Settings go in `~/.hecate/config.json`:
@@ -109,7 +111,7 @@ To build it yourself, change `bundleIdPrefix` in `app/App/project.yml` and set y
 ## Tests
 
 ```sh
-npm test                                # node:test: 87 tests in 12 files
+npm test                                # node:test: 91 tests in 13 files
 npm run typecheck
 app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 36 Swift tests
 ```

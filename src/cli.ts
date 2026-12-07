@@ -33,7 +33,7 @@ function store(): Store {
 
 function usage(): never {
   console.error(
-    "usage: hecate start [--stub] | pair <device> | project <id> <name> <path> [--check cmd] [--budget usd] | goal <id> <title> --projects a,b [--budget usd] | task <project> <brief…> [--goal id] | demo",
+    "usage: hecate start [--stub] | pair <device> | project <id> <name> <path> [--check cmd] [--budget usd] | goal <id> <title> --projects a,b [--budget usd] | task <project> <brief…> [--goal id] | demo | login-item install|uninstall|status",
   );
   process.exit(1);
 }
@@ -154,6 +154,9 @@ switch (cmd) {
     break;
   case "demo":
     demo();
+    break;
+  case "login-item":
+    await (await import("./loginitem.ts")).loginItem(args[0]);
     break;
   default:
     usage();
