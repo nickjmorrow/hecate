@@ -276,7 +276,8 @@
               [ -e "$prev" ] || exit 0
               sleep 1; i=$((i+1))
             done
-            pgrep -f "$app/Contents/MacOS/Hecate" >/dev/null && exit 0
+            # Only a process whose executable is this copy's (a command line that merely names the path doesn't count).
+            /bin/ps -axo comm= | /usr/bin/grep -qxF "$app/Contents/MacOS/Hecate" && exit 0
             failed="$(/usr/libexec/PlistBuddy -c 'Print :HecateCommit' "$app/Contents/Info.plist" 2>/dev/null || echo unknown)"
             rm -rf "$app.bad" && mv "$app" "$app.bad" && mv "$prev" "$app" || exit 1
             rm -rf "$app.bad" "$probation"
