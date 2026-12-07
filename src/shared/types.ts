@@ -259,3 +259,36 @@ export interface ShipRun {
   /** The files the task changed (its result's), so a privacy check it rewrote is refused. */
   changed?: string[];
 }
+
+export const SCHEDULE_REPEATS = ["once", "daily", "weekdays", "weekly", "hours"] as const;
+export type ScheduleRepeat = (typeof SCHEDULE_REPEATS)[number];
+
+/** A task the hub starts on a timetable. Times of day are in the Mac's local time zone; next-run times are UTC. */
+export interface Schedule {
+  id: string;
+  projectId: string;
+  projectName: string;
+  /** The brief the agent reads (made from `spec` when there is one). */
+  brief: string;
+  spec: BriefSpec | null;
+  /** A model choice, or "auto" to leave it to the project's default. */
+  model: string;
+  repeat: ScheduleRepeat;
+  /** HH:MM local time (daily, weekdays, weekly). */
+  at: string | null;
+  /** 0 (Sunday) to 6 (weekly). */
+  weekday: number | null;
+  /** 1 to 168 (hours). */
+  everyHours: number | null;
+  /** ISO time (once). */
+  onceAt: string | null;
+  enabled: boolean;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastTaskId: string | null;
+  /** Why the last time it came round did not start a task ("skipped: ..."), else null. */
+  lastNote: string | null;
+  lastRun: { taskId: string; state: "queued" | "running" | "done" | "failed" | "blocked" | "stopped"; finishedAt: string | null } | null;
+  createdAt: string;
+  updatedAt: string;
+}
