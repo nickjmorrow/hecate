@@ -1,4 +1,4 @@
-// `hecate login-item install|uninstall|status`: a per-user LaunchAgent that starts the supervisor (`hecate start`) at
+// `hecate login-item install [--replace]|uninstall|status`: a per-user LaunchAgent that starts the supervisor (`hecate start`) at
 // login and starts it again if it stops, so the hub outlives whatever terminal or chat launched it. Nothing secret goes
 // in the plist: the hub reads its key and token files from its home folder when it runs.
 import { execFileSync } from "node:child_process";
@@ -60,7 +60,20 @@ function loaded(): boolean {
   }
 }
 
-export async function loginItem(action: string | undefined): Promise<void> {
+/** Stops a `hecate start` that holds the port (its supervisor, which stops hub and runner), and only that. */
+async function stopRunningHub(): Promise<void> {
+  const out = (cmd: string, args: string[]) => execFileSync(cmd, args, { encoding: "utf8" }).trim();
+  const hub = out("lsof", ["-nP", `-iTCP:${PORT}`, "-sTCP:LISTEN", "-t"]).split("\n")[0];
+  const parent = out("ps", ["-o", "ppid=", "-p", hub]);
+  const what = out("ps", ["-o", "command=", "-p", parent]);
+  if (!/cli\.ts start\b/.test(what)) throw new Error(`the process on ${PORT} wasn't started by \`hecate start\`; stop it yourself, then install`);
+  process.kill(Number(parent), "SIGTERM");
+  for (let i = 0; i < 60 && (await portInUse()); i++) await new Promise((r) => setTimeout(r, 500));
+  if (await portInUse()) throw new Error(`the old hub didn't stop within 30 s; nothing was installed`);
+  console.log(`stopped the hub that was running (supervisor ${parent})`);
+}
+
+export async function loginItem(action: string | undefined, replace = false): Promise<void> {
   if (action === "status") {
     console.log(`${LABEL}: ${existsSync(plistPath()) ? "installed" : "not installed"}, ${loaded() ? "loaded" : "not loaded"} (${plistPath()})`);
     return;
@@ -71,13 +84,16 @@ export async function loginItem(action: string | undefined): Promise<void> {
     console.log(`removed ${LABEL}; the hub stops now and no longer starts at login`);
     return;
   }
-  if (action !== "install") throw new Error("usage: hecate login-item install | uninstall | status");
+  if (action !== "install") throw new Error("usage: hecate login-item install [--replace] | uninstall | status");
   if (loaded()) {
     console.log(`${LABEL} is already loaded; uninstall it first to change it`);
     return;
   }
-  // One hub per port and database: a hub started some other way must be stopped first.
-  if (await portInUse()) throw new Error(`something already listens on 127.0.0.1:${PORT}; stop that hub first, then install`);
+  // One hub per port and database: a hub started some other way must be stopped first (--replace does it).
+  if (await portInUse()) {
+    if (!replace) throw new Error(`something already listens on 127.0.0.1:${PORT}; stop that hub first, or install with --replace`);
+    await stopRunningHub();
+  }
   const repo = resolve(import.meta.dirname, "..");
   mkdirSync(dirname(plistPath()), { recursive: true });
   mkdirSync(dirname(logPath()), { recursive: true });
