@@ -10,7 +10,7 @@
     struct ConversationPane: View {
         @Environment(HubStore.self) private var store
         let projectID: String
-        @State private var events: [HubEvent] = []
+        @State private var feed = ConversationFeed()
         @State private var draft = ""
         /// Set when the draft holds a message the agent never read (the task stopped first).
         @State private var returned = false
@@ -39,10 +39,11 @@
             .sheet(item: $openChat) { ChatSheetA(projectID: projectID, chat: $0).environment(store) }
             .sheet(isPresented: $shipRecipe) { ShipRecipeSheetA(projectId: projectID, projectName: store.project(projectID)?.name ?? projectID).environment(store) }
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)") {
-                if let client = store.client, let e = try? await client.latestEvents(project: projectID, count: Self.shown) {
-                    events = e
-                    putBackUnsent()
-                }
+                guard let client = store.client else { return }
+                let seq = store.board?.seq ?? 0
+                let plan = feed.plan(project: projectID, boardSeq: seq)
+                guard let e = await ConversationFeed.fetch(plan, client: client, project: projectID) else { return }
+                if feed.apply(plan, project: projectID, boardSeq: seq, events: e) { putBackUnsent() }
             }
         }
 
@@ -117,12 +118,12 @@
         // MARK: Transcript
 
         private func transcript(_ p: ProjectRow) -> some View {
-            let items = Transcript.items(events)
+            let items = feed.items
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         ForEach(items) { item in
-                            TranscriptRow(item: item, project: p.name, resultTask: resultTask(item))
+                            TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), styled: feed.styled[item.id])
                                 .onScrollVisibilityChange(threshold: 0.3) { seen in
                                     if seen { showing.insert(item.id) } else { showing.remove(item.id) }
                                     Place.shared.anchors[placeKey] = items.first { showing.contains($0.id) }.map { String($0.id) }
@@ -160,8 +161,8 @@
         /// The task a check or a finished task belongs to, for "Open result".
         private func resultTask(_ item: TranscriptItem) -> String? {
             switch item {
-            case .verdict: events.first { $0.seq == item.id }?.taskId
-            case let .note(_, _, _, kind) where kind == "task_done": events.first { $0.seq == item.id }?.taskId
+            case .verdict: feed.event(item.id)?.taskId
+            case let .note(_, _, _, kind) where kind == "task_done": feed.event(item.id)?.taskId
             default: nil
             }
         }
@@ -203,7 +204,7 @@
 
         /// A message the agent never read comes back into the box, once, ahead of anything he has typed since.
         private func putBackUnsent() {
-            guard let unsent = Transcript.unsent(events) else { return }
+            guard let unsent = Transcript.unsent(feed.events) else { return }
             let fresh = unsent.seqs.filter { !store.returnedUnsent.contains($0) }
             guard !fresh.isEmpty else { return }
             store.returnedUnsent.formUnion(fresh)
@@ -231,6 +232,8 @@
         let project: String
         /// Set on a check's verdict and a finished task: the task whose result "Open result" shows.
         var resultTask: String?
+        /// The agent's words already styled (kept by the conversation), so a refresh does not parse them again.
+        var styled: AttributedString?
 
         var body: some View {
             VStack(alignment: .leading, spacing: 6) {
@@ -248,7 +251,7 @@
             case let .owner(_, text):
                 UserBubbleA(text: text)
             case let .agent(_, text):
-                AgentTextA(text: codeSpans(Transcript.styled(text)))
+                AgentTextA(text: codeSpans(styled ?? Transcript.styled(text)))
             case let .tool(_, title, result, failed):
                 ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : Self.symbol(title), title: title, detail: result)
             case let .asked(_, itemId, approval, title, answer):

@@ -81,3 +81,87 @@ public enum Transcript {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
     }
 }
+
+/// What an open conversation keeps between refreshes: its latest events, the transcript built from them and each
+/// agent row's styled text. A refresh that brings nothing new changes nothing, so the view does no work.
+public struct ConversationFeed: Equatable, Sendable {
+    public enum Plan: Equatable, Sendable {
+        /// Read the latest events again (a different project, nothing yet, or the hub's seq went backwards).
+        case full
+        /// Read only what came after this seq.
+        case after(Int)
+    }
+
+    public static let cap = 300
+
+    public private(set) var project: String?
+    public private(set) var events: [HubEvent] = []
+    public private(set) var items: [TranscriptItem] = []
+    public private(set) var styled: [Int: AttributedString] = [:]
+    /// The board's seq when the events were last read: a smaller one later means the hub started over.
+    private var hubSeq = 0
+
+    public init() {}
+
+    public func plan(project: String, boardSeq: Int) -> Plan {
+        guard self.project == project, let last = events.last?.seq, boardSeq >= hubSeq else { return .full }
+        return .after(last)
+    }
+
+    /// Replaces everything with a fresh read of the latest events.
+    public mutating func load(project: String, boardSeq: Int, events fresh: [HubEvent]) {
+        self.project = project
+        hubSeq = boardSeq
+        events = Array(fresh.suffix(Self.cap))
+        rebuild()
+    }
+
+    /// Adds events newer than the last one held; returns whether anything changed.
+    @discardableResult
+    public mutating func append(boardSeq: Int, events new: [HubEvent]) -> Bool {
+        hubSeq = boardSeq
+        let last = events.last?.seq ?? 0
+        let fresh = new.filter { $0.seq > last }
+        guard !fresh.isEmpty else { return false }
+        events = Array((events + fresh).suffix(Self.cap))
+        rebuild()
+        return true
+    }
+
+    private mutating func rebuild() {
+        items = Transcript.items(events)
+        var next: [Int: AttributedString] = [:]
+        for case let .agent(id, text) in items { next[id] = styled[id] ?? Transcript.styled(text) }
+        styled = next
+    }
+
+    public func event(_ seq: Int) -> HubEvent? { events.first { $0.seq == seq } }
+
+    /// Reads from the hub what the plan calls for; nil if the read failed (nothing changes then).
+    public static func fetch(_ plan: Plan, client: HubClient, project: String) async -> [HubEvent]? {
+        switch plan {
+        case .full: try? await client.latestEvents(project: project, count: cap)
+        case let .after(seq): try? await client.events(project: project, after: seq)
+        }
+    }
+
+    /// Applies what `fetch` returned for `plan`; true if the events changed.
+    public mutating func apply(_ plan: Plan, project: String, boardSeq: Int, events fetched: [HubEvent]) -> Bool {
+        switch plan {
+        case .full:
+            load(project: project, boardSeq: boardSeq, events: fetched)
+            return true
+        case .after:
+            return append(boardSeq: boardSeq, events: fetched)
+        }
+    }
+}
+
+extension HubClient {
+    /// A project's events after a seq, oldest first: what a conversation has not read yet.
+    func events(project: String, after seq: Int) async throws -> [HubEvent] {
+        var r = request("GET", "/v1/projects/\(project)/events")
+        r.url = r.url?.appending(queryItems: [URLQueryItem(name: "after", value: String(seq))])
+        return try await send(r, as: [HubEvent].self)
+    }
+}

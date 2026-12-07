@@ -412,12 +412,10 @@ enum PhoneChatLine {
     struct PhoneProjectChat: View {
         @Environment(HubStore.self) private var store
         let projectID: String
-        @State private var events: [HubEvent] = []
+        @State private var feed = ConversationFeed()
         @State private var draft = ""
         /// Set when the draft holds a message the agent never read (the task stopped first).
         @State private var returned = false
-
-        private static let shown = 300
 
         var body: some View {
             Group {
@@ -429,17 +427,18 @@ enum PhoneChatLine {
             }
             .background(PhoneLook.window)
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)") {
-                if let client = store.client, let e = try? await client.latestEvents(project: projectID, count: Self.shown) {
-                    events = e
-                    putBackUnsent()
-                }
+                guard let client = store.client else { return }
+                let seq = store.board?.seq ?? 0
+                let plan = feed.plan(project: projectID, boardSeq: seq)
+                guard let e = await ConversationFeed.fetch(plan, client: client, project: projectID) else { return }
+                if feed.apply(plan, project: projectID, boardSeq: seq, events: e) { putBackUnsent() }
             }
         }
 
         private func taskOpen(_ p: ProjectRow) -> Bool { p.state.isLive || p.state == .queued || p.state == .stuck }
 
         private func chat(_ p: ProjectRow) -> some View {
-            let items = Transcript.items(events)
+            let items = feed.items
             let open = taskOpen(p)
             var stop: (() -> Void)?
             if open, let task = p.taskId, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
@@ -491,7 +490,7 @@ enum PhoneChatLine {
             case let .owner(_, text):
                 PhoneBubble(text: text, time: nil)
             case let .agent(_, text):
-                PhoneAgentText(text: Transcript.styled(text))
+                PhoneAgentText(text: feed.styled[item.id] ?? Transcript.styled(text))
             case let .tool(_, title, result, failed):
                 PhoneToolRow(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : PhoneToolRow.symbol(forTool: title), title: title, detail: result)
             case let .asked(_, itemId, approval, title, answer):
@@ -504,12 +503,12 @@ enum PhoneChatLine {
             case let .verdict(id, passed, text, _):
                 VStack(alignment: .leading, spacing: 4) {
                     PhoneToolRow(symbol: passed ? "checkmark.seal" : "xmark.seal", title: passed ? "Check passed" : "Check failed", detail: text)
-                    if let task = events.first(where: { $0.seq == id })?.taskId { openResult(task) }
+                    if let task = feed.event(id)?.taskId { openResult(task) }
                 }
             case let .note(id, title, detail, kind):
                 VStack(alignment: .leading, spacing: 4) {
                     PhoneToolRow(symbol: Self.noteSymbol(kind), title: title, detail: detail)
-                    if kind == "task_done", let task = events.first(where: { $0.seq == id })?.taskId { openResult(task) }
+                    if kind == "task_done", let task = feed.event(id)?.taskId { openResult(task) }
                 }
             }
         }
@@ -529,7 +528,7 @@ enum PhoneChatLine {
 
         /// A message the agent never read comes back into the box, once, ahead of anything he has typed since.
         private func putBackUnsent() {
-            guard let unsent = Transcript.unsent(events) else { return }
+            guard let unsent = Transcript.unsent(feed.events) else { return }
             let fresh = unsent.seqs.filter { !store.returnedUnsent.contains($0) }
             guard !fresh.isEmpty else { return }
             store.returnedUnsent.formUnion(fresh)

@@ -334,9 +334,11 @@ async function timeComposite(label: string, fn: () => Promise<{ ms: number; byte
 
 /**
  * The app's stream loop, simulated: each `data:` line from /v1/stream runs a full refresh, one after another, and an
- * open project conversation reads its latest 300 events again whenever the board's seq moved (ConversationPane's
- * .task(id: board.seq)). Meanwhile `produce` plays the runner. Counts what the app would do.
+ * open project conversation asks for what is new whenever the board's seq moved (ConversationPane's
+ * .task(id: board.seq); BENCH_CONVO=latest replays the old behaviour, the whole latest 300 each time). Meanwhile `produce` plays the runner. Counts what the app would do.
  */
+const OLD_CONVO = process.env.BENCH_CONVO === "latest";
+
 async function streamScenario(produce: (stop: () => boolean) => Promise<void>) {
   const ac = new AbortController();
   const res = await fetch(URL_BASE + "/v1/stream", { headers: { authorization: `Bearer ${APP}` }, signal: ac.signal });
@@ -369,6 +371,9 @@ async function streamScenario(produce: (stop: () => boolean) => Promise<void>) {
   })();
   let refreshes = 0;
   let conversationReads = 0;
+  let conversationChanged = 0;
+  let convoBytes = 0;
+  let kilnLast = (JSON.parse((await get(`/v1/projects/${KILN.id}/events?latest=300`)).text) as { seq: number }[]).at(-1)!.seq;
   let requests = 0;
   let bytes = 0;
   let boardChanged = 0;
@@ -401,10 +406,22 @@ async function streamScenario(produce: (stop: () => boolean) => Promise<void>) {
       const seq = JSON.parse(r.board).seq as number;
       if (seq !== lastSeq) {
         lastSeq = seq;
-        const c = await get(`/v1/projects/${KILN.id}/events?latest=300`);
+        // BENCH_CONVO=latest: the app before the fix (the latest 300 again). Default: ConversationFeed, which asks only
+        // for what came after the last seq it holds and appends it.
+        const c = OLD_CONVO
+          ? await get(`/v1/projects/${KILN.id}/events?latest=300`)
+          : await get(`/v1/projects/${KILN.id}/events?after=${kilnLast}`);
         conversationReads++;
         requests++;
         bytes += c.bytes;
+        convoBytes += c.bytes;
+        if (!OLD_CONVO) {
+          const fresh = JSON.parse(c.text) as { seq: number }[];
+          if (fresh.length) {
+            conversationChanged++;
+            kilnLast = fresh[fresh.length - 1].seq;
+          }
+        }
       }
     }
   })();
@@ -419,6 +436,8 @@ async function streamScenario(produce: (stop: () => boolean) => Promise<void>) {
     notifications,
     refreshes,
     conversationReads,
+    conversationChanged,
+    conversationBytes: convoBytes,
     requests,
     requestsPerSecond: round(requests / producedFor),
     kbPerSecond: round(bytes / 1024 / producedFor),
@@ -541,9 +560,9 @@ out.push("| Endpoint | p50 ms | p95 ms | KB |", "|---|---:|---:|---:|");
 for (const e of (report as any).endpoints as Timing[]) out.push(`| ${e.label} | ${e.p50} | ${e.p95} | ${kb(e.bytes)} |`);
 out.push("", "| Screen (as the app fetches it) | requests | p50 ms | p95 ms | KB |", "|---|---:|---:|---:|---:|");
 for (const c of (report as any).composites) out.push(`| ${c.label} | ${c.requests} | ${c.p50} | ${c.p95} | ${kb(c.bytes)} |`);
-out.push("", "| Stream scenario | seconds | notifications | refreshes | conversation reads | requests/s | KB/s | board changed | board changed (ignoring clock) | backlog drain s |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+out.push("", "| Stream scenario | seconds | notifications | refreshes | conversation reads | conversation reads that brought events | conversation bytes | requests/s | KB/s | board changed | board changed (ignoring clock) | backlog drain s |", "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
 for (const [name, s] of [["idle runner", (report as any).idle], ["agent working in another project", (report as any).busy]] as const) {
-  out.push(`| ${name} | ${s.seconds} | ${s.notifications} | ${s.refreshes} | ${s.conversationReads} | ${s.requestsPerSecond} | ${s.kbPerSecond} | ${s.boardChanged} | ${s.boardChangedIgnoringClock} | ${s.backlogDrainSeconds} |`);
+  out.push(`| ${name} | ${s.seconds} | ${s.notifications} | ${s.refreshes} | ${s.conversationReads} | ${s.conversationChanged} | ${s.conversationBytes} | ${s.requestsPerSecond} | ${s.kbPerSecond} | ${s.boardChanged} | ${s.boardChangedIgnoringClock} | ${s.backlogDrainSeconds} |`);
 }
 out.push("", `Hub stopped (pid ${(hub as ChildProcess | null)?.pid}); port ${PORT} free: ${free}. Fixtures in ${FIXTURES}.`);
 writeFileSync(join(DIR, "results.md"), out.join("\n") + "\n");
