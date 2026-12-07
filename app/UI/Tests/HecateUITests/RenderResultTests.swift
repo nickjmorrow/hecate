@@ -49,5 +49,22 @@
             else { Issue.record("no image for \(name)"); continue }
             try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
         }
+
+        // The page as the app shows it (it scrolls, the diff is lazy), in an offscreen hosting view, with one line wider
+        // than the card and a draft and a comment already sent.
+        var wide = result
+        wide.diff?.text += "+  const longLine = '" + String(repeating: "abcdefghij", count: 40) + "';\n"
+        for (name, compact, size) in [("hosted-mac", false, CGSize(width: 900, height: 2600)), ("hosted-iphone", true, CGSize(width: 393, height: 3000))] {
+            let model = ResultModel(result: wide, ships: shipList, holdKey: "render")
+            model.addDraft(.line(LineKey(file: "src/settings/theme.ts", line: 14, side: "new")), "Name this constant")
+            let h = NSHostingView(rootView: TaskResultPage(taskId: "t1", compact: compact, model: model)
+                .environment(HubStore(board: nil, inbox: [])))
+            h.frame = CGRect(origin: .zero, size: size)
+            for _ in 0..<5 { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)); h.layoutSubtreeIfNeeded() }
+            guard let rep = h.bitmapImageRepForCachingDisplay(in: h.bounds) else { Issue.record("no bitmap for \(name)"); continue }
+            h.cacheDisplay(in: h.bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else { Issue.record("no image for \(name)"); continue }
+            try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+        }
     }
 #endif

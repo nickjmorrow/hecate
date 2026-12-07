@@ -10,6 +10,9 @@ struct DiffFileCard: View {
     let file: DiffFile
     let compact: Bool
     let model: ResultModel
+    /// On when the page scrolls: the card then decides fits-or-scrolls once from its own width, not by building the rows twice.
+    var scrolls = false
+    @State private var width: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -22,10 +25,16 @@ struct DiffFileCard: View {
             .padding(.horizontal, compact ? 10 : 14).padding(.vertical, compact ? 6 : 8)
             .background(RL.fileBar)
             .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if scrolls, $0 != width { width = $0 } }
             // Fits: full width. Wider than the card: the lines scroll sideways, each row as wide as the longest.
-            ViewThatFits(in: .horizontal) {
-                rows
-                ScrollView(.horizontal) { rows }.scrollBounceBehavior(.basedOnSize)
+            if scrolls {
+                // One set of rows: at least the card's width, as wide as the longest line when that is more.
+                ScrollView(.horizontal) { rows.frame(minWidth: width, alignment: .leading) }.scrollBounceBehavior(.basedOnSize)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    rows
+                    ScrollView(.horizontal) { rows }.scrollBounceBehavior(.basedOnSize)
+                }
             }
         }
         .resultCard()
@@ -41,7 +50,12 @@ struct DiffFileCard: View {
                     .overlay(alignment: .top) { Rectangle().fill(RL.border).frame(height: 1) }
                     .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
                 ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
-                    DiffLineView(path: file.path, line: line, compact: compact, model: model)
+                    let key = LineKey(file: file.path, line)
+                    // Plain values, so a change to one line's comments leaves the other lines' bodies alone.
+                    DiffLineView(path: file.path, line: line, compact: compact,
+                                 sent: key.flatMap { model.sentByLine[$0] } ?? [], drafts: key.flatMap { model.draftsByLine[$0] } ?? [],
+                                 composing: key != nil && model.composing == key, model: model)
+                        .equatable()
                 }
             }
         }
@@ -49,13 +63,19 @@ struct DiffFileCard: View {
 }
 
 /// A line of the diff, with the comments under it.
-private struct DiffLineView: View {
+private struct DiffLineView: View, Equatable {
     let path: String
     let line: DiffLine
     let compact: Bool
-    @Bindable var model: ResultModel
+    let sent: [SentComment]
+    let drafts: [CommentDraft]
+    let composing: Bool
+    let model: ResultModel
     @State private var hover = false
-    @FocusState private var focused: Bool
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.path == b.path && a.line == b.line && a.compact == b.compact && a.sent == b.sent && a.drafts == b.drafts && a.composing == b.composing
+    }
 
     var body: some View {
         let number: CGFloat = compact ? 28 : 42
@@ -71,7 +91,7 @@ private struct DiffLineView: View {
             .background(fill)
             .background(Color.white.opacity(hover ? 0.03 : 0))
             .overlay(alignment: .trailing) {
-                if let key, hover || model.composing == key {
+                if let key, hover || composing {
                     Button("Comment") { model.toggleComposer(key) }
                         .buttonStyle(.plain).font(RL.text(11)).foregroundStyle(RL.ink)
                         .padding(.horizontal, 8).padding(.vertical, 1)
@@ -84,9 +104,7 @@ private struct DiffLineView: View {
             .onHover { hover = $0 }
             .onTapGesture { if compact, let key { model.toggleComposer(key) } }
             if let key {
-                let sent = model.sentComments(on: key)
-                let drafts = model.drafts(on: key)
-                if !sent.isEmpty || !drafts.isEmpty || model.composing == key {
+                if !sent.isEmpty || !drafts.isEmpty || composing {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(sent) { c in
                             CommentCard(author: "You · line \(key.line)", detail: "Sent" + (c.createdAt.map { " · \(DisplayFormat.ago($0))" } ?? ""), text: c.text)
@@ -94,7 +112,7 @@ private struct DiffLineView: View {
                         ForEach(drafts) { d in
                             CommentCard(author: "You · line \(key.line)", detail: "Not sent yet", text: d.text) { model.removeDraft(d.id) }
                         }
-                        if model.composing == key { composer }
+                        if composing { LineComposer(model: model) }
                     }
                     .padding(.leading, number * 2 + 12).padding(.trailing, 14).padding(.top, 8).padding(.bottom, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -104,23 +122,6 @@ private struct DiffLineView: View {
                 }
             }
         }
-    }
-
-    private var composer: some View {
-        HStack(spacing: 8) {
-            TextField("Comment on this line…", text: $model.composerText)
-                .textFieldStyle(.plain).font(RL.text(13)).foregroundStyle(RL.ink)
-                .focused($focused)
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(RGB(0x171A19).color, in: RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(RGB(0x2F3231).color))
-                .onSubmit { model.commitComposer() }
-                .onAppear { focused = true }
-            Button("Add") { model.commitComposer() }
-                .buttonStyle(ResultButtonStyle(kind: .secondary, small: true))
-                .disabled(model.composerText.trimmingCharacters(in: .whitespaces).isEmpty)
-        }
-        .frame(maxWidth: 520)
     }
 
     private func gutter(_ n: Int?, _ width: CGFloat) -> some View {
@@ -147,6 +148,33 @@ private struct DiffLineView: View {
         case .del: RL.delInk
         case .context: RL.row
         }
+    }
+}
+
+/// The box a line comment is written in; it exists only while the composer is open on that line.
+private struct LineComposer: View {
+    @Bindable var model: ResultModel
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TextField("Comment on this line…", text: $model.composerText)
+                .textFieldStyle(.plain).font(RL.text(13)).foregroundStyle(RL.ink)
+                .focused($focused)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(RGB(0x171A19).color, in: RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(RGB(0x2F3231).color))
+                .onSubmit { model.commitComposer() }
+                .onAppear {
+                    guard model.composerWantsFocus else { return }
+                    model.composerWantsFocus = false
+                    focused = true
+                }
+            Button("Add") { model.commitComposer() }
+                .buttonStyle(ResultButtonStyle(kind: .secondary, small: true))
+                .disabled(model.composerText.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .frame(maxWidth: 520)
     }
 }
 
