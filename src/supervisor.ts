@@ -47,7 +47,7 @@ interface Version {
   dir: string;
 }
 
-const TAIL = 6;
+const TAIL = 20;
 
 export class Supervisor {
   private readonly o: Required<Omit<SupervisorOptions, "runnerArgs">> & { runnerArgs: string[] };
@@ -196,9 +196,10 @@ export class Supervisor {
     return null;
   }
 
+  /** Why, with the child's error line when it printed one (Node ends a crash with its version, not the error). */
   private withTail(why: string): string {
-    const last = this.tail.at(-1);
-    return last ? `${why}; last line: ${last.slice(0, 160)}` : why;
+    const line = [...this.tail].reverse().find((l) => /\b\w*Error\b|error:/i.test(l)) ?? this.tail.at(-1);
+    return line ? `${why}; ${line.slice(0, 160)}` : why;
   }
 
   /** Stops both children (the runner first, so it ends its sessions while the hub can still hear it). */

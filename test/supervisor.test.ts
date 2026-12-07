@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import { appendFileSync, readFileSync } from "node:fs";
 const dir = process.env.FAKE_DIR;
 const MODE = ${JSON.stringify(mode)};
-if (MODE === "crash") { console.error("boom at start"); process.exit(1); }
+if (MODE === "crash") { console.error("Error: boom at start"); console.error("Node.js v26"); process.exit(1); }
 appendFileSync(dir + "/started", process.env.HECATE_VERSION + "\\n");
 createServer((req, res) => {
   let body = "";
@@ -101,7 +101,7 @@ test("the supervisor moves to a newer commit only when nothing is mid-turn, and 
     await until(() => notes().length === 2, 8000);
     assert.deepEqual(notes().at(-1).outcome, "rolled_back");
     assert.equal(notes().at(-1).to, c);
-    assert.match(notes().at(-1).reason, /hub stopped as it started.*boom at start/);
+    assert.match(notes().at(-1).reason, /hub stopped as it started.*Error: boom at start\)?$/);
     assert.deepEqual(lines("started").slice(-1), [b], "the version before runs again");
     assert.ok(state().bad.includes(c));
     // One that comes up and then falls over while proving itself: the same.
