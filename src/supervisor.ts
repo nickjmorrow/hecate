@@ -64,6 +64,8 @@ export class Supervisor {
   private provingFailed: ((reason: string) => void) | null = null;
   private tail: string[] = [];
   private busyLogged = false;
+  /** "good:head" pairs already told about, so a blocked newest commit is mentioned once per run. */
+  private keptTold = new Set<string>();
 
   constructor(o: SupervisorOptions) {
     this.o = { log: (s) => console.log(s), pollMs: 30_000, upMs: 30_000, provingMs: 60_000, retryMs: 600_000, runnerArgs: [], exit: (c) => process.exit(c), ...o };
@@ -284,7 +286,8 @@ export class Supervisor {
 
   /** The version came up and stayed up: it is the good one now; the hub hears what changed since the last good one. */
   private async proven(v: Version, before: string | null) {
-    this.save({ good: v.sha });
+    const { [v.sha]: _, ...failed } = this.state().failed; // a retry that worked is no longer a failure
+    this.save({ good: v.sha, failed });
     this.prune([v.sha, ...(before && before !== v.sha ? [before] : [])]);
     this.phase = "running";
     if (before && before !== v.sha) await this.note({ from: before, to: v.sha, outcome: "updated" });
@@ -336,6 +339,16 @@ export class Supervisor {
       this.phase = "running";
       await this.note({ from: started.sha, to: failed.v.sha, outcome: "rolled_back", reason: failed.why });
     } else {
+      // The newest commit was skipped without trying (blocked), so nothing else says why the older version runs.
+      const key = `${started.sha}:${head}`;
+      if (head && head !== started.sha && started.sha === s.good && this.blocked(s, head) && !this.keptTold.has(key)) {
+        this.keptTold.add(key);
+        const at = s.failed[head];
+        const reason = s.bad.includes(head)
+          ? "kept the version before: the newest one failed twice and won't be tried again"
+          : `kept the version before: the newest one failed to start at ${at} and will be tried again later`;
+        await this.note({ from: started.sha, to: head, outcome: "rolled_back", reason });
+      }
       const why = await this.prove();
       if (why && s.good && s.good !== started.sha) {
         const prev = this.prepare(s.good);
