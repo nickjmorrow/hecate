@@ -15,6 +15,7 @@ import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf,
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
 import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { resultRoutes } from "./results.ts";
+import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes } from "./ship.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
@@ -34,6 +35,9 @@ export interface HubOptions {
   auth?: (token: string | undefined) => Role | null;
   /** Hecate's own checkout, whose project gets the first ship recipe once (default: OWN_REPO; null skips it). */
   shipSeedRepo?: string | null;
+  /** The time schedules are judged by, and the zone their times of day are in (tests). */
+  clock?: () => Date;
+  timeZone?: string;
 }
 
 type Handler = (req: IncomingMessage, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown | Promise<unknown>;
@@ -168,7 +172,7 @@ export function checkOptions(options: unknown): (Option & { picture?: unknown })
   });
 }
 
-export function createHub(opts: HubOptions): { server: Server; notify: () => void; sweep: () => Promise<number>; close: () => Promise<void> } {
+export function createHub(opts: HubOptions): { server: Server; notify: () => void; sweep: () => Promise<number>; tick: (now?: Date) => number; close: () => Promise<void> } {
   const { store, config } = opts;
   const auth = opts.auth ?? roleFor;
   const streams = new Set<ServerResponse>();
@@ -734,6 +738,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   resultRoutes(route, store);
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
   shipRoutes(route, store);
+  const timetable = scheduleRoutes(route, store, { checkSpec, briefText, given, clock: opts.clock, timeZone: opts.timeZone });
   route("GET", "/v1/setup", ["app"], () => setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel));
   route("GET", "/v1/graph", ["app"], () => graphView(store));
 
@@ -785,6 +790,15 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   return {
     server,
     notify,
+    /** Starts the tasks schedules have come due for; returns how many. */
+    tick: (now?: Date) => {
+      const n = timetable.tick(now);
+      if (n) {
+        applyRules(store);
+        notify();
+      }
+      return n;
+    },
     /** Proposes statuses (first run, quiet projects, ones set aside that came back to life). */
     sweep: async () => {
       const made = await sweep(store, config.inactiveAfterDays, chatAt);
