@@ -45,9 +45,12 @@ public struct HubClient: Sendable {
     public func board() async throws -> Board { try await send(request("GET", "/v1/board"), as: Board.self) }
     /// Every project folder with its Claude Code sessions.
     public func workspace() async throws -> Workspace { try await send(request("GET", "/v1/workspace"), as: Workspace.self) }
-    public func inbox(status: String = "open") async throws -> [InboxItem] {
+    /// `limit` asks the hub for no more than that many (the newest, for answered); nil gives its whole default list.
+    public func inbox(status: String = "open", limit: Int? = nil) async throws -> [InboxItem] {
         var r = request("GET", "/v1/inbox")
-        r.url = r.url?.appending(queryItems: [URLQueryItem(name: "status", value: status)])
+        var items = [URLQueryItem(name: "status", value: status)]
+        if let limit { items.append(URLQueryItem(name: "limit", value: String(limit))) }
+        r.url = r.url?.appending(queryItems: items)
         return try await send(r, as: [InboxItem].self)
     }
     public func events(project: String) async throws -> [HubEvent] {

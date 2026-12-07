@@ -1180,7 +1180,18 @@ export class Store {
 
   // Runner liveness
 
+  private beats = 0;
+
+  /**
+   * Rows written on this connection so far, not counting the runner's heartbeat writes. The hub compares it before and
+   * after a request: unchanged means nothing the app shows has changed (a claim that found nothing, a plain heartbeat).
+   */
+  changeCount(): number {
+    return Number((this.db.prepare("SELECT total_changes() AS n").get() as Row).n) - this.beats;
+  }
+
   runnerSeen(): void {
+    this.beats++;
     this.db
       .prepare("INSERT INTO runner (id, last_seen) VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(id) DO UPDATE SET last_seen = excluded.last_seen")
       .run();

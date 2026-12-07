@@ -31,6 +31,10 @@ public final class HubStore {
     /// Pictures in questions, by id: a picture never changes once stored, so each is fetched once.
     @ObservationIgnored private var pictures: [String: Data] = [:]
     private var streamTask: Task<Void, Never>?
+    private var minuteTask: Task<Void, Never>?
+    /// A refresh is running / another notice came while it ran (the stream's notices are folded into one more run).
+    private var refreshing = false
+    private var refreshAgain = false
 
     public init() {
         if let (url, token) = Credentials.load() { client = HubClient(baseURL: url, token: token) }
@@ -60,14 +64,24 @@ public final class HubStore {
 
     public func start() {
         streamTask?.cancel()
+        minuteTask?.cancel()
         guard let client else { return }
+        // Times the hub works out from its clock (a stale question, "limited until", the month's spend) and the "2 min ago"
+        // texts change with no write, and idle polling no longer makes the hub say so. So once a minute everything is read
+        // again and the board is put in even when nothing but the clock changed, which redraws the views reading it.
+        minuteTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                if !Task.isCancelled { await self?.refreshOnce(force: true) }
+            }
+        }
         streamTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
                 do {
                     try await client.stream { [weak self] in
                         await self?.setLive(true)
-                        await self?.refresh()
+                        await self?.noticeArrived()
                     }
                 } catch {}
                 await self?.setLive(false)
@@ -79,21 +93,49 @@ public final class HubStore {
     public func stop() {
         streamTask?.cancel()
         streamTask = nil
+        minuteTask?.cancel()
+        minuteTask = nil
         live = false
     }
 
     private func setLive(_ value: Bool) { live = value }
 
-    public func refresh() async {
+    /// A notice from the stream. It returns at once, so the stream keeps being read: notices that come while a refresh
+    /// runs are folded into one more run when it ends (a burst costs one refresh and one trailing one).
+    func noticeArrived() {
+        refreshAgain = true
+        guard !refreshing else { return }
+        refreshing = true
+        Task { [weak self] in
+            while let self, refreshAgain {
+                refreshAgain = false
+                await refresh()
+            }
+            self?.refreshing = false
+        }
+    }
+
+    /// Reads everything again, now (pull to refresh, after his own change).
+    public func refresh() async { await refreshOnce() }
+
+    /// Puts a freshly read board in, unless nothing shown changed (and `force` is off).
+    func adopt(_ board: Board, force: Bool) {
+        if force || !board.sameShown(as: self.board) { self.board = board }
+    }
+
+    /// `force`: the board goes in even when nothing shown changed (its clock moved, so views redraw).
+    func refreshOnce(force: Bool = false) async {
         guard let client else { return }
         do {
             async let b = client.board()
             async let open = client.inbox(status: "open")
-            async let done = client.inbox(status: "answered")
+            async let done = client.inbox(status: "answered", limit: 20)
             async let talk = client.chat()
             let (board, inbox, answered, chat) = try await (b, open, done, talk)
             if chat != self.chat { self.chat = chat }
-            if board != self.board { self.board = board }
+            // `at` and `runner.lastSeen` change on every read and are drawn nowhere: ignoring them, an unchanged
+            // board is not assigned, so views reading it are not redrawn for nothing.
+            adopt(board, force: force)
             if inbox != self.inbox { self.inbox = inbox }
             let recent = Array(answered.prefix(20))
             if recent != self.answered { self.answered = recent }
