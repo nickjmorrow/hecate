@@ -1,0 +1,266 @@
+// Ship it: after a task passes, Hecate runs the project's ship recipe (his own short list of shell commands: build,
+// install, deploy, push) on his Ship button, or on its own when he turned auto-ship on (off by default). Recipes are
+// data he reads and edits in the app; no worker can write one. The runner runs the steps (src/runner/ship.ts) and
+// refuses a push to a public repo when the privacy check hits; this file keeps the record of each run.
+import { randomUUID } from "node:crypto";
+import { HttpError, type Store } from "./db.ts";
+import { isOwnRepo } from "../runner/selfrepo.ts";
+import type { Role } from "./config.ts";
+import type { Ship, ShipRecipe, ShipRun, ShipState, ShipStep } from "../shared/types.ts";
+
+export const MAX_STEPS = 12;
+export const MAX_COMMAND = 500;
+/** Output kept per step: its last lines. */
+export const TAIL_LINES = 30;
+const MAX_TAIL = 8000;
+const MAX_NOTE = 1500;
+
+/** The first recipe for Hecate's own repo: bring the task's branch in, check everything, build the Mac app. */
+export const OWN_RECIPE = [
+  'git merge-base --is-ancestor "$HECATE_COMMIT" HEAD || git merge --ff-only "$HECATE_BRANCH"',
+  "npm test",
+  "app/scripts/check",
+  "app/scripts/build-mac.sh",
+];
+
+type Row = Record<string, unknown>;
+
+/** A reply with a status other than 200 (the server sends `body` with it). */
+export class Reply {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(status: number, body: unknown) {
+    this.status = status;
+    this.body = body;
+  }
+}
+
+function fail(status: number, message: string): never {
+  throw new HttpError(status, message);
+}
+
+const toShip = (r: Row): Ship => ({
+  id: String(r.id),
+  taskId: String(r.task_id),
+  projectId: String(r.project_id),
+  trigger: r.via as Ship["trigger"],
+  state: r.state as ShipState,
+  plan: JSON.parse(String(r.plan)),
+  steps: JSON.parse(String(r.steps)),
+  note: r.note == null ? null : String(r.note),
+  createdAt: String(r.created_at),
+  startedAt: r.started_at == null ? null : String(r.started_at),
+  finishedAt: r.finished_at == null ? null : String(r.finished_at),
+});
+
+/**
+ * Hecate's own repo gets its first recipe from here, once: only while the project has none (an emptied recipe is
+ * still his, never refilled). `own` null skips it (tests).
+ */
+export function seedOwnRecipe(store: Store, own: string | null): string | null {
+  if (!own) return null;
+  for (const p of store.projects()) {
+    if (!isOwnRepo(p.path, own)) continue;
+    const made = store.db.prepare("INSERT INTO ship_recipes (project_id, steps) VALUES (?, ?) ON CONFLICT(project_id) DO NOTHING").run(p.id, JSON.stringify(OWN_RECIPE));
+    return Number(made.changes) ? p.id : null;
+  }
+  return null;
+}
+
+export function recipe(store: Store, projectId: string): ShipRecipe {
+  const r = store.db.prepare("SELECT * FROM ship_recipes WHERE project_id = ?").get(projectId) as Row | undefined;
+  if (!r) return { steps: [], autoShip: false, privacyCheck: null, updatedAt: null };
+  return { steps: JSON.parse(String(r.steps)), autoShip: r.auto_ship === 1, privacyCheck: r.privacy_check == null ? null : String(r.privacy_check), updatedAt: String(r.updated_at) };
+}
+
+/** A command he typed: one line, not empty, not too long. */
+const command = (v: unknown, name: string): string => {
+  if (typeof v !== "string" || !v.trim()) fail(400, `${name} must be a command (text, not empty)`);
+  if (v.length > MAX_COMMAND) fail(400, `${name} is longer than ${MAX_COMMAND} characters`);
+  if (/[\0\n\r]/.test(v)) fail(400, `${name} must be one line`);
+  return v.trim();
+};
+
+/** The recipe from his app, checked. Anything else is refused with what's wrong in words. */
+export function checkRecipe(b: any): Omit<ShipRecipe, "updatedAt"> {
+  if (!b || typeof b !== "object") fail(400, "send {steps, autoShip, privacyCheck}");
+  const extra = Object.keys(b).filter((k) => !["steps", "autoShip", "privacyCheck"].includes(k));
+  if (extra.length) fail(400, `unknown field ${extra[0]}: a recipe has only steps, autoShip and privacyCheck`);
+  if (!Array.isArray(b.steps) || b.steps.length > MAX_STEPS) fail(400, `steps must be a list of up to ${MAX_STEPS} commands`);
+  const steps = b.steps.map((s: unknown, i: number) => command(s, `step ${i + 1}`));
+  if (typeof b.autoShip !== "boolean") fail(400, "autoShip must be true or false");
+  const privacyCheck = b.privacyCheck === null || b.privacyCheck === undefined ? null : command(b.privacyCheck, "privacyCheck");
+  return { steps, autoShip: b.autoShip, privacyCheck };
+}
+
+export function setRecipe(store: Store, projectId: string, r: Omit<ShipRecipe, "updatedAt">): void {
+  store.db
+    .prepare(
+      `INSERT INTO ship_recipes (project_id, steps, auto_ship, privacy_check) VALUES (?, ?, ?, ?)
+       ON CONFLICT(project_id) DO UPDATE SET steps = excluded.steps, auto_ship = excluded.auto_ship, privacy_check = excluded.privacy_check,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
+    )
+    .run(projectId, JSON.stringify(r.steps), r.autoShip ? 1 : 0, r.privacyCheck);
+}
+
+export function ship(store: Store, id: string): Ship | null {
+  const r = store.db.prepare("SELECT * FROM ships WHERE id = ?").get(id) as Row | undefined;
+  return r ? toShip(r) : null;
+}
+
+/** Newest first. */
+export function ships(store: Store, where: { projectId?: string; taskId?: string }, limit = 10): Ship[] {
+  const [col, v] = where.taskId ? ["task_id", where.taskId] : ["project_id", where.projectId!];
+  return (store.db.prepare(`SELECT * FROM ships WHERE ${col} = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(v, limit) as Row[]).map(toShip);
+}
+
+/** The task's task_done, when it finished with a pass (its last verdict a pass); null otherwise. */
+function passedDone(store: Store, taskId: string): Record<string, unknown> | null {
+  const last = (kind: string) => store.db.prepare("SELECT data FROM events WHERE task_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1").get(taskId, kind) as Row | undefined;
+  const done = last("task_done");
+  const verdict = last("verdict");
+  if (!done || !verdict || JSON.parse(String(verdict.data)).result !== "pass") return null;
+  return JSON.parse(String(done.data));
+}
+
+/** Why the task can't be shipped now, in words; null when it can. */
+export function cannotShip(store: Store, taskId: string): string | null {
+  const task = store.task(taskId);
+  if (!task) return "no such task";
+  const project = store.project(task.projectId)!;
+  if (task.chat || !passedDone(store, taskId)) return "This task didn't finish with a pass, so there is nothing to ship.";
+  if (!recipe(store, project.id).steps.length) return `${project.name} has no ship recipe yet: add its steps first.`;
+  if (store.db.prepare("SELECT 1 FROM ships WHERE project_id = ? AND state IN ('queued','running')").get(project.id)) {
+    return `A ship is already queued or running for ${project.name}: wait for it to finish.`;
+  }
+  const lastShip = ships(store, { taskId }, 1)[0];
+  if (lastShip && lastShip.state === "passed") return "This task was already shipped. It can be shipped again only after a ship of it fails or is refused.";
+  return null;
+}
+
+/** Queues a ship of the task with the project's recipe as it is now. */
+export function requestShip(store: Store, taskId: string, trigger: Ship["trigger"]): Ship {
+  return store.tx(() => {
+    const why = cannotShip(store, taskId);
+    if (why) fail(why === "no such task" ? 404 : 409, why);
+    const task = store.task(taskId)!;
+    const id = randomUUID();
+    store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan) VALUES (?, ?, ?, ?, ?)").run(id, taskId, task.projectId, trigger, JSON.stringify(recipe(store, task.projectId).steps));
+    return ship(store, id)!;
+  });
+}
+
+/** After a task_done: a passed task in a project with auto-ship on (and steps) is queued to ship. Otherwise nothing. */
+export function autoShip(store: Store, taskId: string): Ship | null {
+  const task = store.task(taskId);
+  if (!task || !recipe(store, task.projectId).autoShip || cannotShip(store, taskId)) return null;
+  return requestShip(store, taskId, "auto");
+}
+
+const KINDS: Record<"passed" | "failed" | "refused", "ship_done" | "ship_failed" | "ship_refused"> = { passed: "ship_done", failed: "ship_failed", refused: "ship_refused" };
+
+/** Hands the oldest queued ship to the runner, with what it needs to run it; one at a time per project. */
+export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
+  return store.tx(() => {
+    const r = store.db
+      .prepare(
+        `SELECT * FROM ships s WHERE state = 'queued'
+           AND NOT EXISTS (SELECT 1 FROM ships o WHERE o.project_id = s.project_id AND o.state = 'running')
+         ORDER BY created_at, rowid LIMIT 1`,
+      )
+      .get() as Row | undefined;
+    if (!r) return null;
+    const s = toShip(r);
+    const project = store.project(s.projectId)!;
+    const done = passedDone(store, s.taskId) ?? {};
+    // Only well-formed values reach his shell's environment.
+    const commit = typeof done.commit === "string" && /^[0-9a-f]{7,64}$/.test(done.commit) ? done.commit : "";
+    const branch = typeof done.branch === "string" && /^hecate\/[0-9a-f-]{1,36}$/.test(done.branch) ? done.branch : "";
+    store.db.prepare("UPDATE ships SET state = 'running', started_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(s.id);
+    store.addEvent({ projectId: s.projectId, taskId: s.taskId, kind: "ship_started", data: { shipId: s.id, trigger: s.trigger } });
+    return {
+      ship: ship(store, s.id)!,
+      run: {
+        path: project.path,
+        steps: s.plan,
+        privacyCheck: recipe(store, s.projectId).privacyCheck,
+        env: { HECATE_TASK: s.taskId, HECATE_COMMIT: commit, HECATE_BRANCH: branch, HECATE_PROJECT: s.projectId },
+      },
+    };
+  });
+}
+
+const running = (store: Store, id: string): Ship => {
+  const s = ship(store, id) ?? fail(404, "no such ship");
+  if (s.state !== "running") fail(409, `the ship is ${s.state}, not running`);
+  return s;
+};
+
+/** One step's result, from the runner. */
+export function checkStep(b: any): ShipStep {
+  if (!b || typeof b.run !== "string" || !b.run) fail(400, "run must be the step's command");
+  if (!(b.exit === null || Number.isInteger(b.exit))) fail(400, "exit must be a whole number or null");
+  if (typeof b.tail !== "string") fail(400, "tail must be text");
+  if (typeof b.ms !== "number" || !(b.ms >= 0)) fail(400, "ms must be a number >= 0");
+  const tail = b.tail.split("\n").slice(-TAIL_LINES).join("\n").slice(-MAX_TAIL);
+  return { run: b.run.slice(0, MAX_COMMAND), exit: b.exit, tail, ms: Math.round(b.ms) };
+}
+
+export function addStep(store: Store, id: string, step: ShipStep): Ship {
+  return store.tx(() => {
+    const s = running(store, id);
+    store.db.prepare("UPDATE ships SET steps = ? WHERE id = ?").run(JSON.stringify([...s.steps, step]), id);
+    return ship(store, id)!;
+  });
+}
+
+/** Ends a running ship: passed, failed (a step's exit) or refused (the privacy gate), with an event on the task. */
+export function finishShip(store: Store, id: string, x: { state: "passed" | "failed" | "refused"; note?: string | null; step?: number | null }): Ship {
+  return store.tx(() => {
+    const s = running(store, id);
+    const note = x.note?.trim() ? x.note.trim().slice(0, MAX_NOTE) : null;
+    store.db.prepare("UPDATE ships SET state = ?, note = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(x.state, note, id);
+    const data: Record<string, unknown> = { shipId: id, trigger: s.trigger };
+    if (x.step != null) data.step = x.step;
+    if (note) data.note = note;
+    store.addEvent({ projectId: s.projectId, taskId: s.taskId, kind: KINDS[x.state], data });
+    return ship(store, id)!;
+  });
+}
+
+/** After a runner restart: ships it was running are failed, never run again (a half-run deploy is his to look at). */
+export function abandonRunning(store: Store): number {
+  const rows = store.db.prepare("SELECT id FROM ships WHERE state = 'running'").all() as Row[];
+  for (const r of rows) finishShip(store, String(r.id), { state: "failed", note: "The runner stopped in the middle of this ship, so it was not finished. Look at what ran before shipping it again." });
+  return rows.length;
+}
+
+type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown) => void;
+
+export function shipRoutes(route: RouteFn, store: Store): void {
+  const project = (id: string) => store.project(id) ?? fail(404, "no such project");
+  const view = (id: string) => ({ ...recipe(store, id), ships: ships(store, { projectId: id }, 10) });
+
+  route("GET", "/v1/projects/:id/ship", ["app", "runner"], (_r, _b, p) => view(project(p.id).id));
+  // Only his app writes a recipe: a worker's session runs under the runner, whose token can't.
+  route("PUT", "/v1/projects/:id/ship", ["app"], (_r, b, p) => {
+    const id = project(p.id).id;
+    setRecipe(store, id, checkRecipe(b));
+    return view(id);
+  });
+  route("POST", "/v1/tasks/:id/ship", ["app"], (_r, _b, p) => new Reply(201, { ship: requestShip(store, p.id, "button") }));
+  route("GET", "/v1/tasks/:id/ships", ["app", "runner"], (_r, _b, p) => {
+    if (!store.task(p.id)) fail(404, "no such task");
+    return { ships: ships(store, { taskId: p.id }, 50) };
+  });
+
+  // The runner's side: take the next ship, report each step, end it.
+  route("POST", "/v1/ships/claim", ["runner"], () => claimShip(store) ?? { ship: null, run: null });
+  route("POST", "/v1/ships/:id/steps", ["runner"], (_r, b, p) => ({ ship: addStep(store, p.id, checkStep(b)) }));
+  route("POST", "/v1/ships/:id/finish", ["runner"], (_r, b, p) => {
+    if (!["passed", "failed", "refused"].includes(b.state)) fail(400, "state must be passed, failed or refused");
+    if (b.note != null && typeof b.note !== "string") fail(400, "note must be text");
+    if (b.step != null && !(Number.isInteger(b.step) && b.step >= 0)) fail(400, "step must be a step's index");
+    return { ship: finishShip(store, p.id, { state: b.state, note: b.note ?? null, step: b.step ?? null }) };
+  });
+}

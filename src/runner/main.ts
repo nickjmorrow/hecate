@@ -15,11 +15,15 @@ import { listModels } from "./models.ts";
 import { haikuClassifier } from "./classify.ts";
 import { RULES, type Classifier } from "../shared/models.ts";
 import { Billing } from "./billing.ts";
+import { runShip, type Lookup } from "./ship.ts";
+import type { Ship, ShipRun } from "../shared/types.ts";
 
 const MODEL_LIST_TRIES = 5;
 const MODEL_LIST_RETRY_MS = 60_000;
 /** How long a drain waits for the orchestrator's look for work to end before it counts as a turn. */
 const ORCH_LOOK_MS = 3000;
+/** Ships run at once (each in a different project). */
+const MAX_SHIPS = 2;
 
 /** An empty folder the model list and the classifier run in (they read and write nothing there). */
 function modelsDir(): string {
@@ -62,6 +66,8 @@ export interface StartRunner {
   log?: (s: string) => void;
   /** Called once the hub has taken this runner's start (the supervisor's sign that it came up). */
   onReady?: () => void;
+  /** How a ship asks whether a GitHub repo is private (default: gh, as him). For tests. */
+  shipLookup?: Lookup;
 }
 
 /**
@@ -158,10 +164,33 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
       .finally(() => running.delete(task.id));
     running.set(task.id, { abort, done });
   };
+  // Ships: his recipes, run after a task passes (src/runner/ship.ts). One at a time per project (the hub hands out
+  // one per project); they count as busy for a reload, so a reload never cuts one.
+  const shipping = new Map<string, { abort: AbortController; done: Promise<unknown> }>();
+  const shipTick = async () => {
+    if (stopped || draining || !ready || shipping.size >= MAX_SHIPS) return;
+    let claimed: { ship: Ship | null; run: ShipRun | null };
+    try {
+      claimed = await hub.call("POST", "/v1/ships/claim", {});
+    } catch {
+      return; // hub not up yet
+    }
+    const { ship, run } = claimed;
+    if (!ship || !run) return;
+    log(`[${ship.projectId}] shipping task ${ship.taskId.slice(0, 8)} (${run.steps.length} step${run.steps.length === 1 ? "" : "s"})`);
+    const abort = new AbortController();
+    const done = runShip(hub, ship, run, { lookup: o.shipLookup, signal: abort.signal })
+      .then((how) => log(`[${ship.projectId}] ship ${ship.id.slice(0, 8)} ${how}`))
+      .catch((e) => log(`[${ship.projectId}] ship ${ship.id.slice(0, 8)} could not report: ${e instanceof Error ? e.message : e}`))
+      .finally(() => shipping.delete(ship.id));
+    shipping.set(ship.id, { abort, done });
+  };
+
   const poll = setInterval(() => {
-    const t = tick();
-    ticking.add(t);
-    void t.finally(() => ticking.delete(t));
+    for (const t of [tick(), shipTick()]) {
+      ticking.add(t);
+      void t.finally(() => ticking.delete(t));
+    }
   }, o.pollMs ?? 1000);
 
   /** Tells the hub the models Claude Code offers; tried again a few times if Claude Code or the hub isn't ready. */
@@ -195,7 +224,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
       await Promise.all(ticking); // a claim already asked for lands in `running` before the count
       // The orchestrator's poll looks for work every second; a look ends at once, a turn doesn't.
       if (orchBusy) await Promise.race([orchBusy, new Promise((r) => setTimeout(r, ORCH_LOOK_MS))]);
-      return running.size + (orchBusy ? 1 : 0);
+      return running.size + shipping.size + (orchBusy ? 1 : 0);
     },
     async stop() {
       stopped = true;
@@ -203,8 +232,8 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
       clearInterval(heartbeat);
       if (orchPoll) clearInterval(orchPoll);
       orchAbort.abort();
-      for (const r of running.values()) r.abort.abort();
-      await Promise.all([...running.values()].map((r) => r.done));
+      for (const r of [...running.values(), ...shipping.values()]) r.abort.abort();
+      await Promise.all([...running.values(), ...shipping.values()].map((r) => r.done));
       await orchBusy;
     },
   };

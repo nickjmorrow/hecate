@@ -264,6 +264,34 @@ CREATE TABLE IF NOT EXISTS updates (
   seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0,1))
 );
 
+-- Each project's ship recipe: his commands (build, install, deploy, push), run after a task passes. Written only
+-- from his app (and once by the hub for Hecate's own repo), never by a worker (src/hub/ship.ts).
+CREATE TABLE IF NOT EXISTS ship_recipes (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id),
+  steps TEXT NOT NULL CHECK (json_valid(steps) AND json_type(steps) = 'array'),
+  auto_ship INTEGER NOT NULL DEFAULT 0 CHECK (auto_ship IN (0,1)),
+  privacy_check TEXT,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+-- Each run of a recipe for a passed task (via: his Ship button or auto-ship), with what each step did.
+CREATE TABLE IF NOT EXISTS ships (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  via TEXT NOT NULL CHECK (via IN ('button','auto')),
+  state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','passed','failed','refused')),
+  plan TEXT NOT NULL CHECK (json_valid(plan)),
+  steps TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(steps)),
+  note TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  started_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ships_by_project ON ships(project_id, created_at);
+CREATE INDEX IF NOT EXISTS ships_by_task ON ships(task_id, created_at);
+-- One ship at a time per project.
+CREATE UNIQUE INDEX IF NOT EXISTS ships_one_open ON ships(project_id) WHERE state IN ('queued','running');
+
 CREATE TABLE IF NOT EXISTS runner (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   last_seen TEXT NOT NULL
