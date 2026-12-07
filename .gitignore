@@ -28,3 +28,6 @@ app/App/build*.noindex/
 
 # Clones Hecate works on itself in
 .worktrees/
+
+# Agent worktrees made while building Hecate
+.claude/worktrees/
