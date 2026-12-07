@@ -221,6 +221,18 @@ struct ProjectPage: View {
                     }
                 }
             }
+            #if !os(macOS)
+                // The ship recipe: its commands, the privacy check and shipping on its own.
+                NavigationLink { ShipRecipePage(projectId: projectID) } label: {
+                    HStack {
+                        Label("Ship recipe", systemImage: "shippingbox").textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
+                        Spacer(minLength: Space.s)
+                        Image(systemName: "chevron.right").textRole(.fine).foregroundStyle(ThemeColor.dim)
+                    }
+                    .cardSurface(.compact)
+                }
+                .buttonStyle(.plain)
+            #endif
             if !events.isEmpty {
                 VStack(alignment: .leading, spacing: Space.s) {
                     SectionLabel("Activity")

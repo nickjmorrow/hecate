@@ -74,8 +74,9 @@ public enum EventText {
         case "inbox_opened", "task_sent_back", "budget_blocked", "plan_limited": .warning
         case "inbox_answered", "tool_use", "assistant_text", "session_started": .info
         case "verdict": e.data["result"]?.string == "pass" ? .done : .danger
-        case "task_done": .done
-        case "task_failed", "tool_denied": .danger
+        case "task_done", "ship_done": .done
+        case "task_failed", "tool_denied", "ship_failed", "ship_refused": .danger
+        case "ship_started": .accent
         case "user_message": .info
         case "verify_started": .accent
         default: .neutral
@@ -98,10 +99,22 @@ public enum EventText {
         }
     }
 
+    /// A ship's start and end, in plain words.
+    static func shipLine(_ e: HubEvent) -> (title: String, detail: String?)? {
+        let d = e.data
+        switch e.kind {
+        case "ship_started": return ((d["trigger"]?.string == "auto") ? "Shipping on its own" : "Shipping", d["note"]?.string)
+        case "ship_done": return ("Shipped", d["note"]?.string ?? d["summary"]?.string)
+        case "ship_failed": return ("Ship failed", d["note"]?.string ?? d["reason"]?.string)
+        case "ship_refused": return ("Ship refused", d["note"]?.string ?? d["reason"]?.string)
+        default: return nil
+        }
+    }
+
     public static func line(_ e: HubEvent) -> (title: String, detail: String?) {
         let d = e.data
         let role = d["role"]?.string == "verifier" ? "Verifier" : "Agent"
-        if let line = sessionLine(e) { return line }
+        if let line = sessionLine(e) ?? shipLine(e) { return line }
         switch e.kind {
         case "task_queued": return ("Task queued", d["brief"]?.string)
         case "task_claimed": return ("Task started", nil)

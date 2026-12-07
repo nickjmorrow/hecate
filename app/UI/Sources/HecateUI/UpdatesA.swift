@@ -243,7 +243,7 @@
     }
 
     /// The design's small switch: 36 by 20, blue when on.
-    private struct SwitchA: View {
+    struct SwitchA: View {
         let on: Bool
         let label: String
         let toggle: () -> Void

@@ -18,6 +18,8 @@
         @State private var nextModel: String?
         /// One of his Claude Code chats, open in a sheet.
         @State private var openChat: ClaudeChat?
+        /// The project's ship recipe, in a sheet.
+        @State private var shipRecipe = false
         /// The messages showing, for the place kept across an automatic reload; and the one to scroll back to.
         @State private var showing: Set<Int> = []
         @State private var resumeAt: Int?
@@ -35,6 +37,7 @@
             }
             .background(LookA.window)
             .sheet(item: $openChat) { ChatSheetA(projectID: projectID, chat: $0).environment(store) }
+            .sheet(isPresented: $shipRecipe) { ShipRecipeSheetA(projectId: projectID, projectName: store.project(projectID)?.name ?? projectID).environment(store) }
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)") {
                 if let client = store.client, let e = try? await client.latestEvents(project: projectID, count: Self.shown) {
                     events = e
@@ -54,6 +57,14 @@
                 HStack(spacing: 14) {
                     Text([Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
                     ChatsButtonA(projectID: p.id, open: $openChat)
+                    Button { shipRecipe = true } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "shippingbox").font(LookA.icon(10, .bold))
+                            Text("Ship recipe")
+                        }
+                    }
+                    .buttonStyle(ActionButtonA(kind: .stop))
+                    .help("The commands that ship this project's finished tasks")
                     if let task = p.taskId, !taskOpen(p), p.state.canRetry {
                         Button {
                             Task {
@@ -111,7 +122,7 @@
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         ForEach(items) { item in
-                            TranscriptRow(item: item, project: p.name)
+                            TranscriptRow(item: item, project: p.name, resultTask: resultTask(item))
                                 .onScrollVisibilityChange(threshold: 0.3) { seen in
                                     if seen { showing.insert(item.id) } else { showing.remove(item.id) }
                                     Place.shared.anchors[placeKey] = items.first { showing.contains($0.id) }.map { String($0.id) }
@@ -143,6 +154,15 @@
                     resumeAt = Place.shared.takeAnchor(placeKey).flatMap(Int.init)
                     scroll(proxy, items)
                 }
+            }
+        }
+
+        /// The task a check or a finished task belongs to, for "Open result".
+        private func resultTask(_ item: TranscriptItem) -> String? {
+            switch item {
+            case .verdict: events.first { $0.seq == item.id }?.taskId
+            case let .note(_, _, _, kind) where kind == "task_done": events.first { $0.seq == item.id }?.taskId
+            default: nil
             }
         }
 
@@ -209,8 +229,21 @@
         @Environment(\.self) private var environment
         let item: TranscriptItem
         let project: String
+        /// Set on a check's verdict and a finished task: the task whose result "Open result" shows.
+        var resultTask: String?
 
         var body: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                row
+                if let resultTask {
+                    Button("Open result") { store.openResult = ResultTarget(resultTask) }
+                        .buttonStyle(.plain).font(LookA.text(12, .medium)).foregroundStyle(LookA.working)
+                        .padding(.leading, 12)
+                }
+            }
+        }
+
+        @ViewBuilder private var row: some View {
             switch item {
             case let .owner(_, text):
                 UserBubbleA(text: text)
@@ -229,7 +262,7 @@
             case let .verdict(_, passed, text, _):
                 ToolRowA(symbol: passed ? "checkmark.seal" : "xmark.seal", title: passed ? "Check passed" : "Check failed", detail: text)
             case let .note(_, title, detail, kind):
-                ToolRowA(symbol: kind == "task_stopped" ? "stop" : kind == "task_done" ? "checkmark" : "exclamationmark.triangle", title: title, detail: detail)
+                ToolRowA(symbol: Self.noteSymbol(kind), title: title, detail: detail)
             }
         }
 
@@ -241,6 +274,15 @@
                 out[run.range].backgroundColor = LookA.tool.resolve(in: environment)
             }
             return out
+        }
+
+        private static func noteSymbol(_ kind: String) -> String {
+            switch kind {
+            case "task_stopped": "stop"
+            case "task_done": "checkmark"
+            case "ship_started", "ship_done": "shippingbox"
+            default: "exclamationmark.triangle"
+            }
         }
 
         private static func symbol(_ title: String) -> String {
