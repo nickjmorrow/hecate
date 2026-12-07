@@ -5,6 +5,8 @@ import SwiftUI
 @main
 struct HecateApp: App {
     @State private var store = HubStore()
+    @Environment(\.scenePhase) private var scenePhase
+    @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
 
     init() { SharedTheme.appDefault = .hecate }
 
@@ -13,6 +15,12 @@ struct HecateApp: App {
             RootView()
                 .environment(store)
                 .sharedTheme(.hecate)
+                // A notification, with answer buttons, for each new question or approval while Hecate isn't in front.
+                // Only once the hub has answered: what was already waiting is history.
+                .onChange(of: store.board == nil ? nil : store.inbox, initial: true) {
+                    Notifier.shared.heard(store)
+                }
+                .onChange(of: scenePhase) { if scenePhase == .background { Notifier.shared.enteredBackground() } }
         }
     }
 }

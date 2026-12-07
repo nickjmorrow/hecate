@@ -374,6 +374,11 @@ function toTask(r: Row): Task {
 
 export class Store {
   readonly db: DatabaseSync;
+  /** Called (not awaited) with each inbox item as it opens; phone push listens here. */
+  private inboxListeners: ((item: InboxItem) => unknown)[] = [];
+  onInbox(fn: (item: InboxItem) => unknown): void {
+    this.inboxListeners.push(fn);
+  }
 
   constructor(file: string) {
     this.db = new DatabaseSync(file);
@@ -1005,7 +1010,9 @@ export class Store {
           x.image ?? null,
         );
       this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
-      return this.item(id)!;
+      const item = this.item(id)!;
+      for (const fn of this.inboxListeners) Promise.resolve().then(() => fn(item)).catch(() => {});
+      return item;
     });
   }
 

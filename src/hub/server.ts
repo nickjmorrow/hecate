@@ -15,6 +15,7 @@ import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf,
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
 import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { resultRoutes } from "./results.ts";
+import { pushRoutes, type PushOptions } from "./push.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes } from "./ship.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
@@ -35,6 +36,8 @@ export interface HubOptions {
   auth?: (token: string | undefined) => Role | null;
   /** Hecate's own checkout, whose project gets the first ship recipe once (default: OWN_REPO; null skips it). */
   shipSeedRepo?: string | null;
+  /** Where phone push reaches APNs (tests only). */
+  push?: PushOptions;
   /** The time schedules are judged by, and the zone their times of day are in (tests). */
   clock?: () => Date;
   timeZone?: string;
@@ -741,6 +744,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   resultRoutes(route, store);
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
   shipRoutes(route, store);
+  pushRoutes(route, store, config, opts.push);
   const timetable = scheduleRoutes(route, store, { checkSpec, briefText, given, checkBrief, clock: opts.clock, timeZone: opts.timeZone });
   route("GET", "/v1/setup", ["app"], () => setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel));
   route("GET", "/v1/graph", ["app"], () => graphView(store));

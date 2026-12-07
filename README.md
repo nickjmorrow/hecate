@@ -95,8 +95,25 @@ Hub data lives in `~/.hecate/` (database, token hashes). Settings go in `~/.heca
 | `projectsDir` | Folder whose subfolders are listed as projects, with their Claude Code sessions | `~/Projects` |
 | `orchestratorModel` | The orchestrator's model | `claude-sonnet-5-5` |
 | `orchestratorTurnCapUsd` | Most one request to the orchestrator may spend | `0.5` |
+| `push.enabled` | Phone push: send an alert to the iPhone when a question or approval opens (see below) | `false` |
+| `push.keyFile`, `push.keyId`, `push.teamId`, `push.topic` | The APNs key (`.p8`, mode 600), its key id, your Apple team id, and the app's bundle id | `~/.hecate/apns-key.p8`, empty, empty, empty |
 
 `HECATE_HOME` moves `~/.hecate`. The hub has no accounts and no TLS of its own: keep it on localhost, or put it behind a private network (for example `tailscale serve`, never a public tunnel) so only your devices reach it.
+
+### Notifications and phone push
+
+Both apps show a silent notification for each new question or approval while Hecate isn't in front, with the answers as buttons: an approval has Yes / No / Open, a question of two or three options has one button per option (the suggested one first) and Open, anything else has Open only. A button answers through the hub in the background and clears the notification; if it can't, a quiet "Couldn't answer: open Hecate" follows. On the iPhone this runs while iOS lets the app run, with no push needed.
+
+**Phone push** (off by default) also reaches a closed app. The hub sends the alert to Apple (`api.push.apple.com`, or the sandbox host for development builds) over HTTP/2, signed with an ES256 token from your APNs key; nothing is sent, and no connection is made, while `push.enabled` is false. An approval's alert carries the Yes / No / Open buttons; a question's carries Open only, since its options aren't known to the phone ahead of time. To turn it on:
+
+1. In your Apple developer account, enable Push Notifications for the app's ID.
+2. Create an APNs key (Keys, Apple Push Notifications service) and download the `.p8`. Note its key id and your team id.
+3. Put it on the hub's Mac: `install -m 600 AuthKey_XXXX.p8 ~/.hecate/apns-key.p8`.
+4. In `~/.hecate/config.json` set `"push": { "enabled": true, "keyId": "…", "teamId": "…", "topic": "<the app's bundle id>" }`, and restart the hub.
+5. Add the `aps-environment` entitlement to the iPhone target in `app/App/project.yml` (an `entitlements` block with `aps-environment: development`, or `production` for a release build), then rebuild with `app/scripts/build-ios.sh device <device-id>`.
+6. On the phone, open the More tab and turn on "Phone notifications". Without the entitlement the app says "Push needs setup on the Mac: see README".
+
+The phone registers its token at `POST /v1/devices/push` (`{token, platform: "ios", env: "sandbox"|"production"}`) and `DELETE /v1/devices/push` removes it; both need an app token. The key and the tokens are never logged.
 
 ### Build the apps
 
