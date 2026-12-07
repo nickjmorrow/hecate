@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classify, namesHecate } from "../src/runner/guard.ts";
-import { SECRETISH, copiedFile, skipName, syncOwnerSetup } from "../src/runner/setup-sync.ts";
+import { SECRETISH, copiedFile, holdsSecret, skipName, syncOwnerSetup } from "../src/runner/setup-sync.ts";
 import { WORKER_APPEND, confinement, projectHecate, setupReadable } from "../src/runner/session.ts";
 import { execFileSync } from "node:child_process";
 import { startFakeModel } from "../src/stub/fake-model.ts";
@@ -147,33 +147,84 @@ test("files in his rules and skills are copied only if of a known kind and not n
   for (const n of left) assert.ok(!copiedFile(n), n);
 });
 
-test("what was left out of his rules and skills is listed by name, never by content", async () => {
+test("what was left out of his rules and skills is listed by path and why, never by content", async () => {
   const base = join(scratch, "skipped");
   const src = join(base, "claude");
-  mkdirSync(join(src, "skills", "orchard", "scripts"), { recursive: true });
+  const skill = join(src, "skills", "orchard");
+  mkdirSync(join(skill, "scripts"), { recursive: true });
   mkdirSync(join(src, "rules"), { recursive: true });
-  writeFileSync(join(src, "skills", "orchard", "SKILL.md"), "---\nname: orchard\ndescription: trees\n---\n");
-  writeFileSync(join(src, "skills", "orchard", "scripts", "plant.py"), "print('tree')\n");
-  writeFileSync(join(src, "skills", "orchard", "stripe_key.txt"), "SECRET-STAND-IN\n");
-  writeFileSync(join(src, "skills", "orchard", "cache.sqlite"), "SECRET-STAND-IN");
-  writeFileSync(join(src, "skills", "orchard", ".DS_Store"), "");
+  // Stand-in credentials, built in pieces so no scanner takes this file for one.
+  const fake = {
+    anthropic: "sk-" + "ant-STANDIN-0000",
+    github: "gh" + "p_STANDINSTANDIN0000",
+    fine: "github" + "_pat_STANDIN",
+    aws: "AK" + "IASTANDINSTANDIN00",
+    slack: "xo" + "xb-STANDIN",
+    jwt: "ey" + "JhbGciOiJub25lIn0.ey" + "JzdWIiOiJ4In0.",
+    pem: "-----BEGIN " + "OPENSSH PRIVATE KEY-----",
+  };
+  // Mentions a password and a token in prose: ordinary, copied.
+  writeFileSync(join(skill, "SKILL.md"), "---\nname: orchard\ndescription: trees\n---\nAsk him for the password; never store a token.\n");
+  writeFileSync(join(skill, "scripts", "plant.py"), "print('tree')  # password = input()\n");
+  writeFileSync(join(skill, "settings.json"), '{"theme": "dark", "notes": "the password field is hidden"}');
+  writeFileSync(join(skill, "stripe_key.txt"), "SECRET-STAND-IN\n");
+  writeFileSync(join(skill, "cache.sqlite"), "SECRET-STAND-IN");
+  writeFileSync(join(skill, ".DS_Store"), "");
+  // Ordinary names, secrets inside.
+  writeFileSync(join(skill, "state.json"), '{"cookies": [{"name": "sid", "value": "SECRET-STAND-IN"}]}');
+  writeFileSync(join(skill, "gcloud.json"), '{"type": "service", "private_key": "SECRET-STAND-IN"}');
+  writeFileSync(join(skill, "cache.json"), '{"refresh_token": "SECRET-STAND-IN"}');
+  const inside = Object.entries(fake);
+  inside.forEach(([, v], i) => writeFileSync(join(skill, `notes-${i}.md`), `Use this: ${v} SECRET-STAND-IN\n`));
+  // Named for what they hold.
+  for (const n of ["storage-state.json", "browser-state.json", "recovery-codes.txt", "backup_codes.txt", "otp.txt", "totp.json", "mnemonic.txt", "seed.txt", "keystore.json", "vault.json", "pass.txt", "login.json", "accounts.json", "keys.json", "firebase-adminsdk.json"]) {
+    writeFileSync(join(skill, n), "SECRET-STAND-IN\n");
+  }
   writeFileSync(join(src, "rules", "kiln.md"), "Small.\n");
   writeFileSync(join(src, "rules", "settings.local.json"), "{}");
-  const r = syncOwnerSetup({ source: src, dest: join(base, "dest"), on: true });
-  assert.deepEqual(r.skipped.sort(), ["rules/settings.local.json", "skills/orchard/cache.sqlite", "skills/orchard/stripe_key.txt"]);
-  assert.ok(existsSync(join(base, "dest", "skills", "orchard", "scripts", "plant.py")));
-  // The hub keeps the list for his devices, names only.
+  writeFileSync(join(src, "rules", "deploy.md"), `Deploy with ${fake.aws}.\n`);
+  // CLAUDE.md imports one ordinary file and one with a secret inside.
+  writeFileSync(join(src, "CLAUDE.md"), "@~/.claude/context.md\n@~/.claude/history-notes.md\n");
+  writeFileSync(join(src, "context.md"), "Context.\n");
+  writeFileSync(join(src, "history-notes.md"), `${fake.github}\n`);
+  const dest = join(base, "dest");
+  const r = syncOwnerSetup({ source: src, dest, on: true });
+  const why = Object.fromEntries(r.skipped.map((x) => [x.path, x.reason]));
+  for (const f of ["SKILL.md", "scripts/plant.py", "settings.json"]) assert.ok(existsSync(join(dest, "skills", "orchard", f)), f);
+  assert.ok(existsSync(join(dest, "rules", "kiln.md")) && existsSync(join(dest, "imports", "context.md")));
+  for (const f of ["state.json", "gcloud.json", "cache.json", ...inside.map((_, i) => `notes-${i}.md`)]) assert.equal(why[`skills/orchard/${f}`], "looks like it holds a secret", f);
+  assert.equal(why["rules/deploy.md"], "looks like it holds a secret");
+  assert.equal(why["imports/history-notes.md"], "looks like it holds a secret");
+  assert.equal(why["skills/orchard/stripe_key.txt"], "hidden, or named like a secret");
+  assert.equal(why["skills/orchard/storage-state.json"], "hidden, or named like a secret");
+  assert.equal(why["skills/orchard/firebase-adminsdk.json"], "hidden, or named like a secret");
+  assert.equal(why["skills/orchard/cache.sqlite"], "not a kind that is copied");
+  assert.equal(why["rules/settings.local.json"], "hidden, or named like a secret");
+  assert.ok(!("skills/orchard/.DS_Store" in why));
+  // Nothing copied holds a stand-in secret.
+  const all = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? all(join(d, e.name)) : [join(d, e.name)]));
+  for (const f of all(dest)) assert.doesNotMatch(readFileSync(f, "utf8"), /SECRET-STAND-IN|STANDIN/, f);
+  // The hub keeps the list for his devices: paths and reasons only.
   const h = await startHub();
   try {
     await h.runner("PUT", "/v1/runner/setup", r);
     const view = (await h.app("GET", "/v1/setup")).body;
     assert.deepEqual(view.skipped, r.skipped);
-    assert.doesNotMatch(JSON.stringify(view), /SECRET-STAND-IN/);
+    assert.doesNotMatch(JSON.stringify(view), /SECRET-STAND-IN|STANDIN/);
   } finally {
     await h.stop();
   }
 });
 
+test("the secret check reads JSON keys in JSON only; token shapes anywhere", () => {
+  assert.ok(!holdsSecret("SKILL.md", '"password": "x" is how the form posts it'), "prose quoting a key is not JSON");
+  assert.ok(holdsSecret("a.json", '{"Password" : "x"}'));
+  assert.ok(holdsSecret("a.json", '{"nested": {"id_token": "x"}}'));
+  assert.ok(!holdsSecret("a.json", '{"passwordHint": "x", "tokens": 3}'));
+  assert.ok(holdsSecret("a.txt", "x " + "sk-" + "ant-abc"));
+  assert.ok(!holdsSecret("shot.png", Buffer.from("sk-" + "ant-abc")), "pictures are not read");
+  assert.ok(!holdsSecret("a.md", "Keys look like AKIA followed by 16 letters."));
+});
 test("Claude Code's private folders and secret-named files are never copied, whatever their case", () => {
   const base = join(scratch, "sync");
   const src = join(base, "claude");

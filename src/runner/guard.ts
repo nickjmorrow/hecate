@@ -30,14 +30,20 @@ const EDIT_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const READ_TOOLS = new Set(["Read", "Glob", "Grep"]);
 const PATH_FIELDS = ["file_path", "path", "notebook_path"];
 
+/**
+ * `git` and any global options before its command (`git -C dir`, `-c a=b`, `--git-dir x`, `--work-tree=x`), so
+ * `git -C . push` is read as a push.
+ */
+const GIT = String.raw`\bgit(?:\s+(?:-[cC]\s*\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)\s+\S+|-\S+))*\s+`;
+
 /** The owner's Ask-first list, as command patterns. Each needs a yes in the inbox. */
 const ASK_FIRST: [RegExp, string][] = [
   [/(^|[\s;&|(`])(sudo|doas)\s/, "runs something as administrator"],
   // In command position: at the start, after ; & | ( or a backtick, or run by xargs, -exec or env.
   [/(^|[;&|(`]|\bxargs|-exec|\benv|\bthen|\bdo)\s*(rm|rmdir|unlink|shred|trash|srm)(\s|$)/, "deletes files"],
   [/\bfind\b[^|;&]*\s-delete\b/, "deletes files"],
-  [/\bgit\s+(push|reset\s+--hard|clean|filter-branch|filter-repo)\b/, "pushes or rewrites git history"],
-  [/\bgit\s+checkout\s+(--\s|\.)|\bgit\s+restore\b/, "throws away uncommitted work"],
+  [new RegExp(`${GIT}(push|reset\\s+--hard|clean|filter-branch|filter-repo)\\b`), "pushes or rewrites git history"],
+  [new RegExp(`${GIT}checkout\\s+(--\\s|\\.)|${GIT}restore\\b`), "throws away uncommitted work"],
   [/(~|\$HOME|\/Users\/[^/\s]+)\/Sync(\/|\s|$|")/, "moves things in or out of Sync"],
   [/\b(defaults\s+(write|delete)|launchctl|pmset|networksetup|scutil|spctl|csrutil|fdesetup|systemsetup|tccutil|tailscale|softwareupdate)\b/, "changes system or security settings"],
   [/\bsecurity\s+(add|delete|set|import|unlock)/, "changes the keychain"],
@@ -165,9 +171,12 @@ export function classify(tool: string, input: Record<string, unknown>, ctx: Guar
   if (tool === "Bash" || tool === "BashOutput" || tool === "Monitor") {
     const cmd = String(input.command ?? "");
     const portRef = new RegExp(`(localhost|127\\.0\\.0\\.1|\\[::1\\]|0\\.0\\.0\\.0):${ctx.hubPort}\\b`);
-    // `git clean -e .hecate` (what a worker is told to use) names it only to leave it alone.
-    const plain = withoutSetupPaths(cmd, ctx.setupDir);
-    const rest = /\bgit\b[^;&|]*\bclean\b/.test(plain) ? plain.replace(/(\s-e\s*|\s--exclude[= ])\/?\.hecate\/?(?=[\s;&|)]|$)/g, " ") : plain;
+    // `git clean -e .hecate` (what a worker is told to use) names it only to leave it alone: taken out of that
+    // command alone, never from another command on the line.
+    const rest = withoutSetupPaths(cmd, ctx.setupDir)
+      .split(/(\|\||&&|[;&|\n])/)
+      .map((seg) => (new RegExp(`^\\s*${GIT}clean\\b`).test(seg) ? seg.replace(/(\s-e\s*|\s--exclude[= ])\/?\.hecate\/?(?=\s|$)/g, " ") : seg))
+      .join("");
     if (namesHecate(rest) || /HECATE_SESSION/i.test(cmd) || rest.includes(ctx.hecateHome.toLowerCase()) || portRef.test(cmd)) return { action: "deny", reason: offLimits };
     for (const [re, why] of ASK_FIRST) if (re.test(cmd)) return { action: "approve", reason: `This command ${why}.` };
     return { action: "pass", reason: "" };

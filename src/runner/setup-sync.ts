@@ -4,7 +4,7 @@
 // lists what was copied, so only changed files are copied again, and only Hecate's own copies are ever removed.
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import type { HubClient } from "./hub-client.ts";
 
 export const MANIFEST = ".hecate-owner-setup.json";
@@ -46,14 +46,19 @@ export function claudeSource(): string {
 
 export interface SetupSummary {
   ownerSetup: boolean;
-  /** Files in his rules and skills left out (by kind or a secret-like name), by path only: never their contents. */
-  skipped: string[];
+  /** Files in his rules, skills and imports left out, by path and why: never their contents. */
+  skipped: Skipped[];
   /** Skill folders copied (each with a SKILL.md). */
   skills: string[];
   /** Rule files copied. */
   rules: number;
   claudeMd: boolean;
   syncedAt: string;
+}
+
+export interface Skipped {
+  path: string;
+  reason: string;
 }
 
 interface Manifest {
@@ -80,10 +85,38 @@ const COPIED_KINDS = new Set([".md", ".txt", ".py", ".sh", ".js", ".ts", ".mjs",
  * *key.*), a single token (mytoken.txt; "design-tokens.md" is fine), jwt, bearer, pgpass, an sk key (sk-ant…, stripe-sk), session files
  * and anything local (settings.local.json).
  */
-const SECRET_FILE = /key(\.[a-z0-9]+)*$|token(\.[a-z0-9]+)*$|(^|[^a-z])(jwt|bearer|pgpass)([^a-z]|$)|(^|[^a-z])sk([^a-z]|$)|^session|\.local\./i;
+const SECRET_FILE = new RegExp(
+  [
+    "key(\\.[a-z0-9]+)*$", "token(\\.[a-z0-9]+)*$", "(^|[^a-z])(jwt|bearer|pgpass|t?otp|mnemonic|keystore|vault|adminsdk)([^a-z]|$)", "(^|[^a-z])sk([^a-z]|$)", "^session", "\\.local\\.",
+    // Logins and recovery: browser sessions (Playwright's storage state), one-time and backup codes, wallet seeds.
+    "(storage|browser)[-_]?state", "(recovery|backup)[-_]?codes?", "^seed\\.txt$", "^pass\\.txt$", "^(login|accounts|keys)\\.json$",
+  ].join("|"),
+  "i",
+);
 
 /** Whether a file in his rules or skills is copied: an allowed kind, and no secret-like name. */
 export const copiedFile = (name: string) => !skipName(name) && COPIED_KINDS.has(extname(name).toLowerCase()) && !SECRET_FILE.test(name);
+
+/** Why a file in his rules or skills is not copied by its name or kind; null when it may be. */
+function leftOutFor(name: string): string | null {
+  if (skipName(name) || SECRET_FILE.test(name)) return "hidden, or named like a secret";
+  return COPIED_KINDS.has(extname(name).toLowerCase()) ? null : "not a kind that is copied";
+}
+
+/** Text that is a credential however the file is named: key headers and the shapes of common tokens. */
+const SECRET_TEXT = /-----BEGIN [A-Z0-9 ]*-----|sk-ant-|\b(ghp|gho|ghu|ghs)_[A-Za-z0-9]{8,}|github_pat_|\bAKIA[0-9A-Z]{16}\b|\bxox[abpr]-|\beyJ[\w-]+\.eyJ[\w-]+\./;
+/** JSON keys that hold a login or a secret (as keys only: prose that mentions a password is fine). */
+const SECRET_JSON_KEY = /"(cookies|refresh[_-]?token|access[_-]?token|id[_-]?token|password|passwd|private[_-]?key|client[_-]?secret|secret|otp|totp|mnemonic|seed[_-]?phrase)"\s*:/i;
+const PICTURES = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+
+/** Whether a file's text looks like it holds a secret (pictures aren't read). */
+export function holdsSecret(name: string, data: Buffer | string): boolean {
+  const ext = extname(name).toLowerCase();
+  if (PICTURES.has(ext)) return false;
+  const text = typeof data === "string" ? data : data.toString("utf8");
+  return SECRET_TEXT.test(text) || (ext === ".json" && SECRET_JSON_KEY.test(text));
+}
+const SECRET_INSIDE = "looks like it holds a secret";
 
 /** Left out without a mention: tooling clutter, not anything of his. */
 const quietSkip = (name: string) => name === ".DS_Store" || name === ".git" || name.toLowerCase() === "node_modules";
@@ -95,7 +128,7 @@ const quietSkip = (name: string) => name === ".DS_Store" || name === ".git" || n
 export function syncOwnerSetup(x: { source: string; dest: string; on: boolean }): SetupSummary {
   mkdirSync(x.dest, { recursive: true, mode: 0o700 });
   const old = readManifest(x.dest);
-  const skipped: string[] = [];
+  const skipped: Skipped[] = [];
   const planned = x.on ? plan(x.source, skipped) : [];
   const files: Manifest["files"] = {};
   for (const p of planned) {
@@ -177,7 +210,7 @@ function safeParents(root: string, rel: string): boolean {
 }
 
 /** What to copy: CLAUDE.md with its imports, rules/** and skills/**, each file checked. */
-function plan(source: string, skipped: string[]): Planned[] {
+function plan(source: string, skipped: Skipped[]): Planned[] {
   const out: Planned[] = [];
   let total = 0;
   const add = (p: Planned, size: number) => {
@@ -185,12 +218,18 @@ function plan(source: string, skipped: string[]): Planned[] {
     total += size;
     out.push(p);
   };
+  // A file that holds a secret is left out whatever its name; listed, by path, so he can see it.
   const md = readSmall(join(source, "CLAUDE.md"));
-  if (md) {
+  if (md && holdsSecret("CLAUDE.md", md.text)) skipped.push({ path: "CLAUDE.md", reason: SECRET_INSIDE });
+  else if (md) {
     const imported = new Map<string, Planned>();
     const text = rewriteImports(md.text, join(source, "CLAUDE.md"), source, (abs, rel) => {
       const f = readSmall(abs);
       if (!f) return null;
+      if (holdsSecret(abs, f.text) || SECRET_FILE.test(basename(abs))) {
+        skipped.push({ path: `imports/${rel}`, reason: SECRET_INSIDE });
+        return null;
+      }
       // One level: an imported file's own imports are left as plain text.
       imported.set(rel, { dest: `imports/${rel}`, src: f.real, text: rewriteImports(f.text, abs, source, () => null) });
       return `imports/${rel}`;
@@ -204,7 +243,7 @@ function plan(source: string, skipped: string[]): Planned[] {
     if (!st?.isDirectory()) continue;
     for (const name of readdirSync(dir).sort()) {
       if (skipName(name)) {
-        if (!quietSkip(name)) skipped.push(`${top}/${name}`);
+        if (!quietSkip(name)) skipped.push({ path: `${top}/${name}`, reason: "hidden, or named like a secret" });
         continue;
       }
       // The entries he put in his rules and skills folders are his setup, links included (skills are often links to
@@ -213,16 +252,31 @@ function plan(source: string, skipped: string[]): Planned[] {
       const real = realOrNull(entry);
       const est = real ? statOrNull(real) : null;
       if (!real || !est) continue;
-      if (est.isFile()) {
-        if (est.size <= MAX_FILE_BYTES && copiedFile(name)) add({ dest: `${top}/${name}`, src: real }, est.size);
-        else skipped.push(`${top}/${name}`);
-      } else if (est.isDirectory()) walk(real, real, `${top}/${name}`, 1, add, skipped);
+      if (est.isFile()) considerFile(real, name, est.size, `${top}/${name}`, add, skipped);
+      else if (est.isDirectory()) walk(real, real, `${top}/${name}`, 1, add, skipped);
     }
   }
   return out;
 }
 
-function walk(dir: string, root: string, dest: string, depth: number, add: (p: Planned, size: number) => void, skipped: string[]): void {
+/** A file in his rules or skills: planned for copying, or listed with why not. */
+function considerFile(real: string, name: string, size: number, dest: string, add: (p: Planned, size: number) => void, skipped: Skipped[]): void {
+  const why = size > MAX_FILE_BYTES ? "over 1 MB" : leftOutFor(name);
+  if (why) {
+    skipped.push({ path: dest, reason: why });
+    return;
+  }
+  let data: Buffer;
+  try {
+    data = readFileSync(real);
+  } catch {
+    return;
+  }
+  if (holdsSecret(name, data)) skipped.push({ path: dest, reason: SECRET_INSIDE });
+  else add({ dest, src: real }, size);
+}
+
+function walk(dir: string, root: string, dest: string, depth: number, add: (p: Planned, size: number) => void, skipped: Skipped[]): void {
   if (depth > MAX_DEPTH) return;
   let names: string[];
   try {
@@ -232,18 +286,17 @@ function walk(dir: string, root: string, dest: string, depth: number, add: (p: P
   }
   for (const name of names) {
     if (skipName(name)) {
-      if (!quietSkip(name)) skipped.push(`${dest}/${name}`);
+      if (!quietSkip(name)) skipped.push({ path: `${dest}/${name}`, reason: "hidden, or named like a secret" });
       continue;
     }
     const real = realOrNull(join(dir, name));
     if (!real || !within(real, root)) {
-      skipped.push(`${dest}/${name}`); // a link out of the skill or rule
+      skipped.push({ path: `${dest}/${name}`, reason: "a link out of the skill or rule" });
       continue;
     }
     const st = statOrNull(real);
     if (st?.isDirectory()) walk(real, root, `${dest}/${name}`, depth + 1, add, skipped);
-    else if (st?.isFile() && st.size <= MAX_FILE_BYTES && copiedFile(name)) add({ dest: `${dest}/${name}`, src: real }, st.size);
-    else if (st?.isFile()) skipped.push(`${dest}/${name}`);
+    else if (st?.isFile()) considerFile(real, name, st.size, `${dest}/${name}`, add, skipped);
   }
 }
 

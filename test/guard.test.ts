@@ -33,6 +33,23 @@ test("ask-first commands need his yes", () => {
   }
 });
 
+test("git's global options before the command don't hide a push, a hard reset or a clean", () => {
+  for (const sub of ["push origin main", "reset --hard HEAD~3", "clean -fdx", "checkout -- .", "restore src"]) {
+    for (const opts of ["-C .", "-C.", "-c a=b", "-c a=b -c c=d", "--git-dir .git", "--git-dir=.git", "--work-tree .", "--work-tree=. --no-pager", "-C . -c a=b --git-dir .git"]) {
+      assert.equal(bash(`git ${opts} ${sub}`), "approve", `git ${opts} ${sub}`);
+    }
+  }
+  for (const c of ["git -C . status", "git -c a=b commit -m x", "git --git-dir .git log", "git -C . log --oneline -- push"]) assert.equal(bash(c), "pass", c);
+});
+
+test("git clean may leave .hecate out by name; the name is taken out of that git clean only", () => {
+  assert.equal(bash("git clean -fdx -e .hecate"), "approve");
+  assert.equal(bash("git -C . clean -fdx --exclude=.hecate"), "approve");
+  for (const c of ["git clean -n; ls -e .hecate", "git -C . clean -n; cd ~ && ls -e .hecate", "git clean -n && cat -e .hecate/x", "ls -e .hecate | git clean -n", "git clean -n -e .hecate/../x"]) {
+    assert.equal(bash(c), "deny", c);
+  }
+});
+
 test("everyday commands pass", () => {
   for (const c of ["ls -la", "git status", "git commit -m 'x'", "npm test", "swift build", "grep -rn rmdir src", "echo format", "git branch -d old"]) {
     assert.equal(bash(c), "pass", c);
