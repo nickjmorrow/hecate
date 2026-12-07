@@ -428,3 +428,73 @@ public struct ModelOption: Codable, Equatable, Sendable, Identifiable {
     public var resolvedModel: String?
     public var id: String { value }
 }
+
+/// How often a schedule starts its task (the hub's `repeat`).
+public enum ScheduleRepeat: String, Codable, Sendable, CaseIterable {
+    case once, daily, weekdays, weekly, hours
+}
+
+/// A task the hub starts on a timetable. Times of day (`at`) are the hub Mac's local time; the other times are instants.
+public struct Schedule: Decodable, Equatable, Identifiable, Sendable {
+    /// How the schedule's last task ended, or that it is still going.
+    public struct LastRun: Decodable, Equatable, Sendable {
+        public var taskId: String
+        /// queued, running, done, failed, blocked or stopped.
+        public var state: String
+        public var finishedAt: Date?
+    }
+
+    public var id: String
+    public var projectId: String
+    public var projectName: String
+    public var brief: String
+    /// The brief was made from a fixed-form spec, which a plain-text save would drop.
+    public var hasSpec: Bool
+    public var model: String
+    public var repeatKind: ScheduleRepeat
+    /// HH:MM (daily, weekdays, weekly).
+    public var at: String?
+    /// 0 (Sunday) to 6 (weekly).
+    public var weekday: Int?
+    /// 1 to 168 (hours).
+    public var everyHours: Int?
+    public var onceAt: Date?
+    public var enabled: Bool
+    public var nextRunAt: Date?
+    public var lastRunAt: Date?
+    public var lastTaskId: String?
+    /// Why the last time it came round did not start a task ("skipped: …").
+    public var lastNote: String?
+    public var lastRun: LastRun?
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id, projectId, projectName, brief, spec, model, at, weekday, everyHours, onceAt, enabled, nextRunAt, lastRunAt
+        case lastTaskId, lastNote, lastRun, createdAt, updatedAt
+        case repeatKind = "repeat"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectId = try c.decode(String.self, forKey: .projectId)
+        projectName = try c.decode(String.self, forKey: .projectName)
+        brief = try c.decode(String.self, forKey: .brief)
+        hasSpec = try !c.decodeNil(forKey: .spec)
+        model = try c.decode(String.self, forKey: .model)
+        repeatKind = try c.decode(ScheduleRepeat.self, forKey: .repeatKind)
+        at = try c.decodeIfPresent(String.self, forKey: .at)
+        weekday = try c.decodeIfPresent(Int.self, forKey: .weekday)
+        everyHours = try c.decodeIfPresent(Int.self, forKey: .everyHours)
+        onceAt = try c.decodeIfPresent(Date.self, forKey: .onceAt)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        nextRunAt = try c.decodeIfPresent(Date.self, forKey: .nextRunAt)
+        lastRunAt = try c.decodeIfPresent(Date.self, forKey: .lastRunAt)
+        lastTaskId = try c.decodeIfPresent(String.self, forKey: .lastTaskId)
+        lastNote = try c.decodeIfPresent(String.self, forKey: .lastNote)
+        lastRun = try c.decodeIfPresent(LastRun.self, forKey: .lastRun)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+    }
+}

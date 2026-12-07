@@ -30,6 +30,7 @@
                     case .tab(.graph): MacGraph()
                     case .tab(.board): MacBoard(pick: $pick)
                     case .tab(.inbox): MacInbox()
+                    case .tab(.schedules): SchedulesScreen()
                     case .tab(.costs): MacCosts()
                     case .tab(.how): MacHowItWorks()
                     }

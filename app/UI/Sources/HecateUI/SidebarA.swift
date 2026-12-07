@@ -71,6 +71,11 @@
                             .accessibilityAddTraits(.isHeader)
                         projects
                         VStack(alignment: .leading, spacing: 2) {
+                            iconRow(.schedules, "Schedules", "clock") {
+                                if !store.schedules.isEmpty {
+                                    Text("\(store.schedules.count)").font(LookA.text(12)).foregroundStyle(LookA.time)
+                                }
+                            }
                             iconRow(.inbox, "Inbox", "tray") {
                                 if !store.inbox.isEmpty {
                                     Text("\(store.inbox.count)").font(LookA.text(12, .medium)).foregroundStyle(LookA.waiting)
