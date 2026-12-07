@@ -13,6 +13,8 @@ public final class HubStore {
     public private(set) var chat: [ChatMessage] = []
     public private(set) var setup: Setup?
     public private(set) var graph: Graph?
+    /// Tasks the hub starts on a timetable (Schedules).
+    public private(set) var schedules: [Schedule] = []
     public private(set) var models: ModelsInfo?
     /// Notes about new versions (newest first) and whether Hecate reloads on its own (Updates.swift).
     public internal(set) var updates: [UpdateNote] = []
@@ -35,9 +37,10 @@ public final class HubStore {
     }
 
     /// For previews and tests.
-    public init(board: Board?, inbox: [InboxItem]) {
+    public init(board: Board?, inbox: [InboxItem], schedules: [Schedule] = []) {
         self.board = board
         self.inbox = inbox
+        self.schedules = schedules
     }
 
     public var isPaired: Bool { client != nil }
@@ -95,6 +98,7 @@ public final class HubStore {
             let recent = Array(answered.prefix(20))
             if recent != self.answered { self.answered = recent }
             lastError = nil
+            if let s = try? await client.schedules(), s != schedules { schedules = s }
             await refreshUpdates(client)
             // After the board, so a task's Retry is judged against the same refresh.
             if graphWatchers > 0, let g = try? await client.graph(), g != graph { graph = g }
@@ -153,6 +157,24 @@ public final class HubStore {
     public func loadGraph() async {
         guard let client else { return }
         if let g = try? await client.graph(), g != graph { graph = g }
+    }
+
+    /// Saves a new schedule (`id` nil) or a change to one; false if the hub refused it (`lastError` says why).
+    public func saveSchedule(_ id: String?, _ fields: [String: Any]) async -> Bool {
+        await send("schedule-\(id ?? "new")") { try await $0.saveSchedule(id, fields) }
+    }
+
+    public func setScheduleEnabled(_ id: String, _ on: Bool) async {
+        await send("schedule-\(id)") { try await $0.saveSchedule(id, ["enabled": on]) }
+    }
+
+    public func deleteSchedule(_ id: String) async {
+        await send("schedule-\(id)") { try await $0.deleteSchedule(id) }
+    }
+
+    /// Starts a schedule's task now; false if the hub would not (`lastError` says why, e.g. the project was busy).
+    public func runSchedule(_ id: String) async -> Bool {
+        await send("run-\(id)") { try await $0.runSchedule(id) }
     }
 
     public func stop(task: String) async {

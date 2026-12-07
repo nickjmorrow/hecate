@@ -148,3 +148,7 @@ private func shipEvent(_ kind: String, _ data: String) throws -> HubEvent {
     #expect(checks.map(\.label) == ["npm test", "Acceptance: npm run e2e"])
     #expect(checks.map(\.isCommand) == [true, false])
 }
+
+@Test func theResultPageSaysEditsDuringATaskAreIncludedAndUnmarked() {
+    #expect(RL.editsNote == "Edits you make in this project while a task runs are included here and aren't marked.")
+}

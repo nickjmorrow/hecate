@@ -61,10 +61,15 @@ enum NotifyActions {
         return Plan(category: "hecate.q:" + labels.joined(separator: "|"), actions: actions + [open], labels: labels)
     }
 
+    /// Open opens the app. An answer must not be given from a locked phone: it needs the device unlocked.
+    static func options(for action: Action) -> UNNotificationActionOptions {
+        action.foreground ? [.foreground] : [.authenticationRequired]
+    }
+
     static func category(_ plan: Plan) -> UNNotificationCategory {
         UNNotificationCategory(
             identifier: plan.category,
-            actions: plan.actions.map { UNNotificationAction(identifier: $0.id, title: $0.title, options: $0.foreground ? [.foreground] : []) },
+            actions: plan.actions.map { UNNotificationAction(identifier: $0.id, title: $0.title, options: options(for: $0)) },
             intentIdentifiers: [],
             options: []
         )

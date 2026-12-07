@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RUNNER, startHub } from "./helpers.ts";
@@ -140,7 +140,7 @@ test("GET /v1/tasks/:id/result gathers verdict, checks, files and diff; 404 for 
 
     const files = [{ path: "src/kiln.ts", added: 4, removed: 1, outsideOwned: false, hadOwnerEdits: false }, { path: "atlas.md", added: 1, removed: 1, outsideOwned: true, hadOwnerEdits: false }];
     await h.runner("POST", `/v1/tasks/${id}/diff`, { base: "abc", text: "diff --git\n", truncated: false, files });
-    const r = (await h.runner("GET", `/v1/tasks/${id}/result`)).body;
+    const r = (await h.app("GET", `/v1/tasks/${id}/result`)).body;
     assert.equal(r.task.id, id);
     assert.equal(r.task.projectId, "demo");
     assert.equal(r.task.projectName, "Demo");
@@ -268,6 +268,61 @@ test("bodies: /diff takes up to 4 MB and refuses more; any other route keeps the
     assert.equal(await post(`/v1/tasks/${id}/diff`, JSON.stringify({ x: "a".repeat(2_000_000) })), 400, "under the limit: reaches validation");
     assert.equal(await post(`/v1/tasks/${id}/messages/return`, JSON.stringify({ x: "a".repeat(1_100_000) })), 413);
     assert.notEqual(await post(`/v1/tasks/${id}/messages/return`, JSON.stringify({ x: "a".repeat(100) })), 413);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("an untracked symlink in the diff shows its target text, never the content of the file outside the repo", async () => {
+  const r = repo();
+  const outside = mkdtempSync(join(tmpdir(), "hecate-results-out-"));
+  try {
+    writeFileSync(join(outside, "secret.txt"), "TOP-SECRET-OUTSIDE-CONTENT\n");
+    const start = await startPoint(sb(r.priv), r.dir);
+    symlinkSync(join(outside, "secret.txt"), join(r.dir, "link-to-secret.txt"));
+    symlinkSync(outside, join(r.dir, "link-to-folder"));
+    const changed = (await changedFiles(sb(r.priv), r.dir, start))!;
+    assert.ok(changed.includes("link-to-secret.txt"));
+    const d = (await taskDiff(sb(r.priv), r.dir, start.commit, changed, null))!;
+    assert.ok(d, "a link does not break the diff");
+    assert.doesNotMatch(d.text, /TOP-SECRET-OUTSIDE-CONTENT/);
+    // Git records a link as its target path, mode 120000.
+    assert.match(d.text, /new file mode 120000/);
+    assert.ok(d.text.includes(join(outside, "secret.txt")), "the link's target text is shown");
+    assert.ok(d.files.some((f) => f.path === "link-to-secret.txt"));
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+    r.done();
+  }
+});
+
+test("a binary file in the diff is shown as binary, with none of its bytes and no crash", async () => {
+  const r = repo();
+  try {
+    const start = await startPoint(sb(r.priv), r.dir);
+    const bytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0xff, 0xfe, 0x80]), Buffer.from("BINARY-PAYLOAD-MARK"), Buffer.alloc(64, 0)]);
+    writeFileSync(join(r.dir, "kiln.bin"), bytes); // new
+    writeFileSync(join(r.dir, "src/kiln.ts"), Buffer.from([0, 1, 2, 3, 0, 0xff])); // a tracked text file turned binary
+    const changed = (await changedFiles(sb(r.priv), r.dir, start))!;
+    const d = (await taskDiff(sb(r.priv), r.dir, start.commit, changed, null))!;
+    assert.ok(d);
+    assert.deepEqual(d.files.map((f) => [f.path, f.added, f.removed]), [["kiln.bin", 0, 0], ["src/kiln.ts", 0, 0]]);
+    assert.match(d.text, /Binary files .*kiln\.bin differ/);
+    assert.match(d.text, /Binary files .*src\/kiln\.ts differ/);
+    assert.doesNotMatch(d.text, /BINARY-PAYLOAD-MARK/);
+    assert.doesNotMatch(d.text, /[\u0000�]/);
+  } finally {
+    r.done();
+  }
+});
+
+test("the result page is the app's: a runner token is refused", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: h.dir });
+    const t = (await h.app("POST", "/v1/projects/kiln/tasks", { brief: "Fix the Atlas screen" })).body;
+    assert.equal((await h.runner("GET", `/v1/tasks/${t.id}/result`)).status, 403);
+    assert.equal((await h.app("GET", `/v1/tasks/${t.id}/result`)).status, 200);
   } finally {
     await h.stop();
   }

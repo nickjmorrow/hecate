@@ -58,3 +58,13 @@ export async function until<T>(fn: () => Promise<T | undefined | null | false> |
     await new Promise((r) => setTimeout(r, every));
   }
 }
+
+/** A PNG header with a real IHDR (width x height) followed by filler: what the hub's picture checks read. */
+export const pngOf = (width = 1, height = 1, extra = 0) => {
+  const ihdr = Buffer.alloc(25);
+  ihdr.writeUInt32BE(13, 0);
+  ihdr.write("IHDR", 4, "latin1");
+  ihdr.writeUInt32BE(width, 8);
+  ihdr.writeUInt32BE(height, 12);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), ihdr, Buffer.alloc(extra)]);
+};

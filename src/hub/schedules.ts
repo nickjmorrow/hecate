@@ -12,6 +12,11 @@ import { SCHEDULE_REPEATS, TASK_ENDS, type BriefSpec, type Schedule, type Schedu
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown) => void;
 type Row = Record<string, unknown>;
 
+/** SQLite's "database is locked" (SQLITE_BUSY, code 5), after the busy timeout ran out. */
+function isBusy(e: unknown): boolean {
+  return (e as { errcode?: number } | null)?.errcode === 5 || /database is locked/i.test(String((e as Error | null)?.message));
+}
+
 /** A run missed by longer than this (the hub was down) is skipped, not made up. */
 export const MISSED_WINDOW_MS = 12 * 3_600_000;
 const MAX_BRIEF = 20_000;
@@ -187,43 +192,111 @@ export function scheduleRoutes(route: RouteFn, store: Store, deps: ScheduleDeps)
     return store.addTask({ projectId: String(r.project_id), brief: String(r.brief), spec, model, schedule: String(r.id) });
   };
 
+  /**
+   * Takes a due row for this tick: its next time and state are set only if it still holds the time it was found with,
+   * so of two hubs sharing the file (a reload) only one gets it. True when this caller got it.
+   */
+  const claim = (r: Row, next: string | null, enabled: number, note: string | null, ranAt: string | null): boolean =>
+    Number(
+      store.db
+        .prepare("UPDATE schedules SET next_run_at = ?, enabled = ?, last_note = ?, last_run_at = COALESCE(?, last_run_at), updated_at = ? WHERE id = ? AND next_run_at = ? AND enabled = 1 AND deleted_at IS NULL")
+        .run(next, enabled, note, ranAt, new Date(clock().getTime()).toISOString(), String(r.id), String(r.next_run_at)).changes,
+    ) === 1;
+
   /** Starts a task for every schedule that has come due and sets its next time. Returns how many it started. */
   const tick = (at?: Date): number => {
     const now = (at ?? clock()).getTime();
     const iso = new Date(now).toISOString();
+    reconcile(now, false);
     const due = store.db.prepare("SELECT * FROM schedules WHERE enabled = 1 AND deleted_at IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at").all(iso) as Row[];
     let started = 0;
     for (const r of due) {
       // One bad row never starves the rest: whatever goes wrong is a note, and the schedule moves on.
-      const once = r.repeat === "once";
-      let next: string | null = null;
-      let enabled = once ? 0 : 1;
       try {
-        next = once ? null : nextRun(toSchedule(store, r), now, zone(), Date.parse(String(r.next_run_at)));
+        if (fire(r, now, iso)) started++;
+      } catch (e) {
+        console.error("schedule", r.id, e);
+      }
+    }
+    return started;
+  };
+
+  /** One due row: starts its task, or notes why not. Returns whether it started a task. */
+  const fire = (r: Row, now: number, iso: string): boolean => {
+    const once = r.repeat === "once";
+    const late = now - Date.parse(String(r.next_run_at));
+    let next: string | null = null;
+    let enabled = once ? 0 : 1;
+    if (!once) {
+      try {
+        next = nextRun(toSchedule(store, r), now, zone(), Date.parse(String(r.next_run_at)));
       } catch (e) {
         console.error("schedule", r.id, e);
         enabled = 0; // a timetable that can't be worked out would come due again on every tick
       }
-      let note: string | null = null;
-      let taskId: string | null = null;
+    }
+    // Why it can't start, in words; for a repeating schedule too long ago is a reason of its own.
+    const lost = "skipped: missed while Hecate was not running";
+    let why = late <= MISSED_WINDOW_MS ? blocked(store, String(r.project_id)) : once ? (blocked(store, String(r.project_id)) ?? lost) : lost;
+    if (!why) {
       try {
-        const late = now - Date.parse(String(r.next_run_at));
-        note = late > MISSED_WINDOW_MS ? "skipped: missed while Hecate was not running" : blocked(store, String(r.project_id));
-        if (!note) {
-          if (r.spec) deps.checkBrief(JSON.parse(String(r.spec)), String(r.project_id), null);
-          taskId = store.tx(() => start(r)).id;
-          started++;
-        }
+        if (r.spec) deps.checkBrief(JSON.parse(String(r.spec)), String(r.project_id), null);
+        // Claim the row and start its task in one go: if another hub took the row, nothing starts here.
+        const taskId = store.tx(() => {
+          if (!claim(r, next, enabled, null, iso)) return null;
+          const task = start(r);
+          store.db.prepare("UPDATE schedules SET last_task_id = ? WHERE id = ?").run(task.id, String(r.id));
+          return task.id;
+        });
+        return taskId !== null;
       } catch (e) {
-        note = `skipped: ${e instanceof HttpError ? e.message : "something went wrong starting it"}`;
+        // The database was busy (another hub holds the write lock): leave the row as it is for the next tick.
+        if (isBusy(e)) return false;
+        why = `skipped: ${e instanceof HttpError ? e.message : "something went wrong starting it"}`;
         if (!(e instanceof HttpError)) console.error("schedule", r.id, e);
       }
-      store.db
-        .prepare("UPDATE schedules SET next_run_at = ?, enabled = ?, last_note = ?, last_run_at = COALESCE(?, last_run_at), last_task_id = COALESCE(?, last_task_id), updated_at = ? WHERE id = ?")
-        .run(next, enabled, note, taskId ? iso : null, taskId, iso, String(r.id));
     }
-    return started;
+    if (once) {
+      if (late <= MISSED_WINDOW_MS) {
+        // Still within its window: keep it on and try again at the next tick; the note is written once.
+        if (r.last_note !== why) store.db.prepare("UPDATE schedules SET last_note = ?, updated_at = ? WHERE id = ? AND next_run_at = ?").run(why, iso, String(r.id), String(r.next_run_at));
+        return false;
+      }
+      why = why === lost ? "missed: Hecate was not running" : `missed: ${why.replace(/^skipped: /, "")} until ${iso}`;
+    }
+    claim(r, next, enabled, why, null);
+    return false;
   };
+
+  /**
+   * Makes the stored next times right again after a clock or time-zone change. A time far past the repeat period (and
+   * a day) away is wrong and is worked out again; at hub start (`all`) every future time of a time-of-day schedule
+   * is. A once schedule follows its onceAt. Times already due are left for the tick, which keeps the 12-hour rule.
+   */
+  const reconcile = (now: number, all: boolean): void => {
+    const rows = store.db.prepare("SELECT * FROM schedules WHERE enabled = 1 AND deleted_at IS NULL").all() as Row[];
+    for (const r of rows) {
+      try {
+        const s = toSchedule(store, r);
+        const stored = r.next_run_at ? Date.parse(String(r.next_run_at)) : NaN;
+        let fixed: string | null | undefined;
+        if (s.repeat === "once") {
+          if (s.onceAt && r.next_run_at !== s.onceAt) fixed = s.onceAt;
+        } else if (!(stored <= now)) {
+          const period = { daily: 1, weekdays: 3, weekly: 7, hours: (s.everyHours ?? 1) / 24 }[s.repeat] * 86_400_000;
+          const timeOfDay = s.repeat !== "hours";
+          if (Number.isNaN(stored) || stored > now + period + 86_400_000 || (all && timeOfDay)) {
+            const fresh = nextRun(s, now, zone());
+            if (fresh !== r.next_run_at) fixed = fresh;
+          }
+        }
+        if (fixed !== undefined) store.db.prepare("UPDATE schedules SET next_run_at = ?, updated_at = ? WHERE id = ?").run(fixed, new Date(now).toISOString(), String(r.id));
+      } catch (e) {
+        console.error("schedule", r.id, e);
+      }
+    }
+  };
+  reconcile(clock().getTime(), true);
 
   /** The schedule's fields from a body laid over what it already was; every rule is checked on the result. */
   const fields = (b: any, was: Schedule | null) => {
@@ -273,7 +346,8 @@ export function scheduleRoutes(route: RouteFn, store: Store, deps: ScheduleDeps)
       if (typeof o !== "string" || Number.isNaN(Date.parse(o))) fail(400, "onceAt must be a date and time");
       t.onceAt = new Date(o).toISOString();
     }
-    const enabled = pick("enabled", was?.enabled ?? true);
+    // A once schedule switches itself off after it runs: making it a repeating one turns it back on unless he says not.
+    const enabled = pick("enabled", was && was.repeat === "once" && repeat !== "once" ? true : (was?.enabled ?? true));
     if (typeof enabled !== "boolean") fail(400, "enabled must be true or false");
     if (repeat === "once" && enabled && Date.parse(t.onceAt!) <= clock().getTime()) fail(400, "onceAt must be in the future");
     const timingChanged = !was || enabled !== was.enabled || (["repeat", "at", "weekday", "everyHours", "onceAt"] as const).some((k) => t[k] !== was[k]);

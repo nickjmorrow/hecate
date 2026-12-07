@@ -100,7 +100,8 @@ export function taskResult(store: Store, taskId: string) {
 
 export function resultRoutes(route: RouteFn, store: Store): void {
   proofRoutes(route, store);
-  route("GET", "/v1/tasks/:id/result", ["app", "runner"], (_r, _b, p) => taskResult(store, p.id) ?? fail(404, "no such task"));
+  // App only: the runner posts the diff and never reads the result page back.
+  route("GET", "/v1/tasks/:id/result", ["app"], (_r, _b, p) => taskResult(store, p.id) ?? fail(404, "no such task"));
 
   // The runner replaces the task's diff each round it reaches its review.
   route("POST", "/v1/tasks/:id/diff", ["runner"], (_r, b, p) => {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
-import { createServer as createH2, type Http2Server, type Http2Session, type ServerHttp2Stream } from "node:http2";
+import { connect as http2Connect, createServer as createH2, type Http2Server, type Http2Session, type ServerHttp2Stream } from "node:http2";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
 import { DEFAULTS, type Config, type Role } from "../src/hub/config.ts";
-import { makeJwt, payloadFor, pushProblems } from "../src/hub/push.ts";
+import { makeJwt, payloadFor, pushProblems, sendApns } from "../src/hub/push.ts";
 import { PUSH_DEFAULTS, loadConfig } from "../src/hub/config.ts";
 import { setStatuses } from "../src/hub/status.ts";
 import { APP, RUNNER, until } from "./helpers.ts";
@@ -132,9 +132,9 @@ test("an approval and a question each go out once, with the alert's words, categ
     assert.equal(a.headers["apns-topic"], "com.example.kiln");
     assert.equal(a.headers["apns-collapse-id"], approval.id);
     assert.match(a.headers.authorization, /^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
-    assert.deepEqual(a.body, { aps: { alert: { title: "Kiln needs your OK", body: "Run rm on the old build?" }, category: "hecate.approval", "thread-id": "kiln" }, inboxId: approval.id });
+    assert.deepEqual(a.body, { aps: { alert: { title: "Hecate", body: "Approval needed in Kiln" }, category: "hecate.approval", "thread-id": "kiln" }, inboxId: approval.id });
     assert.equal(q.body.aps.category, "hecate.question");
-    assert.equal(q.body.aps.alert.title, "Kiln asks");
+    assert.equal(q.body.aps.alert.body, "Question in Kiln");
     assert.equal(q.body.aps.sound, undefined, "silent");
     assert.equal(q.headers["apns-collapse-id"], question.id);
     // The provider token is reused between the two sends.
@@ -187,8 +187,8 @@ test("the provider token is ES256 with the key id and team id, and verifies agai
 
 test("the alert's shape for an approval and for a question", () => {
   const item: any = { id: "i1", projectId: "atlas", kind: "question", title: "Which layout?" };
-  assert.deepEqual(payloadFor(item, "Atlas"), { aps: { alert: { title: "Atlas asks", body: "Which layout?" }, category: "hecate.question", "thread-id": "atlas" }, inboxId: "i1" });
-  assert.equal(payloadFor({ ...item, kind: "approval" }, null).aps.alert.title, "atlas needs your OK");
+  assert.deepEqual(payloadFor(item, "Atlas"), { aps: { alert: { title: "Hecate", body: "Question in Atlas" }, category: "hecate.question", "thread-id": "atlas" }, inboxId: "i1" });
+  assert.equal(payloadFor({ ...item, kind: "approval" }, null).aps.alert.body, "Approval needed in atlas");
   assert.equal(payloadFor({ ...item, kind: "approval" }, null).aps.category, "hecate.approval");
 });
 
@@ -240,7 +240,8 @@ test("push on without what it needs is named at start, and off says nothing", ()
   try {
     assert.deepEqual(pushProblems({ ...PUSH_DEFAULTS, keyFile: join(dir, "none") }), []);
     const on = { ...PUSH_DEFAULTS, enabled: true, keyFile: join(dir, "none") };
-    assert.deepEqual(pushProblems(on), ["keyId", "teamId", "topic", "a readable key file at push.keyFile"]);
+    assert.deepEqual(pushProblems(on), ["keyId", "teamId", "topic"]);
+    assert.deepEqual(pushProblems({ ...on, keyId: "K", teamId: "T", topic: "x" }), ["a readable key file at push.keyFile"]);
     const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const key = join(dir, "k.p8");
     writeFileSync(key, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o644 });
@@ -249,5 +250,77 @@ test("push on without what it needs is named at start, and off says nothing", ()
     assert.deepEqual(pushProblems({ ...on, keyFile: key, keyId: "K", teamId: "T", topic: "x" }), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the alert carries no title, command, path or task text", () => {
+  const item: any = {
+    id: "i9",
+    projectId: "atlas",
+    kind: "approval",
+    title: "Delete the SECRET-TITLE folder",
+    command: "rm -rf /Users/x/SECRET-COMMAND",
+    detail: "SECRET-DETAIL for task SECRET-BRIEF",
+    options: [{ label: "Allow", text: "SECRET-OPTION" }],
+  };
+  const text = JSON.stringify(payloadFor(item, "Atlas"));
+  for (const word of ["SECRET-TITLE", "SECRET-COMMAND", "SECRET-DETAIL", "SECRET-BRIEF", "SECRET-OPTION", "/Users"]) assert.ok(!text.includes(word), word);
+  assert.match(text, /"inboxId":"i9"/);
+});
+
+test("with a key id, team id or topic missing the key file is never opened, and a bad key is reported once", async () => {
+  const touched: string[] = [];
+  const fs = {
+    statSync: ((f: string) => (touched.push(f), { mode: 0o600 })) as never,
+    readFileSync: ((f: string) => (touched.push(f), "")) as never,
+  };
+  const on = { ...PUSH_DEFAULTS, enabled: true, keyFile: "/nowhere/key.p8", teamId: "T", topic: "x" };
+  assert.deepEqual(pushProblems({ ...on, keyId: "" }, fs), ["keyId"]);
+  assert.deepEqual(pushProblems({ ...on, teamId: "", keyId: "K" }, fs), ["teamId"]);
+  assert.deepEqual(touched, []);
+  pushProblems({ ...on, keyId: "K" }, fs);
+  assert.ok(touched.length > 0, "with all three set it is read");
+
+  // Per inbox item: an unreadable key is logged once, not each time.
+  const apns = await fakeApns();
+  const h = await hub({ keyFile: "/nonexistent/key.p8" }, apns.url);
+  const errors: string[] = [];
+  const was = console.error;
+  console.error = (m: string) => void errors.push(String(m));
+  try {
+    await h.app("POST", "/v1/devices/push", { token: TOKEN, platform: "ios", env: "sandbox" });
+    await ask(h, "question");
+    await ask(h, "question");
+    await new Promise((r) => setTimeout(r, 300));
+  } finally {
+    console.error = was;
+    await h.stop();
+    await apns.close();
+  }
+  assert.equal(errors.filter((e) => e.includes("key could not be read")).length, 1);
+  assert.equal(apns.calls.length, 0);
+});
+
+test("a connection that never answers is destroyed at the time limit and the send fails", async () => {
+  const sessions: Http2Session[] = [];
+  const server = createH2();
+  server.on("session", (s) => sessions.push(s)); // accepts, never responds
+  server.on("stream", () => {});
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  let destroyed = 0;
+  const spy = ((url: string) => {
+    const c = http2Connect(url);
+    const destroy = c.destroy.bind(c);
+    c.destroy = ((...a: unknown[]) => (destroyed++, destroy(...(a as []))) ) as never;
+    return c;
+  }) as never;
+  try {
+    const started = Date.now();
+    await assert.rejects(sendApns(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, TOKEN, {}, "{}", { timeoutMs: 100, connect: spy }), /timed out/);
+    assert.ok(Date.now() - started < 3000);
+    assert.equal(destroyed, 1);
+  } finally {
+    sessions.forEach((x) => x.destroy());
+    await new Promise<void>((r) => server.close(() => r()));
   }
 });
