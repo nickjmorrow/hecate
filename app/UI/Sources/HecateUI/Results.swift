@@ -492,6 +492,9 @@ final class ResultModel {
     var overallNote = "" { didSet { syncHold() } }
     /// The diff line a comment is being written on, and its text so far.
     var composing: LineKey?
+    /// Set when a composer is opened and cleared once it has taken focus, so a composer rebuilt by the lazy diff
+    /// after scrolling back doesn't grab focus (and raise the iPhone keyboard) again.
+    @ObservationIgnored var composerWantsFocus = false
     var composerText = "" { didSet { syncHold() } }
     private(set) var sent: SendBack.Result?
     private(set) var sendError: String?
@@ -537,6 +540,7 @@ final class ResultModel {
     /// Starts or closes the composer on a line (the same line again closes it).
     func toggleComposer(_ key: LineKey) {
         composing = composing == key ? nil : key
+        composerWantsFocus = composing != nil
         composerText = ""
     }
 

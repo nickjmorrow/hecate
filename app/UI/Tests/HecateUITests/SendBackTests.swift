@@ -103,3 +103,12 @@ private func fixtureResult() throws -> TaskResult {
     #expect(model.drafts(on: a).map(\.text) == ["two"])
     #expect(model.sentComments(on: b).isEmpty)
 }
+
+@Test @MainActor func aComposerTakesFocusOnceWhenOpened() throws {
+    let model = ResultModel(result: try fixtureResult(), ships: [], holdKey: "result-test-focus")
+    let key = LineKey(file: "a.ts", line: 3, side: "new")
+    model.toggleComposer(key)
+    #expect(model.composerWantsFocus)
+    model.toggleComposer(key)
+    #expect(!model.composerWantsFocus, "closing it asks for no focus")
+}

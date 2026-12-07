@@ -165,7 +165,11 @@ private struct LineComposer: View {
                 .background(RGB(0x171A19).color, in: RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(RGB(0x2F3231).color))
                 .onSubmit { model.commitComposer() }
-                .onAppear { focused = true }
+                .onAppear {
+                    guard model.composerWantsFocus else { return }
+                    model.composerWantsFocus = false
+                    focused = true
+                }
             Button("Add") { model.commitComposer() }
                 .buttonStyle(ResultButtonStyle(kind: .secondary, small: true))
                 .disabled(model.composerText.trimmingCharacters(in: .whitespaces).isEmpty)
