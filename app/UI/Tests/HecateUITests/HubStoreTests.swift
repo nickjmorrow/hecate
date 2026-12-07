@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import Testing
 @testable import HecateUI
 
@@ -35,11 +36,11 @@ import Testing
     later.at = board.at.addingTimeInterval(60)
     #expect(later.sameShown(as: board))
     let store = HubStore(board: board, inbox: [])
-    var redrawn = false
-    withObservationTracking { _ = store.board } onChange: { redrawn = true }
+    let redrawn = Mutex(false)
+    withObservationTracking { _ = store.board } onChange: { redrawn.withLock { $0 = true } }
     store.adopt(later, force: false)
-    #expect(!redrawn, "an ordinary refresh leaves an unchanged board alone")
+    #expect(!redrawn.withLock { $0 }, "an ordinary refresh leaves an unchanged board alone")
     store.adopt(later, force: true)
-    #expect(redrawn, "the minute refresh redraws the views reading it")
+    #expect(redrawn.withLock { $0 }, "the minute refresh redraws the views reading it")
     #expect(store.board?.at == later.at)
 }
