@@ -113,7 +113,7 @@ Both apps show a silent notification for each new question or approval while Hec
 5. Add the `aps-environment` entitlement to the iPhone target in `app/App/project.yml` (an `entitlements` block with `aps-environment: development`, or `production` for a release build), then rebuild with `app/scripts/build-ios.sh device <device-id>`.
 6. On the phone, open the More tab and turn on "Phone notifications". Without the entitlement the app says "Push needs setup on the Mac: see README".
 
-The phone registers its token at `POST /v1/devices/push` (`{token, platform: "ios", env: "sandbox"|"production"}`) and `DELETE /v1/devices/push` removes it; both need an app token. The key and the tokens are never logged.
+The phone registers its token at `POST /v1/devices/push` (`{token, platform: "ios", env: "sandbox"|"production"}`) and `DELETE /v1/devices/push` removes it; both need an app token. The key and the tokens are never logged. The alert names only the project and the kind ("Approval needed in Kiln"), never a title, command or path; the app reads the details from the hub. An alert answered somewhere else stays on a phone whose app is suspended, because the hub sends no clearing push. Answer buttons on the phone need it unlocked.
 
 ### Build the apps
 

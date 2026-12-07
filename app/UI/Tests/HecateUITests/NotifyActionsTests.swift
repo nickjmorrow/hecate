@@ -55,3 +55,17 @@ private func item(_ kind: String, options: [String], default def: String) throws
     #expect(PushEnvironment.environment(profile: dev.replacingOccurrences(of: "development", with: "production")) == "production")
     #expect(PushEnvironment.environment(profile: nil) == "production")
 }
+
+@Test func answerButtonsNeedAnUnlockedDeviceAndOpenOpensTheApp() throws {
+    for it in [try item("approval", options: ["Allow", "Deny"], default: "Deny"), try item("question", options: ["Yes", "No", "Maybe"], default: "Yes")] {
+        let category = NotifyActions.category(NotifyActions.plan(for: it))
+        #expect(category.actions.count == 4 || category.actions.count == 3)
+        for action in category.actions {
+            if action.identifier == "open" {
+                #expect(action.options.contains(.foreground) && !action.options.contains(.authenticationRequired))
+            } else {
+                #expect(action.options.contains(.authenticationRequired) && !action.options.contains(.foreground))
+            }
+        }
+    }
+}
