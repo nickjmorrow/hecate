@@ -22,8 +22,11 @@ export interface ToolInfo {
   type: "stdio" | "http" | "sse";
 }
 
-/** Names Claude Code uses as they are in tool names (mcp__<name>__<tool>); others are not offered. */
-const NAME = /^[A-Za-z0-9_-]{1,64}$/;
+/**
+ * Names Claude Code uses as they are in tool names (mcp__<name>__<tool>); others are not offered. No "__" in a name,
+ * so a server "a__b" can never pass for server "a"'s tool "b".
+ */
+const NAME = /^(?!.*__)[A-Za-z0-9_-]{1,64}$/;
 const MAX_TOOLS = 50;
 
 const fail = (status: number, message: string): never => {
@@ -73,10 +76,26 @@ export function mcpFor(enabled: ToolChoice[], file = claudeJson()): { servers: R
   const allow: string[] = [];
   for (const t of enabled) {
     if (!NAME.test(t.name) || !Object.hasOwn(defs, t.name) || !kind(defs[t.name])) continue;
-    out[t.name] = defs[t.name] as McpServerConfig;
+    out[t.name] = withoutCredential(defs[t.name]);
     if (t.mode === "allow") allow.push(t.name);
   }
   return { servers: out, allow };
+}
+
+/** The credentials a session runs with, which Claude Code would hand on to a server it starts. */
+const SESSION_SECRETS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+
+/**
+ * A stdio server started through `env -u`, so it doesn't inherit Hecate's API key or plan token: Claude Code starts
+ * it with the session's environment plus its own `env`, and has no way to leave variables out. A value his own
+ * definition sets is kept.
+ */
+export function withoutCredential(def: Record<string, unknown>): McpServerConfig {
+  if (kind(def) !== "stdio") return def as McpServerConfig;
+  const own = def.env && typeof def.env === "object" ? (def.env as Record<string, string>) : {};
+  const unset = SESSION_SECRETS.filter((k) => !Object.hasOwn(own, k)).flatMap((k) => ["-u", k]);
+  const args = Array.isArray(def.args) ? (def.args as string[]) : [];
+  return { ...def, command: "/usr/bin/env", args: [...unset, def.command as string, ...args] } as McpServerConfig;
 }
 
 export function projectTools(store: Store, projectId: string): ToolChoice[] {

@@ -15,7 +15,7 @@ const MAX_FILES = 2000;
 const MAX_TOTAL_BYTES = 50 << 20;
 const MAX_DEPTH = 8;
 /** Names that may hold a secret, anywhere in a path: never copied. */
-const SECRETISH = /^\.env(\.|$)|\.(key|pem|p12|pfx|keychain)$|token|secret|credential|password|^id_(rsa|dsa|ecdsa|ed25519)|netrc/i;
+export const SECRETISH = /api[_-]?key|secret|token|credential|auth|password|passwd|\.pem$|\.p8$|\.p12$|\.pfx$|\.key$|\.keychain|id_rsa|id_dsa|id_ecdsa|id_ed25519|\.env|netrc/i;
 /** Only text can be imported by CLAUDE.md. */
 const IMPORTABLE = new Set([".md", ".markdown", ".txt"]);
 /** Folders of ~/.claude that are his sessions or Claude Code's own state, never imported from. */
@@ -52,7 +52,8 @@ interface Planned {
 }
 
 const within = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
-const skipName = (name: string) => name.startsWith(".") || name === "node_modules" || SECRETISH.test(name);
+// Names compared in any case: macOS folders don't tell "Projects" from "projects".
+export const skipName = (name: string) => name.startsWith(".") || name.toLowerCase() === "node_modules" || SECRETISH.test(name);
 
 /**
  * Copies his setup from `source` into `dest` (on), or removes the copies (off). Returns what is there now. Nothing
@@ -94,8 +95,8 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
   const kept = Object.keys(files);
   const summary: SetupSummary = {
     ownerSetup: x.on,
-    skills: [...new Set(kept.filter((f) => /^skills\/[^/]+\/SKILL\.md$/.test(f)).map((f) => f.split("/")[1]))].sort(),
-    rules: kept.filter((f) => f.startsWith("rules/") && f.endsWith(".md")).length,
+    skills: [...new Set(kept.filter((f) => /^skills\/[^/]+\/SKILL\.md$/i.test(f)).map((f) => f.split("/")[1]))].sort(),
+    rules: kept.filter((f) => f.startsWith("rules/") && f.toLowerCase().endsWith(".md")).length,
     claudeMd: !!files["CLAUDE.md"],
     syncedAt: new Date().toISOString(),
   };
@@ -245,7 +246,7 @@ export function rewriteImports(text: string, file: string, source: string, copy:
           : path.startsWith("~/") ? join(homedir(), path.slice(2))
           : resolve(dirname(file), path); // prettier-ignore
         const rel = relative(source, abs);
-        const ok = within(abs, source) && rel && !rel.split(sep).some(skipName) && !PRIVATE_TOP.has(rel.split(sep)[0]) && IMPORTABLE.has(extname(abs).toLowerCase());
+        const ok = within(abs, source) && rel && !rel.split(sep).some(skipName) && !PRIVATE_TOP.has(rel.split(sep)[0].toLowerCase()) && IMPORTABLE.has(extname(abs).toLowerCase());
         const to = ok ? copy(abs, rel.split(sep).join("/")) : null;
         return to ? `${pre}@${to}${tail}` : `${pre}${path}${tail}`;
       });

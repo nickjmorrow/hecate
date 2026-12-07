@@ -128,10 +128,12 @@ test("workers and the reviewer load his setup as user settings; his chat never d
   assert.deepEqual(sessionScope("verifier", base).settingSources, ["project", "user"]);
   assert.deepEqual(sessionScope("worker", { ...base, ownerSetup: false }).settingSources, ["project"]);
   assert.deepEqual(sessionScope("worker", { ...base, chat: true }).settingSources, ["project"]);
-  // No tools switched on: as before (no servers, no strict flag); the verifier and a chat get none of his servers.
+  // No tools switched on: no servers, and still strict, so a project's .mcp.json never loads; the verifier and a chat
+  // get none of his servers.
   const plain = sessionScope("worker", base);
   assert.equal(plain.mcpServers, undefined);
-  assert.equal(plain.strictMcpConfig, undefined);
+  assert.equal(plain.strictMcpConfig, true);
+  assert.equal(sessionScope("worker", { ...base, ownerSetup: false }).strictMcpConfig, true);
   const mcp = { servers: { kiln: { command: "kiln-mcp" }, atlas: { type: "http" as const, url: "http://127.0.0.1:9/mcp" } }, allow: ["atlas"] };
   const v = sessionScope("verifier", { ...base, mcp });
   assert.equal(v.mcpServers, undefined);
@@ -141,7 +143,8 @@ test("workers and the reviewer load his setup as user settings; his chat never d
   const w = sessionScope("worker", { ...base, mcp });
   assert.deepEqual(Object.keys(w.mcpServers!).sort(), ["atlas", "kiln"]);
   assert.equal(w.strictMcpConfig, true);
-  assert.ok(w.allowedTools.includes("mcp__atlas__*"));
+  assert.ok(w.allowedTools.includes("mcp__atlas"));
+  assert.ok(!w.allowedTools.some((t) => t.startsWith("mcp__atlas") && t !== "mcp__atlas"), "the exact server, not a prefix");
   assert.ok(!w.allowedTools.some((t) => t.startsWith("mcp__kiln")), "an ask server's tools come to his inbox");
 });
 

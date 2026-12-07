@@ -2,15 +2,32 @@
 // Git is told to ignore .hecate/ (the repo's own .git/info/exclude), and the task's changed files leave them out, so
 // they are never committed or counted as the task's work. A file is only ever created, never overwritten, and never
 // through a link: the folder is inside the project, where the agent can write.
-import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
-import { basename, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { gitIn } from "./check.ts";
 import type { HubClient } from "./hub-client.ts";
 
 export const ATTACH_DIR = ".hecate/attachments";
 
-/** A path the task's changed files, its diff and its commit leave out. */
+/** A path the task's changed files and diff leave out while it is untracked. Any case: macOS folders ignore it. */
 export function isAttachmentPath(rel: string): boolean {
-  return rel === ".hecate/attachments" || rel.startsWith(".hecate/attachments/");
+  const r = rel.toLowerCase();
+  return r === ".hecate/attachments" || r.startsWith(".hecate/attachments/");
+}
+
+/**
+ * Paths under `.hecate/` the task put into git (committed since `start`, or staged): these fail the task and are
+ * never hidden from its changed files or diff. Null when git could not say.
+ */
+export async function committedHecate(s: { privatePaths: string[]; hubPort: number }, path: string, start: string | null): Promise<string[] | null> {
+  if (start === null) return [];
+  const git = gitIn(s, path);
+  const spec = ["--", ":(icase).hecate"];
+  const committed = await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", start, "HEAD", ...spec]);
+  const staged = await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--cached", "--name-only", start, ...spec]);
+  if (!committed.ok || !staged.ok) return null;
+  return [...new Set([...committed.stdout.split("\n"), ...staged.stdout.split("\n")].map((l) => l.trim()).filter(Boolean))].sort();
 }
 
 export interface Attachment {
@@ -43,12 +60,13 @@ function realDir(p: string): boolean {
  * Writes the files into the project; returns the paths (in the project) of those now there with his content. A
  * file already there with other content is left alone and not named.
  */
-export function writeAttachments(projectPath: string, taskId: string, files: { name: string; data: string }[]): { name: string; path: string }[] {
+export function writeAttachments(projectPath: string, taskId: string, files: { name: string; data: string }[], beforeOpen?: () => void): { name: string; path: string }[] {
   if (!files.length || !/^[0-9a-f-]{8,64}$/i.test(taskId)) return [];
   try {
     excludeHecate(projectPath);
-  } catch {
-    // An exclude file that can't be written (a link in its place): the task's changed files still leave them out.
+  } catch (e) {
+    // Not fatal: untracked attachments are still left out of the changed files, and committing them fails the task.
+    console.error(`[attachments] .hecate/ not added to git's exclude file: ${e instanceof Error ? e.message : e}`);
   }
   const parts = [".hecate", "attachments", taskId];
   let dir = projectPath;
@@ -56,6 +74,17 @@ export function writeAttachments(projectPath: string, taskId: string, files: { n
     dir = join(dir, part);
     if (!realDir(dir)) return [];
   }
+  // The folder as made: each file must land in this very folder (the agent can rename folders and plant links).
+  const made = lstatSync(dir);
+  const expected = join(realpathSync(projectPath), ...parts);
+  const sameDir = () => {
+    try {
+      const st = lstatSync(dir);
+      return st.isDirectory() && st.dev === made.dev && st.ino === made.ino && realpathSync(dir) === expected;
+    } catch {
+      return false;
+    }
+  };
   const out: { name: string; path: string }[] = [];
   for (const f of files) {
     const name = basename(f.name);
@@ -64,11 +93,27 @@ export function writeAttachments(projectPath: string, taskId: string, files: { n
     const file = join(dir, name);
     try {
       // O_EXCL: created here, or not at all (an existing file or a link in its place is never written through).
+      beforeOpen?.(); // tests: a swap between the check and the open
       const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
+      let moved = false;
       try {
-        writeSync(fd, data);
+        // A folder swapped between the check and the open: the file landed elsewhere, so it is taken back out.
+        const st = fstatSync(fd);
+        const at = lstatSync(file, { throwIfNoEntry: false });
+        moved = !sameDir() || !at || !at.isFile() || at.dev !== st.dev || at.ino !== st.ino;
+        if (!moved) writeSync(fd, data);
       } finally {
         closeSync(fd);
+      }
+      if (moved) {
+        try {
+          unlinkSync(file);
+        } catch {
+          // already gone
+        }
+        // None named: the folder they were in is not the one Hecate made.
+        console.error("[attachments] the attachments folder changed while writing: the file was taken back out");
+        return [];
       }
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") continue;
@@ -81,18 +126,34 @@ export function writeAttachments(projectPath: string, taskId: string, files: { n
   return out;
 }
 
-/** Adds `.hecate/` to the repo's .git/info/exclude, unless it is there; only for a real .git folder. */
-export function excludeHecate(projectPath: string): void {
+/** The exclude file git reads here: .git/info/exclude, or git's own answer when .git is a file (worktree, submodule). */
+function excludeFile(projectPath: string): string | null {
   const git = join(projectPath, ".git");
-  try {
-    const st = lstatSync(git);
-    if (!st.isDirectory()) return; // a worktree's .git file could name any folder: the changed-files filter still holds
-  } catch {
-    return; // not a git repo
+  const st = lstatSync(git, { throwIfNoEntry: false });
+  if (!st) return null; // not a git repo
+  if (st.isDirectory()) {
+    const info = join(git, "info");
+    return realDir(info) ? join(info, "exclude") : null;
   }
-  const info = join(git, "info");
-  if (!realDir(info)) return;
-  const file = join(info, "exclude");
+  if (!st.isFile()) throw new Error(".git is neither a folder nor a file");
+  // None of his or the repo's config beyond the basics: no fsmonitor or hooks run.
+  const out = execFileSync("/usr/bin/git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-parse", "--git-path", "info/exclude"], {
+    cwd: projectPath,
+    env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    encoding: "utf8",
+    timeout: 10_000,
+    stdio: ["ignore", "pipe", "ignore"],
+  }).trim();
+  if (!/(^|\/)info\/exclude$/.test(out)) throw new Error("git named no exclude file");
+  const file = isAbsolute(out) ? out : resolve(projectPath, out);
+  mkdirSync(dirname(file), { recursive: true, mode: 0o755 });
+  return file;
+}
+
+/** Adds `.hecate/` to the exclude file git reads for this repo, unless it is there. */
+export function excludeHecate(projectPath: string): void {
+  const file = excludeFile(projectPath);
+  if (!file) return;
   let text = "";
   try {
     if (!lstatSync(file).isFile()) return;
@@ -100,7 +161,7 @@ export function excludeHecate(projectPath: string): void {
   } catch {
     // none yet
   }
-  if (text.split("\n").some((l) => /^\/?\.hecate(\/\*?)?\s*$/.test(l.trim()))) return;
+  if (text.split("\n").some((l) => /^\/?\.hecate(\/\*?)?\s*$/i.test(l.trim()))) return;
   const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o644);
   try {
     writeSync(fd, `${text && !text.endsWith("\n") ? "\n" : ""}# Hecate's own files (his attachments): never committed\n/.hecate/\n`);

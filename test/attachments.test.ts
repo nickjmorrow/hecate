@@ -3,11 +3,11 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ATTACH_MAX_BYTES, checkAttachments, cleanName } from "../src/hub/attachments.ts";
-import { isAttachmentPath, writeAttachments } from "../src/runner/attachments.ts";
+import { committedHecate, isAttachmentPath, writeAttachments } from "../src/runner/attachments.ts";
 import { changedFiles, commitTask, startPoint } from "../src/runner/check.ts";
 import { classify } from "../src/runner/guard.ts";
 import { startFakeModel } from "../src/stub/fake-model.ts";
@@ -151,6 +151,81 @@ test("the runner writes them into .hecate/attachments, git ignores them, and the
   git("add", "-A");
   assert.equal(git("status", "--porcelain").trim(), "", "git add -A leaves them out too");
   assert.doesNotMatch(git("ls-files"), /\.hecate/);
+});
+
+test("in a worktree (.git is a file) git's own exclude file gets .hecate/, and attachments stay untracked", async () => {
+  const main = join(scratch, "atlas-main");
+  const wt = join(scratch, "atlas-wt");
+  mkdirSync(main, { recursive: true });
+  const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd, encoding: "utf8" });
+  git(main, "init", "-q");
+  writeFileSync(join(main, "README.md"), "Atlas\n");
+  git(main, "add", "-A");
+  git(main, "commit", "-qm", "start");
+  git(main, "worktree", "add", "-q", wt);
+  const id = "1a2b3c4d-0000-4000-8000-000000000001";
+  assert.equal(writeAttachments(wt, id, [{ name: "map.md", data: b64("# map\n") }]).length, 1);
+  const exclude = git(wt, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude").trim();
+  assert.match(readFileSync(exclude, "utf8"), /^\/\.hecate\/$/m);
+  git(wt, "add", "-A");
+  assert.equal(git(wt, "status", "--porcelain").trim(), "", "git add -A leaves them out");
+  assert.deepEqual(await committedHecate({ privatePaths: [join(scratch, "priv")], hubPort: 1 }, wt, git(wt, "rev-parse", "HEAD").trim()), []);
+});
+
+test("attachments the agent forces into git are its work: shown, and named so the task fails", async () => {
+  const dir = join(scratch, "orchard-forced");
+  mkdirSync(dir, { recursive: true });
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir, encoding: "utf8" });
+  const sb = { privatePaths: [join(scratch, "priv")], hubPort: 1 };
+  git("init", "-q");
+  writeFileSync(join(dir, "README.md"), "Orchard\n");
+  git("add", "-A");
+  git("commit", "-qm", "start");
+  const start = await startPoint(sb, dir);
+  const id = "1a2b3c4d-0000-4000-8000-000000000002";
+  writeAttachments(dir, id, [{ name: "notes.md", data: b64("# notes\n") }]);
+  mkdirSync(join(dir, ".HECATE"), { recursive: true }); // same folder on macOS
+  writeFileSync(join(dir, "GREETING.md"), "Hello\n");
+  // What an agent might run: git add -A alone leaves them out ...
+  git("add", "-A");
+  git("commit", "-qm", "work");
+  assert.deepEqual(await committedHecate(sb, dir, start.commit), []);
+  // ... forced, they go in, staged and then committed: either way they are named.
+  git("add", "-f", "-A");
+  const staged = await committedHecate(sb, dir, start.commit);
+  assert.deepEqual(staged, [`.hecate/attachments/${id}/notes.md`]);
+  git("commit", "-qm", "sneak");
+  const committed = await committedHecate(sb, dir, start.commit);
+  assert.deepEqual(committed, staged);
+  // Tracked, they are no longer hidden from the task's changed files.
+  const inGit = new Set(committed);
+  const changed = (await changedFiles(sb, dir, start))!.filter((f) => !isAttachmentPath(f) || inGit.has(f));
+  assert.deepEqual(changed, [`.hecate/attachments/${id}/notes.md`, "GREETING.md"]);
+  assert.ok(isAttachmentPath(".HECATE/Attachments/x"), "any case");
+  assert.deepEqual(await committedHecate(sb, dir, null), [], "not a git repo: nothing to say");
+});
+
+test("a folder swapped for a link while a file is being written: the file is taken back out and none are named", () => {
+  const dir = join(scratch, "kiln-swap");
+  const elsewhere = join(scratch, "kiln-elsewhere");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(elsewhere, { recursive: true });
+  const id = "1a2b3c4d-0000-4000-8000-000000000003";
+  const folder = join(dir, ".hecate", "attachments", id);
+  let swapped = false;
+  const out = writeAttachments(dir, id, [{ name: "a.md", data: b64("a\n") }, { name: "b.md", data: b64("b\n") }], () => {
+    if (swapped || !existsSync(join(folder, "a.md"))) return;
+    swapped = true;
+    renameSync(folder, folder + "-old");
+    symlinkSync(elsewhere, folder);
+  });
+  assert.ok(swapped);
+  assert.deepEqual(out, []);
+  assert.deepEqual(readdirSync(elsewhere), [], "nothing left where the link points");
+  // The same check holds when the project itself is reached through a link.
+  const linked = join(scratch, "kiln-link");
+  symlinkSync(realpathSync(scratch), linked);
+  assert.equal(writeAttachments(join(linked, "kiln-swap"), "1a2b3c4d-0000-4000-8000-000000000004", [{ name: "c.md", data: b64("c\n") }]).length, 1);
 });
 
 test("the agent may read his attachments with the read-only tools, and nothing else in .hecate", () => {

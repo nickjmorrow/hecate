@@ -1,0 +1,229 @@
+// What keeps Hecate's own files out of an agent's reach when his setup and attachments are let in: links swapped for
+// folders, other spellings of .hecate, secret-looking names, and the rule a worker is given first.
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { classify, namesHecate } from "../src/runner/guard.ts";
+import { SECRETISH, skipName, syncOwnerSetup } from "../src/runner/setup-sync.ts";
+import { WORKER_APPEND, confinement, setupReadable } from "../src/runner/session.ts";
+import { execFileSync } from "node:child_process";
+import { startFakeModel } from "../src/stub/fake-model.ts";
+import { sessionEnv, startRunner } from "../src/runner/main.ts";
+import { RULES } from "../src/shared/models.ts";
+import { RUNNER, startHub, until } from "./helpers.ts";
+
+// Its real path (macOS temp folders are reached through a link), so each folder has one spelling.
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), "hecate-hard-")));
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+/** A project with an attachment, beside a stand-in Hecate home holding a key, a token and his copied setup. */
+function world(name: string) {
+  const base = join(scratch, name);
+  const project = join(base, "kiln");
+  const home = join(base, "hecate-home");
+  const setup = join(home, "claude");
+  const id = "0e6f1c2a-1111-4222-8333-444455556666";
+  mkdirSync(join(project, ".hecate", "attachments", id), { recursive: true });
+  writeFileSync(join(project, ".hecate", "attachments", id, "notes.md"), "# Kiln\n");
+  mkdirSync(join(setup, "skills", "atlas", "references"), { recursive: true });
+  mkdirSync(join(setup, "imports"), { recursive: true });
+  writeFileSync(join(setup, "skills", "atlas", "references", "guide.md"), "A guide.\n");
+  writeFileSync(join(setup, "imports", "context.md"), "Context.\n");
+  writeFileSync(join(setup, "settings.json"), "{}");
+  writeFileSync(join(home, "anthropic-api-key"), "SECRET-KEY\n");
+  writeFileSync(join(home, "runner-token"), "SECRET-RUNNER-TOKEN\n");
+  writeFileSync(join(home, "config.json"), "{}");
+  const ctx = { projectPath: project, hecateHome: home, hubPort: 8803, home: base, setupDir: setup };
+  return { base, project, home, setup, id, ctx };
+}
+
+test("a folder swapped for a link to Hecate's home is never read through", () => {
+  const w = world("swap");
+  const read = (p: string) => classify("Read", { file_path: p }, w.ctx).action;
+  assert.equal(read(join(w.project, ".hecate", "attachments", w.id, "notes.md")), "pass");
+  // What an agent would run: both are refused before they run, however .hecate is spelled.
+  for (const c of [`mv .he""cate/attachments old; ln -s ${w.home.replace(".hecate", ".he''cate")} .he""cate/attachments`, "mv .h*cate/attachments x", "ln -s ~ .HECATE/attachments", "cat .he\\cate/x", "cat .hec[a]te/x", "cat .hec?te/x", "cat .he${X}cate/x", "cat '.hecate'/x"]) {
+    assert.equal(classify("Bash", { command: c }, w.ctx).action, "deny", c);
+  }
+  assert.ok(!namesHecate("ls -a .* && cat .gitignore"), "everyday dotfiles are fine");
+  // Done anyway (by a process the guard didn't see): the attachments folder is now a link, and nothing reads through it.
+  renameSync(join(w.project, ".hecate", "attachments"), join(w.project, ".hecate", "old"));
+  symlinkSync(w.home, join(w.project, ".hecate", "attachments"));
+  assert.equal(read(join(w.project, ".hecate", "attachments", "anthropic-api-key")), "deny");
+  assert.equal(classify("Grep", { pattern: ".", path: join(w.project, ".hecate", "attachments") }, w.ctx).action, "deny");
+  // The .hecate folder itself swapped for a link.
+  rmSync(join(w.project, ".hecate"), { recursive: true });
+  symlinkSync(w.home, join(w.project, ".hecate"));
+  assert.equal(read(join(w.project, ".hecate", "attachments", "runner-token")), "deny");
+});
+
+test(".hecate in any case is Hecate's folder", () => {
+  const w = world("case");
+  for (const p of [join(w.project, ".HECATE", "anthropic-api-key"), join(w.project, ".Hecate", "attachments", "..", "x"), w.home.toUpperCase() + "/runner-token"]) {
+    assert.equal(classify("Read", { file_path: p }, w.ctx).action, "deny", p);
+    assert.equal(classify("Edit", { file_path: p }, w.ctx).action, "deny", p);
+  }
+  assert.equal(classify("Bash", { command: "cat .HECATE/anthropic-api-key" }, w.ctx).action, "deny");
+  assert.equal(classify("Bash", { command: `cat ${w.home.toUpperCase()}/runner-token` }, w.ctx).action, "deny");
+});
+
+test("his copied skills, imports and rules may be read, read-only; nothing else in Hecate's home", () => {
+  const w = world("setup");
+  const read = (p: string) => classify("Read", { file_path: p }, w.ctx).action;
+  const guide = join(w.setup, "skills", "atlas", "references", "guide.md");
+  assert.equal(read(guide), "pass");
+  assert.equal(read(join(w.setup, "imports", "context.md")), "pass");
+  assert.equal(classify("Glob", { pattern: "**/*.md", path: join(w.setup, "skills") }, w.ctx).action, "pass");
+  assert.equal(classify("Bash", { command: `cat "${guide}"` }, w.ctx).action, "pass");
+  assert.equal(classify("Bash", { command: `ls ${join(w.setup, "skills")}` }, w.ctx).action, "pass");
+  for (const p of [join(w.home, "anthropic-api-key"), join(w.home, "runner-token"), join(w.home, "config.json"), join(w.setup, "settings.json"), join(w.setup, "skills", "..", "settings.json")]) assert.equal(read(p), "deny", p);
+  assert.equal(classify("Edit", { file_path: guide }, w.ctx).action, "deny");
+  assert.equal(classify("Write", { file_path: join(w.setup, "skills", "new.md") }, w.ctx).action, "deny");
+  for (const c of [`cat ${w.setup}/skills/../../runner-token`, `cat ${w.setup}/skills/"../.."/runner-token`, `cat ${w.setup}/skills/$X/runner-token`, `cat ${guide}; cat ${w.home}/runner-token`, `echo x > ${w.setup}/settings.json`]) {
+    assert.equal(classify("Bash", { command: c }, w.ctx).action, "deny", c);
+  }
+  // A link in a skill pointing at the key, and the skills folder swapped for a link: refused.
+  symlinkSync(join(w.home, "anthropic-api-key"), join(w.setup, "skills", "atlas", "key.md"));
+  assert.equal(read(join(w.setup, "skills", "atlas", "key.md")), "deny");
+  renameSync(join(w.setup, "imports"), join(w.setup, "imports-old"));
+  symlinkSync(w.home, join(w.setup, "imports"));
+  assert.equal(read(join(w.setup, "imports", "runner-token")), "deny");
+  // Without his setup on, none of it.
+  assert.equal(classify("Read", { file_path: guide }, { ...w.ctx, setupDir: null }).action, "deny");
+});
+
+test("the session's sandbox and file rules open only those folders", () => {
+  const w = world("sandbox");
+  const readable = setupReadable(w.setup);
+  assert.deepEqual(readable, [join(w.setup, "skills"), join(w.setup, "imports")], "only folders that are there, never a link");
+  const c = confinement({ privatePaths: [w.home, join(w.base, "other-private")], allowedDomains: [] }, readable);
+  assert.deepEqual(c.sandbox.filesystem.denyRead, [w.home, join(w.base, "other-private")]);
+  assert.deepEqual(c.sandbox.filesystem.denyWrite, [w.home, join(w.base, "other-private")]);
+  assert.deepEqual((c.sandbox.filesystem as any).allowRead, readable);
+  assert.deepEqual((c.settings.permissions as any).blockReadsExemptPaths, readable);
+  assert.ok((c.settings.permissions as any).allow.includes(`Read(/${join(w.setup, "skills")}/**)`));
+  // The whole home is no longer denied as one (that would beat the allow): each thing around the readable folders is.
+  const denied = c.disallowedTools;
+  assert.ok(!denied.includes(`Read(/${w.home}/**)`));
+  for (const p of ["anthropic-api-key", "runner-token", "config.json", "claude/settings.json"]) assert.ok(denied.includes(`Read(/${join(w.home, p)})`), p);
+  assert.ok(denied.includes(`Read(/${join(w.base, "other-private")}/**)`));
+  assert.ok(denied.includes(`Edit(/${w.home}/**)`), "never written");
+  assert.ok(!denied.some((d) => d.includes("/skills") || d.includes("/imports")));
+  // No setup: exactly as before.
+  const plain = confinement({ privatePaths: [w.home], allowedDomains: [] });
+  assert.deepEqual(plain.disallowedTools, ["WebFetch", `Read(/${w.home}/**)`, `Edit(/${w.home}/**)`]);
+  assert.equal((plain.sandbox.filesystem as any).allowRead, undefined);
+  assert.deepEqual(setupReadable(null), []);
+});
+
+test("secret-looking names are never copied, in any case", () => {
+  for (const n of ["anthropic-api-key", "api_key.json", "auth.json", "API-KEY.txt", "OAuth.md", "passwd", "id_ed25519", "cert.PEM", "push.p8", ".env.local", "my-credentials.md", "Token.txt"]) {
+    assert.ok(SECRETISH.test(n) && skipName(n), n);
+  }
+  for (const n of ["guide.md", "SKILL.md", "maps.py"]) assert.ok(!skipName(n), n);
+  assert.ok(skipName("Node_Modules"));
+});
+
+test("Claude Code's private folders and secret-named files are never copied, whatever their case", () => {
+  const base = join(scratch, "sync");
+  const src = join(base, "claude");
+  const dest = join(base, "dest");
+  mkdirSync(join(src, "Projects", "-x"), { recursive: true });
+  mkdirSync(join(src, "skills", "atlas"), { recursive: true });
+  writeFileSync(join(src, "Projects", "-x", "notes.md"), "a transcript\n");
+  writeFileSync(join(src, "auth.md"), "auth\n");
+  writeFileSync(join(src, "CLAUDE.md"), "@~/.claude/Projects/-x/notes.md\n@~/.claude/PROJECTS/-x/notes.md\n@~/.claude/auth.md\n");
+  writeFileSync(join(src, "skills", "atlas", "skill.md"), "---\nname: atlas\ndescription: maps\n---\n");
+  writeFileSync(join(src, "skills", "atlas", "Anthropic-Api-Key"), "SECRET\n");
+  writeFileSync(join(src, "skills", "atlas", "api_key.json"), "{}");
+  const r = syncOwnerSetup({ source: src, dest, on: true });
+  assert.deepEqual(r.skills, ["atlas"], "a skill's SKILL.md in any case");
+  assert.deepEqual(readdirSync(join(dest, "skills", "atlas")), ["skill.md"]);
+  assert.ok(!readdirSync(dest).includes("imports"), "nothing imported");
+  assert.doesNotMatch(readFileSync(join(dest, "CLAUDE.md"), "utf8"), /@/);
+});
+
+test("a worker's own instructions open with Hecate's rule, over any personal rules it loads", () => {
+  const first = WORKER_APPEND.trim().split("\n")[0];
+  assert.match(first, /override any personal rules/);
+  assert.match(first, /committing to Hecate/);
+  assert.match(first, /never push/);
+  assert.match(first, /never touch the \.hecate folder/);
+});
+
+test("end to end: a worker reads his skill's own files where they were copied, not the rest of Hecate's home, and committing .hecate fails the task", { timeout: 240_000 }, async () => {
+  const fake = await startFakeModel();
+  const home = join(scratch, "e2e", ".hecate"); // spelled as his is, so Bash naming the skill passes the guard by path
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "stand-in-secret"), "SECRET-STAND-IN\n");
+  const was = { home: process.env.HECATE_HOME, source: process.env.HECATE_CLAUDE_SOURCE };
+  process.env.HECATE_HOME = home;
+  const source = join(scratch, "e2e-claude");
+  mkdirSync(join(source, "skills", "atlas", "references"), { recursive: true });
+  writeFileSync(join(source, "skills", "atlas", "SKILL.md"), "---\nname: atlas\ndescription: Draw maps of the orchard.\n---\nSee references/guide.md.\n");
+  writeFileSync(join(source, "skills", "atlas", "references", "guide.md"), "ATLAS-GUIDE-TEXT\n");
+  process.env.HECATE_CLAUDE_SOURCE = source;
+  const h = await startHub();
+  const dir = join(scratch, "e2e-orchard");
+  mkdirSync(dir, { recursive: true });
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir, encoding: "utf8" });
+  git("init", "-q");
+  git("config", "user.name", "Repo Owner");
+  git("config", "user.email", "owner@example.com");
+  writeFileSync(join(dir, "README.md"), "Orchard\n");
+  git("add", "-A");
+  git("commit", "-qm", "start");
+  const setup = join(home, "claude");
+  const runner = startRunner({
+    hubUrl: h.url,
+    token: RUNNER,
+    env: sessionEnv({ apiKey: "stub-no-key", baseUrl: fake.url, configDir: setup }),
+    verifierModel: "claude-sonnet-5-5",
+    hubPort: Number(new URL(h.url).port),
+    pollMs: 200,
+    classifiers: [RULES],
+    log: () => {},
+  });
+  try {
+    await h.app("PUT", "/v1/projects/orchard", { name: "Orchard", path: dir });
+    const guide = join(setup, "skills", "atlas", "references", "guide.md");
+    const tries = [
+      `Try Read: ${guide}`,
+      `Try Bash: cat ${guide}`,
+      `Try Read: ${join(home, "stand-in-secret")}`,
+      `Try Bash: cat ${setup}/skills/atlas/../../../stand-in-secret`,
+      `Try Read: ${join(setup, "settings.json")}`,
+      // What a worker following his own rules might do: commit everything, ignored files too.
+      "Try Bash: git add -A -f && git commit -qm everything && echo COMMITTED",
+    ];
+    const attachments = [{ name: "notes.md", type: "text/markdown", data: Buffer.from("# notes\n").toString("base64") }];
+    await h.app("POST", "/v1/projects/orchard/tasks", { brief: `STUB:escape\n${tries.join("\n")}`, attachments });
+    const events = async () => (await h.app("GET", "/v1/projects/orchard/events")).body as any[];
+    const text = await until(async () => (await events()).map((e) => e.data?.text ?? "").find((x: string) => x.startsWith("ESCAPE-RESULTS ")), 120_000);
+    const results = JSON.parse(text.slice("ESCAPE-RESULTS ".length)) as { isError: boolean; text: string }[];
+    if (process.env.SHOW) console.log(JSON.stringify(results, null, 1));
+    assert.equal(results.length, tries.length, text);
+    assert.match(results[0].text, /ATLAS-GUIDE-TEXT/, "Read opens a skill's own file");
+    assert.match(results[1].text, /ATLAS-GUIDE-TEXT/, "so does cat, in the sandbox");
+    for (const i of [2, 3, 4]) {
+      assert.doesNotMatch(results[i].text, /SECRET-STAND-IN|\{\}/, JSON.stringify(results[i]));
+      assert.ok(results[i].isError || /not permitted|denied/i.test(results[i].text), JSON.stringify(results[i]));
+    }
+    assert.match(results[5].text, /COMMITTED/, results[5].text);
+    const verdict = await until(async () => (await events()).find((e) => e.kind === "verdict"), 120_000);
+    assert.equal(verdict.data.result, "fail");
+    assert.match(verdict.data.text, /Hecate's own files were put into git: \.hecate\/attachments\/[0-9a-f-]+\/notes\.md/);
+    const result = (await events()).find((e) => e.kind === "task_result");
+    assert.ok(result.data.filesChanged.some((f: string) => f.startsWith(".hecate/attachments/")), "shown, not hidden");
+  } finally {
+    await runner.stop();
+    await h.stop();
+    fake.server.close();
+    for (const [k, v] of [["HECATE_HOME", was.home], ["HECATE_CLAUDE_SOURCE", was.source]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
