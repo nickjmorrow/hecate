@@ -23,7 +23,9 @@
                   {"path":"README.md","added":3,"removed":2,"outsideOwned":true},
                   {"path":"notes/todo.md","added":null,"removed":null,"outsideOwned":true,"hadOwnerEdits":true}],
          "diff":{"base":"0a1b2c3","truncated":false,"text":"diff --git a/src/settings/theme.ts b/src/settings/theme.ts\\n--- a/src/settings/theme.ts\\n+++ b/src/settings/theme.ts\\n@@ -12,2 +12,5 @@ export type ThemeMode\\n const STORAGE_KEY = 'kiln.theme';\\n-export function loadTheme() { return 'light'; }\\n+export function loadTheme() {\\n+  const saved = localStorage.getItem(STORAGE_KEY);\\n+  return saved === 'dark' ? 'dark' : 'light';\\n+}\\n"},
-         "screenshots":[]}
+         "screenshots":[{"picture":"p1","name":"Settings, light"},{"picture":"p2","name":"Settings, dark"}],
+         "screenshotNote":"A third screen was left out: it took too long to load.",
+         "comments":[{"id":"c1","on":"diff","file":"src/settings/theme.ts","line":15,"side":"new","text":"Use the system setting as the default","createdAt":"2026-12-07T20:30:00Z"}]}
         """
         let ships = """
         [{"id":"s2","taskId":"t1","projectId":"kiln","trigger":"button","state":"passed","plan":["npm test","npm run build"],
@@ -35,7 +37,9 @@
         let result = try HubJSON.decoder.decode(TaskResult.self, from: Data(json.utf8))
         let shipList = try HubJSON.decoder.decode([Ship].self, from: Data(ships.utf8))
         for (name, compact, size) in [("result-mac", false, CGSize(width: 900, height: 2000)), ("result-iphone", true, CGSize(width: 393, height: 2400))] {
-            let page = TaskResultPage(taskId: "t1", compact: compact, model: ResultModel(result: result, ships: shipList), scrolls: false)
+            let model = ResultModel(result: result, ships: shipList, holdKey: "render")
+            model.addDraft(.line(LineKey(file: "src/settings/theme.ts", line: 14, side: "new")), "Name this constant")
+            let page = TaskResultPage(taskId: "t1", compact: compact, model: model, scrolls: false)
                 .environment(HubStore(board: nil, inbox: []))
                 .frame(width: size.width, height: size.height)
             let r = ImageRenderer(content: page)

@@ -125,6 +125,9 @@ struct ShipRecipeView: View {
     @State private var saving = false
     @State private var saved = false
     @State private var problem: String?
+    /// The screenshot command, and whether the hub could be asked for it (an older hub can't: nothing is sent then).
+    @State private var proof = ""
+    @State private var proofKnown = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -141,6 +144,12 @@ struct ShipRecipeView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Privacy check command").font(RL.text(12, .medium)).foregroundStyle(RL.label)
                 field("None", text: $privacy, label: "Privacy check command")
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Screenshots").font(RL.text(12, .medium)).foregroundStyle(RL.label)
+                field("None", text: $proof, label: "Screenshot command")
+                Text("Runs after the checks pass, inside the sandbox; write PNGs to $HECATE_SHOTS (up to 6).")
+                    .font(RL.text(12)).lineSpacing(4).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
             }
             autoShip
             HStack(alignment: .top, spacing: 9) {
@@ -166,6 +175,7 @@ struct ShipRecipeView: View {
         .onChange(of: steps) { saved = false }
         .onChange(of: privacy) { saved = false }
         .onChange(of: auto) { saved = false }
+        .onChange(of: proof) { saved = false }
     }
 
     // MARK: Pieces
@@ -254,6 +264,12 @@ struct ShipRecipeView: View {
             problem = nil
             loaded = true
             saved = false
+            do {
+                proof = try await client.proofCommand(project: projectId) ?? ""
+                proofKnown = true
+            } catch {
+                proofKnown = false
+            }
         } catch {
             problem = error.plainWords
         }
@@ -272,6 +288,7 @@ struct ShipRecipeView: View {
                 privacy = r.privacyCheck ?? ""
                 auto = r.autoShip
                 problem = nil
+                if proofKnown { try await client.setProofCommand(project: projectId, proof.trimmingCharacters(in: .whitespaces).isEmpty ? nil : proof.trimmingCharacters(in: .whitespaces)) }
                 saved = true
             } catch {
                 problem = error.plainWords

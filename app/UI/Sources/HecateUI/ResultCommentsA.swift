@@ -1,0 +1,323 @@
+import SharedUI
+import SwiftUI
+
+// The diff with its line comments, the comment card, the note under Send back and the large screenshot with its
+// comment box (design/juice/result-ship.html), split from ResultA.swift.
+
+/// One file of the diff: its bar (path, counts) and its hunks with old and new line numbers. Hovering a line (Mac) or
+/// tapping it (iPhone) offers a comment; the comments written, and those already sent, sit under their line.
+struct DiffFileCard: View {
+    let file: DiffFile
+    let compact: Bool
+    let model: ResultModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(file.path).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                if !compact { Text("+\(file.added) -\(file.removed)").monospacedDigit() }
+            }
+            .font(RL.mono(compact ? 11 : 12)).foregroundStyle(RL.row)
+            .padding(.horizontal, compact ? 10 : 14).padding(.vertical, compact ? 6 : 8)
+            .background(RL.fileBar)
+            .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
+            // Fits: full width. Wider than the card: the lines scroll sideways, each row as wide as the longest.
+            ViewThatFits(in: .horizontal) {
+                rows
+                ScrollView(.horizontal) { rows }.scrollBounceBehavior(.basedOnSize)
+            }
+        }
+        .resultCard()
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(file.hunks.enumerated()), id: \.offset) { _, hunk in
+                Text(hunk.header).font(RL.mono(compact ? 11 : 11.5)).foregroundStyle(RL.muted).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 12).padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RL.hunk)
+                    .overlay(alignment: .top) { Rectangle().fill(RL.border).frame(height: 1) }
+                    .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
+                ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
+                    DiffLineView(path: file.path, line: line, compact: compact, model: model)
+                }
+            }
+        }
+    }
+}
+
+/// A line of the diff, with the comments under it.
+private struct DiffLineView: View {
+    let path: String
+    let line: DiffLine
+    let compact: Bool
+    @Bindable var model: ResultModel
+    @State private var hover = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let number: CGFloat = compact ? 28 : 42
+        let key = LineKey(file: path, line)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                gutter(line.old, number)
+                gutter(line.new, number)
+                Text(line.text).font(RL.mono(compact ? 11 : 12)).foregroundStyle(ink).lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false).padding(.horizontal, 12)
+            }
+            .frame(maxWidth: .infinity, minHeight: compact ? 18 : 20, alignment: .leading)
+            .background(fill)
+            .background(Color.white.opacity(hover ? 0.03 : 0))
+            .overlay(alignment: .trailing) {
+                if let key, hover || model.composing == key {
+                    Button("Comment") { model.toggleComposer(key) }
+                        .buttonStyle(.plain).font(RL.text(11)).foregroundStyle(RL.ink)
+                        .padding(.horizontal, 8).padding(.vertical, 1)
+                        .background(RL.buttonFill, in: RoundedRectangle(cornerRadius: RL.r4, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: RL.r4, style: .continuous).strokeBorder(RGB(0x3A3D3C).color))
+                        .padding(.trailing, 10)
+                }
+            }
+            .contentShape(.rect)
+            .onHover { hover = $0 }
+            .onTapGesture { if compact, let key { model.toggleComposer(key) } }
+            if let key {
+                let sent = model.sentComments(on: key)
+                let drafts = model.drafts(on: key)
+                if !sent.isEmpty || !drafts.isEmpty || model.composing == key {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(sent) { c in
+                            CommentCard(author: "You · line \(key.line)", detail: "Sent" + (c.createdAt.map { " · \(DisplayFormat.ago($0))" } ?? ""), text: c.text)
+                        }
+                        ForEach(drafts) { d in
+                            CommentCard(author: "You · line \(key.line)", detail: "Not sent yet", text: d.text) { model.removeDraft(d.id) }
+                        }
+                        if model.composing == key { composer }
+                    }
+                    .padding(.leading, number * 2 + 12).padding(.trailing, 14).padding(.top, 8).padding(.bottom, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RGB(0x0D100F).color)
+                    .overlay(alignment: .top) { Rectangle().fill(RL.border).frame(height: 1) }
+                    .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
+                }
+            }
+        }
+    }
+
+    private var composer: some View {
+        HStack(spacing: 8) {
+            TextField("Comment on this line…", text: $model.composerText)
+                .textFieldStyle(.plain).font(RL.text(13)).foregroundStyle(RL.ink)
+                .focused($focused)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(RGB(0x171A19).color, in: RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(RGB(0x2F3231).color))
+                .onSubmit { model.commitComposer() }
+                .onAppear { focused = true }
+            Button("Add") { model.commitComposer() }
+                .buttonStyle(ResultButtonStyle(kind: .secondary, small: true))
+                .disabled(model.composerText.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .frame(maxWidth: 520)
+    }
+
+    private func gutter(_ n: Int?, _ width: CGFloat) -> some View {
+        Text(n.map(String.init) ?? "").font(RL.mono(11)).foregroundStyle(RL.muted)
+            .padding(.horizontal, 8)
+            .frame(width: width, alignment: .trailing)
+            .overlay(alignment: .trailing) { Rectangle().fill(Color.white.opacity(0.04)).frame(width: 1) }
+            .accessibilityHidden(true)
+    }
+
+    private var fill: Color {
+        switch line.kind {
+        case .add: RL.done.opacity(0.14)
+        case .del: RL.failed.opacity(0.14)
+        case .context: .clear
+        }
+    }
+
+    private var ink: Color {
+        switch line.kind {
+        case .add: RL.addInk
+        case .del: RL.delInk
+        case .context: RL.row
+        }
+    }
+}
+
+/// A comment as the design draws it: a dark box with an amber edge, who and when above, the words below.
+struct CommentCard: View {
+    let author: String
+    let detail: String
+    let text: String
+    var remove: (() -> Void)?
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: RL.r6, style: .continuous)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(author).fontWeight(.medium).foregroundStyle(RL.row)
+                Spacer(minLength: 8)
+                Text(detail)
+                if let remove {
+                    Button(action: remove) { Image(systemName: "xmark").font(RL.text(10, .semibold)) }
+                        .buttonStyle(.plain).accessibilityLabel("Remove this comment")
+                }
+            }
+            .font(RL.text(11)).foregroundStyle(RL.muted)
+            Text(text).font(RL.text(13)).lineSpacing(5).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .frame(maxWidth: 520, alignment: .leading)
+        .background(RGB(0x171A19).color, in: shape)
+        .overlay(shape.strokeBorder(RGB(0x2B2E2D).color))
+        .overlay(alignment: .leading) { UnevenRoundedRectangle(topLeadingRadius: RL.r6, bottomLeadingRadius: RL.r6).fill(RL.waiting).frame(width: 2) }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The note box under Send back: with comments written, an optional overall note; with none, a note is needed.
+struct SendBackNote: View {
+    @Environment(HubStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var model: ResultModel
+    let taskId: String
+    let project: String
+
+    var body: some View {
+        let count = model.drafts.count
+        let empty = model.overallNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Send back\(project.isEmpty ? "" : " to \(project)")").font(RL.text(13, .medium)).foregroundStyle(RL.ink)
+            Text(count == 0 ? "No comments yet. Say what should change." : "Your \(count) \(count == 1 ? "comment goes" : "comments go") with it. Add an overall note if you like.")
+                .font(RL.text(12)).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField(count == 0 ? "What should change?" : "Overall note (optional)", text: $model.overallNote, axis: .vertical)
+                .textFieldStyle(.plain).font(RL.text(13)).lineLimit(3...6).foregroundStyle(RL.ink)
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
+                .background(RGB(0x1C1E1D).color, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.inputBorder))
+            if let error = model.sendError { Text(error).font(RL.text(12)).foregroundStyle(RL.badInk).fixedSize(horizontal: false, vertical: true) }
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button("Cancel") { dismiss() }.buttonStyle(ResultButtonStyle(kind: .ghost, small: true))
+                Button("Send back") {
+                    Task {
+                        await model.sendBack(store.client, task: taskId)
+                        if model.sent != nil { dismiss() }
+                    }
+                }
+                .buttonStyle(ResultButtonStyle(kind: .primary, small: true))
+                .disabled(model.sending || (count == 0 && empty))
+            }
+        }
+        .padding(16)
+        #if os(macOS)
+            .frame(width: 340)
+        #endif
+        .background(RL.window)
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: Screenshots
+
+struct ShotTarget: Identifiable {
+    let id: String
+    let title: String
+}
+
+/// A thumbnail: the picture filling its box, or a quiet stand-in while it loads or when the hub can't give it.
+struct ShotImage: View {
+    @Environment(HubStore.self) private var store
+    let id: String
+    @State private var image: Image?
+    @State private var failed = false
+
+    var body: some View {
+        ZStack {
+            RL.output
+            if let image {
+                image.resizable().scaledToFill()
+            } else if failed {
+                Image(systemName: "photo.badge.exclamationmark").foregroundStyle(RL.muted)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task(id: id) {
+            guard let data = await store.picture(id), let loaded = PictureView.image(data) else {
+                failed = true
+                return
+            }
+            image = loaded
+        }
+    }
+}
+
+/// A screenshot large, in the design's modal, with its box to comment: the comment goes with Send back.
+struct ShotSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let target: ShotTarget
+    @Bindable var model: ResultModel
+    @State private var text = ""
+    @State private var status = ""
+
+    var body: some View {
+        let mine = model.drafts(onPicture: target.id)
+        let sent = (model.result?.comments ?? []).filter { $0.on == "screenshot" && $0.picture == target.id }
+        VStack(spacing: 0) {
+            HStack {
+                Text(target.title).font(RL.text(13, .medium)).foregroundStyle(RL.ink)
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(RL.text(12, .medium)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
+                }
+                .buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 13)
+            .background(RGB(0x1B1D1E).color)
+            .overlay(alignment: .bottom) { Rectangle().fill(RGB(0x242424).color).frame(height: 1) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    PictureView(id: target.id, maxHeight: 520, radius: 10, label: target.title)
+                    ForEach(sent) { c in CommentCard(author: "You", detail: "Sent" + (c.createdAt.map { " · \(DisplayFormat.ago($0))" } ?? ""), text: c.text) }
+                    ForEach(mine) { d in CommentCard(author: "You", detail: "Not sent yet", text: d.text) { model.removeDraft(d.id) } }
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("Comment to send it back…", text: $text, axis: .vertical)
+                            .textFieldStyle(.plain).font(RL.text(13)).lineLimit(3...8).foregroundStyle(RL.ink)
+                            .padding(.horizontal, 12).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
+                            .background(RGB(0x1C1E1D).color, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.inputBorder))
+                        HStack(spacing: 10) {
+                            Text(status).font(RL.text(12)).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button("Add comment") { add() }.buttonStyle(ResultButtonStyle(kind: .secondary))
+                        }
+                    }
+                }
+                .padding(18)
+            }
+        }
+        #if os(macOS)
+        .frame(width: 680)
+        .frame(maxHeight: 760)
+        #endif
+        .background(RL.window)
+        .preferredColorScheme(.dark)
+    }
+
+    private func add() {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            status = "Add a comment first."
+            return
+        }
+        model.addDraft(.screenshot(target.id), text)
+        text = ""
+        status = "Added. It goes back with Send back."
+    }
+}
