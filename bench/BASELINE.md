@@ -120,3 +120,17 @@ The app runs a full `HubStore.refresh()` (6 requests) for every `data:` line on 
 5. **An open conversation re-reads its 300 events whenever any project has an event.** Its `.task` is keyed on the board's global `seq`, so an agent busy in another project makes the open Kiln conversation fetch and decode 110 KB (78 ms) about 4 times a second (39 reads in 10 s, with the refreshes about 1 MB/s), and each refresh re-runs its body (`Transcript.items` plus markdown for every agent row, 2.7 ms). Fix: fetch only what is new (`?after=<last seq>`, which the hub already serves) and append, or key the reload on that project's own last seq; keep the transcript items and their styled text in state, rebuilt only when the events change. Files: `ConversationPane.swift`, `PhoneChatsA.swift` (`PhoneProjectChat`), `Transcript.swift`; optionally a per-project `lastSeq` in `src/hub/board.ts`.
 
 Smaller: `GET /v1/workspace` takes 49 ms and the chat endpoints about 10 ms each, which go through the Agent SDK's session listing over 300 transcripts (not profiled further); they are read only when those screens open.
+
+## After fix 5 (open conversation keeps its events)
+
+`ConversationPane` and `PhoneProjectChat` hold a `ConversationFeed` (Transcript.swift): the first read is the latest 300, later ones ask `?after=<last seq>` and append (cap 300; a different project or a board seq that went backwards reads the latest 300 again). Items and styled text are kept, rebuilt only when events arrive. `BENCH_CONVO=latest` replays the old behaviour in the stream scenario.
+
+| Agent busy in another project, 10 s | before | after |
+|---|---:|---:|
+| conversation requests | 39 | 39 (each `[]`) |
+| conversation reads that brought events | 39 (all 300 again) | 0 |
+| conversation bytes | 4,393,974 | 78 |
+| conversation decode | 39 x 78 ms | none |
+| app KB/s | 1071 | 643 |
+| body per refresh (items + styling) | 2.72 ms | 0.28 ms |
+| Transcript.items + styled per refresh | 4.2 ms | 0.00 ms |
