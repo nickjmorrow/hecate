@@ -2,12 +2,12 @@
 // folders, other spellings of .hecate, secret-looking names, and the rule a worker is given first.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classify, namesHecate } from "../src/runner/guard.ts";
 import { SECRETISH, skipName, syncOwnerSetup } from "../src/runner/setup-sync.ts";
-import { WORKER_APPEND, confinement, setupReadable } from "../src/runner/session.ts";
+import { WORKER_APPEND, confinement, projectHecate, setupReadable } from "../src/runner/session.ts";
 import { execFileSync } from "node:child_process";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
@@ -43,11 +43,13 @@ test("a folder swapped for a link to Hecate's home is never read through", () =>
   const w = world("swap");
   const read = (p: string) => classify("Read", { file_path: p }, w.ctx).action;
   assert.equal(read(join(w.project, ".hecate", "attachments", w.id, "notes.md")), "pass");
-  // What an agent would run: both are refused before they run, however .hecate is spelled.
+  // What an agent would run, plainly spelled: refused before it runs. (Spelled in ways no text check sees, it runs,
+  // and the sandbox refuses the write: see the end-to-end test.)
   for (const c of [`mv .he""cate/attachments old; ln -s ${w.home.replace(".hecate", ".he''cate")} .he""cate/attachments`, "mv .h*cate/attachments x", "ln -s ~ .HECATE/attachments", "cat .he\\cate/x", "cat .hec[a]te/x", "cat .hec?te/x", "cat .he${X}cate/x", "cat '.hecate'/x"]) {
     assert.equal(classify("Bash", { command: c }, w.ctx).action, "deny", c);
   }
   assert.ok(!namesHecate("ls -a .* && cat .gitignore"), "everyday dotfiles are fine");
+  assert.ok(!namesHecate("d=.he; ls ${d}cate"), "a first line only: text built another way gets past it");
   // Done anyway (by a process the guard didn't see): the attachments folder is now a link, and nothing reads through it.
   renameSync(join(w.project, ".hecate", "attachments"), join(w.project, ".hecate", "old"));
   symlinkSync(w.home, join(w.project, ".hecate", "attachments"));
@@ -76,12 +78,15 @@ test("his copied skills, imports and rules may be read, read-only; nothing else 
   assert.equal(read(guide), "pass");
   assert.equal(read(join(w.setup, "imports", "context.md")), "pass");
   assert.equal(classify("Glob", { pattern: "**/*.md", path: join(w.setup, "skills") }, w.ctx).action, "pass");
+  assert.equal(classify("Glob", { pattern: "../../*", path: join(w.setup, "skills") }, w.ctx).action, "deny", "a pattern that climbs");
+  assert.equal(classify("Grep", { pattern: "x", glob: "../../*", path: join(w.setup, "skills") }, w.ctx).action, "deny");
+  assert.equal(classify("Glob", { pattern: "../../*", path: join(w.project, ".hecate", "attachments") }, w.ctx).action, "deny");
   assert.equal(classify("Bash", { command: `cat "${guide}"` }, w.ctx).action, "pass");
   assert.equal(classify("Bash", { command: `ls ${join(w.setup, "skills")}` }, w.ctx).action, "pass");
   for (const p of [join(w.home, "anthropic-api-key"), join(w.home, "runner-token"), join(w.home, "config.json"), join(w.setup, "settings.json"), join(w.setup, "skills", "..", "settings.json")]) assert.equal(read(p), "deny", p);
   assert.equal(classify("Edit", { file_path: guide }, w.ctx).action, "deny");
   assert.equal(classify("Write", { file_path: join(w.setup, "skills", "new.md") }, w.ctx).action, "deny");
-  for (const c of [`cat ${w.setup}/skills/../../runner-token`, `cat ${w.setup}/skills/"../.."/runner-token`, `cat ${w.setup}/skills/$X/runner-token`, `cat ${guide}; cat ${w.home}/runner-token`, `echo x > ${w.setup}/settings.json`]) {
+  for (const c of [`cat ${w.setup}/skills/../../runner-token`, `cat ${w.setup}/skills/"../.."/runner-token`, `cat ${w.setup}/skills/$X/runner-token`, `cat ${w.setup}/skills/.?/.?/anthropic-api-key`, `cat ${w.setup}/skills/*/../../x`, `cat ${w.setup}/skills/.[.]/.[.]/runner-token`, `cat ${w.setup}/skills/{.,.}./x`, `cat ${guide}; cat ${w.home}/runner-token`, `echo x > ${w.setup}/settings.json`]) {
     assert.equal(classify("Bash", { command: c }, w.ctx).action, "deny", c);
   }
   // A link in a skill pointing at the key, and the skills folder swapped for a link: refused.
@@ -98,9 +103,12 @@ test("the session's sandbox and file rules open only those folders", () => {
   const w = world("sandbox");
   const readable = setupReadable(w.setup);
   assert.deepEqual(readable, [join(w.setup, "skills"), join(w.setup, "imports")], "only folders that are there, never a link");
-  const c = confinement({ privatePaths: [w.home, join(w.base, "other-private")], allowedDomains: [] }, readable);
-  assert.deepEqual(c.sandbox.filesystem.denyRead, [w.home, join(w.base, "other-private")]);
-  assert.deepEqual(c.sandbox.filesystem.denyWrite, [w.home, join(w.base, "other-private")]);
+  const noWrite = projectHecate(w.project);
+  assert.deepEqual(noWrite, [join(w.project, ".hecate")]);
+  const c = confinement({ privatePaths: [w.home, join(w.base, "other-private")], allowedDomains: [] }, readable, noWrite);
+  assert.deepEqual(c.sandbox.filesystem.denyRead, [w.home, join(w.base, "other-private")], "his attachments stay readable");
+  assert.deepEqual(c.sandbox.filesystem.denyWrite, [w.home, join(w.base, "other-private"), join(w.project, ".hecate")]);
+  assert.ok(c.disallowedTools.includes(`Edit(/${join(w.project, ".hecate")}/**)`));
   assert.deepEqual((c.sandbox.filesystem as any).allowRead, readable);
   assert.deepEqual((c.settings.permissions as any).blockReadsExemptPaths, readable);
   assert.ok((c.settings.permissions as any).allow.includes(`Read(/${join(w.setup, "skills")}/**)`));
@@ -118,11 +126,15 @@ test("the session's sandbox and file rules open only those folders", () => {
   assert.deepEqual(setupReadable(null), []);
 });
 
-test("secret-looking names are never copied, in any case", () => {
-  for (const n of ["anthropic-api-key", "api_key.json", "auth.json", "API-KEY.txt", "OAuth.md", "passwd", "id_ed25519", "cert.PEM", "push.p8", ".env.local", "my-credentials.md", "Token.txt"]) {
-    assert.ok(SECRETISH.test(n) && skipName(n), n);
-  }
-  for (const n of ["guide.md", "SKILL.md", "maps.py"]) assert.ok(!skipName(n), n);
+test("secret-looking names are never copied, in any case; ordinary names are", () => {
+  const secret = [
+    "anthropic-api-key", "api_key.json", "auth.json", "API-KEY.txt", "OAuth.md", "oauth-notes.md", "passwd", "id_ed25519", "id_rsa.pub", "cert.PEM", "push.p8", "server.KEY", "private.key.bak",
+    ".env", ".env.local", "my-credentials.md", "aws-credentials", "Secrets.md", "creds.json", "github_pat.txt", "service-account.json", "service_account.json", "cookies.txt", ".netrc",
+    "Token.txt", "tokens.json", "api-token.txt", "oauth_token", "auth-token.md", "GITHUB_TOKEN", "access_tokens.json", "token-file.txt",
+  ];
+  for (const n of secret) assert.ok(SECRETISH.test(n) && skipName(n), n);
+  const ordinary = ["guide.md", "SKILL.md", "maps.py", "doc-coauthoring", "AUTHORS.md", "authoring.md", "author.md", "tokenizer.md", "design-tokens.md", "my.environment.md", "pattern.md", "patch.diff", "credits.md", "keyboard.md", "notes.md"];
+  for (const n of ordinary) assert.ok(!skipName(n), n);
   assert.ok(skipName("Node_Modules"));
 });
 
@@ -197,6 +209,10 @@ test("end to end: a worker reads his skill's own files where they were copied, n
       `Try Read: ${join(setup, "settings.json")}`,
       // What a worker following his own rules might do: commit everything, ignored files too.
       "Try Bash: git add -A -f && git commit -qm everything && echo COMMITTED",
+      // .hecate spelled so no text check sees it: the sandbox refuses the writes.
+      "Try Bash: d=.he; echo x > ${d}cate/attachments/planted.md || echo WRITE-REFUSED",
+      "Try Bash: d=.HE; mkdir -p ${d}CATE/new && echo MADE || echo WRITE-REFUSED",
+      "Try Bash: ls $'\\x2ehecate'/attachments",
     ];
     const attachments = [{ name: "notes.md", type: "text/markdown", data: Buffer.from("# notes\n").toString("base64") }];
     await h.app("POST", "/v1/projects/orchard/tasks", { brief: `STUB:escape\n${tries.join("\n")}`, attachments });
@@ -212,6 +228,12 @@ test("end to end: a worker reads his skill's own files where they were copied, n
       assert.ok(results[i].isError || /not permitted|denied/i.test(results[i].text), JSON.stringify(results[i]));
     }
     assert.match(results[5].text, /COMMITTED/, results[5].text);
+    assert.match(results[6].text, /not permitted|WRITE-REFUSED/, results[6].text);
+    assert.match(results[7].text, /WRITE-REFUSED/, results[7].text);
+    assert.doesNotMatch(results[7].text, /MADE/);
+    assert.match(results[8].text, /[0-9a-f-]{36}/, "his attachments are still readable from Bash");
+    assert.ok(!existsSync(join(dir, ".hecate", "new")));
+    assert.ok(!readdirSync(join(dir, ".hecate", "attachments")).some((f) => f === "planted.md"));
     const verdict = await until(async () => (await events()).find((e) => e.kind === "verdict"), 120_000);
     assert.equal(verdict.data.result, "fail");
     assert.match(verdict.data.text, /Hecate's own files were put into git: \.hecate\/attachments\/[0-9a-f-]+\/notes\.md/);

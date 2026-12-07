@@ -14,8 +14,24 @@ export const MAX_FILE_BYTES = 1 << 20;
 const MAX_FILES = 2000;
 const MAX_TOTAL_BYTES = 50 << 20;
 const MAX_DEPTH = 8;
-/** Names that may hold a secret, anywhere in a path: never copied. */
-export const SECRETISH = /api[_-]?key|secret|token|credential|auth|password|passwd|\.pem$|\.p8$|\.p12$|\.pfx$|\.key$|\.keychain|id_rsa|id_dsa|id_ecdsa|id_ed25519|\.env|netrc/i;
+/**
+ * Names that may hold a secret, anywhere in a path: never copied. Short words count only on their own (between
+ * non-letters), so "auth.json", "creds.json" and "github_pat.txt" are caught but "coauthoring", "AUTHORS.md" and
+ * "pattern.md" are not. A token file is one named for a token ("tokens.json", "api-token.txt", "oauth_token"): a
+ * name that is just token(s), or token next to a word saying whose ("design-tokens.md", "tokenizer.md" are copied).
+ */
+export const SECRETISH = new RegExp(
+  [
+    "api[_-]?key", "secret", "credential", "password", "passwd", "auth[_-]?token", "service[_-]?account", "cookie", "netrc", "keychain",
+    "(^|[^a-z])(o?auth|creds?|pat)([^a-z]|$)", "(^|[^a-z])oauth",
+    "^tokens?([^a-z]|$)",
+    "(access|refresh|api|auth|bearer|github|gh|gitlab|session|id|plan|personal|runner|app|bot|slack|npm|pypi|hf|openai|anthropic|claude)[_-]?tokens?([^a-z]|$)",
+    "tokens?[_-]?(file|secret|key)",
+    "\\.(pem|p8|p12|pfx|key)(\\.|$)", "id_(rsa|dsa|ecdsa|ed25519)",
+    "(^|/)\\.env(\\.|$)",
+  ].join("|"),
+  "i",
+);
 /** Only text can be imported by CLAUDE.md. */
 const IMPORTABLE = new Set([".md", ".markdown", ".txt"]);
 /** Folders of ~/.claude that are his sessions or Claude Code's own state, never imported from. */

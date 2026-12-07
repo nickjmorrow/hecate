@@ -24,9 +24,9 @@ export interface ToolInfo {
 
 /**
  * Names Claude Code uses as they are in tool names (mcp__<name>__<tool>); others are not offered. No "__" in a name,
- * so a server "a__b" can never pass for server "a"'s tool "b".
+ * and no "_" at either end, so a server "a__b" or "a_" can never pass for server "a"'s tool.
  */
-const NAME = /^(?!.*__)[A-Za-z0-9_-]{1,64}$/;
+const NAME = /^(?!_)(?!.*_$)(?!.*__)[A-Za-z0-9_-]{1,64}$/;
 const MAX_TOOLS = 50;
 
 const fail = (status: number, message: string): never => {

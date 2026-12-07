@@ -172,6 +172,18 @@ test("in a worktree (.git is a file) git's own exclude file gets .hecate/, and a
   assert.deepEqual(await committedHecate({ privatePaths: [join(scratch, "priv")], hubPort: 1 }, wt, git(wt, "rev-parse", "HEAD").trim()), []);
 });
 
+test("a .git file pointing outside a real git folder gets no exclude line written there", () => {
+  const dir = join(scratch, "kiln-gitfile");
+  const target = join(scratch, "kiln-not-git");
+  mkdirSync(join(target, "info"), { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, ".git"), `gitdir: ${target}\n`);
+  const id = "1a2b3c4d-0000-4000-8000-000000000005";
+  // Still written for the agent (the task can't commit them unnoticed), but nothing goes into the other folder.
+  assert.equal(writeAttachments(dir, id, [{ name: "a.md", data: b64("a\n") }]).length, 1);
+  assert.deepEqual(readdirSync(join(target, "info")), []);
+});
+
 test("attachments the agent forces into git are its work: shown, and named so the task fails", async () => {
   const dir = join(scratch, "orchard-forced");
   mkdirSync(dir, { recursive: true });
@@ -203,6 +215,15 @@ test("attachments the agent forces into git are its work: shown, and named so th
   assert.deepEqual(changed, [`.hecate/attachments/${id}/notes.md`, "GREETING.md"]);
   assert.ok(isAttachmentPath(".HECATE/Attachments/x"), "any case");
   assert.deepEqual(await committedHecate(sb, dir, null), [], "not a git repo: nothing to say");
+  // A repo with no commit yet (start is the empty tree): what is staged still counts, and git can say.
+  const fresh = join(scratch, "orchard-fresh");
+  mkdirSync(fresh, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: fresh });
+  const freshStart = await startPoint(sb, fresh);
+  writeAttachments(fresh, id, [{ name: "notes.md", data: b64("# notes\n") }]);
+  assert.deepEqual(await committedHecate(sb, fresh, freshStart.commit), []);
+  execFileSync("git", ["add", "-f", "-A"], { cwd: fresh });
+  assert.deepEqual(await committedHecate(sb, fresh, freshStart.commit), [`.hecate/attachments/${id}/notes.md`]);
 });
 
 test("a folder swapped for a link while a file is being written: the file is taken back out and none are named", () => {
@@ -221,7 +242,9 @@ test("a folder swapped for a link while a file is being written: the file is tak
   });
   assert.ok(swapped);
   assert.deepEqual(out, []);
-  assert.deepEqual(readdirSync(elsewhere), [], "nothing left where the link points");
+  // Not deleted by path (which could lead anywhere by then): the empty file stays where it landed, never written.
+  assert.deepEqual(readdirSync(elsewhere), ["b.md"]);
+  assert.equal(readFileSync(join(elsewhere, "b.md"), "utf8"), "");
   // The same check holds when the project itself is reached through a link.
   const linked = join(scratch, "kiln-link");
   symlinkSync(realpathSync(scratch), linked);

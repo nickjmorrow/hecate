@@ -1,10 +1,10 @@
 // His attached files, written into the project for the agent to read: <project>/.hecate/attachments/<task-id>/.
-// Git is told to ignore .hecate/ (the repo's own .git/info/exclude), and the task's changed files leave them out, so
-// they are never committed or counted as the task's work. A file is only ever created, never overwritten, and never
+// Git is told to ignore .hecate/ (the exclude file in the repo's own git folder), the task's changed files leave them
+// out while untracked, and a task that commits them fails; sessions can't write to .hecate at all (the sandbox). A file is only ever created, never overwritten, and never
 // through a link: the folder is inside the project, where the agent can write.
 import { execFileSync } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { gitIn } from "./check.ts";
 import type { HubClient } from "./hub-client.ts";
 
@@ -24,7 +24,9 @@ export async function committedHecate(s: { privatePaths: string[]; hubPort: numb
   if (start === null) return [];
   const git = gitIn(s, path);
   const spec = ["--", ":(icase).hecate"];
-  const committed = await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", start, "HEAD", ...spec]);
+  // No commit yet (a new repo, start the empty tree, still unborn): only what is staged can hold them.
+  const head = await git(["rev-parse", "--verify", "-q", "HEAD"], 1 << 16);
+  const committed = head.ok ? await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", start, "HEAD", ...spec]) : { ok: true, stdout: "" };
   const staged = await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--cached", "--name-only", start, ...spec]);
   if (!committed.ok || !staged.ok) return null;
   return [...new Set([...committed.stdout.split("\n"), ...staged.stdout.split("\n")].map((l) => l.trim()).filter(Boolean))].sort();
@@ -43,6 +45,16 @@ export interface Attachment {
 export async function fetchAttachments(hub: HubClient, taskId: string, messageId?: string): Promise<Attachment[]> {
   const q = messageId ? `?message=${encodeURIComponent(messageId)}` : "";
   return (await hub.call<{ attachments: Attachment[] }>("GET", `/v1/tasks/${encodeURIComponent(taskId)}/attachments${q}`)).attachments;
+}
+
+/** The path with links followed as far as it exists. */
+function realish(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    const up = dirname(p);
+    return up === p ? p : join(realish(up), basename(p));
+  }
 }
 
 /** A real folder (made if missing), never a link: false when something else is in its place. */
@@ -106,13 +118,9 @@ export function writeAttachments(projectPath: string, taskId: string, files: { n
         closeSync(fd);
       }
       if (moved) {
-        try {
-          unlinkSync(file);
-        } catch {
-          // already gone
-        }
-        // None named: the folder they were in is not the one Hecate made.
-        console.error("[attachments] the attachments folder changed while writing: the file was taken back out");
+        // Not deleted by path (the path now leads somewhere else, which could change again): the empty file stays
+        // where it landed, nothing was written to it, and none are named.
+        console.error("[attachments] the attachments folder changed while writing: nothing written, none named");
         return [];
       }
     } catch (e) {
@@ -137,17 +145,24 @@ function excludeFile(projectPath: string): string | null {
   }
   if (!st.isFile()) throw new Error(".git is neither a folder nor a file");
   // None of his or the repo's config beyond the basics: no fsmonitor or hooks run.
-  const out = execFileSync("/usr/bin/git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-parse", "--git-path", "info/exclude"], {
+  const out = execFileSync("/usr/bin/git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "info/exclude"], {
     cwd: projectPath,
     env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
     encoding: "utf8",
     timeout: 10_000,
     stdio: ["ignore", "pipe", "ignore"],
   }).trim();
-  if (!/(^|\/)info\/exclude$/.test(out)) throw new Error("git named no exclude file");
-  const file = isAbsolute(out) ? out : resolve(projectPath, out);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o755 });
-  return file;
+  const [common, named] = out.split("\n");
+  if (!common || !named || !isAbsolute(common) || !isAbsolute(named)) throw new Error("git named no exclude file");
+  // Written only in the repo's own git folder (one that looks like a git folder), as info/exclude in it: a .git file
+  // pointed anywhere else is refused, not written to.
+  const real = realpathSync(common);
+  if (!lstatSync(join(real, "objects"), { throwIfNoEntry: false })?.isDirectory() || !lstatSync(join(real, "HEAD"), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error("git's folder is not a git folder");
+  }
+  if (realish(named) !== join(real, "info", "exclude")) throw new Error("git named an exclude file outside the repo's git folder");
+  const info = join(real, "info");
+  return realDir(info) ? join(info, "exclude") : null;
 }
 
 /** Adds `.hecate/` to the exclude file git reads for this repo, unless it is there. */

@@ -85,8 +85,9 @@ export function insideReal(abs: string, parent: string, sub: string[]): boolean 
 const HECATE_DIR = /\/\.hecate(\/|$)/i;
 
 /**
- * Whether a command could name a `.hecate` folder, however it is spelled: quotes and backslashes taken out, any case,
- * and globs or variables (`.h*cate`, `.he${x}cate`) that could expand to it.
+ * Whether a command plainly names a `.hecate` folder: quotes and backslashes taken out, any case, and globs or
+ * variables (`.h*cate`, `.he${x}cate`) that could expand to it. A first line only: text can always be built another
+ * way (`d=.he; ${d}cate`, `$'\x2e…'`), so the sandbox, which can't write there, is the boundary.
  */
 export function namesHecate(cmd: string): boolean {
   const plain = cmd.replace(/["'\\`]/g, "").toLowerCase();
@@ -114,15 +115,15 @@ export function namesHecate(cmd: string): boolean {
 
 /**
  * The command (quotes and backslashes out, lower case) with paths into his copied skills, imports and rules taken out,
- * so a skill's own script or reference file can be named from Bash. A path that climbs (`..`) or holds a variable or
- * substitution stays, and is refused as before; the sandbox only ever lets those folders be read.
+ * so a skill's own script or reference file can be named from Bash. A path that climbs (`..`), or holds a variable,
+ * substitution or glob (`.?` expands to `..`) stays, and is refused as before; the sandbox only lets them be read.
  */
 function withoutSetupPaths(cmd: string, setupDir: string | null | undefined): string {
   let plain = cmd.replace(/["'\\]/g, "").toLowerCase();
   if (!setupDir) return plain;
   const dirs = SETUP_READABLE.flatMap((d) => [join(setupDir, d), join(realish(setupDir), d)]);
   for (const d of new Set(dirs.map((x) => x.toLowerCase()))) {
-    const re = new RegExp(`${d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=[/\\s;&|()<>]|$)(?![^\\s;&|()<>]*(\\.\\.|\\$|\`))`, "g");
+    const re = new RegExp(`${d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=[/\\s;&|()<>]|$)(?![^\\s;&|()<>]*(\\.\\.|[$\`?*[{]))`, "g");
     plain = plain.replace(re, "<setup>");
   }
   return plain;
@@ -138,7 +139,9 @@ export function classify(tool: string, input: Record<string, unknown>, ctx: Guar
 
   for (const p of paths) {
     const abs = resolve(ctx.projectPath, p);
-    if (READ_TOOLS.has(tool)) {
+    // A Glob or Grep pattern that climbs out (`../../*`) gets no exception.
+    const climbs = [input.pattern, input.glob].some((g) => typeof g === "string" && /(^|\/)\.\.(\/|$)/.test(g));
+    if (READ_TOOLS.has(tool) && !climbs) {
       // His attached files in the project, and his copied skills, imports and rules: read-only, real folders only.
       if (insideReal(abs, ctx.projectPath, [".hecate", "attachments"])) continue;
       if (ctx.setupDir && SETUP_READABLE.some((d) => insideReal(abs, ctx.setupDir!, [d]))) continue;
@@ -150,10 +153,12 @@ export function classify(tool: string, input: Record<string, unknown>, ctx: Guar
   }
 
   // His connected tools run outside the sandbox, as him: only a server he set to "allow" runs without his yes. The
-  // server is read exactly from the name (server names never hold "__").
+  // server is read exactly from the name (server names never hold "__" or start or end with "_", so the split is
+  // the only one; a tool part starting with "_" could be a server "a_"'s, and asks).
   if (tool.startsWith("mcp__")) {
     const server = tool.slice("mcp__".length).split("__")[0];
-    if ((ctx.allowedMcp ?? []).includes(server) && tool.length > `mcp__${server}__`.length) return { action: "pass", reason: "" };
+    const rest = tool.slice(`mcp__${server}__`.length);
+    if ((ctx.allowedMcp ?? []).includes(server) && rest && !rest.startsWith("_")) return { action: "pass", reason: "" };
     return { action: "approve", reason: "It uses one of your connected tools, which asks you first." };
   }
 

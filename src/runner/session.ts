@@ -293,8 +293,22 @@ export function denyAround(dir: string, readable: string[]): string[] {
   });
 }
 
-export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDomains">, readable: string[] = []) {
+/** The project's .hecate folder, as given and as its real path: never written from a session. */
+export function projectHecate(projectPath: string): string[] {
+  let real = projectPath;
+  try {
+    real = realpathSync(projectPath);
+  } catch {
+    // not there: the path as given
+  }
+  return [...new Set([join(projectPath, ".hecate"), join(real, ".hecate")])];
+}
+
+export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDomains">, readable: string[] = [], noWrite: string[] = []) {
   const paths = [...new Set(s.privatePaths)];
+  // The project's .hecate: his attachments stay readable, but nothing in a session writes there (Bash can spell the
+  // name in ways no text check sees, so the sandbox is what holds).
+  const writeDeny = [...new Set([...paths, ...noWrite])];
   // A private folder holding a readable one is denied entry by entry around it; every other is denied whole.
   const readDeny = paths.flatMap((p) => (readable.some((r) => r.startsWith(p + "/")) ? denyAround(p, readable) : [p]));
   const reads = readable.flatMap((r) => [`Read(/${r}/**)`, `Glob(/${r}/**)`, `Grep(/${r}/**)`]);
@@ -305,7 +319,7 @@ export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDom
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
       // allowRead re-opens the readable folders inside denyRead; writes stay denied everywhere in them.
-      filesystem: { denyRead: paths, denyWrite: paths, ...(readable.length ? { allowRead: readable } : {}) },
+      filesystem: { denyRead: paths, denyWrite: writeDeny, ...(readable.length ? { allowRead: readable } : {}) },
       network: { allowedDomains: s.allowedDomains, strictAllowlist: true },
     },
     settings: {
@@ -315,7 +329,7 @@ export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDom
         ...(readable.length ? { blockReadsExemptPaths: readable, allow: reads } : {}),
       },
     },
-    disallowedTools: ["WebFetch", ...readDeny.flatMap((p) => (readable.length ? [`Read(/${p})`, `Read(/${p}/**)`] : [`Read(/${p}/**)`])), ...paths.map((p) => `Edit(/${p}/**)`)],
+    disallowedTools: ["WebFetch", ...readDeny.flatMap((p) => (readable.length ? [`Read(/${p})`, `Read(/${p}/**)`] : [`Read(/${p}/**)`])), ...writeDeny.map((p) => `Edit(/${p}/**)`)],
   };
 }
 
@@ -643,7 +657,7 @@ async function runSession(
         Stop: [{ hooks: [stop], timeout: 2 * 15 * 60 + 60 }],
       },
       canUseTool: role === "worker" ? canUseTool : undefined,
-      ...confinement(s, setupReadable(setupDir)),
+      ...confinement(s, setupReadable(setupDir), projectHecate(project.path)),
       abortController: opts.abort,
     },
   });
@@ -1068,7 +1082,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         }
       }
       let verdict: Verdict;
-      if (hecateInGit?.length) {
+      if (hecateInGit === null) {
+        // Unchecked is not passed: git couldn't say whether his attachments went into a commit.
+        verdict = { pass: false, reasons: ["Could not tell from git whether Hecate's own files (.hecate) were committed (was the history rewritten?), so the work can't pass."], checked: ["git"] };
+      } else if (hecateInGit.length) {
         // Undone without naming .hecate (which the guard refuses): back to the start, everything unstaged, work kept.
         verdict = { pass: false, reasons: [`Hecate's own files were put into git: ${hecateInGit.join(", ")}. Don't commit: run git reset --soft ${start.commit} && git reset to undo your commits and unstage, keeping your changes; Hecate commits the work itself once it passes.`], checked: ["git"] };
       } else if (failedCheck) {

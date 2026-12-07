@@ -24,6 +24,9 @@ function claudeJson() {
         "bad name": { command: "x" },
         // Never a server: "__" separates a server from its tool, so a__b could pass as server a's tool b.
         a__b: { command: "spoof" },
+        // Nor one with "_" at either end: "a_" plus tool "b" reads as mcp__a___b.
+        a_: { command: "spoof" },
+        _a: { command: "spoof" },
         broken: { type: "http" },
       },
       projects: { "/somewhere": { mcpServers: { local: { command: "project-only" } } } },
@@ -130,19 +133,23 @@ test("a call to an ask-mode server (or any server not set to allow) goes to his 
   assert.equal(classify("mcp__a_b__x", {}, a).action, "approve");
   assert.equal(classify("mcp__ab__x", {}, a).action, "approve");
   assert.equal(classify("mcp__a", {}, a).action, "approve", "no tool part");
+  assert.equal(classify("mcp__a___b", {}, a).action, "approve", "server a_'s tool b, not a's");
   assert.equal(classify("mcp__b__x", {}, { ...ctx, allowedMcp: ["a__b"] }).action, "approve");
 });
 
-test("a name with __ is never listed or switched on", async () => {
+test("a name with __, or _ at either end, is never listed or switched on", async () => {
   const c = claudeJson();
   const was = process.env.HECATE_CLAUDE_JSON;
   process.env.HECATE_CLAUDE_JSON = c.file;
   const h = await startHub();
   try {
-    assert.ok(!listTools(c.file).some((t) => t.name.includes("__")));
-    assert.ok(!(await h.app("GET", "/v1/tools")).body.tools.some((t: any) => t.name.includes("__")));
+    const odd = (n: string) => n.includes("__") || n.startsWith("_") || n.endsWith("_");
+    assert.ok(!listTools(c.file).some((t) => odd(t.name)));
+    assert.ok(!(await h.app("GET", "/v1/tools")).body.tools.some((t: any) => odd(t.name)));
+    assert.deepEqual(mcpFor([{ name: "a_", mode: "allow" }], c.file), { servers: {}, allow: [] });
     await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: "/tmp/kiln" });
     assert.equal((await h.app("PUT", "/v1/projects/kiln/tools", { tools: [{ name: "a__b", mode: "allow" }] })).status, 400);
+    for (const name of ["a_", "_a"]) assert.equal((await h.app("PUT", "/v1/projects/kiln/tools", { tools: [{ name, mode: "allow" }] })).status, 400, name);
   } finally {
     await h.stop();
     process.env.HECATE_CLAUDE_JSON = was;
