@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { RUNNER, startHub, until } from "./helpers.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
-import { pushTarget, pushes, pushesElsewhere, retry, runShip, scanDiff, scrub, type Lookup } from "../src/runner/ship.ts";
+import { gitLsRemote, pushTarget, pushes, pushesElsewhere, retry, runShip, runStep, scanDiff, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
 import { OWN_RECIPE, seedOwnRecipe } from "../src/hub/ship.ts";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
@@ -59,12 +59,15 @@ async function doneTask(h: H, id: string, path: string, x: { pass?: boolean; com
 const setRecipe = (h: H, id: string, steps: string[], more: { autoShip?: boolean; privacyCheck?: string | null } = {}) =>
   h.app("PUT", `/v1/projects/${id}/ship`, { steps, autoShip: more.autoShip ?? false, privacyCheck: more.privacyCheck ?? null });
 
+/** Remotes are asked what they have for real, except made-up GitHub ones (no network in tests): those can't say. */
+const offline: LsRemote = (cwd, url) => (/github\.com/.test(url) ? Promise.resolve(null) : gitLsRemote(cwd, url));
+
 /** Asks for a ship, claims it as the runner would and runs it here. */
 async function shipNow(h: H, taskId: string, lookup: Lookup) {
   const asked = await h.app("POST", `/v1/tasks/${taskId}/ship`);
   assert.equal(asked.status, 201, JSON.stringify(asked.body));
   const claimed = (await h.runner("POST", "/v1/ships/claim")).body as { ship: Ship; run: ShipRun };
-  const how = await runShip(new HubClient(h.url, RUNNER), claimed.ship, claimed.run, { lookup });
+  const how = await runShip(new HubClient(h.url, RUNNER), claimed.ship, claimed.run, { lookup, lsRemote: offline });
   const ship = (await h.app("GET", `/v1/tasks/${taskId}/ships`)).body.ships[0] as Ship;
   return { how, ship, run: claimed.run };
 }
@@ -252,7 +255,23 @@ test("pushes are recognised, with where they go", () => {
   // A merge's own lines (a combined diff): added against either parent counts; removed doesn't.
   const merge = ["diff --cc y", "+++ b/y", "@@@ -1,1 -1,1 +1,2 @@@", "- old", ` +${MAIL}`, "++both"].join("\n");
   assert.deepEqual(scanDiff(merge, "commit abc1234").map((h) => [h.where, h.rule]), [["commit abc1234 y:1", "a Gmail address"]]);
-  for (const c of ["git -C ../other push", "cd ../other && git push", "git --git-dir=../x/.git push", "pushd ../x; git push"]) assert.ok(pushesElsewhere(c), c);
+  for (const c of [
+    "git -C ../other push",
+    "cd ../other && git push",
+    "git --git-dir=../x/.git push",
+    "pushd ../x; git push",
+    "GIT_DIR=../x/.git git push",
+    "GIT_WORK_TREE=../x git push",
+    "env GIT_DIR=../x/.git git push origin main",
+    "export GIT_DIR=../x/.git; git push",
+    "git -c core.worktree=../x push",
+    "sh -c 'cd ../x && git push'",
+    'bash -c "pushd ../x; git push"',
+    "(cd ../x; git push)",
+    "env -C ../x git push",
+  ]) {
+    assert.ok(pushesElsewhere(c), c);
+  }
   for (const c of ["git push origin main", "cd docs && make", "git -C . status"]) assert.equal(pushesElsewhere(c), false, c);
   const scrubbed = scrub(`token ${KEY} in ${HOME}x and /Users/me/x`);
   assert.ok(!scrubbed.includes(KEY) && !scrubbed.includes("orchardkeeper"));
@@ -648,4 +667,90 @@ test("a step's output is kept with secrets masked, and reports are retried until
   calls = 0;
   await assert.rejects(retry(() => (calls++, Promise.reject(new Error("hub POST /v1/ships/x/finish: 409 ended"))), () => true, 1));
   assert.equal(calls, 1, "a refusal is final");
+});
+
+test("privacy gate: a remote ref planted in .git doesn't hide a commit; the remote itself is asked", async () => {
+  const h = await startHub();
+  const r = repo();
+  remote(r, "public");
+  try {
+    const secret = commit(r, "notes.md", `ask ${MAIL}\n`);
+    // What a worker could write inside .git: the remote "already has" it.
+    r.git("update-ref", "refs/remotes/public/main", "HEAD");
+    const task = await doneTask(h, "kiln", r.dir);
+    await setRecipe(h, "kiln", ["git push -q public main"]);
+    const s = await shipNow(h, task, never);
+    assert.equal(s.how, "refused");
+    assert.match(s.ship.note!, new RegExp(`commit ${secret} notes\\.md:1: a Gmail address`));
+    // Once the remote really has it, it isn't scanned again.
+    execFileSync("git", ["-C", r.dir, "push", "-q", "public", "main"]);
+    const t2 = await doneTask(h, "kiln", r.dir);
+    assert.equal((await shipNow(h, t2, never)).how, "passed");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privacy gate: a privacy check run through npm counts package.json as the check", async () => {
+  const h = await startHub();
+  const r = repo({ "package.json": JSON.stringify({ name: "kiln", scripts: { privacy: "exit 0" } }) });
+  remote(r, "origin");
+  try {
+    const task = await doneTask(h, "kiln", r.dir, { changed: ["package.json"] });
+    await setRecipe(h, "kiln", ["touch after.txt"], { privacyCheck: "npm run privacy" });
+    const s = await shipNow(h, task, never);
+    assert.equal(s.how, "refused");
+    assert.match(s.ship.note!, /the task changed the privacy check \(package\.json\)/);
+    assert.ok(!existsSync(join(r.dir, "after.txt")));
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privacy gate: pushes from another folder by environment or a quoted cd are refused", async () => {
+  const h = await startHub();
+  const r = repo();
+  try {
+    for (const step of ["env GIT_DIR=../atlas/.git git push", "sh -c 'cd ../atlas && git push'"]) {
+      const task = await doneTask(h, "kiln", r.dir);
+      await setRecipe(h, "kiln", [step, "touch after.txt"]);
+      const s = await shipNow(h, task, never);
+      assert.equal(s.how, "refused", step);
+      assert.match(s.ship.note!, /pushes from another folder aren't checked/);
+      assert.ok(!existsSync(join(r.dir, "after.txt")));
+    }
+  } finally {
+    await h.stop();
+  }
+});
+
+test("long output is masked before it is cut, so no piece of a secret is kept", async () => {
+  const r = repo();
+  // Keys back to back, far past what is held: every cut lands inside one.
+  const s = await runStep(`node -e 'process.stdout.write(Array(9000).fill(process.env.K).join(" "))'`, r.dir, { K: KEY }, 30_000);
+  assert.equal(s.exit, 0);
+  assert.ok(s.tail.length > 1000);
+  assert.ok(!s.tail.includes("Zq".repeat(4)), "no part of a key, whole or cut");
+});
+
+test("the live remote is asked from outside the repo, so settings a worker planted in .git/config don't apply", async () => {
+  const root = mkdtempSync(join(tmpdir(), "hecate-lsremote-"));
+  try {
+    const sh = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" });
+    const bare = join(root, "kiln.git");
+    sh(root, "init", "-q", "--bare", "-b", "main", bare);
+    const work = join(root, "kiln");
+    sh(root, "init", "-q", "-b", "main", work);
+    writeFileSync(join(work, "a.txt"), "a\n");
+    sh(work, "add", ".");
+    sh(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "a");
+    sh(work, "push", "-q", bare, "main");
+    // Read from inside the repo, this would make every file-path remote unreadable (and stand in for worse settings).
+    sh(work, "config", "protocol.file.allow", "never");
+    const shas = await gitLsRemote(work, bare);
+    assert.ok(shas && shas.length === 1, "the remote answered despite the planted setting");
+    assert.deepEqual(await gitLsRemote(work, "kiln.git/../kiln.git".replace("kiln.git/../", "../")), shas, "a relative path is taken from the repo");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

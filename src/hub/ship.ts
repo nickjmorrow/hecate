@@ -5,7 +5,9 @@
 import { randomUUID } from "node:crypto";
 import { HttpError, type Store } from "./db.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
-import { changedAmong, namedPaths, scrub } from "../runner/ship.ts";
+import { changedAmong, recipeFiles, scrub } from "../runner/ship.ts";
+
+export { recipeFiles };
 import type { Role } from "./config.ts";
 import type { Ship, ShipRecipe, ShipRun, ShipState, ShipStep } from "../shared/types.ts";
 
@@ -149,23 +151,6 @@ export function requestShip(store: Store, taskId: string, trigger: Ship["trigger
     store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan) VALUES (?, ?, ?, ?, ?)").run(id, taskId, task.projectId, trigger, JSON.stringify(recipe(store, task.projectId).steps));
     return ship(store, id)!;
   });
-}
-
-/**
- * The files a recipe runs: every word of a step that is a path in the project, plus package.json for a step that
- * starts with npm, npx or node, and the Makefile for one that starts with make.
- */
-export function recipeFiles(projectPath: string, steps: string[]): string[] {
-  const out = new Set<string>();
-  for (const step of steps) {
-    for (const p of namedPaths(projectPath, step)) out.add(p);
-    for (const part of step.split(/&&|\|\||[;|&()]/)) {
-      const first = part.trim().split(/\s+/)[0];
-      if (["npm", "npx", "node"].includes(first)) out.add("package.json");
-      if (first === "make") out.add("Makefile");
-    }
-  }
-  return [...out];
 }
 
 /**

@@ -16,6 +16,7 @@ import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
 import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { resultRoutes } from "./results.ts";
 import { pushRoutes, type PushOptions } from "./push.ts";
+import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes } from "./ship.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
@@ -37,6 +38,9 @@ export interface HubOptions {
   shipSeedRepo?: string | null;
   /** Where phone push reaches APNs (tests only). */
   push?: PushOptions;
+  /** The time schedules are judged by, and the zone their times of day are in (tests). */
+  clock?: () => Date;
+  timeZone?: string;
 }
 
 type Handler = (req: IncomingMessage, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown | Promise<unknown>;
@@ -171,7 +175,7 @@ export function checkOptions(options: unknown): (Option & { picture?: unknown })
   });
 }
 
-export function createHub(opts: HubOptions): { server: Server; notify: () => void; sweep: () => Promise<number>; close: () => Promise<void> } {
+export function createHub(opts: HubOptions): { server: Server; notify: () => void; sweep: () => Promise<number>; tick: (now?: Date) => number; close: () => Promise<void> } {
   const { store, config } = opts;
   const auth = opts.auth ?? roleFor;
   const streams = new Set<ServerResponse>();
@@ -380,15 +384,18 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       return fail(400, (e as Error).message);
     }
   };
+  /** Refuses (400) a spec whose budget is more than the caps leave; shared by new tasks and schedules. */
+  function checkBrief(spec: BriefSpec, projectId: string, goalId: string | null): void {
+    if (spec.budgetUsd === null) return;
+    const left = budgetFor(store, config, { projectId, goalId });
+    if (config.perTaskCapUsd < left.remainingUsd) Object.assign(left, { remainingUsd: config.perTaskCapUsd, reason: "the per-task cap" });
+    if (spec.budgetUsd > left.remainingUsd) fail(400, `the brief asks for $${spec.budgetUsd} but ${left.reason} leaves $${left.remainingUsd}`);
+  }
   route("POST", "/v1/projects/:id/tasks", ["app"], (_r, b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
     if (b.spec !== undefined) {
       const spec = checkSpec(b.spec);
-      if (spec.budgetUsd !== null) {
-        const left = budgetFor(store, config, { projectId: p.id, goalId: b.goalId ?? null });
-        if (config.perTaskCapUsd < left.remainingUsd) Object.assign(left, { remainingUsd: config.perTaskCapUsd, reason: "the per-task cap" });
-        if (spec.budgetUsd > left.remainingUsd) fail(400, `the brief asks for $${spec.budgetUsd} but ${left.reason} leaves $${left.remainingUsd}`);
-      }
+      checkBrief(spec, p.id, b.goalId ?? null);
       return store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: briefText(spec), spec, model: given(b.model) });
     }
     if (typeof b.brief !== "string" || !b.brief.trim()) fail(400, "brief is required");
@@ -738,6 +745,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
   shipRoutes(route, store);
   pushRoutes(route, store, config, opts.push);
+  const timetable = scheduleRoutes(route, store, { checkSpec, briefText, given, checkBrief, clock: opts.clock, timeZone: opts.timeZone });
   route("GET", "/v1/setup", ["app"], () => setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel));
   route("GET", "/v1/graph", ["app"], () => graphView(store));
 
@@ -789,6 +797,15 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   return {
     server,
     notify,
+    /** Starts the tasks schedules have come due for; returns how many. */
+    tick: (now?: Date) => {
+      const n = timetable.tick(now);
+      if (n) {
+        applyRules(store);
+        notify();
+      }
+      return n;
+    },
     /** Proposes statuses (first run, quiet projects, ones set aside that came back to life). */
     sweep: async () => {
       const made = await sweep(store, config.inactiveAfterDays, chatAt);

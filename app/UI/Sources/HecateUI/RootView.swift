@@ -5,6 +5,11 @@ import SwiftUI
 public struct RootView: View {
     @Environment(HubStore.self) private var store
     @State private var tab: AppTab = .orchestrator
+    #if !os(macOS)
+        @State private var phoneTab: PhoneTab = .chats
+        /// The screen pushed inside More (a link to Work, Board, Costs or How it works opens it).
+        @State private var morePath: [AppTab] = []
+    #endif
 
     public init() {}
 
@@ -23,22 +28,29 @@ public struct RootView: View {
         }
         .preferredColorScheme(.dark) // design B is a dark design (Look.swift)
         .onOpenURL { url in
-            if let p = Pairing(url: url) { store.pair(p) } else if let t = AppTab(url: url) { tab = t }
+            if let p = Pairing(url: url) { store.pair(p) } else if let t = AppTab(url: url) {
+                tab = t
+                #if !os(macOS)
+                    let (opened, inside) = PhoneTab.opening(t)
+                    phoneTab = opened
+                    morePath = inside.map { [$0] } ?? []
+                #endif
+            }
         }
     }
 
-    /// iPhone: the system tab bar.
-    private var tabs: some View {
-        TabView(selection: $tab) {
-            Tab("Ask", systemImage: "sparkles", value: AppTab.orchestrator) { NavigationStack { OrchestratorView() } }
-            Tab("Work", systemImage: "flowchart", value: AppTab.graph) { NavigationStack { GraphView() } }
-            Tab("Board", systemImage: "square.grid.2x2", value: AppTab.board) { NavigationStack { BoardView() } }
-            Tab("Inbox", systemImage: "tray", value: AppTab.inbox) { NavigationStack { InboxView() } }
-                .badge(store.inbox.count)
-            Tab("Costs", systemImage: "dollarsign.circle", value: AppTab.costs) { NavigationStack { CostsView() } }
-            Tab("How", systemImage: "point.3.connected.trianglepath.dotted", value: AppTab.how) { NavigationStack { HowItWorksView() } }
+    #if !os(macOS)
+        /// iPhone: the system tab bar, as the design draws it (Chats, Schedules, Inbox), and More for the rest.
+        private var tabs: some View {
+            TabView(selection: $phoneTab) {
+                Tab("Chats", systemImage: "bubble.left", value: PhoneTab.chats) { PhoneChatsTab() }
+                Tab("Schedules", systemImage: "clock", value: PhoneTab.schedules) { PhoneSchedulesTab() }
+                Tab("Inbox", systemImage: "tray", value: PhoneTab.inbox) { NavigationStack { InboxView() } }
+                    .badge(store.inbox.count)
+                Tab("More", systemImage: "ellipsis", value: PhoneTab.more) { PhoneMoreTab(path: $morePath) }
+            }
         }
-    }
+    #endif
 }
 
 /// The app's tabs. `hecate://open?tab=inbox` opens one (for links from elsewhere, such as a notification).

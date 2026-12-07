@@ -72,10 +72,38 @@ public struct TaskResult: Decodable, Equatable, Sendable {
     public var checks: [Check]
     public var files: [File]
     public var diff: Diff?
-    /// Picture ids; may be empty.
-    public var screenshots: [String]
+    /// The screenshots the task's proof command made; may be empty.
+    public var screenshots: [Screenshot]
+    /// Why there are none, or what went wrong making them, when the hub says.
+    public var screenshotNote: String?
+    /// What he already sent back on this task.
+    public var comments: [SentComment]
 
-    enum CodingKeys: String, CodingKey { case task, verdict, checks, files, diff, screenshots }
+    /// A picture the hub holds, with the name it was given.
+    public struct Screenshot: Decodable, Equatable, Sendable, Identifiable {
+        public var picture: String
+        public var name: String
+        public var id: String { picture }
+
+        public init(picture: String, name: String) {
+            self.picture = picture
+            self.name = name
+        }
+
+        /// Older hubs sent bare picture ids.
+        public init(from decoder: Decoder) throws {
+            if let id = try? decoder.singleValueContainer().decode(String.self) {
+                self.init(picture: id, name: "")
+                return
+            }
+            let c = try decoder.container(keyedBy: Keys.self)
+            self.init(picture: try c.decode(String.self, forKey: .picture), name: try c.decodeIfPresent(String.self, forKey: .name) ?? "")
+        }
+
+        private enum Keys: String, CodingKey { case picture, name }
+    }
+
+    enum CodingKeys: String, CodingKey { case task, verdict, checks, files, diff, screenshots, screenshotNote, comments }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -84,7 +112,9 @@ public struct TaskResult: Decodable, Equatable, Sendable {
         checks = try c.decodeIfPresent([Check].self, forKey: .checks) ?? []
         files = try c.decodeIfPresent([File].self, forKey: .files) ?? []
         diff = try c.decodeIfPresent(Diff.self, forKey: .diff)
-        screenshots = try c.decodeIfPresent([String].self, forKey: .screenshots) ?? []
+        screenshots = try c.decodeIfPresent([Screenshot].self, forKey: .screenshots) ?? []
+        screenshotNote = try c.decodeIfPresent(String.self, forKey: .screenshotNote)
+        comments = try c.decodeIfPresent([SentComment].self, forKey: .comments) ?? []
     }
 
     /// The totals over the files that have counts.
@@ -279,6 +309,97 @@ public enum DiffParser {
     }
 }
 
+// MARK: Comments
+
+/// A comment he already sent back on a task: on a diff line, a screenshot, or the task as a whole.
+public struct SentComment: Decodable, Equatable, Sendable, Identifiable {
+    public var id: String
+    /// diff, screenshot or task.
+    public var on: String
+    public var file: String?
+    public var line: Int?
+    /// old or new: which side of the diff the line number counts on.
+    public var side: String?
+    public var picture: String?
+    public var text: String
+    public var createdAt: Date?
+
+    enum Keys: String, CodingKey { case id, on, file, line, side, picture, text, createdAt }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        if let s = try? c.decode(String.self, forKey: .id) {
+            id = s
+        } else {
+            id = (try? c.decode(Int.self, forKey: .id)).map(String.init) ?? UUID().uuidString
+        }
+        on = try c.decode(String.self, forKey: .on)
+        file = try c.decodeIfPresent(String.self, forKey: .file)
+        line = try c.decodeIfPresent(Int.self, forKey: .line)
+        side = try c.decodeIfPresent(String.self, forKey: .side)
+        picture = try c.decodeIfPresent(String.self, forKey: .picture)
+        text = try c.decode(String.self, forKey: .text)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
+    }
+}
+
+/// Where a comment on the diff sits: a file's line, counted on the old or the new side.
+struct LineKey: Hashable {
+    var file: String
+    var line: Int
+    var side: String
+
+    init(file: String, line: Int, side: String) {
+        self.file = file
+        self.line = line
+        self.side = side
+    }
+
+    /// A deleted line is counted on the old side, every other line on the new.
+    init?(file: String, _ line: DiffLine) {
+        if line.kind == .del, let n = line.old { self.init(file: file, line: n, side: "old") }
+        else if let n = line.new { self.init(file: file, line: n, side: "new") }
+        else { return nil }
+    }
+}
+
+/// A comment he has written and not sent yet.
+struct CommentDraft: Identifiable, Equatable {
+    enum Target: Equatable {
+        case line(LineKey)
+        case screenshot(String)
+    }
+
+    let id = UUID()
+    var target: Target
+    var text: String
+}
+
+/// What sending a task back says to the hub, and what comes back.
+public enum SendBack {
+    /// The POST body: the drafts as comments, then the overall note (if any) as a comment on the task. The hub takes 1 to 30.
+    static func body(drafts: [CommentDraft], note: String) -> [[String: Any]] {
+        var out: [[String: Any]] = drafts.compactMap { d in
+            let text = d.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            switch d.target {
+            case let .line(k): return ["on": "diff", "file": k.file, "line": k.line, "side": k.side, "text": text]
+            case let .screenshot(picture): return ["on": "screenshot", "picture": picture, "text": text]
+            }
+        }
+        let overall = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !overall.isEmpty { out.append(["on": "task", "text": overall]) }
+        return out
+    }
+
+    public static let maxComments = 30
+
+    public struct Result: Decodable, Equatable, Sendable {
+        public var taskId: String
+        public var comments: Int
+    }
+}
+
 // MARK: Hub
 
 extension HubClient {
@@ -293,6 +414,22 @@ extension HubClient {
     func ship(task id: String) async throws -> Ship {
         struct Out: Decodable { let ship: Ship }
         return try await send(request("POST", "/v1/tasks/\(id)/ship"), as: Out.self).ship
+    }
+
+    /// Sends a task back with comments: the hub starts a new task from them.
+    func sendBack(task id: String, comments: [[String: Any]]) async throws -> SendBack.Result {
+        try await send(request("POST", "/v1/tasks/\(id)/sendback", body: ["comments": comments]), as: SendBack.Result.self)
+    }
+
+    /// The project's screenshot command; empty or nil is off.
+    func proofCommand(project id: String) async throws -> String? {
+        struct Out: Decodable { let command: String? }
+        return try await send(request("GET", "/v1/projects/\(id)/proof"), as: Out.self).command
+    }
+
+    func setProofCommand(project id: String, _ command: String?) async throws {
+        struct Out: Decodable { let command: String? }
+        _ = try await send(request("PUT", "/v1/projects/\(id)/proof", body: ["command": command ?? NSNull()]), as: Out.self)
     }
 
     func shipRecipe(project id: String) async throws -> ShipRecipe {
@@ -335,13 +472,99 @@ final class ResultModel {
 
     var active: Bool { ships.contains(where: \.isActive) }
 
-    init() {}
+    /// What he has written and not sent: comments on lines and screenshots, the overall note, and the line being written.
+    private(set) var drafts: [CommentDraft] = [] { didSet { syncHold() } }
+    var overallNote = "" { didSet { syncHold() } }
+    /// The diff line a comment is being written on, and its text so far.
+    var composing: LineKey?
+    var composerText = "" { didSet { syncHold() } }
+    private(set) var sent: SendBack.Result?
+    private(set) var sendError: String?
+    private(set) var sending = false
+    /// What an automatic reload is held by while any of this exists (AppActivity), so it never drops it.
+    let holdKey: String
+
+    init(holdKey: String = "result") { self.holdKey = holdKey }
 
     /// A model already holding a result, for rendering the page from fixtures.
-    init(result: TaskResult, ships: [Ship]) {
+    init(result: TaskResult, ships: [Ship], holdKey: String = "result") {
+        self.holdKey = holdKey
         self.result = result
         diffFiles = DiffParser.parse(result.diff?.text ?? "")
         self.ships = ships
+    }
+
+    /// Whether there is something written that a reload would lose.
+    var holdsReload: Bool { !drafts.isEmpty || !overallNote.isEmpty || !composerText.isEmpty }
+
+    private func syncHold() {
+        #if os(macOS)
+            AppActivity.shared.mark(holdKey, holdsReload)
+        #endif
+    }
+
+    /// Lets go of the hold when the page closes.
+    func releaseHold() {
+        #if os(macOS)
+            AppActivity.shared.mark(holdKey, false)
+        #endif
+    }
+
+    func addDraft(_ target: CommentDraft.Target, _ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        drafts.append(CommentDraft(target: target, text: t))
+    }
+
+    func removeDraft(_ id: UUID) { drafts.removeAll { $0.id == id } }
+
+    /// Starts or closes the composer on a line (the same line again closes it).
+    func toggleComposer(_ key: LineKey) {
+        composing = composing == key ? nil : key
+        composerText = ""
+    }
+
+    /// Adds the written text as a draft on the line being written.
+    func commitComposer() {
+        guard let key = composing else { return }
+        addDraft(.line(key), composerText)
+        composing = nil
+        composerText = ""
+    }
+
+    /// The comments written but not sent that sit on a line / on a picture.
+    func drafts(on key: LineKey) -> [CommentDraft] { drafts.filter { $0.target == .line(key) } }
+    func drafts(onPicture id: String) -> [CommentDraft] { drafts.filter { $0.target == .screenshot(id) } }
+
+    func sentComments(on key: LineKey) -> [SentComment] {
+        (result?.comments ?? []).filter { $0.on == "diff" && $0.file == key.file && $0.line == key.line && ($0.side ?? "new") == key.side }
+    }
+
+    /// Sends the drafts and the overall note back; the hub starts a new task from them.
+    func sendBack(_ client: HubClient?, task id: String) async {
+        guard let client, !sending else { return }
+        let comments = SendBack.body(drafts: drafts, note: overallNote)
+        guard !comments.isEmpty else {
+            sendError = "Add a comment or a note first."
+            return
+        }
+        guard comments.count <= SendBack.maxComments else {
+            sendError = "Send back at most \(SendBack.maxComments) comments at once."
+            return
+        }
+        sending = true
+        defer { sending = false }
+        do {
+            sent = try await client.sendBack(task: id, comments: comments)
+            sendError = nil
+            drafts = []
+            overallNote = ""
+            composing = nil
+            composerText = ""
+            if let r = try? await client.taskResult(id) { result = r }
+        } catch {
+            sendError = error.plainWords
+        }
     }
 
     func load(_ client: HubClient?, task id: String) async {

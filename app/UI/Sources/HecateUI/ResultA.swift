@@ -95,6 +95,8 @@ struct ResultButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary, ghost }
     var kind: Kind
     var wide = false
+    /// The inline comment form's Add: 12 pt, 5 by 10.
+    var small = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -106,9 +108,9 @@ struct ResultButtonStyle: ButtonStyle {
         }
         let line: Color = kind == .primary ? RL.ink : kind == .secondary ? RL.buttonBorder : RL.inputBorder
         configuration.label
-            .font(RL.text(13, kind == .primary ? .semibold : .medium))
+            .font(RL.text(small ? 12 : 13, kind == .primary ? .semibold : .medium))
             .foregroundStyle(kind == .primary ? RL.window : kind == .secondary ? RL.ink : RL.secondary)
-            .padding(.horizontal, wide ? 12 : 14).padding(.vertical, wide ? 9 : 7)
+            .padding(.horizontal, small ? 10 : wide ? 12 : 14).padding(.vertical, small ? 5 : wide ? 9 : 7)
             .frame(maxWidth: wide ? .infinity : nil)
             .background(fill, in: shape)
             .overlay(shape.strokeBorder(line))
@@ -224,7 +226,8 @@ struct TaskResultPage: View {
     var compact = false
     @State private var model: ResultModel
     @State private var shot: ShotTarget?
-    @State private var sendBackError: String?
+    /// The note box under Send back.
+    @State private var sendBackOpen = false
 
     /// Off only to render the whole page to an image (an image renderer draws nothing inside a scroll view).
     var scrolls = true
@@ -233,7 +236,7 @@ struct TaskResultPage: View {
         self.taskId = taskId
         self.scrolls = scrolls
         self.compact = compact
-        _model = State(initialValue: model ?? ResultModel())
+        _model = State(initialValue: model ?? ResultModel(holdKey: "result-\(taskId)"))
     }
 
     var body: some View {
@@ -260,7 +263,8 @@ struct TaskResultPage: View {
             await model.load(store.client, task: taskId)
             await model.watch(store.client, task: taskId)
         }
-        .sheet(item: $shot) { ShotSheet(target: $0) }
+        .sheet(item: $shot) { ShotSheet(target: $0, model: model) }
+        .onDisappear { model.releaseHold() }
         #if !os(macOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -336,33 +340,33 @@ struct TaskResultPage: View {
 
     private var project: ProjectRow? { info.flatMap { store.project($0.projectId) } }
 
-    /// Send back runs the task's brief again; only the project's newest task, while nothing is running.
-    private var canSendBack: Bool {
-        guard let p = project, p.taskId == taskId else { return false }
-        return !p.state.isLive && p.state != .queued && !store.sending.contains("retry-\(taskId)")
-    }
+    /// Send back needs a loaded result and nothing sent yet from this page.
+    private var canSendBack: Bool { model.result != nil && model.sent == nil && !model.sending }
 
     private var shipBlocked: String? { ShipText.blocked(state: info?.state ?? "idle", active: model.active || model.starting) }
 
     @ViewBuilder private var buttons: some View {
-        Button("Send back") {
-            Task {
-                if await store.retry(task: taskId) { dismiss() } else { sendBackError = store.lastError }
-            }
-        }
-        .buttonStyle(ResultButtonStyle(kind: .secondary, wide: compact))
-        .disabled(!canSendBack || model.result == nil)
-        .help(canSendBack ? "Queue this task's brief again" : "Only the project's newest task can be sent back, and not while something is running.")
+        Button(model.sent == nil ? "Send back" : "Sent back") { sendBackOpen = true }
+            .buttonStyle(ResultButtonStyle(kind: .secondary, wide: compact))
+            .disabled(!canSendBack)
+            .help(model.drafts.isEmpty ? "Send this task back with a note" : "Send this task back with your \(model.drafts.count) \(model.drafts.count == 1 ? "comment" : "comments")")
+            .popover(isPresented: $sendBackOpen, arrowEdge: .bottom) { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "") }
         Button("Ship") { Task { await model.ship(store.client, task: taskId) } }
             .buttonStyle(ResultButtonStyle(kind: .primary, wide: compact))
             .disabled(shipBlocked != nil || model.result == nil)
             .help(shipBlocked ?? "Run the project's ship recipe on this task's code")
     }
 
-    /// Why Ship is off, or what the hub said when it refused (plain words, near the button).
+    /// Why Ship is off, or what the hub said when it refused (plain words, near the button); after Send back, where it went.
     @ViewBuilder private var notes: some View {
-        if let error = model.shipError ?? sendBackError {
+        if let error = model.shipError ?? model.sendError {
             Text(error).font(RL.text(12)).foregroundStyle(RL.badInk).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+        } else if let sent = model.sent {
+            HStack(spacing: 8) {
+                Text("Sent back as a new task").foregroundStyle(RL.okInk)
+                ResultLink(taskId: sent.taskId, title: "Open it").buttonStyle(.plain).foregroundStyle(RL.ink)
+            }
+            .font(RL.text(12))
         } else if let why = shipBlocked, model.result != nil {
             Text(why).font(RL.text(12)).foregroundStyle(RL.muted).multilineTextAlignment(.trailing)
         }
@@ -384,10 +388,20 @@ struct TaskResultPage: View {
         VStack(alignment: .leading, spacing: compact ? 16 : 24) {
             verdict(r.verdict)
             if !r.checks.isEmpty { checks(r.checks) }
-            if !r.screenshots.isEmpty { screenshots(r.screenshots) }
+            if !r.screenshots.isEmpty { screenshots(r.screenshots, note: r.screenshotNote) }
             if !r.files.isEmpty { files(r) }
             if r.diff.map({ !$0.text.isEmpty }) ?? false { diff(r.diff) }
+            let overall = r.comments.filter { $0.on == "task" }
+            if !overall.isEmpty { sentNotes(overall) }
             ShipSection(ships: model.ships, project: r.task.projectName, compact: compact)
+        }
+    }
+
+    private func sentNotes(_ list: [SentComment]) -> some View {
+        ResultSection(title: "Sent back") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(list) { c in CommentCard(author: "You", detail: "Sent" + (c.createdAt.map { " · \(DisplayFormat.ago($0))" } ?? ""), text: c.text) }
+            }
         }
     }
 
@@ -410,29 +424,35 @@ struct TaskResultPage: View {
         }
     }
 
-    private func screenshots(_ ids: [String]) -> some View {
-        ResultSection(title: "Screenshots", sub: compact ? nil : "Click any screen to inspect") {
+    private func screenshots(_ list: [TaskResult.Screenshot], note: String?) -> some View {
+        ResultSection(title: "Screenshots", sub: compact ? nil : "Click any screen to inspect or comment") {
             if compact {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) { ForEach(Array(ids.enumerated()), id: \.offset) { shotCard($0.offset, $0.element) } }
+                    HStack(spacing: 8) { ForEach(Array(list.enumerated()), id: \.offset) { shotCard($0.offset, $0.element) } }
                 }
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 12) {
-                    ForEach(Array(ids.enumerated()), id: \.offset) { shotCard($0.offset, $0.element) }
+                    ForEach(Array(list.enumerated()), id: \.offset) { shotCard($0.offset, $0.element) }
                 }
+            }
+            if let note, !note.isEmpty {
+                Text(note).font(RL.text(12)).foregroundStyle(RL.muted).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private func shotCard(_ index: Int, _ id: String) -> some View {
-        Button { shot = ShotTarget(id: id, title: "Screenshot \(index + 1)") } label: {
+    private func shotName(_ index: Int, _ s: TaskResult.Screenshot) -> String { s.name.isEmpty ? "Screenshot \(index + 1)" : s.name }
+
+    private func shotCard(_ index: Int, _ s: TaskResult.Screenshot) -> some View {
+        let name = shotName(index, s)
+        return Button { shot = ShotTarget(id: s.picture, title: name) } label: {
             VStack(spacing: compact ? 6 : 8) {
                 Color.clear.aspectRatio(16 / 10, contentMode: .fit)
-                    .overlay { ShotImage(id: id) }
+                    .overlay { ShotImage(id: s.picture) }
                     .clipShape(RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(Color.white.opacity(0.06)))
                 HStack {
-                    Text("Screenshot \(index + 1)").font(RL.text(compact ? 11 : 12)).foregroundStyle(RL.row)
+                    Text(name).font(RL.text(compact ? 11 : 12)).foregroundStyle(RL.row).lineLimit(1)
                     Spacer(minLength: 0)
                     if !compact { Text("Inspect").font(RL.text(11)).foregroundStyle(RL.muted) }
                 }
@@ -444,8 +464,8 @@ struct TaskResultPage: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Screenshot \(index + 1)")
-        .accessibilityHint("Opens it large")
+        .accessibilityLabel(name)
+        .accessibilityHint("Opens it large, where you can comment on it")
     }
 
     private func files(_ r: TaskResult) -> some View {
@@ -463,13 +483,13 @@ struct TaskResultPage: View {
     }
 
     private func diff(_ d: TaskResult.Diff?) -> some View {
-        ResultSection(title: "Diff", sub: compact ? "Swipe →" : nil) {
+        ResultSection(title: "Diff", sub: compact ? "Swipe →, tap a line to comment" : "Hover a line to comment") {
             VStack(alignment: .leading, spacing: 8) {
                 if model.diffFiles.isEmpty, let text = d?.text {
                     Text(text).font(RL.mono(12)).foregroundStyle(RL.row).textSelection(.enabled).padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading).resultCard()
                 }
-                ForEach(model.diffFiles) { DiffFileCard(file: $0, compact: compact) }
+                ForEach(model.diffFiles) { DiffFileCard(file: $0, compact: compact, model: model) }
                 if d?.truncated == true {
                     Text("This diff was cut short; the rest of the changes are not shown.").font(RL.text(12)).foregroundStyle(RL.muted)
                 }
@@ -577,145 +597,6 @@ private struct FileRow: View {
     }
 }
 
-/// One file of the diff: its bar (path, counts) and its hunks with old and new line numbers.
-private struct DiffFileCard: View {
-    let file: DiffFile
-    let compact: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(file.path).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 8)
-                if !compact { Text("+\(file.added) -\(file.removed)").monospacedDigit() }
-            }
-            .font(RL.mono(compact ? 11 : 12)).foregroundStyle(RL.row)
-            .padding(.horizontal, compact ? 10 : 14).padding(.vertical, compact ? 6 : 8)
-            .background(RL.fileBar)
-            .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
-            // Fits: full width. Wider than the card: the lines scroll sideways, each row as wide as the longest.
-            ViewThatFits(in: .horizontal) {
-                rows
-                ScrollView(.horizontal) { rows }.scrollBounceBehavior(.basedOnSize)
-            }
-        }
-        .resultCard()
-    }
-
-    private var rows: some View {
-        let number: CGFloat = compact ? 28 : 42
-        let height: CGFloat = compact ? 18 : 20
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(file.hunks.enumerated()), id: \.offset) { _, hunk in
-                Text(hunk.header).font(RL.mono(compact ? 11 : 11.5)).foregroundStyle(RL.muted).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 12).padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RL.hunk)
-                    .overlay(alignment: .top) { Rectangle().fill(RL.border).frame(height: 1) }
-                    .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
-                ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
-                    HStack(spacing: 0) {
-                        gutter(line.old, number)
-                        gutter(line.new, number)
-                        Text(line.text).font(RL.mono(compact ? 11 : 12)).foregroundStyle(ink(line.kind)).lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false).padding(.horizontal, 12)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
-                    .background(fill(line.kind))
-                }
-            }
-        }
-    }
-
-    private func gutter(_ n: Int?, _ width: CGFloat) -> some View {
-        Text(n.map(String.init) ?? "").font(RL.mono(11)).foregroundStyle(RL.muted)
-            .padding(.horizontal, 8)
-            .frame(width: width + 16, alignment: .trailing)
-            .overlay(alignment: .trailing) { Rectangle().fill(Color.white.opacity(0.04)).frame(width: 1) }
-            .accessibilityHidden(true)
-    }
-
-    private func fill(_ kind: DiffLine.Kind) -> Color {
-        switch kind {
-        case .add: RL.done.opacity(0.14)
-        case .del: RL.failed.opacity(0.14)
-        case .context: .clear
-        }
-    }
-
-    private func ink(_ kind: DiffLine.Kind) -> Color {
-        switch kind {
-        case .add: RL.addInk
-        case .del: RL.delInk
-        case .context: RL.row
-        }
-    }
-}
-
-// MARK: Screenshots
-
-struct ShotTarget: Identifiable {
-    let id: String
-    let title: String
-}
-
-/// A thumbnail: the picture filling its box, or a quiet stand-in while it loads or when the hub can't give it.
-private struct ShotImage: View {
-    @Environment(HubStore.self) private var store
-    let id: String
-    @State private var image: Image?
-    @State private var failed = false
-
-    var body: some View {
-        ZStack {
-            RL.output
-            if let image {
-                image.resizable().scaledToFill()
-            } else if failed {
-                Image(systemName: "photo.badge.exclamationmark").foregroundStyle(RL.muted)
-            } else {
-                ProgressView().controlSize(.small)
-            }
-        }
-        .task(id: id) {
-            guard let data = await store.picture(id), let loaded = PictureView.image(data) else {
-                failed = true
-                return
-            }
-            image = loaded
-        }
-    }
-}
-
-/// A screenshot large, in the design's modal (its comment box comes in a later batch).
-private struct ShotSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let target: ShotTarget
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(target.title).font(RL.text(13, .medium)).foregroundStyle(RL.ink)
-                Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(RL.text(12, .medium)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
-                }
-                .buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction)
-            }
-            .padding(.horizontal, 18).padding(.vertical, 13)
-            .background(RGB(0x1B1D1E).color)
-            .overlay(alignment: .bottom) { Rectangle().fill(RGB(0x242424).color).frame(height: 1) }
-            PictureView(id: target.id, maxHeight: 520, radius: 10, label: target.title)
-                .padding(18)
-        }
-        #if os(macOS)
-        .frame(width: 680)
-        #endif
-        .background(RL.window)
-        .preferredColorScheme(.dark)
-    }
-}
-
 // MARK: Opening a result
 
 /// "Result" and "Ship" on a task: on the Mac the result opens as a sheet over the window (nothing else moves); on
@@ -741,7 +622,7 @@ struct ResultLink: View {
         let taskId: String
 
         var body: some View {
-            TaskResultPage(taskId: taskId)
+            TaskResultPage(taskId: taskId).id(taskId)
                 .frame(width: 900, height: 760)
         }
     }

@@ -10,7 +10,8 @@ let resultJSON = #"""
  "checks":[{"name":"npm test","command":"npm test","passed":true,"tail":"92 passed"},{"name":"Acceptance","command":"node accept.js","passed":false,"tail":"boom"}],
  "files":[{"path":"src/theme.ts","added":46,"removed":6,"outsideOwned":false},{"path":"README.md","added":3,"removed":2,"outsideOwned":true,"hadOwnerEdits":true},{"path":"logo.png","added":null,"removed":null,"outsideOwned":false}],
  "diff":{"base":"9a18e02","text":"diff --git a/x b/x\n","truncated":true},
- "screenshots":["p1","p2"]}
+ "screenshots":[{"picture":"p1","name":"Settings, light"},{"picture":"p2","name":"Settings, dark"}],"screenshotNote":"One of three screens did not load.",
+ "comments":[{"id":"c1","on":"diff","file":"src/theme.ts","line":15,"side":"new","text":"Use the system setting","createdAt":"2026-12-06T10:30:00.000Z"},{"id":7,"on":"screenshot","picture":"p1","text":"Too wide"},{"id":"c3","on":"task","text":"Also update the docs"}]}
 """#
 
 @Test func decodesATaskResult() throws {
@@ -27,7 +28,12 @@ let resultJSON = #"""
     #expect(r.files[2].added == nil)
     #expect(r.totals.added == 49 && r.totals.removed == 8)
     #expect(r.diff?.truncated == true)
-    #expect(r.screenshots == ["p1", "p2"])
+    #expect(r.screenshots.map(\.picture) == ["p1", "p2"])
+    #expect(r.screenshots.map(\.name) == ["Settings, light", "Settings, dark"])
+    #expect(r.screenshotNote == "One of three screens did not load.")
+    #expect(r.comments.map(\.on) == ["diff", "screenshot", "task"])
+    #expect(r.comments[0].line == 15 && r.comments[0].side == "new" && r.comments[0].file == "src/theme.ts")
+    #expect(r.comments[1].id == "7" && r.comments[1].picture == "p1")
 }
 
 @Test func aResultWithoutAVerdictDiffOrPicturesDecodes() throws {
