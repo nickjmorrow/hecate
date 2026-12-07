@@ -36,7 +36,12 @@ async function start(now = "2026-12-07T15:00:00Z", config: Partial<typeof DEFAUL
     set: (iso: string) => void (t = new Date(iso)),
     tick: () => hub.tick(),
     /** A second hub on the same database (a restart, or two ticking at once). */
-    another: () => createHub({ store, config: { ...DEFAULTS, ...config }, auth, clock: () => t, timeZone: TZ, shipSeedRepo: null }),
+    another: (timeZone = TZ) => createHub({ store, config: { ...DEFAULTS, ...config }, auth, clock: () => t, timeZone, shipSeedRepo: null }),
+    /** A hub with its own connection to the same file, as an old and a new process have in a reload. */
+    separate: () => {
+      const other = new Store(join(dir, "hub.sqlite"));
+      return { store: other, hub: createHub({ store: other, config: { ...DEFAULTS, ...config }, auth, clock: () => t, timeZone: TZ, shipSeedRepo: null }) };
+    },
     async stop() {
       await hub.close();
       store.close();
@@ -390,6 +395,147 @@ test("moving a schedule that is already due means the next tick does not start i
     assert.equal(h.tick(), 0);
     assert.equal(count(h), 0);
     h.set("2026-12-09T00:00:10Z");
+    assert.equal(h.tick(), 1);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("two hubs with their own connections to one file, ticking at the same moment, start one task", async () => {
+  const h = await start();
+  try {
+    await h.app("POST", "/v1/schedules", daily);
+    const b = h.separate();
+    h.set("2026-12-08T15:00:10Z");
+    // The other hub has read the due row and is about to start it when the first hub ticks: its claim finds the row taken.
+    const real = b.store.tx.bind(b.store);
+    let raced = 0;
+    b.store.tx = ((fn: () => unknown) => {
+      if (!raced++) assert.equal(h.tick(), 1);
+      return real(fn);
+    }) as typeof b.store.tx;
+    assert.equal(b.hub.tick(), 0);
+    assert.equal(raced, 1);
+    assert.equal(count(h), 1);
+    assert.equal(h.tick(), 0);
+    assert.equal(b.hub.tick(), 0);
+    assert.equal(count(h), 1);
+    b.store.close();
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a once schedule whose project is busy stays on and retries; past the 12-hour window it is marked missed", async () => {
+  const h = await start();
+  try {
+    const once = (projectId: string) => h.app("POST", "/v1/schedules", { projectId, brief: "One-off.", repeat: "once", onceAt: "2026-12-07T18:00:00Z" });
+    const kiln = (await once("kiln")).body;
+    const atlas = (await once("atlas")).body;
+    const busy = h.store.addTask({ projectId: "kiln", brief: "Already working." });
+    h.store.addTask({ projectId: "atlas", brief: "Also working." });
+    const get = async (id: string) => (await h.app("GET", "/v1/schedules")).body.schedules.find((s: any) => s.id === id);
+    h.set("2026-12-07T18:00:10Z");
+    assert.equal(h.tick(), 0);
+    let s = await get(kiln.id);
+    assert.deepEqual([s.enabled, s.nextRunAt, s.lastNote], [true, "2026-12-07T18:00:00.000Z", "skipped: Kiln was busy"]);
+    h.set("2026-12-07T18:01:00Z");
+    assert.equal(h.tick(), 0);
+    assert.equal((await get(kiln.id)).enabled, true);
+    // Kiln frees up: the next tick runs it, once, and it switches off.
+    h.store.addEvent({ projectId: "kiln", taskId: busy.id, kind: "task_stopped", data: {} });
+    h.set("2026-12-07T18:02:00Z");
+    assert.equal(h.tick(), 1);
+    s = await get(kiln.id);
+    assert.deepEqual([s.enabled, s.nextRunAt, s.lastNote], [false, null, null]);
+    assert.ok(s.lastTaskId);
+    // Atlas stays busy past the window: marked missed in plain sight, and off.
+    h.set("2026-12-08T06:01:00Z");
+    assert.equal(h.tick(), 0);
+    s = await get(atlas.id);
+    assert.equal(s.enabled, false);
+    assert.equal(s.lastNote, "missed: Atlas was busy until 2026-12-08T06:01:00.000Z");
+    assert.equal(s.lastTaskId, null);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a once schedule made repeating is turned back on, unless the same edit says it stays off", async () => {
+  const h = await start();
+  try {
+    const once = async () => (await h.app("POST", "/v1/schedules", { projectId: "kiln", brief: "One-off.", repeat: "once", onceAt: "2026-12-07T18:00:00Z" })).body;
+    const a = await once();
+    h.set("2026-12-07T18:00:10Z");
+    assert.equal(h.tick(), 1);
+    assert.equal((await h.app("GET", "/v1/schedules")).body.schedules[0].enabled, false);
+    const again = await h.app("PUT", `/v1/schedules/${a.id}`, { repeat: "daily", at: "09:00" });
+    assert.equal(again.body.enabled, true);
+    assert.equal(again.body.nextRunAt, "2026-12-08T15:00:00.000Z");
+    h.set("2026-12-07T15:00:00Z");
+    const b = await once();
+    h.set("2026-12-07T18:00:10Z");
+    h.store.db.prepare("UPDATE schedules SET enabled = 0 WHERE id = ?").run(b.id);
+    const off = await h.app("PUT", `/v1/schedules/${b.id}`, { repeat: "weekly", weekday: 2, at: "09:00", enabled: false });
+    assert.equal(off.body.enabled, false);
+    assert.equal(off.body.nextRunAt, null);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a task a schedule started is never auto-shipped; his Ship button still works", async () => {
+  const h = await start();
+  try {
+    await h.app("PUT", "/v1/projects/kiln/ship", { steps: ["true"], autoShip: true, privacyCheck: null });
+    const made = (await h.app("POST", "/v1/schedules", daily)).body;
+    const finish = async (taskId: string) => {
+      const ev = (kind: string, data: object) => h.runner("POST", "/v1/events", { projectId: "kiln", taskId, kind, data });
+      await ev("task_result", { status: "passed", summary: "", filesChanged: [], outsideOwned: [], checks: [], verdict: null });
+      await ev("verdict", { result: "pass", text: "ok" });
+      await ev("task_done", { summary: "Done.", commit: "abcdef1234567" });
+    };
+    const scheduled = (await h.app("POST", `/v1/schedules/${made.id}/run`)).body.task.id;
+    await finish(scheduled);
+    const [s] = (await h.app("GET", `/v1/tasks/${scheduled}/ships`)).body.ships;
+    assert.equal(s.state, "refused");
+    assert.match(s.note, /Auto-ship skipped: started by a schedule/);
+    assert.equal((await h.app("POST", `/v1/tasks/${scheduled}/ship`)).status, 201);
+    // A task he started himself still ships on its own.
+    const manual = (await h.app("POST", "/v1/projects/kiln/tasks", { brief: "By hand" })).body.id;
+    await h.runner("POST", "/v1/ships/claim").then((c) => h.runner("POST", `/v1/ships/${c.body.ship.id}/finish`, { state: "passed" }));
+    await finish(manual);
+    assert.equal((await h.app("GET", `/v1/tasks/${manual}/ships`)).body.ships[0].trigger, "auto");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("stored times are put right at start and when far out: a time-zone change, a wild value, a changed once time", async () => {
+  const h = await start();
+  try {
+    const daily9 = (await h.app("POST", "/v1/schedules", daily)).body; // 09:00 Winnipeg = 15:00Z
+    const hourly = (await h.app("POST", "/v1/schedules", { projectId: "atlas", brief: "Hourly.", repeat: "hours", everyHours: 2 })).body;
+    const once = (await h.app("POST", "/v1/schedules", { projectId: "atlas", brief: "One.", repeat: "once", onceAt: "2026-12-10T12:00:00Z" })).body;
+    const next = (id: string) => (h.store.db.prepare("SELECT next_run_at FROM schedules WHERE id = ?").get(id) as any).next_run_at;
+    // The Mac moved to New York: a new hub at start works the time of day out again (09:00 there is 14:00Z).
+    h.another("America/New_York");
+    assert.equal(next(daily9.id), "2026-12-08T14:00:00.000Z");
+    assert.equal(next(hourly.id), "2026-12-07T17:00:00.000Z"); // an hourly grid is left alone
+    // A wild stored time (more than the period and a day ahead) is worked out again by the next tick, in this hub's zone.
+    h.store.db.prepare("UPDATE schedules SET next_run_at = ? WHERE id = ?").run("2027-03-01T00:00:00.000Z", daily9.id);
+    h.store.db.prepare("UPDATE schedules SET next_run_at = ? WHERE id = ?").run("2026-12-30T00:00:00.000Z", hourly.id);
+    h.tick();
+    assert.equal(next(daily9.id), "2026-12-08T15:00:00.000Z");
+    assert.equal(next(hourly.id), "2026-12-07T17:00:00.000Z");
+    // A once schedule follows its onceAt.
+    h.store.db.prepare("UPDATE schedules SET once_at = ? WHERE id = ?").run("2026-12-11T12:00:00.000Z", once.id);
+    h.tick();
+    assert.equal(next(once.id), "2026-12-11T12:00:00.000Z");
+    // A time already due is left for the tick (the 12-hour rule), not recomputed at start.
+    h.set("2026-12-08T15:05:00Z");
+    h.another();
+    assert.equal(next(daily9.id), "2026-12-08T15:00:00.000Z");
     assert.equal(h.tick(), 1);
   } finally {
     await h.stop();
