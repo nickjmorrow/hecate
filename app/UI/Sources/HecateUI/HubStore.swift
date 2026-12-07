@@ -66,12 +66,13 @@ public final class HubStore {
         streamTask?.cancel()
         minuteTask?.cancel()
         guard let client else { return }
-        // The board is no longer replaced on every refresh, so the "2 min ago" texts that read it are redrawn here,
-        // once a minute, which is as often as they can change.
+        // Times the hub works out from its clock (a stale question, "limited until", the month's spend) and the "2 min ago"
+        // texts change with no write, and idle polling no longer makes the hub say so. So once a minute everything is read
+        // again and the board is put in even when nothing but the clock changed, which redraws the views reading it.
         minuteTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
-                if let self, !Task.isCancelled, let b = board { board = b }
+                if !Task.isCancelled { await self?.refreshOnce(force: true) }
             }
         }
         streamTask = Task { [weak self] in
@@ -80,7 +81,7 @@ public final class HubStore {
                 do {
                     try await client.stream { [weak self] in
                         await self?.setLive(true)
-                        await self?.refreshForNotice()
+                        await self?.noticeArrived()
                     }
                 } catch {}
                 await self?.setLive(false)
@@ -99,25 +100,31 @@ public final class HubStore {
 
     private func setLive(_ value: Bool) { live = value }
 
-    /// A notice from the stream. One arriving while a stream refresh runs does not start a second in parallel: it asks the
-    /// running one to go round once more when it ends, so a burst of notices costs one trailing refresh.
-    func refreshForNotice() async {
-        if refreshing {
-            refreshAgain = true
-            return
-        }
+    /// A notice from the stream. It returns at once, so the stream keeps being read: notices that come while a refresh
+    /// runs are folded into one more run when it ends (a burst costs one refresh and one trailing one).
+    func noticeArrived() {
+        refreshAgain = true
+        guard !refreshing else { return }
         refreshing = true
-        defer { refreshing = false }
-        repeat {
-            refreshAgain = false
-            await refresh()
-        } while refreshAgain
+        Task { [weak self] in
+            while let self, refreshAgain {
+                refreshAgain = false
+                await refresh()
+            }
+            self?.refreshing = false
+        }
     }
 
     /// Reads everything again, now (pull to refresh, after his own change).
     public func refresh() async { await refreshOnce() }
 
-    private func refreshOnce() async {
+    /// Puts a freshly read board in, unless nothing shown changed (and `force` is off).
+    func adopt(_ board: Board, force: Bool) {
+        if force || !board.sameShown(as: self.board) { self.board = board }
+    }
+
+    /// `force`: the board goes in even when nothing shown changed (its clock moved, so views redraw).
+    func refreshOnce(force: Bool = false) async {
         guard let client else { return }
         do {
             async let b = client.board()
@@ -128,7 +135,7 @@ public final class HubStore {
             if chat != self.chat { self.chat = chat }
             // `at` and `runner.lastSeen` change on every read and are drawn nowhere: ignoring them, an unchanged
             // board is not assigned, so views reading it are not redrawn for nothing.
-            if !board.sameShown(as: self.board) { self.board = board }
+            adopt(board, force: force)
             if inbox != self.inbox { self.inbox = inbox }
             let recent = Array(answered.prefix(20))
             if recent != self.answered { self.answered = recent }

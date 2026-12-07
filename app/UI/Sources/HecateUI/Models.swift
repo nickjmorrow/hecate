@@ -378,17 +378,11 @@ public enum HubJSON {
         return d
     }()
 
-    /// Kept, not made per date: building an ISO8601DateFormatter costs more than parsing with it. They are only read
-    /// from after they are made.
-    private nonisolated(unsafe) static let withFraction: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
-    private nonisolated(unsafe) static let plain = ISO8601DateFormatter()
+    private static let withFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let plain = Date.ISO8601FormatStyle()
 
     static func parse(_ s: String) -> Date? {
-        withFraction.date(from: s) ?? plain.date(from: s)
+        (try? Date(s, strategy: withFraction)) ?? (try? Date(s, strategy: plain))
     }
 }
 
