@@ -24,7 +24,9 @@ for path in CommandLine.arguments.dropFirst() {
     rows: while last > 0 {
         for x in 0 ..< w {
             let o = (last * w + x) * 4
-            if abs(Int(px[o]) - Int(bg[0])) > 2 || abs(Int(px[o + 1]) - Int(bg[1])) > 2 || abs(Int(px[o + 2]) - Int(bg[2])) > 2 { break rows }
+            if abs(Int(px[o]) - Int(bg[0])) > 2 || abs(Int(px[o + 1]) - Int(bg[1])) > 2 || abs(Int(px[o + 2]) - Int(bg[2])) > 2 {
+                break rows
+            }
         }
         last -= 1
     }

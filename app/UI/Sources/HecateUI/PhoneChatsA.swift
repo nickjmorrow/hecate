@@ -126,10 +126,10 @@ extension HubStore {
         var body: some View {
             Circle().fill(color).frame(width: Look.dot, height: Look.dot)
                 .opacity(live && dim ? 0.45 : 1)
-                .onAppear {
-                    guard live, !reduceMotion else { return }
-                    withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { dim = true }
-                }
+                // The pulse is scoped to the dot's own opacity: a repeating animation started with withAnimation also
+                // took whatever else changed in that moment (the header settling under the bar) and kept it moving.
+                .animation(live && !reduceMotion ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true) : nil, value: dim)
+                .onAppear { if live, !reduceMotion { dim = true } }
                 .accessibilityHidden(true)
         }
     }
@@ -195,7 +195,7 @@ extension HubStore {
                 .watchesGraph()
                 .navigationDestination(for: PhoneChatRoute.self) { route in
                     switch route {
-                    case .orchestrator: PhoneOrchestratorChat(open: { path.append(.project($0)) })
+                    case .orchestrator: PhoneOrchestratorChat()
                     case let .project(id): PhoneProjectChat(projectID: id)
                     }
                 }
@@ -273,11 +273,14 @@ extension HubStore {
             NavigationStack(path: $path) {
                 PhoneMoreScreen(summary: PhoneMoreSummary(store: store),
                                 notifications: Binding(get: { push.enabled }, set: { on in Task { await push.set(on) } }),
-                                note: push.note)
+                                note: push.note,
+                                rules: Binding(get: { store.ownerSetupOn }, set: { on in Task { await store.setOwnerSetup(on) } }),
+                                rulesHelp: PhoneToolsText.rulesHelp(store.ownerSetupPreview))
                     .toolbar(.hidden, for: .navigationBar)
                     .task(id: tabIsVisible) {
                         guard tabIsVisible else { return }
                         await store.loadGraph()
+                        await store.loadOwnerSetup()
                     }
                     .watchesGraph()
                     .navigationDestination(for: AppTab.self) { tab in
@@ -308,12 +311,14 @@ extension HubStore {
     struct PhoneOrchestratorChat: View {
         @Environment(HubStore.self) private var store
         @Environment(\.tabIsVisible) private var tabIsVisible
-        let open: (String) -> Void
         private var draft: Binding<String> { Binding(get: { store.drafts[HubStore.orchestratorDraftKey] ?? "" }, set: { store.drafts[HubStore.orchestratorDraftKey] = $0.isEmpty ? nil : $0 }) }
 
         private var thinking: Bool { store.chat.awaitsReply }
-        /// Files he attached to the message being written; the orchestrator can pass them on to the tasks it starts.
-        @State private var attachments: [HubClient.OutgoingFile] = []
+        /// Files he attached to the message being written; the orchestrator can pass them on to the tasks it starts. Kept
+        /// in the store with the text, so a refused send after the chat closed doesn't lose them.
+        private var attachments: Binding<[HubClient.OutgoingFile]> {
+            Binding(get: { store.draftFiles[HubStore.orchestratorDraftKey] ?? [] }, set: { store.draftFiles[HubStore.orchestratorDraftKey] = $0.isEmpty ? nil : $0 })
+        }
 
         private var activeCount: Int { store.openTaskCount }
 
@@ -337,7 +342,7 @@ extension HubStore {
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
-                              busy: store.sending.contains("chat"), stop: nil, send: send, attachments: $attachments)
+                              busy: store.sending.contains("chat"), stop: nil, send: send, attachments: attachments)
             }
             .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy) {
                 PhoneModelMenu(label: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed),
@@ -362,9 +367,6 @@ extension HubStore {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(steps) { PhoneToolRow(symbol: PhoneToolRow.symbol(forStep: $0.text), title: $0.text, detail: $0.detail) }
                     }
-                }
-                if !tasks.isEmpty {
-                    PhoneTaskList(tasks: tasks, open: open)
                 }
                 // A project has one open task at a time, so an open item of a project whose task here is open is that task's.
                 ForEach(store.inbox.filter { item in tasks.contains { !$0.ended && $0.projectId == item.projectId } }) { InboxCard(item: $0) }
@@ -415,16 +417,11 @@ extension HubStore {
             let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
             draft.wrappedValue = ""
-            // Refused (the hub is down, or the text is too long): give the text back so nothing is lost. It goes to the
-            // store's draft, so it arrives even if the chat was closed meanwhile.
-            let files = attachments
-            attachments = []
-            Task {
-                if await !store.say(text, files: files) {
-                    store.putBack(text, chat: HubStore.orchestratorDraftKey)
-                    attachments = files + attachments
-                }
-            }
+            // Refused (the hub is down, or the text is too long): the store puts the text and files back in the box, so
+            // they arrive even if the chat was closed meanwhile.
+            let files = attachments.wrappedValue
+            attachments.wrappedValue = []
+            Task { _ = await store.sendOrchestratorBox(text, files: files) }
         }
     }
 
@@ -444,8 +441,10 @@ extension HubStore {
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { store.returnedWarnings.remove(projectID) }
             })
         }
-        /// Files he attached to the message being written; they go with it.
-        @State private var attachments: [HubClient.OutgoingFile] = []
+        /// Files he attached to the message being written; they go with it, and stay in the store like the text.
+        private var attachments: Binding<[HubClient.OutgoingFile]> {
+            Binding(get: { store.draftFiles[projectID] ?? [] }, set: { store.draftFiles[projectID] = $0.isEmpty ? nil : $0 })
+        }
         /// Set when the draft holds a message the agent never read (the task stopped first).
         private var returned: Bool { store.returnedWarnings.contains(projectID) }
 
@@ -501,27 +500,24 @@ extension HubStore {
                 PhoneComposer(draft: draft, placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
                               fieldName: open ? "Message to \(p.name)" : "New task for \(p.name)",
                               busy: store.sending.contains("message-\(projectID)"), stop: stop, send: send,
-                              attachments: $attachments,
+                              attachments: attachments,
                               warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
             }
             .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking) {
                 HStack(spacing: 4) {
-                    Text([Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · "))
-                        .lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
+                    // The task's model and the Ship recipe are his asks after the designs; Connected tools is the Mac design's
+                    // Project Settings list. Nothing else is drawn here.
+                    if let m = model(p) { Text(m).lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1) }
                     Menu {
-                        NavigationLink { ProjectDetailView(projectID: p.id) } label: { Label("Project details", systemImage: "info.circle") }
                         NavigationLink { ShipRecipePage(projectId: p.id) } label: { Label("Ship recipe", systemImage: "shippingbox") }
-                        if let task = p.taskId, !open, p.state.canRetry {
-                            Button { Task { await store.retry(task: task) } } label: { Label("Retry", systemImage: "arrow.clockwise") }
-                                .disabled(store.sending.contains("retry-\(task)"))
-                        }
+                        NavigationLink { PhoneConnectedTools(projectID: p.id) } label: { Label("Connected tools", systemImage: "wrench.and.screwdriver") }
                     } label: {
                         Image(systemName: "ellipsis.circle").font(LookA.icon(15)).foregroundStyle(PhoneLook.secondary)
                             .frame(width: TapTargets.minimum, height: TapTargets.minimum).contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, -12)
-                    .accessibilityLabel("More for \(p.name)")
+                    .accessibilityLabel("Ship recipe and tools for \(p.name)")
                 }
             }
         }
@@ -587,14 +583,9 @@ extension HubStore {
             draft.wrappedValue = ""
             store.returnedWarnings.remove(projectID)
             let id = projectID
-            let files = attachments
-            attachments = []
-            Task {
-                if await !store.message(project: id, text: text, files: files) {
-                    store.putBack(text, chat: id)
-                    attachments = files + attachments
-                }
-            }
+            let files = attachments.wrappedValue
+            attachments.wrappedValue = []
+            Task { _ = await store.sendProjectBox(id, text: text, files: files) }
         }
     }
 
@@ -688,9 +679,9 @@ extension HubStore {
                             .foregroundStyle(PhoneLook.window)
                             .background(PhoneLook.ink, in: .rect(cornerRadius: Radius.control, style: .continuous))
                     }
+                    .buttonStyle(PhoneSendButtonStyle()) // the design draws it solid in the empty state too, not dimmed
                     .disabled(empty || busy)
                     .tapTarget(enabled: !(empty || busy), action: send)
-                    .opacity(empty || busy ? 0.4 : 1)
                     .accessibilityLabel("Send")
                 }
                 .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 6)
@@ -734,6 +725,13 @@ extension HubStore {
                 }
             }
             .padding(.horizontal, 2)
+        }
+    }
+
+    /// A button that keeps its look when it can't be used: the design's send button is solid ink with nothing typed.
+    struct PhoneSendButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
         }
     }
 #endif

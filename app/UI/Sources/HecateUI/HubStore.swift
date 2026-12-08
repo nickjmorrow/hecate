@@ -34,15 +34,33 @@ public final class HubStore {
     /// What is typed in the iPhone's chat boxes, by chat (the project's id; the orchestrator's is `HubStore.orchestratorDraftKey`), so a draft
     /// survives its chat closing (a tab picked again pops back to the list).
     var drafts: [String: String] = [:]
+    /// The files attached to what is typed in those boxes, by the same keys: kept with the text, so a refused send after
+    /// its chat closed gives both back.
+    var draftFiles: [String: [HubClient.OutgoingFile]] = [:]
     /// The orchestrator's box in `drafts` (a project's is its id, which never starts with a number sign).
     static let orchestratorDraftKey = "#orchestrator"
     /// Chats whose box holds a message the agent never read (the warning under the box).
     var returnedWarnings: Set<String> = []
 
     /// Gives a message back to a chat's box after the hub refused it, ahead of anything typed since.
-    func putBack(_ text: String, chat key: String) {
+    func putBack(_ text: String, files: [HubClient.OutgoingFile] = [], chat key: String) {
         let typed = drafts[key] ?? ""
         drafts[key] = typed.isEmpty ? text : text + "\n\n" + typed
+        if !files.isEmpty { draftFiles[key] = files + (draftFiles[key] ?? []) }
+    }
+
+    /// Sends the orchestrator's box (text and files); if the hub refuses, both go back into the box (this store's draft).
+    public func sendOrchestratorBox(_ text: String, files: [HubClient.OutgoingFile]) async -> Bool {
+        let sent = await say(text, files: files)
+        if !sent { putBack(text, files: files, chat: Self.orchestratorDraftKey) }
+        return sent
+    }
+
+    /// Sends a project's box; if the hub refuses, text and files go back into the box.
+    public func sendProjectBox(_ project: String, text: String, files: [HubClient.OutgoingFile]) async -> Bool {
+        let sent = await message(project: project, text: text, files: files)
+        if !sent { putBack(text, files: files, chat: project) }
+        return sent
     }
     /// Pictures in questions, by id: a picture never changes once stored, so each is fetched once.
     @ObservationIgnored private var pictures: [String: Data] = [:]

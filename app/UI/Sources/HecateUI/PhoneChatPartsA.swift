@@ -7,14 +7,15 @@ import SwiftUI
     // MARK: The chat screens' header and the orchestrator's pieces
 
     extension View {
-        /// The chat's header, drawn as the design's (padding 8, 16, 12 and a hairline): a back chevron (the design's chat
-        /// sits at the top of its tabs; here it is pushed), a dot, the title and a grey subtitle on the left, a fact at
-        /// the right. Drawn in the screen, not in the navigation bar: the bar gave the right-hand text a glass button
-        /// that recoloured it, and let the transcript pass under the title. The edge swipe still goes back.
+        /// The chat's header, drawn as the design's (padding 8, 16, 12 and a hairline): a dot, the title and a grey
+        /// subtitle on the left, a fact at the right. The way back is the system's own back button in a clear navigation
+        /// bar above it (the design's chat sits at the top of its tabs; here it is pushed). The title is drawn in the
+        /// screen, not in the bar: the bar gave the right-hand text a glass button that recoloured it, and let the
+        /// transcript pass under the title.
         func phoneChatTitle(title: String, subtitle: String?, dot: ThemeExtra, live: Bool, @ViewBuilder trailing: () -> some View) -> some View {
             let trailing = trailing()
-            return toolbar(.hidden, for: .navigationBar)
-                .background(PhoneEdgeSwipeBack())
+            return navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(.hidden, for: .navigationBar)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     PhoneChatHeader(title: title, subtitle: subtitle, dot: dot, live: live) { trailing }
                 }
@@ -27,18 +28,9 @@ import SwiftUI
         let dot: ThemeExtra
         let live: Bool
         @ViewBuilder var trailing: Trailing
-        @Environment(\.dismiss) private var dismiss
-
         var body: some View {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Button { dismiss() } label: {
-                        FeatherIcon(name: .chevron, size: 16, stroke: 1.8).rotationEffect(.degrees(180)).foregroundStyle(PhoneLook.secondary)
-                            .frame(width: TapTargets.minimum, height: TapTargets.minimum).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.leading, -14).padding(.trailing, -14) // the 44 pt frame, without moving the dot
-                    .accessibilityLabel("Back")
                     HStack(spacing: 8) {
                         PhoneDot(color: dot, live: live)
                         VStack(alignment: .leading, spacing: 0) {
@@ -57,20 +49,6 @@ import SwiftUI
             }
             .background(PhoneLook.window)
         }
-    }
-
-    /// With the navigation bar hidden UIKit turns the edge swipe off; this turns it back on for the screen it sits behind.
-    struct PhoneEdgeSwipeBack: UIViewControllerRepresentable {
-        final class Controller: UIViewController {
-            override func viewDidAppear(_ animated: Bool) {
-                super.viewDidAppear(animated)
-                navigationController?.interactivePopGestureRecognizer?.delegate = nil
-                navigationController?.interactivePopGestureRecognizer?.isEnabled = true
-            }
-        }
-
-        func makeUIViewController(context _: Context) -> Controller { Controller() }
-        func updateUIViewController(_: Controller, context _: Context) {}
     }
 
     /// The model, as the drawing's grey name at the header's right, with a menu to pick another: Automatic first, then
@@ -113,56 +91,6 @@ import SwiftUI
                 Text(about)
                 if on { Image(systemName: "checkmark") }
             }
-        }
-    }
-
-    /// The tasks the orchestrator started, as the drawing's one card: a row each (dot, project, what it was asked, and
-    /// where it stands at the right). A tap opens the project's chat.
-    struct PhoneTaskList: View {
-        let tasks: [GraphTask]
-        let open: (String) -> Void
-
-        var body: some View {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(tasks) { t in
-                    let action = { open(t.projectId) }
-                    Button(action: action) { row(t) }
-                        .buttonStyle(.plain)
-                        .tapTarget(shareGap: true, action: action)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityHint("Opens the project's chat")
-                }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PhoneLook.card, in: .rect(cornerRadius: Radius.small, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(PhoneLook.cardBorder))
-        }
-
-        private func row(_ task: GraphTask) -> some View {
-            let stage = task.current
-            let (word, color, live): (String, ThemeExtra, Bool) = switch (stage?.key, stage?.status) {
-            case (_, .waiting?): ("waiting on you", PhoneLook.waiting, false)
-            case (.done?, .done?): ("done", PhoneLook.done, false)
-            case (_, .failed?): ("failed", PhoneLook.failed, false)
-            case (_, .halted?): ("stopped", PhoneLook.muted, false)
-            case (.check?, _): ("checking", PhoneLook.working, true)
-            case (.work?, .active?): ("working", PhoneLook.working, true)
-            default: ("queued", PhoneLook.muted, false)
-            }
-            let queued = word == "queued"
-            return HStack(spacing: 12) {
-                HStack(spacing: 9) {
-                    PhoneDot(color: color, live: live)
-                    Text(task.project).lookAText(14, .medium, line: 20).foregroundStyle(queued ? PhoneLook.secondary : PhoneLook.ink).lineLimit(1)
-                        .layoutPriority(1)
-                    Text("—").lookAText(14, line: 20).foregroundStyle(PhoneLook.muted)
-                    Text(task.objective).lookAText(14, line: 20).foregroundStyle(queued ? PhoneLook.muted : PhoneLook.row).lineLimit(1).truncationMode(.tail)
-                }
-                Spacer(minLength: 0)
-                Text(word).lookAText(12, line: 16).monospacedDigit().foregroundStyle(PhoneLook.time).lineLimit(1).fixedSize()
-            }
-            .contentShape(.rect)
         }
     }
 
@@ -216,12 +144,12 @@ import SwiftUI
                 Button(action: toggle) {
                     HStack(spacing: 8) {
                         HStack(spacing: 7) {
-                            Image(systemName: symbol).font(LookA.icon(11)).foregroundStyle(PhoneLook.muted).frame(width: 14)
+                            icon.foregroundStyle(PhoneLook.muted).frame(width: 14)
                             Text(title).lookAText(12.5, line: 17).foregroundStyle(PhoneLook.row).multilineTextAlignment(.leading)
                         }
                         Spacer(minLength: 8)
                         if detail?.isEmpty == false {
-                            Image(systemName: "chevron.right").font(LookA.icon(11)).foregroundStyle(PhoneLook.muted)
+                            FeatherIcon(name: .chevron, size: 13, stroke: 1.75).foregroundStyle(PhoneLook.muted)
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
                         }
                     }
@@ -242,16 +170,25 @@ import SwiftUI
             .accessibilityValue(detail?.isEmpty == false ? (expanded ? "Expanded" : "Collapsed") : "")
         }
 
+        /// The design's icons where it draws one (a terminal for a started agent, a check for what it read); the rest are the system's.
+        @ViewBuilder private var icon: some View {
+            switch symbol {
+            case "terminal": FeatherIcon(name: .terminal, size: 13, stroke: 1.75)
+            case "check": FeatherIcon(name: .check, size: 13, stroke: 1.75)
+            default: Image(systemName: symbol).font(LookA.icon(11))
+            }
+        }
+
         static func symbol(forStep step: String) -> String {
-            if step.hasPrefix("Started") { return "chevron.forward" }
-            if step.hasPrefix("Read") || step.hasPrefix("Looked") { return "checkmark" }
+            if step.hasPrefix("Started") { return "terminal" }
+            if step.hasPrefix("Read") || step.hasPrefix("Looked") { return "check" }
             if step.hasPrefix("Stopped") { return "stop" }
             if step.hasPrefix("Asked") { return "questionmark" }
             return "text.bubble"
         }
 
         static func symbol(forTool title: String) -> String {
-            title.hasPrefix("Edit") || title.hasPrefix("Write") ? "pencil" : title.hasPrefix("Ran") || title.hasPrefix("Bash") ? "apple.terminal" : "checkmark"
+            title.hasPrefix("Edit") || title.hasPrefix("Write") ? "pencil" : title.hasPrefix("Ran") || title.hasPrefix("Bash") ? "terminal" : "check"
         }
     }
 #endif

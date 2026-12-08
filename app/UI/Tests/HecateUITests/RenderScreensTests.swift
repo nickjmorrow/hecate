@@ -82,8 +82,8 @@ func fxKilnEvents() throws -> [HubEvent] {
 func fxOrchestratorChat() throws -> [ChatMessage] {
     try [
         fxChatMessage("r1", "owner", "Get the parser tests green in Kiln, then update Atlas's README with the new test count", 20),
-        fxChatMessage("m2", "step", "Read Kiln", 19, detail: "Parser tests failing: 3 of 42"),
-        fxChatMessage("m3", "step", "Started a task in Kiln", 19, detail: "Fix failing parser tests"),
+        fxChatMessage("m2", "step", "Started agent in Kiln", 19, detail: "Fix failing parser tests · done when the parser tests pass"),
+        fxChatMessage("m3", "step", "Read Kiln's progress", 19, detail: "Parser tests failing: 3 of 42"),
         fxChatMessage("m4", "orchestrator", "On it. I started Kiln on the parser tests, and Atlas's README update will follow once they pass.", 18),
     ]
 }
