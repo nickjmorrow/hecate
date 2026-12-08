@@ -1,3 +1,4 @@
+import { settleAutoShips } from "../src/hub/ship.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -23,8 +24,11 @@ async function start(now = "2026-12-07T15:00:00Z", config: Partial<typeof DEFAUL
   await new Promise<void>((r) => hub.server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(hub.server.address() as AddressInfo).port}`;
   const call = async (token: string, method: string, path: string, body?: unknown) => {
+    await settleAutoShips(); // an auto-ship starts after the reply that causes it
     const res = await fetch(url + path, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    return { status: res.status, body: (await res.json()) as any };
+    const out = { status: res.status, body: (await res.json()) as any };
+    await settleAutoShips();
+    return out;
   };
   store.upsertProject({ id: "kiln", name: "Kiln", path: dir });
   store.upsertProject({ id: "atlas", name: "Atlas", path: dir });

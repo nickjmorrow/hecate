@@ -18,14 +18,16 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
+import { Worker } from "node:worker_threads";
 import { SAFE_GIT } from "./check.ts";
+import { analyzeAll, identityHits, type Analysis, type RefsInput } from "./ship-analyze.ts";
 import { home } from "../hub/config.ts";
 import { Guard, githubRepo, type GuardState } from "./ship-guard.ts";
-import { RULES, emailAllowed, scanDiff, scanLine, scrub, type Hit, type ScanContext } from "./ship-rules.ts";
+import { RULES, TEST_FILE, hitKey, emailAllowed, emailWarns, scanDiff, scanLine, scanPath, scrub, sensitiveName, type Hit, type ScanContext } from "./ship-rules.ts";
 import type { HubClient } from "./hub-client.ts";
 import type { Ship, ShipRun } from "../shared/types.ts";
 
-export { RULES, emailAllowed, githubRepo, scanDiff, scanLine, scrub, type Hit };
+export { RULES, emailAllowed, emailWarns, githubRepo, scanDiff, scanLine, scanPath, scrub, sensitiveName, type Hit };
 
 const run = promisify(execFile);
 
@@ -240,6 +242,87 @@ export interface Shadow {
   remove: () => void;
 }
 
+/** "file", "missing", or "other" (a FIFO, a device, a socket, a folder): lstat only, so nothing is ever opened to find out. A link counts as what it points at. */
+function kindOf(p: string): "file" | "missing" | "other" {
+  try {
+    let st = lstatSync(p);
+    if (st.isSymbolicLink()) st = statSync(p);
+    return st.isFile() ? "file" : "other";
+  } catch (e) {
+    return (e as { code?: string }).code === "ENOENT" ? "missing" : "other";
+  }
+}
+
+/** A file's text when it is a regular file (and not too big), null when it is missing, undefined when it is anything else. */
+function readRegular(p: string, max = 4 << 20): string | null | undefined {
+  const k = kindOf(p);
+  if (k === "missing") return null;
+  if (k === "other") return undefined;
+  try {
+    return statSync(p).size > max ? undefined : readFileSync(p, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Where the project's .git is, found from the files alone (no git runs, so nothing in the repo's config can stall
+ * it): null when there is none, "unreadable" when a file that says where it is isn't a regular file.
+ */
+export function gitLocation(projectPath: string): { gitDir: string; common: string } | null | "unreadable" {
+  let dir = resolve(projectPath);
+  let gitDir: string | null = null;
+  for (let i = 0; i < 40 && !gitDir; i++) {
+    const dot = join(dir, ".git");
+    const k = kindOf(dot);
+    if (k === "other") {
+      try {
+        if (statSync(dot).isDirectory()) gitDir = dot;
+        else return "unreadable";
+      } catch {
+        return "unreadable";
+      }
+    } else if (k === "file") {
+      const text = readRegular(dot, 4096);
+      if (text === undefined) return "unreadable";
+      const m = text?.match(/^gitdir:\s*(.+)$/m);
+      if (m) gitDir = resolve(dir, m[1].trim());
+    }
+    if (dirname(dir) === dir) break;
+    dir = dirname(dir);
+  }
+  if (!gitDir) return null;
+  let common = gitDir;
+  const cd = readRegular(join(gitDir, "commondir"), 4096);
+  if (cd === undefined) return "unreadable";
+  if (cd) common = resolve(gitDir, cd.trim());
+  return { gitDir, common };
+}
+
+/** The object format the repository at `common` uses ("sha1", or "sha256"): from its config file, read without running git. */
+function objectFormatOf(common: string): "sha1" | "sha256" {
+  const cfg = readRegular(join(common, "config"), 1 << 20);
+  return typeof cfg === "string" && /^\s*objectformat\s*=\s*sha256\s*$/im.test(cfg) ? "sha256" : "sha1";
+}
+
+/** A fresh bare repo that only borrows the project's objects (and its shallow boundary): no refs, no settings of the project's. */
+export async function objectShadow(common: string): Promise<Shadow> {
+  const dir = mkdtempSync(join(tmpdir(), "hecate-scan-"));
+  const remove = () => rmSync(dir, { recursive: true, force: true });
+  try {
+    await run("git", ["init", "-q", "--bare", "--template=", `--object-format=${objectFormatOf(common)}`, dir], { env: scanEnv(), timeout: 60_000 });
+    mkdirSync(join(dir, "objects", "info"), { recursive: true });
+    writeFileSync(join(dir, "objects", "info", "alternates"), join(common, "objects") + "\n");
+    const shallow = readRegular(join(common, "shallow"));
+    if (shallow === undefined) throw new Error("the shallow file isn't a regular file");
+    if (shallow !== null) writeFileSync(join(dir, "shallow"), shallow);
+    return { dir, head: null, remove };
+  } catch (e) {
+    remove();
+    throw e;
+  }
+}
+
 export async function shadowRepo(cwd: string): Promise<Shadow> {
   const g = async (args: string[]) => (await run("git", [...SCAN_GIT, ...args], { cwd, encoding: "utf8", env: scanEnv(), maxBuffer: 256 << 20, timeout: 60_000 })).stdout;
   const common = resolve(cwd, (await g(["rev-parse", "--git-common-dir"])).trim());
@@ -251,11 +334,13 @@ export async function shadowRepo(cwd: string): Promise<Shadow> {
   const dir = mkdtempSync(join(tmpdir(), "hecate-scan-"));
   const remove = () => rmSync(dir, { recursive: true, force: true });
   try {
-    await run("git", ["init", "-q", "--bare", "--template=", dir], { env: scanEnv(), timeout: 60_000 });
+    await run("git", ["init", "-q", "--bare", "--template=", `--object-format=${objectFormatOf(common)}`, dir], { env: scanEnv(), timeout: 60_000 });
     mkdirSync(join(dir, "objects", "info"), { recursive: true });
     writeFileSync(join(dir, "objects", "info", "alternates"), join(common, "objects") + "\n");
     // A shallow repo's boundary is kept: past it there is nothing to read (and nothing a push could send).
-    if (existsSync(join(common, "shallow"))) writeFileSync(join(dir, "shallow"), readFileSync(join(common, "shallow")));
+    const shallow = readRegular(join(common, "shallow"));
+    if (shallow === undefined) throw new Error("the shallow file isn't a regular file");
+    if (shallow !== null) writeFileSync(join(dir, "shallow"), shallow);
     const headRef = /^[0-9a-f]{40,64}$/.test(head) ? "refs/hecate-scan/HEAD" : null;
     const lines = [...refs.map(([sha, ref]) => `create ${ref} ${sha}`), ...(headRef ? [`create ${headRef} ${head}`] : [])];
     if (lines.length) await gitIn(dir, [...SCAN_GIT, "update-ref", "--stdin"], lines.join("\n") + "\n");
@@ -331,7 +416,10 @@ async function existing(cwd: string, shas: string[]): Promise<string[]> {
 }
 
 export interface ScanResult {
+  /** What refuses a ship. */
   hits: Hit[];
+  /** What may well be harmless (a phone number, a .env file, an example.com identity): he confirms those in the Ship warning. */
+  warnings: Hit[];
   commits: number;
   whole: boolean;
   /** What the remote already has (left out of the scan), and every commit and annotated tag the scan read. */
@@ -368,16 +456,87 @@ export async function scanLog(cwd: string, revs: string[], have: string[], limit
   }
 }
 
-async function scanShadow(shadow: Shadow, revs: string[], have: string[], limits: { ms: number; bytes: number }, ctx: ScanContext): Promise<ScanResult> {
+/** "1 second", "15 seconds" (never "1 seconds"). */
+export function seconds(ms: number): string {
+  const n = Math.max(1, Math.round(ms / 1000));
+  return `${n} ${n === 1 ? "second" : "seconds"}`;
+}
+
+/** How long the patterns may take on one listing in a worker thread before it is given up on (and the caller fails closed). */
+export const WORKER_MS = 15_000;
+
+/** The patterns run in a worker thread: the caller's event loop is never held by a big diff. Rejects on a timeout. */
+function analyzeInWorker(out: string, COMMIT: string, SEP: string, ctx: ScanContext, ms: number, refs?: RefsInput): Promise<Analysis> {
+  return new Promise((res, rej) => {
+    const w = new Worker(new URL("./ship-scan-worker.ts", import.meta.url), { workerData: { out, COMMIT, SEP, ctx, refs } });
+    const timer = setTimeout(() => {
+      void w.terminate();
+      rej(new Error(`reading it took longer than ${seconds(ms)}`));
+    }, ms);
+    w.once("message", (m: Analysis) => (clearTimeout(timer), void w.terminate(), res(m)));
+    w.once("error", (e) => (clearTimeout(timer), rej(e)));
+    w.once("exit", (code) => (clearTimeout(timer), code === 0 ? undefined : rej(new Error(`the scan worker stopped (${code})`))));
+  });
+}
+
+/** Whether a commit is in the shadow's objects. */
+async function hasCommit(shadow: Shadow, commit: string): Promise<boolean> {
+  try {
+    await run("git", [...SCAN_GIT, "cat-file", "-e", `${commit}^{commit}`], { cwd: shadow.dir, env: scanEnv(), timeout: 30_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What the task's own commit would add (its lines, file names, message and identity), read in a worker thread: the
+ * same read as a push's, of that one commit against its parents, so the Ship warning can list what only warns before
+ * he confirms. No git runs in the project itself (its config can't stall it). Throws when the commit isn't there, git
+ * can't say, or it takes too long (the caller fails closed).
+ */
+export async function scanCommit(cwd: string, commit: string, limits = SCAN_LIMITS, ctx: ScanContext = {}, workerMs = WORKER_MS): Promise<ScanResult> {
+  const loc = gitLocation(cwd);
+  if (!loc || loc === "unreadable") throw new Error("the project's .git can't be read");
+  const shadow = await objectShadow(loc.common);
+  try {
+    if (!(await hasCommit(shadow, commit))) throw new Error("the commit isn't in the repository");
+    const parents = (await run("git", [...SCAN_GIT, "rev-list", "--parents", "-n", "1", commit], { cwd: shadow.dir, encoding: "utf8", env: scanEnv(), timeout: 60_000 })).stdout.trim().split(/\s+/).slice(1);
+    return await scanShadow(shadow, [commit], parents, limits, ctx, { only: true, workerMs });
+  } finally {
+    shadow.remove();
+  }
+}
+
+/**
+ * What a push of the project's local state could send, as far as the project's own remote-tracking refs say what the
+ * remotes have (good enough to show him before he asks; the runner asks the remotes themselves): every commit and
+ * ref name not already on a remote-tracking ref, read in a worker thread. `commit` must be in the repository.
+ */
+export async function scanLocalOutgoing(cwd: string, commit: string, limits = SCAN_LIMITS, ctx: ScanContext = {}, workerMs = WORKER_MS): Promise<ScanResult> {
+  const shadow = await shadowRepo(cwd);
+  try {
+    if (!(await hasCommit(shadow, commit))) throw new Error("the commit isn't in the repository");
+    const tracked = (await run("git", [...SCAN_GIT, "for-each-ref", "--format=%(objectname)", "refs/remotes/"], { cwd: shadow.dir, encoding: "utf8", env: scanEnv(), timeout: 60_000 })).stdout.split("\n").filter(Boolean);
+    return await scanShadow(shadow, ["--all"], [...new Set(tracked)], limits, ctx, { workerMs });
+  } finally {
+    shadow.remove();
+  }
+}
+
+async function scanShadow(shadow: Shadow, revs: string[], have: string[], limits: { ms: number; bytes: number }, ctx: ScanContext, opts: { only?: boolean; workerMs?: number } = {}): Promise<ScanResult> {
+  const only = opts.only === true;
   const cwd = shadow.dir;
-  const head = shadow.head;
+  const head = only ? null : shadow.head;
   const nonce = randomBytes(12).toString("hex");
   const COMMIT = `\x1e${nonce}C\x1e`;
   const SEP = `\x1f${nonce}\x1f`;
   // In the shadow, with textconv, external diff, hooks and the pager off: the repo's own config isn't read at all.
   const fmt = ["%H", "%h", "%an", "%ae", "%cn", "%ce", "%B"].join(SEP.replace(/\x1f/g, "%x1f"));
   const revList = [...revs.map((r) => (head ? r.replace(/\bHEAD\b/g, head) : r)), ...(head ? [head] : [])];
-  const args = [...SCAN_GIT, "log", "-p", "--cc", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--encoding=UTF-8", "-U0", "--src-prefix=a/", "--dst-prefix=b/", `--format=${COMMIT.replace(/\x1e/g, "%x1e")}${fmt}${SEP.replace(/\x1f/g, "%x1f")}`, ...revList];
+  // --no-renames: a moved file is an added file (its new name and content are read) and a deleted one, never a
+  // header that names the old path only.
+  const args = [...SCAN_GIT, "log", "-p", "--cc", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--encoding=UTF-8", "-U0", "--src-prefix=a/", "--dst-prefix=b/", `--format=${COMMIT.replace(/\x1e/g, "%x1e")}${fmt}${SEP.replace(/\x1f/g, "%x1f")}`, ...revList];
   if (have.length) args.push("--not", ...have);
   const env = scanEnv();
   let out: string;
@@ -386,40 +545,30 @@ async function scanShadow(shadow: Shadow, revs: string[], have: string[], limits
   } catch (e) {
     const x = e as { killed?: boolean; code?: string; signal?: string };
     if (x.killed || x.signal || x.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-      throw new Error(`there is too much to scan (over ${Math.round(limits.ms / 1000)} seconds or ${Math.round(limits.bytes / (1 << 20))} MB)`);
+      throw new Error(`there is too much to scan (over ${seconds(limits.ms)} or ${Math.round(limits.bytes / (1 << 20))} MB)`);
     }
     throw e;
   }
-  const hits: Hit[] = [];
-  const covered: string[] = [];
-  let commits = 0;
-  const identity = (who: string, name: string, email: string, where: string) => {
-    hits.push(...scanLine(name, where, ctx));
-    if (!emailAllowed(email, ctx.allowEmails)) hits.push({ where, rule: `${who} email that isn't a GitHub noreply address or one allowed in the recipe`, masked: `…@… (${email.length} characters)` });
-  };
-  for (const c of out.split(COMMIT).slice(1)) {
-    const parts = c.split(SEP);
-    const [full, sha, an, ae, cn, ce, body] = parts;
-    const diff = parts.slice(7).join(SEP);
-    commits++;
-    covered.push(full);
-    identity("an author", an ?? "", ae ?? "", `the author of commit ${sha}`);
-    identity("a committer", cn ?? "", ce ?? "", `the committer of commit ${sha}`);
-    for (const l of (body ?? "").split("\n")) hits.push(...scanLine(l, `the message of commit ${sha}`, ctx));
-    hits.push(...scanDiff(diff ?? "", `commit ${sha}`, ctx));
+  // Ref names (branches, tags, notes, the stash) go to the remote too, and are read by the same rules: those a push
+  // could send (not remote-tracking refs, not ones whose tip the remote already has), and annotated tags' own tagger
+  // and message. All of it is read together with the commits, in the worker when there is one.
+  let refsInput: RefsInput | undefined;
+  if (!only) {
+    const haveSet = new Set(have);
+    const refRows = await run("git", [...SCAN_GIT, "for-each-ref", "--format=%(objectname) %(refname)", "refs/"], { cwd, encoding: "utf8", maxBuffer: 64 << 20, timeout: limits.ms, env }).then((r) => r.stdout.split("\n").filter(Boolean));
+    const refs = refRows
+      .map((l) => [l.slice(0, l.indexOf(" ")), l.slice(l.indexOf(" ") + 1)] as const)
+      .filter(([obj, name]) => name && !name.startsWith("refs/hecate-scan/") && !name.startsWith("refs/remotes/") && !haveSet.has(obj))
+      .map(([, name]) => name);
+    const tagFmt = ["%(objectname)", "%(objecttype)", "%(refname:short)", "%(taggername)", "%(taggeremail:trim)", "%(contents)"].join(SEP.replace(/\x1f/g, "%1f"));
+    const tags = await run("git", [...SCAN_GIT, "for-each-ref", `--format=${COMMIT.replace(/\x1e/g, "%1e")}${tagFmt}`, "refs/"], { cwd, encoding: "utf8", maxBuffer: 64 << 20, timeout: limits.ms, env }).then((r) => r.stdout);
+    refsInput = { refs, tags, have };
   }
-  // Annotated tags: their own tagger and message go with them.
-  const haveSet = new Set(have);
-  const tagFmt = ["%(objectname)", "%(objecttype)", "%(refname:short)", "%(taggername)", "%(taggeremail:trim)", "%(contents)"].join(SEP.replace(/\x1f/g, "%1f"));
-  const tagsOut = await run("git", [...SCAN_GIT, "for-each-ref", `--format=${COMMIT.replace(/\x1e/g, "%1e")}${tagFmt}`, "refs/"], { cwd, encoding: "utf8", maxBuffer: 64 << 20, timeout: limits.ms, env }).then((r) => r.stdout);
-  for (const t of tagsOut.split(COMMIT).slice(1)) {
-    const [obj, type, name, tn, te, ...rest] = t.split(SEP);
-    if (type !== "tag" || haveSet.has(obj)) continue;
-    covered.push(obj);
-    identity("a tagger", tn ?? "", te ?? "", `the tagger of tag ${name}`);
-    for (const l of rest.join(SEP).split("\n")) hits.push(...scanLine(l, `the message of tag ${name}`, ctx));
-  }
-  return { hits, commits, whole: have.length === 0, have, covered };
+  // The patterns run in a worker when the caller asked for one (the hub: its loop stays free); otherwise inline, with
+  // the time limit as a deadline. Either way a read that takes too long throws, and the caller refuses.
+  const analysis = opts.workerMs ? await analyzeInWorker(out, COMMIT, SEP, ctx, opts.workerMs, refsInput) : analyzeAll(out, COMMIT, SEP, { ...ctx, deadline: Date.now() + limits.ms }, refsInput);
+  const hits: Hit[] = analysis.hits;
+  return { hits: hits.filter((h) => !h.warn), warnings: hits.filter((h) => h.warn), commits: analysis.commits, whole: have.length === 0, have, covered: analysis.covered };
 }
 
 /** The step environment's base: what a worker session gets from this process, and the ssh agent (for git over ssh). */
@@ -508,10 +657,12 @@ export function namedPaths(projectPath: string, command: string): string[] {
   return [...out];
 }
 
-/** package.json's scripts in the project folder, or none. */
-function npmScripts(projectPath: string): Record<string, string> {
+/** package.json's scripts in the project folder, or none. Only a regular file under 1 MB is read (a FIFO would hang the reader). */
+export function npmScripts(projectPath: string): Record<string, string> {
   try {
-    const s = JSON.parse(readFileSync(join(projectPath, "package.json"), "utf8")).scripts;
+    const text = readRegular(join(projectPath, "package.json"), 1 << 20);
+    if (!text) return {};
+    const s = JSON.parse(text).scripts;
     return s && typeof s === "object" ? Object.fromEntries(Object.entries(s).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
   } catch {
     return {};
@@ -602,20 +753,62 @@ const META_BUDGET = 2000;
 /** The entry a snapshot gets when .git held more than it reads: it differs every time, so a ship always warns. */
 export const META_TRUNCATED = `.git (more than ${META_BUDGET} files; not all read)`;
 
-export function gitMetaSnapshot(projectPath: string): [string, string][] | null {
-  const g = (args: string[]) => {
-    const r = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], {
-      cwd: projectPath,
-      encoding: "utf8",
-      timeout: 10_000,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
-    });
-    return r.status === 0 ? r.stdout : null;
+/** How long git may take to answer while .git is read. A repo that makes it wait longer (a FIFO as an include) can't be read. */
+export const META_GIT_MS = 3000;
+/** The entry a snapshot gets when git can't be asked safely: it differs every time, so a ship always warns. */
+export const META_UNREADABLE = ".git (a file git would read isn't a regular file; not read)";
+
+/**
+ * A file git would read, in the project's .git, that isn't a regular file (a FIFO or a device makes git wait for a
+ * writer, for ever), found by looking (lstat) and by reading the config's text for the files it includes, before any
+ * git runs: `config`, `commondir`, `HEAD`, `packed-refs`, `shallow`, and every include target. Its name, or null when
+ * there is none (or no repo). Nothing is opened that isn't a regular file.
+ */
+export function unreadableInclude(projectPath: string): string | null {
+  const loc = gitLocation(projectPath);
+  if (loc === null) return null;
+  if (loc === "unreadable") return ".git (or commondir)";
+  const { gitDir, common } = loc;
+  for (const f of [join(common, "HEAD"), join(gitDir, "HEAD"), join(common, "packed-refs"), join(common, "shallow"), join(common, "config"), join(common, "config.worktree"), join(gitDir, "config.worktree")]) {
+    if (kindOf(f) === "other") return relative(common, f) || f;
+  }
+  for (const file of new Set([join(common, "config"), join(common, "config.worktree"), join(gitDir, "config.worktree")])) {
+    const text = readRegular(file, 1 << 20);
+    if (!text) continue;
+    let inInclude = false;
+    for (const line of text.split("\n")) {
+      const section = line.match(/^\s*\[\s*([A-Za-z0-9.-]+)/);
+      if (section) inInclude = /^include(?:if)?$/i.test(section[1]);
+      const path = inInclude ? line.match(/^\s*(?:\[[^\]]*\]\s*)?path\s*=\s*"?([^"#;\n]+?)"?\s*(?:[#;].*)?$/i) : null;
+      if (!path || path[1].startsWith("~")) continue;
+      if (kindOf(resolve(dirname(file), path[1].trim())) === "other") return path[1].trim();
+    }
+  }
+  return null;
+}
+
+export async function gitMetaSnapshot(projectPath: string, timeoutMs = META_GIT_MS): Promise<[string, string][] | null> {
+  // Before git touches the repo: its config can name a file that makes git wait for ever.
+  if (unreadableInclude(projectPath)) return [[META_UNREADABLE, `unread:${randomUUID()}`]];
+  const g = async (args: string[]): Promise<string | null> => {
+    try {
+      const r = await run("git", ["-c", "core.fsmonitor=false", ...args], {
+        cwd: projectPath,
+        encoding: "utf8",
+        timeout: timeoutMs,
+        maxBuffer: 16 << 20,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+      });
+      return r.stdout;
+    } catch (e) {
+      if ((e as { killed?: boolean }).killed) throw new Error(`git didn't answer within ${seconds(timeoutMs)}`);
+      return null;
+    }
   };
-  const gitDir = g(["rev-parse", "--absolute-git-dir"])?.trim();
+  const gitDir = (await g(["rev-parse", "--absolute-git-dir"]))?.trim();
   if (!gitDir) return null;
-  const common = resolve(projectPath, g(["rev-parse", "--git-common-dir"])?.trim() || gitDir);
-  const hooks = resolve(projectPath, g(["rev-parse", "--git-path", "hooks"])?.trim() || join(common, "hooks"));
+  const common = resolve(projectPath, (await g(["rev-parse", "--git-common-dir"]))?.trim() || gitDir);
+  const hooks = resolve(projectPath, (await g(["rev-parse", "--git-path", "hooks"]))?.trim() || join(common, "hooks"));
   const out = new Map<string, string>();
   const name = (p: string) => {
     const rel = relative(projectPath, p);
@@ -667,7 +860,7 @@ export function gitMetaSnapshot(projectPath: string): [string, string][] | null 
   add(join(common, "config.worktree"));
   add(join(gitDir, "config.worktree"));
   // Files the repo's config includes (include.path, includeIf.*.path), named even before they exist.
-  const listed = (g(["config", "--includes", "--list", "--show-origin", "-z"]) ?? "").split("\0");
+  const listed = ((await g(["config", "--includes", "--list", "--show-origin", "-z"])) ?? "").split("\0");
   for (let i = 0; i + 1 < listed.length; i += 2) {
     const origin = listed[i].startsWith("file:") ? resolve(projectPath, listed[i].slice(5)) : null;
     if (origin && origin !== join(common, "config")) add(origin);
@@ -724,13 +917,17 @@ const ALWAYS_RISKY: [RegExp, string][] = [
 ];
 
 /** Tests the recipe's test step runs as him: warned about, not a reason to hold auto-ship (they are the task's code by design). */
-const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?|Tests)\/|\.(?:test|spec)\.[^/]+$|(?:^|\/)test_[^/]+\.py$|_test\.(?:go|py|rb|[cm]?[jt]s)$/;
 
 export interface RiskyFile {
   file: string;
   why: string;
   /** Shown before Ship runs, but no reason for auto-ship to hold back (a test file). */
   warnOnly?: true;
+  /**
+   * What the item's content was when it was listed, hashed (the hub keeps it with a confirmation and the runner
+   * checks it again before running): "file:<sha-256>" for a changed file, or a hash for each warned match.
+   */
+  digests?: string[];
 }
 
 /**
@@ -795,6 +992,7 @@ export async function privacyGate(
     if (c.exit !== 0) return `${why}, and the project's privacy check (${r.privacyCheck}) ${c.exit === null ? "didn't finish" : `exited ${c.exit}`}. Run it yourself to see what it found.`;
   }
   const hits: Hit[] = [];
+  const warned: Hit[] = [];
   const seen = new Set<string>();
   const ctx: ScanContext = { allowEmails: r.allowEmails ?? [] };
   for (const t of targets) {
@@ -804,6 +1002,7 @@ export async function privacyGate(
     try {
       const s = await scanOutgoing(r.path, t.urls, o.scanLimits, o.lsRemote, ctx);
       hits.push(...s.hits);
+      warned.push(...s.warnings);
       if (t.urls.length) state.public.push({ urls: t.urls, have: s.have, covered: s.covered });
     } catch (e) {
       const first = String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200);
@@ -811,6 +1010,22 @@ export async function privacyGate(
     }
   }
   if (!hits.length) {
+    // What only warns has to be something he confirmed in the Ship warning (the hub lists what a push could send);
+    // a warning in any outgoing commit he wasn't shown refuses, here, where what is really sent is known.
+    // By name and by content: a warning in a confirmed file is covered only if the hub saw that same match when he
+    // confirmed it (a value changed since is a new warning).
+    const confirmed = new Set(r.confirmed ?? []);
+    const covered = (h: Hit) => {
+      const file = h.file ?? h.rule;
+      if (!confirmed.has(file)) return false;
+      const seen = r.confirmedDigests?.[file];
+      return seen === undefined || seen.includes(hitKey(h));
+    };
+    const open = [...new Set(warned.filter((h) => !covered(h)).map((h) => h.file ?? h.rule))];
+    if (open.length) {
+      const named = open.slice(0, NOTE_HITS).join(", ") + (open.length > NOTE_HITS ? ` and ${open.length - NOTE_HITS} more` : "");
+      return `${why}, and what a push would send holds things that may be private and that you didn't confirm in the Ship warning (${named}). Press Ship again: the warning lists them now.`;
+    }
     o.guard?.write(state, r.path, process.env.PATH);
     return null;
   }
@@ -818,6 +1033,161 @@ export async function privacyGate(
   const named = unique.slice(0, NOTE_HITS).map((h) => `${h.where}: ${h.rule}, ${h.masked}`);
   const more = unique.length > NOTE_HITS ? `; and ${unique.length - NOTE_HITS} more` : "";
   return `${why}, and the privacy scan of the commits that could be pushed found: ${named.join("; ")}${more}.`;
+}
+
+/**
+ * Why a file he confirmed in the Ship warning no longer holds what it held then, or null. The task's commit is
+ * what he reviewed in the diff, so each confirmed file is compared with the blob the commit (HECATE_COMMIT) holds, in
+ * a shadow repository that ignores replace refs, never with the folder: a task can still be on its branch while the
+ * checkout is on another one. Objects are named in the repository's own format (SHA-1 or SHA-256). Hooks and settings
+ * in .git are held by the baseline. Nothing to compare when the run has no commit.
+ */
+export async function confirmedRecheck(r: ShipRun): Promise<string | null> {
+  const wanted = confirmedBlobs(r);
+  const commit = r.env?.HECATE_COMMIT ?? "";
+  if (!wanted.length || !/^[0-9a-f]{7,64}$/.test(commit)) return null;
+  const changed: string[] = [];
+  const loc = gitLocation(r.path);
+  if (!loc || loc === "unreadable") return "the project's .git couldn't be read to check the files you confirmed,";
+  let shadow: Shadow;
+  try {
+    shadow = await objectShadow(loc.common);
+  } catch (e) {
+    return `the files you confirmed couldn't be checked (${String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 100)}),`;
+  }
+  try {
+    for (const [file, digest] of wanted) {
+      let now = "file:gone";
+      try {
+        const out = (await run("git", [...SCAN_GIT, "rev-parse", "--verify", "--quiet", `${commit}:${file}`], { cwd: shadow.dir, encoding: "utf8", env: scanEnv(), timeout: 30_000 })).stdout.trim();
+        if (/^[0-9a-f]{40,64}$/.test(out)) now = `file:${out}`;
+      } catch (e) {
+        // rev-parse exits 1 when the commit has no such path: gone. Any other failure can't be told from a change.
+        if ((e as { code?: number }).code !== 1) now = "file:unreadable";
+      }
+      if (now !== digest) changed.push(file);
+    }
+  } finally {
+    shadow.remove();
+  }
+  if (!changed.length) return null;
+  return `a file you confirmed in the Ship warning no longer matches the task's commit as you confirmed it (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ` and ${changed.length - 5} more` : ""}),`;
+}
+
+/** git in the project's folder with the scan's pinned settings; the exit code (-1 when it didn't run) and the trimmed output. */
+async function projectGit(cwd: string, args: string[]): Promise<{ code: number; out: string }> {
+  try {
+    const out = (await run("git", [...SCAN_GIT, ...args], { cwd, encoding: "utf8", env: { ...scanEnv(), GIT_OPTIONAL_LOCKS: "0" }, timeout: 30_000, maxBuffer: 1 << 20 })).stdout.trim();
+    return { code: 0, out };
+  } catch (e) {
+    const code = (e as { code?: unknown }).code;
+    return { code: typeof code === "number" ? code : -1, out: "" };
+  }
+}
+
+/** The file digests he confirmed (`file:<blob name>`), by path. */
+function confirmedBlobs(r: ShipRun): [string, string][] {
+  return Object.entries(r.confirmedDigests ?? {})
+    .map(([file, digests]) => [file, digests.find((x) => x.startsWith("file:"))] as const)
+    .filter((e): e is readonly [string, string] => e[1] !== undefined)
+    .map(([f, d]) => [f, d]);
+}
+
+/**
+ * Whether the task's branch still ends at the commit he reviewed, or why not. A step that brings the task in must
+ * bring in exactly that commit; a branch that moved after he confirmed holds commits he didn't see, so the ship is
+ * refused whatever they touch. A branch that is gone (merged and deleted) has nothing to compare.
+ */
+export async function branchMoved(r: ShipRun): Promise<string | null> {
+  const commit = r.env?.HECATE_COMMIT ?? "";
+  const branch = r.env?.HECATE_BRANCH ?? "";
+  if (!/^[0-9a-f]{7,64}$/.test(commit) || !/^hecate\/[0-9a-f-]{1,36}$/.test(branch)) return null;
+  const tip = await projectGit(r.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+  if (tip.code === 1) return null;
+  if (tip.code !== 0) return "the task's branch couldn't be read to check it still ends at the commit you reviewed,";
+  const reviewed = await projectGit(r.path, ["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]);
+  if (reviewed.code !== 0) return "the task's commit couldn't be read,";
+  if (tip.out !== reviewed.out) return "the task's branch moved after you confirmed; review again,";
+  return null;
+}
+
+/** The first step older Hecate-repo recipes were stored with: it merged the branch's tip, not the commit he reviewed. */
+export const OLD_OWN_STEP_1 = 'git merge-base --is-ancestor "$HECATE_COMMIT" HEAD || git merge --ff-only "$HECATE_BRANCH"';
+export const OWN_STEP_1 = 'git merge-base --is-ancestor "$HECATE_COMMIT" HEAD || git merge --ff-only "$HECATE_COMMIT"';
+
+/**
+ * A step that looks like it brings the task's commit into the checkout: a merge, pull, rebase, cherry-pick, am or
+ * switch (`merge-base` isn't one), a checkout of something other than paths (`checkout --` isn't one) or a reset to a
+ * revision. Only a hint for when the commit has to be there; the end of the run checks it really is.
+ */
+const BRINGS_IN = /\bgit\s+(?:-\S+\s+)*(?:(?:merge(?!-)|pull|rebase|cherry-pick|am|switch)\b|checkout\s+(?!--(?:\s|$))\S|reset\s+(?:--\w+\s+)*[^\s-])/;
+
+/**
+ * Each file he confirmed still holds what he confirmed, checked before step 1 and before each later one (`step` is
+ * the index of the step about to run). The folder's copy must have no changes against HEAD (`git diff --quiet`, so
+ * line-ending conversion and clean filters don't count as edits); once the task's commit is in HEAD, the blob at
+ * HEAD:<path> must be the confirmed one; and when `needCommit` the commit must be in HEAD (else the steps would run
+ * the checkout's code without the task's changes). Null when all hold.
+ */
+export async function stepRecheck(r: ShipRun, step = 0, needCommit = false): Promise<string | null> {
+  const wanted = confirmedBlobs(r);
+  if (!wanted.length) return null;
+  const commit = r.env?.HECATE_COMMIT ?? "";
+  const valid = /^[0-9a-f]{7,64}$/.test(commit);
+  const changed = new Set<string>();
+  const committed = new Set<string>();
+  const merged = valid && (await projectGit(r.path, ["merge-base", "--is-ancestor", commit, "HEAD"])).code === 0;
+  if (valid && !merged && needCommit) return "the task's commit isn't in the project's checked-out branch, so the steps would run its code without the task's changes (a recipe needs a step that brings the task in, such as a merge),";
+  if (merged) {
+    for (const [file, digest] of wanted) {
+      const b = await projectGit(r.path, ["rev-parse", "--verify", "--quiet", `HEAD:${file}`]);
+      const now = b.code === 0 && /^[0-9a-f]{40,64}$/.test(b.out) ? `file:${b.out}` : b.code === 1 ? "file:gone" : "file:unreadable";
+      if (now !== digest) committed.add(file);
+    }
+  }
+  const files = wanted.map(([f]) => f);
+  for (let i = 0; i < files.length; i += 100) {
+    const chunk = files.slice(i, i + 100);
+    if ((await projectGit(r.path, ["diff", "--quiet", "HEAD", "--", ...chunk])).code === 0) continue;
+    for (const f of chunk) if ((await projectGit(r.path, ["diff", "--quiet", "HEAD", "--", f])).code !== 0) changed.add(f);
+  }
+  if (!changed.size && !committed.size) return null;
+  const some = (set: Set<string>) => {
+    const names = [...set];
+    return `${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}`;
+  };
+  if (step > 0) return `a step changed a file you confirmed (${some(new Set([...changed, ...committed]))}); if your build rewrites it, commit the result or remove it from the recipe,`;
+  const parts: string[] = [];
+  if (changed.size) parts.push(`edited in the folder after you confirmed (${some(changed)})`);
+  if (committed.size) parts.push(`changed in a commit since you confirmed (${some(committed)})`);
+  return `a file you confirmed in the Ship warning is no longer what you confirmed: ${parts.join(", and ")},`;
+}
+
+/**
+ * After the last step: with files confirmed, the task's commit must be in HEAD, or what shipped was the checkout's
+ * own code (a recipe whose steps never brought the task in). Null when it is, or when there is nothing to hold it to.
+ */
+export async function commitMissing(r: ShipRun): Promise<string | null> {
+  const commit = r.env?.HECATE_COMMIT ?? "";
+  if (!confirmedBlobs(r).length || !/^[0-9a-f]{7,64}$/.test(commit)) return null;
+  if ((await projectGit(r.path, ["merge-base", "--is-ancestor", commit, "HEAD"])).code === 0) return null;
+  return "the task's commit is still not in the project's checked-out branch after the last step, so what ran and what a push sent was the checkout's code, not the task's (a recipe needs a step that brings the task in, such as a merge)";
+}
+
+/** Why the project's .git no longer matches what was approved, or null when it does. A missing baseline refuses too. */
+export async function gitRecheck(r: ShipRun): Promise<string | null> {
+  if (r.gitBaseline === undefined) return "the hub sent no approved state of the project's .git to compare with,";
+  if (r.gitBaseline === false) return "the project's .git settings and hooks were never approved,";
+  let now: [string, string][] | null;
+  try {
+    now = await gitMetaSnapshot(r.path);
+  } catch (e) {
+    return `the project's .git couldn't be read (${String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 120)}),`;
+  }
+  const changed = gitMetaChanged(r.gitBaseline, now);
+  if (!changed.length) return null;
+  const named = changed.slice(0, 5).join(", ") + (changed.length > 5 ? ` and ${changed.length - 5} more` : "");
+  return `the project's .git settings or hooks changed after you approved them (${named}),`;
 }
 
 /** Runs a claimed ship to the end and tells the hub each step and how it ended. */
@@ -836,9 +1206,24 @@ export async function runShip(hub: HubClient, ship: Ship, r: ShipRun, o: ShipOpt
   };
   const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
   try {
-    for (const [i, command] of r.steps.entries()) {
+    // The .git baseline was checked when the ship was asked for; between then and now a hook or setting may have
+    // changed. It is read again here, fresh, and a ship that can't prove it matches doesn't run (fails closed).
+    const unapproved = await gitRecheck(r);
+    if (unapproved) return await finish("refused", 0, `Refused before step 1: ${unapproved} so nothing was run. Read what changed, then press Ship again to confirm it.`);
+    const edited = await confirmedRecheck(r);
+    if (edited) return await finish("refused", 0, `Refused before step 1: ${edited} so nothing was run. Read what changed, then press Ship again to confirm it.`);
+    const moved = await branchMoved(r);
+    if (moved) return await finish("refused", 0, `Refused before step 1: ${moved} so nothing was run. Read what changed, then press Ship again to confirm it.`);
+    // A recipe stored with the old first step (merge the branch's tip) runs the commit he reviewed instead.
+    const steps = r.steps.map((c) => (c === OLD_OWN_STEP_1 ? OWN_STEP_1 : c));
+    const bringsIn = steps.findIndex((c) => BRINGS_IN.test(c));
+    for (const [i, command] of steps.entries()) {
       const label = `Step ${i + 1} (${command})`;
       if (o.signal?.aborted) return await finish("failed", i, `The runner stopped before ${lower(label)}.`);
+      // The confirmed files must still be what he confirmed, before the first step and before each later one; the
+      // task's commit must be in the checkout by the time a step runs, unless a step before it brings it in.
+      const drift = await stepRecheck(r, i, bringsIn === -1 || i > bringsIn);
+      if (drift) return await finish("refused", i, `Refused before ${lower(label)}: ${drift} so ${i === 0 ? "nothing was run" : `nothing after step ${i} ran`}.`);
       let refused: string | null;
       try {
         refused = await privacyGate(command, r, { lookup, stepTimeoutMs, signal: o.signal, scanLimits: o.scanLimits, cache, lsRemote: o.lsRemote, guard, auto: ship.trigger === "auto" });
@@ -853,6 +1238,8 @@ export async function runShip(hub: HubClient, ship: Ship, r: ShipRun, o: ShipOpt
         return await finish("failed", i, `${label} ${how}; nothing after it ran.`);
       }
     }
+    const missing = await commitMissing(r);
+    if (missing) return await finish("refused", Math.max(0, steps.length - 1), `Refused ${steps.length ? "after the last step" : "before any step"}: ${missing}.`);
     return await finish("passed", null, null);
   } finally {
     guard.remove();
