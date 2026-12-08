@@ -38,7 +38,7 @@
           "recent":[]},
          "projects":[\(project("kiln", "Kiln", "working", doing: "Fix failing parser tests", task: "t1", cost: 0.31)),
                      \(project("atlas", "Atlas", "queued", doing: "Update README test count", task: "t2", cost: 0)),
-                     \(project("orchard", "Orchard", "waiting", doing: "Run database migration", cost: 0.2, needsYou: true)),
+                     \(project("orchard", "Orchard", "waiting", doing: "Run database migration", task: "t5", cost: 0.2, needsYou: true)),
                      \(project("demo", "Demo", "done", last: "Wrote GREETING.md", pass: true, task: "t3", cost: 0.02)),
                      \(project("abacus", "Abacus", "failed", reason: "Missing local signing secret", task: "t4", cost: 0.5))],
          "goals":[{"id":"g1","title":"Both apps on the new look","budgetUsd":5,"costUsd":0.5,

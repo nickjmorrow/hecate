@@ -9,11 +9,11 @@ import SwiftUI
 ///
 /// Deliberate differences, each because the drawn control has nothing behind it in Hecate:
 /// - Inter and JetBrains Mono ship with the app (LookAFonts.swift); SF is only the fallback if they fail to register.
-/// - The attach button's place in the message box holds the microphone (voice input).
+/// - The microphone beside the attach button is voice input (his ask). The attach button works in a project's message box; in the
+///   orchestrator's it holds files but sending them waits on chat attachments in the hub (TODO in OrchestratorA.send).
 /// - The model is shown without a picker (the model is set in the hub's config, not per message), and there is no
 ///   "Ask before edits" mode picker (Hecate's approvals are fixed rules). The "/ commands" and "@ file mentions"
 ///   hints are Hecate's own hints.
-/// - The orchestrator's Send never turns into Stop: stopping its tasks is per task (in Work, or a project's page).
 /// - The sidebar adds Work, Board and How it works under Inbox, and the costs line opens Costs.
 enum LookA {
     static let window = ThemeExtra("aWindow")
@@ -229,19 +229,33 @@ struct ToolRowA: View {
     let symbol: String
     let title: String
     let detail: String?
-    @State private var open = false
+    /// The design's own line icon (orch-a.html draws a prompt and a tick), used in place of the SF symbol when given.
+    var feather: FeatherIcon.Name?
+    @State private var open: Bool
+
+    /// `startOpen`: the detail shows from the start (orch-a.html's Kiln view draws its tool call open).
+    init(symbol: String, title: String, detail: String?, feather: FeatherIcon.Name? = nil, startOpen: Bool = false) {
+        self.symbol = symbol
+        self.title = title
+        self.detail = detail
+        self.feather = feather
+        _open = State(initialValue: startOpen && detail != nil)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { if detail != nil { open.toggle() } } label: {
                 HStack(spacing: 10) {
                     HStack(spacing: 8) {
-                        Image(systemName: symbol).font(LookA.icon(11)).foregroundStyle(LookA.muted).frame(width: 14)
+                        Group {
+                            if let feather { FeatherIcon(name: feather, size: 14) } else { Image(systemName: symbol).font(LookA.icon(11)) }
+                        }
+                        .foregroundStyle(LookA.muted).frame(width: 14)
                         Text(title).lookAText(14, line: LookA.line(14)).foregroundStyle(LookA.row).lineLimit(open ? nil : 1)
                     }
                     Spacer(minLength: 10)
                     if detail != nil {
-                        Image(systemName: "chevron.right").font(LookA.icon(10, .medium)).foregroundStyle(LookA.muted)
+                        FeatherIcon(name: .chevron, size: 14).foregroundStyle(LookA.muted)
                             .rotationEffect(.degrees(open ? 90 : 0))
                     }
                 }
@@ -386,16 +400,34 @@ struct ComposerA: View {
     let send: () -> Void
     var onEscape: (() -> Void)?
     var warning: String?
+    /// The paperclip: files for the next message (orch-a.html's attach button), dimmed where the hub can't take them,
+    /// or none.
+    var attach: ComposerAttach = .hidden
+    /// What Stop is called for a screen reader (the box can stop one task, or every running agent).
+    var stopLabel = "Stop the task"
     @FocusState private var focused: Bool
+    @State private var problem: String?
     @State private var dictation = Dictation()
     /// This box's hold on an automatic reload while it has words in it or is listening.
     @State private var holdKey = "box-\(UUID().uuidString)"
 
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    private func pickFiles() {
+        guard case let .files(files) = attach else { return }
+        add(AttachPanel.choose(), to: files)
+    }
+
+    private func add(_ urls: [URL], to files: Binding<[PendingFile]>) {
+        let read = PendingFile.read(urls, into: files.wrappedValue)
+        files.wrappedValue = read.files
+        problem = read.problems.first
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
+                if case let .files(files) = attach, !files.wrappedValue.isEmpty { AttachmentStripA(files: files) }
                 TextField(fieldName, text: $draft, prompt: Text(placeholder).foregroundStyle(LookA.placeholder), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(LookA.text(14))
@@ -411,18 +443,20 @@ struct ComposerA: View {
                     .onExitCommand { onEscape?() }
                 Rectangle().fill(LookA.toolbarRule).frame(height: 1)
                 HStack(spacing: 6) {
+                    if case .hidden = attach {} else { AttachButtonA(attach: attach, pick: pickFiles) }
                     DictationButton(dictation: dictation, draft: $draft)
                     if let model { model }
                     Spacer(minLength: 10)
                     if let stop {
                         Button(action: stop) {
                             HStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: Radius.xxs).frame(width: 8, height: 8)
+                                // orch-a.html: the 12 pt square icon, drawn as the 6 pt square inside it.
+                                RoundedRectangle(cornerRadius: Radius.xxs / 2).frame(width: 6, height: 6).frame(width: 12, height: 12)
                                 Text("Stop")
                             }
                         }
                         .buttonStyle(ActionButtonA(kind: .stop))
-                        .accessibilityLabel("Stop the task")
+                        .accessibilityLabel(stopLabel)
                     }
                     if stop == nil || !empty {
                         Button(action: send) {
@@ -443,6 +477,9 @@ struct ComposerA: View {
             if let warning {
                 Label(warning, systemImage: "arrow.uturn.backward.circle").font(LookA.text(12)).foregroundStyle(LookA.waiting).padding(.horizontal, 2)
             }
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.circle").font(LookA.text(12)).foregroundStyle(LookA.waiting).padding(.horizontal, 2)
+            }
             DictationStatus(dictation: dictation).padding(.horizontal, 2)
             HStack {
                 Text(hints)
@@ -454,7 +491,13 @@ struct ComposerA: View {
         .frame(maxWidth: LookA.column)
         .padding(.horizontal, 28).padding(.bottom, 22)
         .frame(maxWidth: .infinity)
+        .background(GeometryReader { Color.clear.preference(key: ComposerHeightKey.self, value: $0.size.height) })
         .pushToTalk(dictation, draft: $draft)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard case let .files(files) = attach else { return false }
+            add(urls, to: files)
+            return true
+        }
         .onChange(of: !empty || dictation.isActive, initial: true) { AppActivity.shared.mark(holdKey, $1) }
         .onDisappear { AppActivity.shared.mark(holdKey, false) }
         .onAppear { focused = true }

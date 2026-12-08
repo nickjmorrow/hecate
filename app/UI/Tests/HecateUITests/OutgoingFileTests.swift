@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import HecateUI
 
-struct AttachedFileTests {
+struct OutgoingFileTests {
     private func folder() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hecate-attach-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -18,8 +18,8 @@ struct AttachedFileTests {
         let empty = dir.appendingPathComponent("empty.txt")
         try Data().write(to: empty)
         let big = dir.appendingPathComponent("big.log")
-        try Data(count: AttachedFile.maxBytes + 1).write(to: big)
-        let (files, problems) = AttachedFile.load(urls: [notes, empty, big, dir.appendingPathComponent("gone.txt")])
+        try Data(count: HubClient.OutgoingFile.maxBytes + 1).write(to: big)
+        let (files, problems) = HubClient.OutgoingFile.load(urls: [notes, empty, big, dir.appendingPathComponent("gone.txt")])
         #expect(files.map(\.name) == ["notes.md"])
         #expect(files[0].data == Data("# Kiln\n".utf8))
         #expect(problems == ["empty.txt couldn't be read", "big.log is over 5 MB", "gone.txt couldn't be read"])
@@ -33,7 +33,7 @@ struct AttachedFileTests {
             try Data("x".utf8).write(to: u)
             return u
         }
-        let (files, problems) = AttachedFile.load(urls: urls, alreadyAttached: 3)
+        let (files, problems) = HubClient.OutgoingFile.load(urls: urls, alreadyAttached: 3)
         #expect(files.count == 3)
         #expect(problems == ["At most 6 files"])
     }
@@ -46,10 +46,10 @@ struct AttachedFileTests {
             try Data(count: 4 * 1024 * 1024).write(to: u)
             return u
         }
-        let (files, problems) = AttachedFile.load(urls: urls)
+        let (files, problems) = HubClient.OutgoingFile.load(urls: urls)
         #expect(files.count == 3)
         #expect(problems == ["part3.log would take the files over 15 MB in all"])
-        let (more, none) = AttachedFile.load(urls: [urls[0]], alreadyBytes: 12 * 1024 * 1024)
+        let (more, none) = HubClient.OutgoingFile.load(urls: [urls[0]], alreadyBytes: 12 * 1024 * 1024)
         #expect(more.isEmpty && none.count == 1)
     }
 

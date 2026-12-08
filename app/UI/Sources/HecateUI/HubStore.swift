@@ -60,7 +60,8 @@ public final class HubStore {
 
     /// For previews and tests.
     public init(board: Board?, inbox: [InboxItem], answered: [InboxItem] = [], schedules: [Schedule] = [], chat: [ChatMessage] = [],
-                graph: Graph? = nil, updates: [UpdateNote] = [], live: Bool = false, pictures: [String: Data] = [:]) {
+                graph: Graph? = nil, updates: [UpdateNote] = [], live: Bool = false, pictures: [String: Data] = [:], statusUndo: StatusUndo? = nil) {
+        self.statusUndo = statusUndo
         self.board = board
         self.inbox = inbox
         self.answered = answered
@@ -212,8 +213,8 @@ public final class HubStore {
     }
 
     /// Sends text to a project's agent; false if the hub refused it (the text stays for him to send again).
-    public func message(project: String, text: String, model: String? = nil, attachments: [AttachedFile] = []) async -> Bool {
-        await send("message-\(project)") { try await $0.message(project: project, text: text, model: model, attachments: attachments) }
+    public func message(project: String, text: String, model: String? = nil, files: [HubClient.OutgoingFile] = []) async -> Bool {
+        await send("message-\(project)") { try await $0.message(project: project, text: text, model: model, files: files) }
     }
 
     /// The models to pick from and the orchestrator's choice, read when a picker or the orchestrator shows.
@@ -232,8 +233,8 @@ public final class HubStore {
     }
 
     /// Sends text to the orchestrator; false if the hub refused it (the text stays for him to send again).
-    public func say(_ text: String, attachments: [AttachedFile] = []) async -> Bool {
-        await send("chat") { try await $0.chat(text: text, attachments: attachments) }
+    public func say(_ text: String, files: [HubClient.OutgoingFile] = []) async -> Bool {
+        await send("chat") { try await $0.chat(text: text, files: files) }
     }
 
     /// A picture in a question, from the cache or the hub; nil when the hub can't give it.
@@ -344,6 +345,15 @@ public final class HubStore {
             lastError = error.localizedDescription
         }
         await refresh()
+    }
+
+    /// Stop on the orchestrator's box: ends its current turn, which then says "Stopped.".
+    public func stopOrchestrator() async {
+        await send("stop-orchestrator") { try await $0.stopOrchestrator() }
+    }
+
+    public func snooze(_ item: InboxItem) async {
+        await send(item.id) { try await $0.snooze(item.id) }
     }
 
     public func useAllDefaults() async {

@@ -72,17 +72,17 @@
                             .accessibilityAddTraits(.isHeader)
                         projects
                         VStack(alignment: .leading, spacing: 2) {
-                            iconRow(.schedules, "Schedules", "clock") {
-                                if !store.schedules.isEmpty {
-                                    Text("\(store.schedules.count)").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
-                                }
-                            }
                             iconRow(.inbox, "Inbox", "tray") {
                                 if !store.inbox.isEmpty {
                                     Text("\(store.inbox.count)").lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.waiting)
                                         .padding(.horizontal, 7).padding(.vertical, 1)
                                         .background(LookA.waiting.opacity(0.12), in: Capsule())
                                         .accessibilityLabel("\(store.inbox.count) waiting")
+                                }
+                            }
+                            iconRow(.schedules, "Schedules", "clock") {
+                                if !store.schedules.isEmpty {
+                                    Text("\(store.schedules.count)").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
                                 }
                             }
                             iconRow(.graph, "Work", "flowchart") { EmptyView() }
@@ -147,13 +147,18 @@
         }
 
         private var orchestratorRow: some View {
+            // Blue while it is answering or any task it started is open, as its header says (orch-a.html).
             let thinking = store.chat.awaitsReply
+            let open = ((store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])).contains { !$0.ended }
             return NavRowA(picked: pick == .tab(.orchestrator), action: { pick = .tab(.orchestrator) }) {
-                DotA(color: thinking ? LookA.working : LookA.stopped, live: thinking)
+                DotA(color: thinking || open ? LookA.working : LookA.stopped, live: thinking || open)
             } name: {
                 "Orchestrator"
             } meta: {
-                if let last = store.chat.last {
+                // orch-a.html says "now" beside the Orchestrator; a reply or work in the last minute reads that way too.
+                if thinking || open || (store.chat.last.map { Date.now.timeIntervalSince($0.at) < 60 } ?? false) {
+                    Text("now").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
+                } else if let last = store.chat.last {
                     Text(AgoA.text(last.at)).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
                 }
             }

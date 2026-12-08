@@ -313,7 +313,7 @@ extension HubStore {
 
         private var thinking: Bool { store.chat.awaitsReply }
         /// Files he attached to the message being written; the orchestrator can pass them on to the tasks it starts.
-        @State private var attachments: [AttachedFile] = []
+        @State private var attachments: [HubClient.OutgoingFile] = []
 
         private var activeCount: Int { store.openTaskCount }
 
@@ -420,7 +420,7 @@ extension HubStore {
             let files = attachments
             attachments = []
             Task {
-                if await !store.say(text, attachments: files) {
+                if await !store.say(text, files: files) {
                     store.putBack(text, chat: HubStore.orchestratorDraftKey)
                     attachments = files + attachments
                 }
@@ -445,7 +445,7 @@ extension HubStore {
             })
         }
         /// Files he attached to the message being written; they go with it.
-        @State private var attachments: [AttachedFile] = []
+        @State private var attachments: [HubClient.OutgoingFile] = []
         /// Set when the draft holds a message the agent never read (the task stopped first).
         private var returned: Bool { store.returnedWarnings.contains(projectID) }
 
@@ -590,7 +590,7 @@ extension HubStore {
             let files = attachments
             attachments = []
             Task {
-                if await !store.message(project: id, text: text, attachments: files) {
+                if await !store.message(project: id, text: text, files: files) {
                     store.putBack(text, chat: id)
                     attachments = files + attachments
                 }
@@ -644,7 +644,7 @@ extension HubStore {
         let stop: (() -> Void)?
         let send: () -> Void
         /// The files attached to this message; nil leaves the attach button out.
-        var attachments: Binding<[AttachedFile]>?
+        var attachments: Binding<[HubClient.OutgoingFile]>?
         var warning: String?
         @FocusState private var focused: Bool
         @State private var picking = false
@@ -701,7 +701,7 @@ extension HubStore {
             .tapTargets()
             .background(PhoneLook.window.opacity(0.96))
             .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
-            .fileImporter(isPresented: $picking, allowedContentTypes: AttachedFile.pickerTypes, allowsMultipleSelection: true) { result in
+            .fileImporter(isPresented: $picking, allowedContentTypes: HubClient.OutgoingFile.pickerTypes, allowsMultipleSelection: true) { result in
                 if case let .success(urls) = result { add(urls) }
             }
         }
@@ -710,19 +710,19 @@ extension HubStore {
         /// ones are skipped and said so.
         private func add(_ urls: [URL]) {
             guard let attachments else { return }
-            let (files, problems) = AttachedFile.load(urls: urls, alreadyAttached: attachments.wrappedValue.count, alreadyBytes: attachments.wrappedValue.reduce(0) { $0 + $1.data.count })
+            let (files, problems) = HubClient.OutgoingFile.load(urls: urls, alreadyAttached: attachments.wrappedValue.count, alreadyBytes: attachments.wrappedValue.reduce(0) { $0 + $1.data.count })
             attachments.wrappedValue += files
             attachError = problems.isEmpty ? nil : problems.joined(separator: ". ") + "."
         }
 
-        private func chips(_ files: [AttachedFile]) -> some View {
+        private func chips(_ files: [HubClient.OutgoingFile]) -> some View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(files) { f in
+                    ForEach(Array(files.enumerated()), id: \.offset) { i, f in
                         HStack(spacing: 6) {
                             FeatherIcon(name: .paperclip, size: 11).foregroundStyle(PhoneLook.muted)
                             Text(f.name).lookARole(.caption).foregroundStyle(PhoneLook.row).lineLimit(1)
-                            Button { attachments?.wrappedValue.removeAll { $0.id == f.id }; attachError = nil } label: {
+                            Button { if attachments?.wrappedValue.indices.contains(i) == true { attachments?.wrappedValue.remove(at: i) }; attachError = nil } label: {
                                 Image(systemName: "xmark").font(LookA.icon(9, .bold)).foregroundStyle(PhoneLook.muted).frame(width: 20, height: 20)
                             }
                             .buttonStyle(.plain)

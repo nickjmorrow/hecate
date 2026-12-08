@@ -10,6 +10,12 @@ public struct Board: Codable, Equatable, Sendable {
     public var spend: Spend
     public var projects: [ProjectRow]
     public var goals: [GoalRow]
+    /// Whether the orchestrator is in a turn now (missing from an older hub).
+    public var orchestrator: OrchestratorRun?
+
+    public struct OrchestratorRun: Codable, Equatable, Sendable {
+        public var running: Bool
+    }
 
     public struct Runner: Codable, Equatable, Sendable {
         public var online: Bool
@@ -242,6 +248,8 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     public var answeredAt: Date?
     /// A picture the question is about, fetched from the hub by id.
     public var image: String?
+    /// Set while the question is snoozed (the hub leaves a snoozed question out of this list until then).
+    public var snoozedUntil: Date?
 }
 
 public struct HubEvent: Codable, Equatable, Identifiable, Sendable {
@@ -365,6 +373,8 @@ public struct GraphTask: Codable, Equatable, Sendable, Identifiable {
     /// The model chosen for it ("auto" or an id), and the one it really ran on.
     public var model: String?
     public var modelUsed: String?
+    /// When the runner took it up; nil while it waits (and from a hub that doesn't say).
+    public var claimedAt: Date?
 
     public struct Stage: Codable, Equatable, Sendable {
         public enum Key: String, Codable, Sendable { case brief, work, check, done }

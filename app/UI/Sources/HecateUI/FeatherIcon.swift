@@ -5,7 +5,7 @@ import SwiftUI
 /// in shape and stroke instead of standing in with SF Symbols. A stroked shape in the current foreground style.
 struct FeatherIcon: View {
     enum Name {
-        case chat, clock, inbox, more, work, board, costs, how, chevron, paperclip, sendArrow
+        case chat, clock, inbox, more, work, board, costs, how, chevron, paperclip, sendArrow, file, x, terminal, check
 
         /// The design's paths (circles written as two arcs), in the 24 grid.
         var paths: [String] {
@@ -23,6 +23,10 @@ struct FeatherIcon: View {
             case .chevron: ["M9 18l6-6-6-6"]
             case .paperclip: ["M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"]
             case .sendArrow: ["M12 19L12 5", "M5 12l7-7 7 7"]
+            case .file: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6", "M16 13H8", "M16 17H8"]
+            case .x: ["M18 6L6 18", "M6 6l12 12"]
+            case .terminal: ["M4 17l6-6-6-6", "M12 19h8"]
+            case .check: ["M20 6L9 17l-5-5"]
             }
         }
     }

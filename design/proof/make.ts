@@ -2,11 +2,13 @@
 // signed off on one page. Re-runnable (after UI branches land): from the repo root,
 //   node design/proof/make.ts            renders the built screens and the designs, then writes the page
 //   node design/proof/make.ts --page     only rewrites the page from the images already there
-//   node design/proof/make.ts --only=<screen id>   re-shoots one design (no built renders), then rewrites the page
+//   node design/proof/make.ts --only=<id>[,<id>…]  re-shoots those designs and re-renders only the test files those screens
+//                                       name (their built images; every other image is left as it is), then rewrites the page
+//   node design/proof/weight.ts          re-measures the type weight (writes weight.json, which the page shows)
 // Built screens: the Render*Tests (HECATE_RENDER_DIR) on the Mac, and RenderPhoneIOSTests in an iOS Simulator (the
 // iPhone's Chats list and orchestrator chat exist only in the iOS build). Designs: headless Chrome, one element each.
 import { execFileSync, execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -33,6 +35,9 @@ type Screen = {
 const WBC = "work-board-costs.html";
 const sec = (label: string, inner: string) => `section[aria-label="${label}"] ${inner}`;
 const phone = (label: string) => sec(label, ".iphone-frame");
+// The design's phone frame is 780 px tall and scrolls inside; this lets it grow to its whole page, so the sections below the
+// first screen can be compared too (the bottom bar then sits under the page).
+const PHONE_FULL = ".iphone-frame{height:auto!important}.iphone-screen{flex:none!important;overflow:visible!important}.iphone-scroll{flex:none!important;overflow:visible!important}";
 
 const screens: Screen[] = [
   // Mac
@@ -40,11 +45,11 @@ const screens: Screen[] = [
   { id: "mac-board", title: "Board", app: "Mac", design: { file: WBC, target: sec("Mac: Board", ".main-col") }, built: "board-mac", test: "RenderWorkBoardTests", note: "the main pane only" },
   { id: "mac-costs", title: "Costs", app: "Mac", design: { file: WBC, target: sec("Mac: Costs", ".main-col") }, built: "costs-mac", test: "RenderWorkBoardTests", note: "the main pane only" },
   { id: "mac-how", title: "Orchestrator: How it works", app: "Mac", design: { file: WBC, target: sec("Mac: How it works", ".main-col") }, built: "how-mac", test: "RenderWorkBoardTests", note: "the main pane only" },
-  { id: "mac-inbox", title: "Inbox", app: "Mac", design: { file: "updates.html", target: ".app-window" }, built: "inbox-mac", test: "RenderInboxTests", note: "the design also shows update notes (see Updates); the render is the centred column only" },
+  { id: "mac-inbox", title: "Inbox", app: "Mac", design: { file: "updates.html", target: ".app-window" }, built: "inbox-mac", test: "RenderInboxTests", note: "the design also shows update notes (see Updates); the render has none" },
   { id: "mac-updates", title: "Updates (notes in the Inbox)", app: "Mac", design: { file: "updates.html", target: ".app-window" }, built: "updates-mac", test: "RenderScreensTests" },
   { id: "mac-settings", title: "Settings", app: "Mac", design: { file: "updates.html", target: ".settings-window" }, built: "settings-mac", test: "RenderScreensTests" },
-  { id: "mac-result", title: "Result / ship", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Task result page", ".result-column") }, built: "fresh-mac", test: "RenderResultTests", note: "the result page only, in its fresh state" },
-  { id: "mac-ship-recipe", title: "Ship recipe (project settings)", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Project settings — Ship recipe", ".settings-window") }, test: "none", note: "no render test: the sheet needs the hub" },
+  { id: "mac-result", title: "Result / ship", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Task result page", ".result-column") }, built: "fresh-mac", test: "RenderResultTests", note: "the result page only, in the design's state (900 pt wide as a sheet; the design's column is 1006 px)" },
+  { id: "mac-ship-recipe", title: "Ship recipe (project settings)", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Project settings — Ship recipe", ".settings-window") }, built: "ship-recipe-mac", test: "RenderResultTests", note: "the sheet as the app shows it (600 by 560 pt, scrolling: its extra fields sit below the first screen)" },
   { id: "mac-sent-back", title: "Sent back", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Task result page after sending back", ".result-column") }, built: "sent-mac", test: "RenderResultTests", note: "the result page only" },
   { id: "mac-before-send", title: "Before sending (comments, Send back box)", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", ".settings-window") }, built: "before-mac", test: "RenderResultTests", note: "the render is the page only, not the window around it" },
   { id: "mac-send-box", title: "Send back box", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", "#send-back-box") }, built: "sendbox-comments", test: "RenderResultTests" },
@@ -52,11 +57,16 @@ const screens: Screen[] = [
   { id: "mac-schedule-sheet", title: "New schedule sheet", app: "Mac", design: { file: "setup-schedules-phone.html", target: "#new-schedule-form" }, built: "schedules-sheet", test: "RenderSchedulesTests" },
   { id: "mac-talk", title: "Talk: a project's conversation", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="kiln"]' }, built: "talk-mac", test: "RenderScreensTests" },
   { id: "mac-talk-done", title: "Talk: a finished task", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="demo"]' }, built: "talk-done-mac", test: "RenderScreensTests" },
-  { id: "mac-orchestrator", title: "Orchestrator chat", app: "Mac", design: { file: "orch-a.html", target: ".app-window" }, built: "orchestrator-mac", test: "RenderScreensTests" },
+  { id: "mac-talk-atlas", title: "Talk: Atlas queued", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="atlas"]' }, built: "talk-atlas-mac", test: "RenderScreensTests" },
+  { id: "mac-talk-orchard", title: "Talk: Orchard waiting on you", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="orchard"]' }, built: "talk-orchard-mac", test: "RenderScreensTests" },
+  { id: "mac-talk-abacus", title: "Talk: Abacus failed", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="abacus"]' }, built: "talk-abacus-mac", test: "RenderScreensTests" },
+  { id: "mac-orch-inbox", title: "Inbox as the orchestrator window draws it", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="inbox"]' }, built: "orch-inbox-mac", test: "RenderScreensTests", note: "the app's Inbox is the card screen of updates.html, not orch-a's task list" },
+  { id: "mac-orchestrator", title: "Orchestrator chat", app: "Mac", design: { file: "orch-a.html", target: ".app-window", css: ".js-animate .msg-item{animation:none!important;opacity:1!important;transform:none!important}" }, built: "orchestrator-mac", test: "RenderScreensTests" },
   { id: "mac-status", title: "Status (suggested statuses, filters, archived)", app: "Mac", design: { file: "status.html", target: ".app-window" }, built: "status-mac", test: "RenderScreensTests" },
-  { id: "mac-sidebar", title: "Sidebar", app: "Mac", design: { file: "orch-a.html", target: ".sidebar" }, built: "sidebar-mac", test: "RenderScreensTests" },
+  { id: "mac-status-states", title: "Status: Reactivate banner, bulk-select bar, undo notice", app: "Mac", design: { file: "status.html", target: ".app-window" }, built: "status-states-mac", test: "RenderScreensTests", note: "project status (his ask): all three exist in the app; the bulk bar wraps its buttons where the design cuts \"Set status…\" off" },
+  { id: "mac-sidebar", title: "Sidebar", app: "Mac", design: { file: "orch-a.html", target: ".sidebar", css: "@media all{.sidebar{display:flex!important;width:240px!important;padding:16px 14px!important}}" }, built: "sidebar-mac", test: "RenderScreensTests" },
   { id: "mac-picture-question", title: "Question with a picture for each answer", app: "Mac", built: "picture-question-mac", test: "RenderScreensTests" },
-  { id: "mac-composer-attach", title: "Message box with attachments", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Message composer with attachments", ".settings-window") }, test: "none", note: "not built: the app has no attachments yet" },
+  { id: "mac-composer-attach", title: "Message box with attachments", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Message composer with attachments", ".settings-window") }, test: "none", note: "the paperclip is built (see the Orchestrator chat and Talk); chips and drag-to-drop are built but not rendered here" },
   { id: "mac-tools-rules", title: "Connected tools and Your rules and skills", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Connected tools and Your rules and skills", ".pair-row") }, test: "none", note: "not built: the app has no such screens yet" },
   { id: "mac-chats-list", title: "Claude Code chats: list", app: "Mac", built: "chats-list-mac", test: "RenderScreensTests" },
   { id: "mac-chat-sheet", title: "Claude Code chats: one chat", app: "Mac", built: "chat-sheet-mac", test: "RenderScreensTests" },
@@ -76,8 +86,8 @@ const screens: Screen[] = [
   { id: "iphone-layout-project-se", title: "Layout check: project chat above the tab bar (iPhone SE)", app: "iPhone", built: "shell-project-iphoneSE", test: "RenderPhoneIOSTests" },
   { id: "iphone-layout-result-17", title: "Layout check: Result page above the tab bar (iPhone 17)", app: "iPhone", built: "shell-result-iphone17", test: "RenderPhoneIOSTests", note: "the action bar ends above the tab bar" },
   { id: "iphone-layout-result-se", title: "Layout check: Result page above the tab bar (iPhone SE)", app: "iPhone", built: "shell-result-iphoneSE", test: "RenderPhoneIOSTests" },
-  { id: "iphone-result", title: "Result", app: "iPhone", design: { file: "result-ship.html", target: phone("iPhone: Task result page") }, built: "fresh-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it, in its fresh state" },
-  { id: "iphone-sent-back", title: "Result: sent back", app: "iPhone", design: { file: "sent-back.html", target: phone("iPhone: Task result page after sending back") }, built: "sent-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it" },
+  { id: "iphone-result", title: "Result", app: "iPhone", design: { file: "result-ship.html", target: phone("iPhone: Task result page"), css: PHONE_FULL }, built: "fresh-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it, in the design's state; the design's frame is cut to its first screen there, so it is drawn whole here, with no status bar to match" },
+  { id: "iphone-sent-back", title: "Result: sent back", app: "iPhone", design: { file: "sent-back.html", target: phone("iPhone: Task result page after sending back"), css: PHONE_FULL }, built: "sent-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it; the design's frame is drawn whole here" },
   { id: "iphone-schedules", title: "Schedules", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Schedules list") }, built: "schedules-iphone", test: "RenderSchedulesTests" },
   { id: "iphone-settings", title: "Settings (notifications switch, push off)", app: "iPhone", built: "phone-more-off", test: "RenderPhoneShellTests", note: "the iPhone has no settings screen of its own: the switch sits on More" },
   { id: "iphone-lock", title: "Lock-screen notification", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Lock-screen notification") }, test: "none", note: "system UI: not renderable from the app" },
@@ -85,6 +95,8 @@ const screens: Screen[] = [
 
 const args = process.argv.slice(2);
 const pageOnly = args.includes("--page");
+const onlyIds = args.find((a) => a.startsWith("--only="))?.slice(7).split(",");
+for (const id of onlyIds ?? []) if (!screens.some((s) => s.id === id)) throw new Error(`--only: no screen "${id}"`);
 const builtDir = join(proof, "built");
 const designDir = join(proof, "design");
 mkdirSync(builtDir, { recursive: true });
@@ -97,12 +109,18 @@ function toJpeg(png: string) {
 }
 
 // 1. Built screens.
-function renderBuilt() {
+function renderBuilt(only?: Screen[]) {
   const tmp = mkdtempSync(join(tmpdir(), "hecate-render-"));
-  console.log("Mac renders…");
-  execFileSync("swift", ["test", "--package-path", join(root, "app", "UI"), "--filter", "Render"], {
-    env: { ...process.env, HECATE_RENDER_DIR: tmp }, stdio: "inherit",
-  });
+  // A subset re-runs just the test files its screens name (the iPhone Simulator one only if one of them is in it).
+  const files = only ? [...new Set(only.filter((s) => s.built && s.test !== "none").map((s) => s.test))] : [];
+  const mac = files.filter((t) => t !== "RenderPhoneIOSTests");
+  const wantSim = !only || files.includes("RenderPhoneIOSTests");
+  if (!only || mac.length) {
+    console.log("Mac renders…");
+    execFileSync("swift", ["test", "--package-path", join(root, "app", "UI"), "--filter", only ? mac.join("|") : "Render"], {
+      env: { ...process.env, HECATE_RENDER_DIR: tmp }, stdio: "inherit",
+    });
+  }
   // The iPhone renders run headless in an iOS Simulator (xcodebuild boots only that one device, never Simulator.app).
   // Chats and the orchestrator come from the first device; the screens with the tab bar under them run on two device
   // types (a tall iPhone 17 and a small iPhone SE) to show the layout holds on both.
@@ -110,8 +128,8 @@ function renderBuilt() {
     [SIM, "iPhone-17", ["renderPhoneChatsAndOrchestrator()", "renderPhoneShellOnDevice()"]],
     [`${SIM}-se`, "iPhone-SE-3rd-generation", ["renderPhoneShellOnDevice()"]],
   ];
-  console.log("iPhone renders (iOS Simulator, headless)…");
-  for (const [name, type, tests] of devices) {
+  if (wantSim) console.log("iPhone renders (iOS Simulator, headless)…");
+  for (const [name, type, tests] of wantSim ? devices : []) {
     let simId: string | undefined;
     try {
       const list = execFileSync("xcrun", ["simctl", "list", "devices"], { encoding: "utf8" });
@@ -132,8 +150,8 @@ function renderBuilt() {
   }
   const have = new Set(readdirSync(tmp));
   const wanted = new Set(screens.flatMap((s) => (s.built ? [`${s.built}.jpg`] : [])));
-  for (const f of readdirSync(builtDir)) if (!wanted.has(f)) rmSync(join(builtDir, f));
-  for (const s of screens) {
+  if (!only) for (const f of readdirSync(builtDir)) if (!wanted.has(f)) rmSync(join(builtDir, f));
+  for (const s of only ?? screens) {
     if (!s.built) continue;
     if (have.has(`${s.built}.png`)) copyFileSync(join(tmp, `${s.built}.png`), join(builtDir, `${s.built}.png`));
     else console.warn(`no render for ${s.built}`);
@@ -199,8 +217,7 @@ async function shootDesign(s: Screen, scratch: string) {
 
 async function renderDesigns() {
   const scratch = mkdtempSync(join(tmpdir(), "hecate-design-"));
-  const only = args.find((a) => a.startsWith("--only="))?.slice(7);
-  const queue = screens.filter((s) => s.design && (!only || s.id === only));
+  const queue = screens.filter((s) => s.design && (!onlyIds || onlyIds.includes(s.id)));
   let failed = 0;
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let s = queue.shift(); s; s = queue.shift()) {
@@ -215,32 +232,98 @@ async function renderDesigns() {
 // What still differs, biggest first (from the independent check of the first version, and what was read in the code).
 // Edit this list when a lane fixes one.
 const known: string[] = [
-  "Mac Status: in the render, the suggestions card has an empty gap under its two rows. Inferred from the code, not fixed here: its list is a ScrollView with a maximum height of 228 pt, which a ScrollView fills when it can, so the real app likely has the same gap. The transcript passing under the card is ordinary scrolling, not an overlap.",
-  "Missing from the Status design in the app: the Reactivate banner, the bulk bar and the undo notice (not drawn by these renders).",
-  "iPhone Orchestrator: the header has a back chevron the design lacks (the design's chat is at the top of its tab; here it is pushed from the list), and the model name is the real one (\"Automatic\") with a picker chevron and menu (his later ask for model choice). The attach button is there as in the design (his later ask for attachments: the hub now takes files on messages to the orchestrator and it passes them to the tasks it starts).",
-  "iPhone Orchestrator: the started tasks are one card of one-line rows. The iPhone design has no task card: the look is taken from the Mac orchestrator design (orch-a.html), and its right side says the state only (that design adds time and cost).",
-  "Talk (a project's conversation): the header and the message box differ from the design (the design has a model name, a mode picker and an attach button; the app has Chats, Ship recipe, a status pill and a microphone).",
-  "Sidebar: Costs shows $25.00 where the design says $25. (The Orchestrator title was cut to \"Orchestra…\" only when the time beside it read \"14 hours ago\"; it fits with a short time.)",
-  "Inbox: \"Use all suggestions\" is added and the design's \"Snooze 1h\" is gone.",
-  "iPhone Chats: the tab bar has 4 tabs where this design shows 3: the extra one is More (Work, Board, Costs, How it works and the notifications switch), which work-board-costs.html draws. The Inbox tab shows an amber dot while items wait, as work-board-costs.html does. The design's rows carry times (now/2m/4m...); built ones carry the project's real last-activity time.",
-  "iPhone panes (Costs, Board, Work and the rest) are drawn without the design's header and tab bar.",
-  "Type weight: the built text can look heavier than the design's. The mapping is right in the code (regular text uses Inter Regular, a test checks the faces register), so the weight is not mislabelled; the extra heaviness is probably the Mac's text smoothing and the 2x-to-1x downscale of the renders. Not verified further.",
-  "iPhone Project chat: no design. It uses the orchestrator header's look and the design's message box, plus a microphone-less attach button; the header also carries the project's cost and a More menu (details, Ship recipe, Retry).",
-  "The design's Result has a Screenshots section with three thumbnails; the built fresh Result has none.",
-  "Result content comes from test data: the design shows 5 files, a ship history (\"Shipped by you · 4 steps\") and a red \"Refused: privacy check\" card; the built side shows 2 files and \"Not shipped yet\", and the Mac adds a Close button.",
-  "Mac sidebar: the app has an extra block of nav rows (Schedules, Work, Board, How it works) and the status filters; the Orchestrator dot is grey where the design's is blue; and a waiting-on-you project reads \"waiting on you\" where the design says \"failed\".",
-  "Mac How it works: the card footers and copy differ from the design on purpose (the hub's real values). The list is in design/juice/MANIFEST.md, under \"Differences from the design\".",
-  "Mac Settings: the render has no title bar, and shows 3 updates where the design has 5.",
-  "Mac Schedules: the app has an extra Day picker in the sheet, and the last-run details are shorter than the design's.",
-  "\"Before sending\": the Send back box has its own section here instead of sitting inside the page render. The app's box is about 400 pt wide; the design's is 776 px wide, so the render shows it centred in a 776 px frame.",
-  "Missing orchestrator-design states: Atlas queued, Orchard waiting and Abacus failed project views, and the design's Inbox view inside the orchestrator window, are not rendered (only Kiln working and Demo done are).",
-  "Time: the renders use times relative to the moment of the run, so the \"x min ago\" texts hold still. Two things can't be held: the clock time on a message bubble (for example \"8:01 PM\" on the orchestrator's first message) follows the wall clock, and Updates notes read the real clock inside the views, so they cannot be given the fixed 2026-12-07 date the Inbox and Schedules renders use.",
-  "Not built at all: the message box with attachments, Connected tools, Your rules and skills (all in setup-schedules-phone.html), the Ship recipe sheet and the lock-screen notification (system UI).",
-  "No design for: the Claude Code chats list and chat, the question with pictures, the iPhone project chat, and the iPhone Settings (the switch sits on More).",
+  "Mac Status: the suggestions card gap is fixed (the list is as tall as its rows, up to six). The Reactivate banner, bulk-select bar and undo notice are in the app (his ask, from the plan's step list: \"Project status you set and rules keep up to date: archive or mark inactive in one step (several at once, with Undo), set-aside projects folded away and left alone by the orchestrator, quiet ones suggested inactive, a first pass of suggestions for all your projects\") and are rendered in \"Status: Reactivate banner, bulk-select bar, undo notice\". Still different: the design shows the suggestions card on a project's page, the app puts it on the Orchestrator chat; the design's bulk bar cuts \"Set status…\" off, the app wraps its buttons; four suggestion rows in the design, two here (test-data count).",
+  "Mac Orchestrator composer, allowed: his requests, from the plan's step list: the microphone beside the attach button and the hold-right-⌥ hint (\"Speak into the message box: hold a key to talk, recognised on your Mac (needs your Allow once)\"); the speaker toggle in the header (\"Replies read aloud, and you can cut them off\"); \"Automatic\" in place of a named model (\"The orchestrator's model and each task's model shown and pickable, chosen for you by default\"). Attach works in a project's message box (files go to the hub's task attachments); in the orchestrator's it sends them too (the hub keeps them with the message, the orchestrator sees their names and passes them to the tasks it starts). Stop shows only while the orchestrator is in a turn (the hub reports it) and stops that turn; idle shows Send, as the design's own script does.",
+  "Not matched, feature not built: the composer's \"Ask before edits\" mode picker, \"/ commands\" and \"@ file mentions\" (the app has none of them; the hints in their place are the voice key and new line).",
+  "Mac Orchestrator tool cards and task rows. Matched: the task rows read \"working · 3 min · $0.31\" (the time counts from when the runner took the task up, the hub's claimedAt; an older hub that doesn't send it falls back to when the task was made). Different, because the render shows only what the live app can produce: the tool cards carry the titles and detail lines the hub writes (\"Started agent in Kiln\" with the task's objective and acceptance, \"Read Kiln's progress\" with \"working: Fix failing parser tests\"), where the design's cards are richer (\"Read Kiln's progress: 2 failing → 0 failing\", \"session: kiln-04 · branch: fix/parser-edge-cases · model: sonnet-5.5\", \"pytest tests/parser — 48 passed in 1.42s (patched tokenizer.py:118)\"). The hub does not know test counts, branches or sessions, so those lines would be a new feature. The design's \"queued · waits for Kiln\" reads just \"queued\" here: it needs a dependency link between tasks that the hub doesn't record, and a dependency link would be a new feature (two independent tasks can queue behind a busy runner, so a guess from request order would sometimes be false). The model is not in the task row; it shows in the project's header and message box. Message times read 9:36 PM where the design says 13:27: allowed, a locale and clock format that follows the system 12/24-hour setting.",
+  "Mac sidebar: Orchestrator reads \"now\" while it or a task works (or answered in the last minute), as the design does; project rows use orch-a's 8 pt dot and 9 pt gap (status.html's 7 pt dot and 8 pt gap while a checkbox shows); Inbox sits straight after the projects. The filter chips wrap onto more lines, as status.html's strip does. Added, his requests from the plan's step list: the filter chips and the Archived fold (the project-status step: \"set-aside projects folded away and left alone by the orchestrator\"), Schedules (\"Schedules: run a task at a set time or on a repeat\"), Work (\"Work screen: each request, the tasks started for it and where each is, with stop, retry and change the plan in place\") and How it works (\"How it works screen: the loop and the harness from your live settings, each rule marked enforced or guidance\"); Board has its own design in work-board-costs.html. Costs reads $25.00 where the design says $25 (real value). The three window buttons at the top left are system window chrome: offscreen renders have no title bar, so they are not drawn here (true of every Mac render on this page).",
+  "Mac Inbox: the header counts what is waiting (\"1 question · 3 approvals\"; updates.html says \"2 notices · 1 question\" because it also has update notes, shown when there are some) and a \"Questions\" divider sits above the first question, never above an approval. The iPhone Inbox has neither (the phone drawing has no subtitle or divider). \"Snooze 1h\" is back on questions, as updates.html draws it (POST /v1/inbox/:id/snooze; the hub hides a snoozed question for an hour from the list, the project's waiting count, stale items and the orchestrator's count). \"Use all suggestions\" stays: it answers open questions with their suggested answers, and is drawn in work-board-costs.html (iPhone Inbox) and b1-mac.html, not in updates.html. The \"Inbox as the orchestrator window draws it\" shot (orch-a.html) is a different screen, a short list of the waiting approvals inside the orchestrator window; the app has one Inbox, the card screen of updates.html, so the app shows that in both places and the orch-a list is not built.",
+  "Talk (a project's conversation), matched to orch-a.html: the \"← Back to Orchestrator\" link, the agent's text, a finished tool call open with the design's tick and its result line, the approval card inline, and the header subtitle's parts (\"3 min · $0.31\" for a working task). Different: Orchard's approval reads \"Deny (suggested)\" where the design has a plain \"Deny\" (the hub always names a suggested answer), and a queued task's header says only \"Queued\" where the design adds \"· waits for Kiln\" (no dependency link in the hub, see the Orchestrator entry). The design omits these, which are real features or real information the app keeps: the task's brief as a bubble at the top (it shows what was asked; for Atlas the app shows the brief where the design shows made-up agent copy, \"Queued by Orchestrator. Waiting for Kiln's check…\", which the hub never writes); the \"Working…\" and \"Waiting on you\" line under the transcript; the Failed row and the header's Retry button on a failed task; the project's cost beside the model in the header when the task is not running; and, in the header, the Chats button, the Ship recipe button, the status pill and the microphone, each a request of his from the plan's step list (\"Your Claude Code chats both ways: …\", \"Ship it: a per-project recipe Hecate may run after a task passes …\", \"Project status you set and rules keep up to date: …\", \"Speak into the message box: hold a key to talk, recognised on your Mac (needs your Allow once)\"). The pill says the status word (\"Working\", \"Queued\", \"Failed\"), so the subtitle leaves it out where the design writes \"working · 3 min\" in full; the header's right side shows \"Automatic\" where the design shows a model name (\"The orchestrator's model and each task's model shown and pickable, chosen for you by default\"). The design's Kiln view has no approval card (it is in the orchestrator view); the app shows an open approval under the project it belongs to, and the render leaves it out for Kiln.",
+];
+
+// What differs between the designs and the built app. Three lists: what this pass fixed, what is allowed (each with the
+// reason: the real values the app shows, test-data counts, or a feature he asked for after the designs), and what is open.
+// Edit them when a lane fixes or adds something. His asks after the designs: Schedules; voice input; project status; Ship and
+// ship recipes; Work and How it works screens; a shortcuts list; Claude Code chats.
+const fixed: string[] = [
+  "Type weight: the built text was heavier than the design's. Cause: the Mac's font smoothing (CoreGraphics thickens stems) against the designs' -webkit-font-smoothing: antialiased. Measured below; the app now draws with smoothing off (DesignTextRendering in LookAFonts.swift), and a stem at 13 px is 1.14 px, the design's.",
+  "Result, Mac and iPhone: the render's data now shows what the design shows: 5 files, 3 screenshots (made-up pictures), a comment on line 15, the Ship history (a passed ship of 4 steps, Yesterday) and the red \"Refused: privacy check\" card (3 days ago). All of these exist in the app; none was missing from it, only from the render's data.",
+  "Result, Mac: the Close button is gone. The page is a sheet; Esc dismisses it (a hidden Esc button keeps that certain). There is no visible way to dismiss it: the design draws the result as a pane, which would be a change to the Mac shell (another lane's file).",
+  "Result, iPhone: the header (project dot and name, age and commit, title) was already built and matches the design; checked in the render. Changed to match the design: no \"Verdict\" title over the card, and the diff's line reads \"Swipe →\".",
+  "Result: each check shows how long it took (\"4.2s\"), as the design does. The runner times each check command, the hub passes it in the result (ms), and the fixture has the design's 4.2s and 11.8s. Results made before this show no time.",
+  "Result, Mac and iPhone: Send back is now the design's dialog, inline under the header at the column's width (12 pt corner, hairline edge, no shadow), not a native popover. Cancel and a successful send close it; sending behaves as before.",
+  "Ship recipe sheet: now rendered (it was not), from made-up data without the hub, at the design's 822 by 590 pt. The sheet's own Close button is gone: its header now draws the design's three window dots (the first closes the sheet, the others are only drawn, since a sheet has no window controls) and Esc closes it.",
+  "Result, Mac: Esc with the Send back box open closes the box and keeps the note and the unsent comments; only Esc with no box open dismisses the sheet (the logic is tested; the key itself was not driven in a live window). The box stays on screen while a send is in flight, with Send disabled inside it.",
+  "Result, Mac: with comments written the Diff section reads \"Diff · Unsent comments\" and \"N not sent yet\", as sent-back.html draws it.",
+  "Refused card: the file path (docs/setup.md:14) is now set in the design's code chip (its .mono-sha: 11 px mono, #171918, a 1 px edge, 4 pt corner, 1 by 6 padding). The words wrap around it.",
+  "iPhone Result: the render uses the design's phone strings (verdict text and four short checks), no \"Acceptance:\" prefix on the phone's checks (the Mac design keeps it, so the Mac keeps it), three files, a four-line diff with the design's hunk header, the three screenshot thumbnails, and no draft comment, as the phone design draws them.",
+  "Mac \"Before sending\" is rendered with the Send back dialog open inline in the page, which is the design's state in context. The design's screen shows only the diff under the dialog; the app's page keeps its other sections.",
+  "Render defect: the magenta border on the Send back box image. Cause: the test framed the box on LookA.window, a themed colour token that draws magenta where no theme is set; the earlier box filled its frame, so it never showed, and the padding I added exposed it. It now uses the fixed window colour.",
+  "iPhone Orchestrator: the header is drawn as the design's (dot, left-aligned title and subtitle, the model at the right in the design's #8e8e8e, hairline below), not in the navigation bar, where the model name was dark on dark (black in the render, mid-grey in a glass capsule live). The started tasks are one card of one-line rows (the iPhone design has no task card; the look is from orch-a.html).",
+  "iPhone Orchestrator and Project chat: the message box has the design's attach button at the left and its send arrow; the transcript of a short conversation starts at the top, as the design draws it.",
+  "iPhone Chats: each row shows its time (the project's last activity), and the Orchestrator's dot is blue and pulsing while it thinks or has open tasks, as the design draws it.",
+  "iPhone Project chat: the first message used to draw over the title row (it passed under the transparent navigation bar). The header is now a solid view above the transcript; the layout checks show it on an iPhone 17 and an iPhone SE.",
+  "iPhone: the message boxes and the Result page's action bar were under the tab bar (an inset on the tab container does not reach pushed pages). The bar now has its own row (PhoneShellLayout), checked on an iPhone 17 and an iPhone SE.",
+];
+
+// [reason, what differs]
+const allowed: [string, string][] = [
+  ["real values", "Sidebar: Costs shows $25.00 where the design says $25."],
+  ["real values", "How it works: card footers and copy are the hub's real values (the list is in design/juice/MANIFEST.md, under \"Differences from the design\")."],
+  ["asked after the designs: Work and How it works screens", "Sidebar: extra nav rows (Work, Board, How it works, Schedules) beyond the design's."],
+  ["asked after the designs: project status", "Sidebar status filters; the Status screen's suggestions, filters and archive; the status pill in Talk's header."],
+  ["asked after the designs: Claude Code chats", "Talk's header has a Chats button; the Claude Code chats list and chat have no design at all."],
+  ["asked after the designs: voice input", "Talk's message box has a microphone."],
+  ["asked after the designs: Ship and ship recipes", "Talk's header has a Ship recipe button. The recipe sheet has fields the design lacks (variables passed to steps, emails allowed, screenshot command) above the auto-ship switch."],
+  ["the iPhone design omits it; Ship is in result-ship.html's Mac part", "The iPhone Result page has a Ship section (the history, its steps and refusals). The iPhone design draws none; the Mac design does."],
+  ["asked after the designs: Schedules", "Schedules: an extra Day picker in the sheet, and shorter last-run details."],
+  ["asked after the designs: a shortcuts list", "The shortcuts sheet (⌘/) has no design."],
+  ["added after an independent check", "Result: under Files changed the app adds \"Edits you make in this project while a task runs are included here and aren't marked.\" It states that your edits during a task are included, because the hub cannot tell them from the agent's. The Orchestrator may overrule it."],
+  ["test data", "Result diff: the file bar counts (+8 -1) come from the short diff in the render's data; the design says +46 -6, which is the file list's count for that file."],
+  ["the two designs disagree", "Mac Result with a comment: result-ship.html draws the line-15 comment already sent (\"just now\") under the title Diff; sent-back.html draws unsent comments \"Not sent yet\" with a remove button under \"Diff · Unsent comments\" and \"2 not sent yet\". The app follows sent-back.html (the later one), so the Mac Result render, which has one such comment, differs from result-ship.html there."],
+  ["test data", "iPhone Result: the design says Files changed (5) over three rows; the render has three files, so it says (3). The diff's gutter starts at 12 because the fixture uses the design's hunk header (-12,5 +12,9); the design's rows are numbered from 13."],
+  ["test data", "Mac Settings: 3 updates where the design has 5."],
+  ["render, not the app", "Mac Settings has no title bar in the render. iPhone panes are drawn without the design's header and tab bar. The phone frames' status bar, island and home indicator are device chrome."],
+  ["asked after the designs: model choice", "iPhone Orchestrator: the model at the header's right is the real one (\"Automatic\") with a chevron and a menu to pick another; the design draws a plain name."],
+  ["asked after the designs: attachments", "The attach button on the iPhone's Orchestrator and project boxes sends files (up to 6, 5 MB each, 15 MB in all); the design draws the button only. The orchestrator passes them to the tasks it starts."],
+  ["the pushed page needs a way back", "iPhone Orchestrator and Project chat: a back chevron in the header, which the design (a tab's root) lacks. The edge swipe goes back too."],
+  ["asked after the designs: Schedules, and the Work, Board, Costs and How it works screens", "iPhone tab bar: setup-schedules-phone.html draws 3 tabs (Chats, Schedules, Inbox); the built bar has a 4th, More, which work-board-costs.html draws, holding the screens the bar has no room for and the notifications switch."],
+  ["real values", "iPhone Orchestrator: the started tasks' right side says the state only; orch-a.html's rows add the time and cost."],
+  ["no design", "iPhone Project chat: the header carries the project's cost, the model and a More menu (details, Ship recipe, Retry), built in the Orchestrator header's look."],
+];
+
+const open: string[] = [
+  "Result, Mac: the page is 900 pt wide as a sheet; the design's column is 1006 px in a window beside the sidebar. Showing it as a pane waits for the Mac shell's merge.",
+  "Time: the renders use times relative to the moment of the run, so the \"x min ago\" texts hold still. Two things can't be held: the clock time on a message bubble follows the wall clock, and Updates notes read the real clock inside the views, so they cannot be given the fixed 2026-12-07 date the Inbox and Schedules renders use.",
+  "Not built at all: Connected tools, Your rules and skills (all in setup-schedules-phone.html), and the lock-screen notification (system UI).",
+  "Built with no design: the question with pictures, the iPhone project chat, and the iPhone Settings (the switch sits on More).",
+  "Renders made before the type-weight fix (every screen except the Result ones, re-shot in this pass) still show the old, heavier text until their lane re-renders them.",
+];
+
+// Directions Juice drew that were not picked, so no render exists for them (design/README.md, design/juice/MANIFEST.md).
+const superseded: [string, string][] = [
+  ["design/a.html", "Round one, direction A (\"Night console\"). Not picked."],
+  ["design/b.html", "Round one, direction B (\"Plain iOS\"): picked on 6 Dec 2026 as the base, then taken further as b1, so b itself is superseded."],
+  ["design/c.html", "Round one, direction C (\"Light with ink\"). Not picked."],
+  ["design/juice/b1.html", "B taken further (the iPhone's first build). Superseded: the owner then picked look A (orch-a.html and the screens drawn \"in the same look as look A\"), which both apps now use."],
+  ["design/juice/b2.html", "The same round as b1, plainer. Not picked."],
+  ["design/juice/orch-b.html", "The second of three orchestrator-redesign directions. The owner picked A."],
+  ["design/juice/orch-c.html", "The third of three orchestrator-redesign directions. The owner picked A."],
+  ["design/juice/b1-mac.html, b1-mac-talk.html", "Not in the list given for this pass; the same case (B1 laid out for the Mac, replaced by look A's sidebar, orchestrator and conversation). Inferred from design/README.md, so marked as such."],
 ];
 
 
 const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+// The type-weight table, from weight.json (node design/proof/weight.ts), at 13 px: stem widths and ink in CSS px.
+function weightTable() {
+  const file = join(proof, "weight.json");
+  if (!existsSync(file)) return "<p>Not measured yet: run <code>node design/proof/weight.ts</code>.</p>";
+  const { rows } = JSON.parse(readFileSync(file, "utf8")) as { rows: { label: string; sample: Record<string, Record<string, number>> }[] };
+  const line = (r: (typeof rows)[number]) => { const m = r.sample["13"]; return `<tr><td>${esc(r.label)}</td><td>${m.lStem.toFixed(2)}</td><td>${m.nStem.toFixed(2)}</td><td>${m.lInk.toFixed(1)}</td><td>${m.nInk.toFixed(1)}</td><td>${m.sentenceInk.toFixed(0)}</td></tr>`; };
+  return `<p>The same Inter Regular lines at 13 px, light on the window colour, drawn in headless Chrome as the designs set them (antialiased) and by the app before and after the fix. Stem: width of the l and n stems (px). Ink: summed coverage of one glyph (px²) and of the sentence. The font file's own l stem is 180 of 2048 units (0.0879 em, read with CoreText), which is 1.14 px at 13 px.</p>
+<table><tr><th></th><th>l stem</th><th>n stem</th><th>l ink</th><th>n ink</th><th>sentence ink</th></tr>${rows.map(line).join("")}</table>`;
+}
 function page() {
   const body = (app: Screen["app"]) => screens.filter((s) => s.app === app).map((s) => {
     const hasDesign = s.design && existsSync(join(designDir, `${s.id}.jpg`));
@@ -266,12 +349,18 @@ ol{font-size:13px;max-width:1100px;padding-left:22px}li{margin:6px 0}
 p{font-size:12px;color:#8b8f8d;margin:8px 0 0}
 </style></head><body>
 <header><h1>Hecate design proof</h1><p>Juice design on the left, the built app on the right. Rebuilt by <code>node design/proof/make.ts</code>.</p><nav>${nav}</nav></header>
-<main><h2>Known differences</h2><ol>${known.map((k) => `<li>${esc(k)}</li>`).join("")}</ol><h2>Mac</h2>${body("Mac")}<h2>iPhone</h2>${body("iPhone")}</main></body></html>
+<main><h2>Type weight (measured)</h2>${weightTable()}
+<h2>Fixed in this pass</h2><ol>${fixed.map((k) => `<li>${esc(k)}</li>`).join("")}</ol>
+<h2>Allowed differences</h2><ol>${allowed.map(([why, k]) => `<li><b>${esc(why)}.</b> ${esc(k)}</li>`).join("")}</ol>
+<h2>Mac orchestrator, sidebar, Inbox, Status and Talk: what differs and why (his requests, from the plan's step list)</h2><ol>${known.map((k) => `<li>${esc(k)}</li>`).join("")}</ol>
+<h2>Still open</h2><ol>${open.map((k) => `<li>${esc(k)}</li>`).join("")}</ol>
+<h2>Superseded directions (no render)</h2><p>Juice drew these as options; the owner picked look A (orch-a.html for the Mac; both apps are built in it), so the others are not built and have no render.</p><ul>${superseded.map(([f, k]) => `<li><code>${esc(f)}</code> ${esc(k)}</li>`).join("")}</ul>
+<h2>Mac</h2>${body("Mac")}<h2>iPhone</h2>${body("iPhone")}</main></body></html>
 `);
 }
 
 if (!pageOnly) {
-  if (!args.some((a) => a.startsWith("--only="))) renderBuilt();
+  renderBuilt(onlyIds && screens.filter((s) => onlyIds.includes(s.id)));
   await renderDesigns();
 }
 page();

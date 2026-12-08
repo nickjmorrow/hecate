@@ -9,6 +9,8 @@
         @Environment(HubStore.self) private var store
         @Binding var pick: MacPick
         @Binding var draft: String
+        /// The files picked for the next message.
+        @State private var files: [PendingFile] = []
         /// The turns showing, for the place kept across an automatic reload; and the one to scroll back to.
         @State private var showing: Set<String> = []
         @State private var resumeAt: String?
@@ -39,8 +41,11 @@
                                               note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
                               Task { await store.setOrchestratorModel(m) }
                           },
+                          stop: stop,
                           busy: store.sending.contains("chat"), hints: "Hold right ⌥ to talk · ⇧↩ new line", send: send,
-                          onEscape: { Speaker.shared.stop() })
+                          onEscape: { Speaker.shared.stop() },
+                          attach: .files($files),
+                          stopLabel: "Stop the orchestrator")
             }
             .background(LookA.window)
             .task {
@@ -52,6 +57,13 @@
             // Its last turn's model shows once the turn has ended.
             .onChange(of: store.chat.count) { Task { await store.loadModels() } }
             .onDisappear { store.graphWatchers -= 1 }
+        }
+
+        /// Stop, as orch-a.html shows it: it ends the orchestrator's own turn, and shows only while the hub says a turn is
+        /// running (not the moment he sends, so a quick second click can't land on it).
+        private var stop: (() -> Void)? {
+            guard store.board?.orchestrator?.running == true, !store.sending.contains("stop-orchestrator") else { return nil }
+            return { Task { await store.stopOrchestrator() } }
         }
 
         /// Statuses Hecate suggests (first run, quiet projects, ones set aside that came back), pinned above the chat
@@ -170,9 +182,18 @@
         private func send() {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
+            let sending = files
             draft = ""
+            files = []
             Speaker.shared.stop()
-            Task { if await !store.say(text) { draft = text } }
+            Task {
+                // Refused (the hub is down, a file is refused): give the text and files back so nothing is lost.
+                let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
+                if await !store.say(text, files: out) {
+                    draft = text
+                    files = sending + files
+                }
+            }
         }
     }
 
@@ -193,7 +214,7 @@
                 // What the orchestrator did for this request, folded as A draws tool rows.
                 if !steps.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(steps) { ToolRowA(symbol: Self.symbol($0.text), title: $0.text, detail: $0.detail) }
+                        ForEach(steps) { ToolRowA(symbol: Self.symbol($0.text), title: $0.text, detail: $0.detail, feather: Self.feather($0.text)) }
                     }
                 }
                 // A project has one open task at a time, so an open item of a project whose task here is open is that task's.
@@ -203,7 +224,13 @@
             }
         }
 
-        /// The drawing's marks: a prompt for an agent started, a tick for progress read.
+        /// The drawing's marks (orch-a.html draws a prompt and a tick as line icons): a prompt for an agent started, a tick for progress read.
+        static func feather(_ step: String) -> FeatherIcon.Name? {
+            if step.hasPrefix("Started") { return .terminal }
+            if step.hasPrefix("Read") || step.hasPrefix("Looked") { return .check }
+            return nil
+        }
+
         static func symbol(_ step: String) -> String {
             if step.hasPrefix("Started") { return "chevron.forward" }
             if step.hasPrefix("Read") || step.hasPrefix("Looked") { return "checkmark" }
@@ -223,10 +250,17 @@
             case (.work?, .active?): ("working", LookA.working, true)
             default: ("queued", LookA.stopped, false)
             }
+            // orch-a.html: "working · 3 min · $0.31" and "queued" (a queued task has no cost yet).
             var meta = [word]
             if t.round > 1 { meta.append("round \(t.round)") }
-            meta.append(ModelName.display(t.modelUsed ?? t.model ?? "auto"))
-            meta.append(Money.usd(t.costUsd))
+            // Counted from when the runner took the task up (the hub's claimedAt); an older hub that doesn't say falls back to
+            // when the task was made.
+            if word != "queued", !t.ended {
+                let start = ConversationPane.clockStart(waiting: word == "waiting on you", claimedAt: t.claimedAt, createdAt: t.createdAt,
+                                                        stateAt: store.project(t.projectId)?.stateAt)
+                meta.append(ConversationPane.elapsed(start))
+            }
+            if t.costUsd > 0 || word != "queued" { meta.append(Money.usd(t.costUsd)) }
             return .init(id: t.id, dot: color, live: live, project: t.project, what: t.objective,
                          meta: meta.joined(separator: " · "), quiet: word == "queued")
         }

@@ -148,6 +148,13 @@ export class HubClient {
   orchestratorTurn(t: { messages: string[]; answers: string[]; cursor: number; reply: string; sdkSessionId: string | null }) {
     return this.call("POST", "/v1/orchestrator/turn", t);
   }
+  /** Tells the hub a turn has started or ended; the answer to the next look says whether he asked to stop it. */
+  orchestratorRun(running: boolean) {
+    return this.call("PUT", "/v1/orchestrator/run", { running });
+  }
+  orchestratorStopAsked(): Promise<{ running: boolean; stopRequested: boolean }> {
+    return this.call("GET", "/v1/orchestrator/run");
+  }
   orchestratorState(): Promise<OrchestratorRecord> {
     return this.call("GET", "/v1/orchestrator/state");
   }

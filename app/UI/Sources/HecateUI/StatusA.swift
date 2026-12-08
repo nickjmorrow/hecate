@@ -61,8 +61,32 @@
     /// The 7-pt status mark.
     struct StatusDotA: View {
         let status: ProjectStatus
+        /// The sidebar's mark for a project whose status just follows its tasks (see `ProjectRow.sidebarMark`).
+        var color: Color?
+        /// 8 pt in orch-a.html's rows, 7 pt beside status.html's checkbox.
+        var size: CGFloat = 7
         var body: some View {
-            Circle().fill(StatusLook.color(status)).frame(width: 7, height: 7).accessibilityHidden(true)
+            Circle().fill(color ?? StatusLook.color(status)).frame(width: size, height: size).accessibilityHidden(true)
+        }
+    }
+
+    extension ProjectRow {
+        /// What the sidebar row says: orch-a.html's own words for a project that follows its tasks (queued, waiting, failed,
+        /// with the mark to match), the status's colour and name when he or a rule has set it somewhere else.
+        /// A kept status that a task state maps to (failed and waiting are both "Waiting on you", queued and working both
+        /// "Working") is still that state's row.
+        var sidebarMark: (word: String, color: Color) {
+            let follows = status.map { $0.status == ProjectStatus.from(state) } ?? true
+            guard follows else { return (shownStatus.label.lowercased(), StatusLook.color(shownStatus)) }
+            switch state {
+            case .queued: return ("queued", StatusLook.color(.paused))
+            case .waiting: return ("waiting", StatusLook.color(.waiting))
+            case .failed: return ("failed", RGB(0xD63039).color)
+            case .working, .stuck: return ("working", StatusLook.color(.working))
+            case .checking: return ("checking", StatusLook.color(.checking))
+            case .done, .idle: return ("done", StatusLook.color(.done))
+            case .paused, .stopped: return (shownStatus.label.lowercased(), StatusLook.color(shownStatus))
+            }
         }
     }
 
@@ -90,6 +114,7 @@
 
         var body: some View {
             let shown = projects.filter { $0.shownStatus != .archived }
+            // status.html's strip wraps onto more lines when the pills outnumber the width.
             FlowLayout(spacing: 4, itemSpacing: 4) {
                 pill("All", shown.count, filter == nil) { filter = nil }
                 ForEach(ProjectStatus.allCases.filter { $0 != .archived }) { s in
@@ -150,8 +175,14 @@
 
         var body: some View {
             HStack(spacing: 8) {
-                HStack(spacing: 9) {
-                    if hovering || selected { checkbox } else { StatusDotA(status: status).frame(width: 13) }
+                // orch-a.html's row: an 8 pt dot, 9 pt to the name (the Orchestrator row's own spacing); with the checkbox showing,
+                // status.html's: 8 pt gaps and a 7 pt dot.
+                HStack(spacing: hovering || selected ? 8 : 9) {
+                    // status.html: a selected row keeps its status mark beside the checkbox.
+                    if hovering || selected { checkbox }
+                    if selected || !hovering {
+                        StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color, size: selected ? 7 : 8)
+                    }
                     Text(project.name).lookAText(14, line: LookA.line(14)).lineLimit(1).truncationMode(.tail)
                         .foregroundStyle(selected ? AnyShapeStyle(LookA.white) : picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
                 }
@@ -173,7 +204,7 @@
                 StatusMenuItems(ids: targets, current: targets.count == 1 ? project.status?.status : nil)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(project.name), \(status.label)")
+            .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)")
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(picked || selected ? .isSelected : [])
             .accessibilityAction { open() }
@@ -201,8 +232,24 @@
 
         /// The status word, or for a resting project how long since anything happened.
         @ViewBuilder private var meta: some View {
-            let text = status == .inactive ? (project.status.map { DisplayFormat.ago($0.at) } ?? "inactive") : status.label.lowercased()
+            let text = status == .inactive ? (project.status.map { Self.quiet($0.at) } ?? "inactive") : status.resting ? status.label.lowercased() : project.sidebarMark.word
             Text(text).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
+        }
+
+        /// The header's age, as status.html writes it: "2 min ago", then "3h ago" and "14d ago".
+        static func headerAge(_ date: Date, now: Date = .now) -> String {
+            let s = max(0, now.timeIntervalSince(date))
+            return s < 3600 ? "\(max(1, Int(s / 60))) min ago" : quiet(date, now: now)
+        }
+
+        /// How long it has been quiet, as status.html writes it: "14d ago".
+        static func quiet(_ date: Date, now: Date = .now) -> String {
+            let s = max(0, now.timeIntervalSince(date))
+            switch s {
+            case ..<3600: return "\(max(1, Int(s / 60)))m ago"
+            case ..<86400: return "\(Int(s / 3600))h ago"
+            default: return "\(Int(s / 86400))d ago"
+            }
         }
 
         private var control: some View {
@@ -268,20 +315,21 @@
         let clear: () -> Void
 
         var body: some View {
-            HStack(spacing: 6) {
+            // The design's bar runs past the sidebar and cuts "Set status…" off; here the buttons wrap onto a second line, so
+            // none is lost and the bar stays as wide as the sidebar.
+            FlowLayout(spacing: 6, itemSpacing: 4) {
                 Text("\(ids.count) selected").lookAText(11, .medium, line: LookA.line(11)).foregroundStyle(LookA.ink).fixedSize()
-                Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    button("Archive") { Task { await store.setStatus(ids, .archived); clear() } }
-                    button("Mark inactive") { Task { await store.setStatus(ids, .inactive); clear() } }
-                    Menu {
-                        StatusMenuItems(ids: ids)
-                    } label: {
-                        Text("Set status…").modifier(BulkButtonLook())
-                    }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .padding(.trailing, 2)
+                button("Archive") { Task { await store.setStatus(ids, .archived); clear() } }
+                button("Mark inactive") { Task { await store.setStatus(ids, .inactive); clear() } }
+                Menu {
+                    StatusMenuItems(ids: ids)
+                } label: {
+                    Text("Set status…").modifier(BulkButtonLook())
                 }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8).padding(.vertical, 6)
             .background(StatusLook.bulk, in: RoundedRectangle(cornerRadius: StatusLook.r7, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: StatusLook.r7, style: .continuous).strokeBorder(StatusLook.bulkBorder))
@@ -308,6 +356,8 @@
 
     /// The toast above the message box after a status change: what changed, and Undo. It goes after 8 seconds.
     struct StatusToastA: View {
+        /// The gap between the toast and the message box under it (status.html).
+        static let gap: CGFloat = 10
         @Environment(HubStore.self) private var store
         /// The change whose toast has had its time (⌘Z still undoes it).
         @State private var expired: UUID?
@@ -325,7 +375,6 @@
                 .background(StatusLook.toast, in: RoundedRectangle(cornerRadius: StatusLook.r8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: StatusLook.r8, style: .continuous).strokeBorder(StatusLook.toastBorder))
                 .shadow(color: .black.opacity(0.45), radius: 10, y: 8)
-                .padding(.bottom, 10)
                 .transition(.opacity)
                 .task(id: undo.id) {
                     try? await Task.sleep(for: Self.shownFor)
@@ -341,16 +390,23 @@
         let project: ProjectRow
         @State private var hovering = false
 
+        /// What the pill says: the status when it was set, the sidebar's word when the project follows its tasks.
+        static func word(_ project: ProjectRow) -> String {
+            project.shownStatus.resting ? project.shownStatus.label : project.sidebarMark.word.capitalized
+        }
+
         var body: some View {
             let status = project.shownStatus
-            let who = project.status.map { "\($0.who), \(DisplayFormat.ago($0.at))" }
+            // A project that follows its tasks says what the sidebar says (Failed, Queued, Waiting), not the status they map to.
+            let word = Self.word(project)
+            let who = project.status.map { "\($0.who), \(ProjectRowA.headerAge($0.at))" }
             Menu {
                 StatusMenuItems(ids: [project.id], current: project.status?.status)
                 if let why = project.status?.why { Divider(); Text(why) }
             } label: {
                 HStack(spacing: 6) {
-                    StatusDotA(status: status)
-                    Text([status.label, who].compactMap { $0 }.joined(separator: " · ")).lookAText(12, line: LookA.line(12)).lineLimit(1)
+                    StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color)
+                    Text([word, who].compactMap { $0 }.joined(separator: " · ")).lookAText(12, line: LookA.line(12)).lineLimit(1)
                     Image(systemName: "chevron.down").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
                 }
                 .foregroundStyle(hovering ? LookA.white : LookA.row)
@@ -361,7 +417,7 @@
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .onHover { hovering = $0 }
             .help("Change \(project.name)'s status")
-            .accessibilityLabel("Status: \(status.label)\(who.map { ", \($0)" } ?? "")")
+            .accessibilityLabel("Status: \(word)\(who.map { ", \($0)" } ?? "")")
         }
     }
 
@@ -431,6 +487,7 @@
     struct SuggestionsCardA: View {
         @Environment(HubStore.self) private var store
         let rows: [(ProjectRow, StatusSuggestion)]
+        @State private var listHeight: CGFloat = 0
 
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
@@ -440,13 +497,11 @@
                     Spacer(minLength: 0)
                     Text("Nothing is archived without you").lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.muted)
                 }
-                ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(rows, id: \.1.id) { p, s in row(p, s) }
-                    }
-                }
-                .frame(maxHeight: 6 * 38)
-                .scrollIndicators(.automatic)
+                // As tall as its rows, up to six, then it scrolls. (A bare ScrollView fills the height it is capped at, which left
+                // an empty gap under two rows.) The height is measured from the rows.
+                ScrollView { list.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 } }
+                    .scrollIndicators(.automatic)
+                    .frame(height: min(listHeight, 6 * 38))
                 HStack(spacing: 8) {
                     Button("Accept all") { Task { await store.decideSuggestions(accept: true) } }.buttonStyle(InlineButtonA())
                     Button("Dismiss") { Task { await store.decideSuggestions(accept: false) } }.buttonStyle(InlineButtonA(ghost: true))
@@ -458,6 +513,12 @@
             .padding(.horizontal, 16).padding(.vertical, 14)
             .background(StatusLook.card, in: RoundedRectangle(cornerRadius: StatusLook.r10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: StatusLook.r10, style: .continuous).strokeBorder(StatusLook.cardBorder))
+        }
+
+        private var list: some View {
+            VStack(spacing: 6) {
+                ForEach(rows, id: \.1.id) { p, s in row(p, s) }
+            }
         }
 
         private func row(_ p: ProjectRow, _ s: StatusSuggestion) -> some View {
@@ -497,3 +558,21 @@ enum SidebarOrder {
         return (rest.filter { !$0.shownStatus.resting } + rest.filter { $0.shownStatus.resting }, archived)
     }
 }
+
+#if os(macOS)
+    /// The height of the message box with its hint line and the space under it, reported by `ComposerA`, so the toast
+    /// sits a fixed gap above the box however tall it is (attachment chips, several lines, a warning).
+    struct ComposerHeightKey: PreferenceKey {
+        static let defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+    }
+
+    extension View {
+        /// The undo notice over the window's foot: above the message box when the page has one, else 16 pt from the bottom.
+        func statusToastOverBox() -> some View {
+            overlayPreferenceValue(ComposerHeightKey.self, alignment: .bottom) { height in
+                StatusToastA().padding(.bottom, height > 0 ? height + StatusToastA.gap : 16)
+            }
+        }
+    }
+#endif

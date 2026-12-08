@@ -90,6 +90,8 @@ export interface InboxItem {
   usedDefault: boolean;
   createdAt: string;
   answeredAt: string | null;
+  /** When set and in the future, his devices don't list the item (it is still open for the agent). */
+  snoozedUntil: string | null;
 }
 
 export interface Task {
@@ -188,7 +190,8 @@ export interface TaskResult {
   filesChanged: string[];
   /** Changed files the brief did not give the agent. */
   outsideOwned: string[];
-  checks: { name: "project check" | "acceptance"; command: string; ok: boolean; output: string }[];
+  /** `ms`: how long the command ran. */
+  checks: { name: "project check" | "acceptance"; command: string; ok: boolean; output: string; ms?: number }[];
   verdict: Verdict | null;
   /** Images the project's screenshot command left (ids of stored pictures; the name is the file's, without extension). */
   screenshots?: { picture: string; name: string }[];

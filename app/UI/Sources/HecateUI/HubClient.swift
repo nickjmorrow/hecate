@@ -2,31 +2,24 @@ import Foundation
 import Security
 import UniformTypeIdentifiers
 
-/// A file he attached to a message: the hub takes at most `limit` of them, each at most `maxBytes`, as base64 in the body.
-public struct AttachedFile: Equatable, Sendable, Identifiable {
-    public static let limit = 6
-    public static let maxBytes = 5 * 1024 * 1024
+/// The files that go with a message, picked from a file picker (the iPhone's; the Mac's panel has its own
+/// `PendingFile`, which becomes an `OutgoingFile` when sent). The hub takes at most `limit` files, each at most
+/// `maxBytes`, `totalMaxBytes` in all: images, PDFs and plain text, told apart by their bytes.
+public extension HubClient.OutgoingFile {
+    static let limit = 6
+    static let maxBytes = 5 * 1024 * 1024
     /// All the files of one message together.
-    public static let totalMaxBytes = 15 * 1024 * 1024
-    public let id = UUID()
-    public let name: String
-    public let type: String
-    public let data: Data
+    static let totalMaxBytes = 15 * 1024 * 1024
 
-    public init(name: String, type: String, data: Data) {
-        self.name = name
-        self.type = type
-        self.data = data
-    }
+    /// The kinds the hub takes (it checks them again from their bytes), for a file picker.
+    static let pickerTypes: [UTType] = [.png, .jpeg, .gif, .webP, .pdf, .plainText, .json, .commaSeparatedText,
+                                        UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap(\.self)
 
-    /// The kinds the hub takes (it checks them again from their bytes): images, PDFs and plain text, for a file picker.
-    public static let pickerTypes: [UTType] = [.png, .jpeg, .gif, .webP, .pdf, .plainText, .json, .commaSeparatedText,
-                                               UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap(\.self)
-
-    /// The files a picker returned, read in. `alreadyAttached` and `alreadyBytes` (what is attached already) count toward the limits. Files that are too many, too big,
-    /// empty or unreadable are left out, each named in `problems` (plain sentences, ready to show).
-    public static func load(urls: [URL], alreadyAttached: Int = 0, alreadyBytes: Int = 0) -> (files: [AttachedFile], problems: [String]) {
-        var files: [AttachedFile] = []
+    /// The files a picker returned, read in. `alreadyAttached` and `alreadyBytes` (what is attached already) count toward
+    /// the limits. Files that are too many, too big, empty or unreadable are left out, each named in `problems` (plain
+    /// sentences, ready to show).
+    static func load(urls: [URL], alreadyAttached: Int = 0, alreadyBytes: Int = 0) -> (files: [HubClient.OutgoingFile], problems: [String]) {
+        var files: [HubClient.OutgoingFile] = []
         var problems: [String] = []
         var total = alreadyBytes
         for url in urls {
@@ -38,12 +31,12 @@ public struct AttachedFile: Equatable, Sendable, Identifiable {
             guard total + data.count <= totalMaxBytes else { problems.append("\(url.lastPathComponent) would take the files over 15 MB in all"); continue }
             total += data.count
             let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            files.append(AttachedFile(name: url.lastPathComponent, type: type, data: data))
+            files.append(HubClient.OutgoingFile(name: url.lastPathComponent, type: type, data: data))
         }
         return (files, problems)
     }
 
-    var json: [String: Any] { ["name": name, "type": type, "data": data.base64EncodedString()] }
+    internal var json: [String: Any] { ["name": name, "type": type, "data": data.base64EncodedString()] }
 }
 
 /// Talks to the hub with this install's app token. The token can read the board and answer the inbox.
@@ -109,11 +102,22 @@ public struct HubClient: Sendable {
     }
     /// Text to a project's agent: its open task gets it, or it starts a new task.
     /// `model`: for a task this starts, the model he picked (nil: the project's default).
-    /// `attachments`: files he attached (the hub keeps them with the task and the runner writes them into the project).
-    public func message(project: String, text: String, model: String? = nil, attachments: [AttachedFile] = []) async throws -> MessageResult {
+    /// A file sent with a message or a new task: the hub keeps it with the task (src/hub/attachments.ts checks it).
+    public struct OutgoingFile: Sendable, Equatable {
+        public var name: String
+        public var type: String
+        public var data: Data
+        public init(name: String, type: String, data: Data) {
+            self.name = name
+            self.type = type
+            self.data = data
+        }
+    }
+
+    public func message(project: String, text: String, model: String? = nil, files: [OutgoingFile] = []) async throws -> MessageResult {
         var body: [String: Any] = ["text": text]
         if let model { body["model"] = model }
-        if !attachments.isEmpty { body["attachments"] = attachments.map(\.json) }
+        if !files.isEmpty { body["attachments"] = files.map(\.json) }
         return try await send(request("POST", "/v1/projects/\(project)/messages", body: body), as: MessageResult.self)
     }
     public func stop(task: String) async throws {
@@ -158,6 +162,15 @@ public struct HubClient: Sendable {
     public func useDefault(_ id: String) async throws -> InboxItem {
         try await send(request("POST", "/v1/inbox/\(id)/answer", body: ["useDefault": true]), as: InboxItem.self)
     }
+    /// Stops the orchestrator's current turn (the hub refuses, 409, when none is running).
+    public func stopOrchestrator() async throws {
+        struct OK: Decodable { let ok: Bool }
+        _ = try await send(request("POST", "/v1/orchestrator/stop", body: [:]), as: OK.self)
+    }
+    /// "Snooze 1h": the question leaves the list for an hour (questions only).
+    public func snooze(_ id: String, minutes: Int = 60) async throws -> InboxItem {
+        try await send(request("POST", "/v1/inbox/\(id)/snooze", body: ["minutes": minutes]), as: InboxItem.self)
+    }
     /// Questions only: the hub never grants an approval by default.
     public func useAllDefaults(project: String? = nil) async throws {
         struct Count: Decodable { let answered: Int }
@@ -170,14 +183,14 @@ public struct HubClient: Sendable {
     public func say(_ text: String) async throws -> ChatMessage {
         try await chat(text: text)
     }
-    /// Text to the orchestrator with files (at most `AttachedFile.limit`, each at most `AttachedFile.maxBytes`; the hub
+    /// Text to the orchestrator with files (at most `OutgoingFile.limit`, each at most `OutgoingFile.maxBytes`; the hub
     /// checks the kinds again from their bytes). It answers in the conversation and can pass the files on to the tasks
     /// it starts for this message.
-    public func chat(text: String, attachments: [AttachedFile] = []) async throws -> ChatMessage {
+    public func chat(text: String, files: [OutgoingFile] = []) async throws -> ChatMessage {
         var body: [String: Any] = ["text": text]
-        if !attachments.isEmpty { body["attachments"] = attachments.map(\.json) }
+        if !files.isEmpty { body["attachments"] = files.map(\.json) }
         var r = request("POST", "/v1/chat", body: body)
-        if !attachments.isEmpty { r.timeoutInterval = 60 } // up to 15 MB goes up
+        if !files.isEmpty { r.timeoutInterval = 60 } // up to 15 MB goes up
         return try await send(r, as: ChatMessage.self)
     }
     /// A picture in a question: its bytes (PNG, JPEG, GIF or WebP).
