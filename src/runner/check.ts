@@ -15,6 +15,7 @@ import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join, matchesGlob, normalize } from "node:path";
 import { allowedSecretish, configAllow, configEntriesDenied, configAllowPaths, homePrivatePaths, homePrivatePrefixes, userHome } from "./private-paths.ts";
+import { serviceRules } from "./sandboxrules.ts";
 
 /** Files that decide what the check runs: any change to them counts. Matched relative to the project folder. */
 export const RUN_FILES = [
@@ -184,6 +185,7 @@ export function checkProfile(x: { projectPath: string; tmp: string; privatePaths
     ...privatePaths.filter(inside).map((p) => `(deny file-read* file-write* (subpath ${quote(p)}))`),
     // The prefix rules once more, after the allowances.
     ...prefixDenies,
+    serviceRules(), // no service outside the sandbox that could run something for it (sandboxrules.ts)
   ].join("\n");
 }
 
