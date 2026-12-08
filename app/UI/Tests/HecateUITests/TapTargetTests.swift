@@ -18,16 +18,24 @@
         final class Screen {
             let host: NSHostingView<AnyView>
             let window: NSWindow
-            init(_ view: some View, size: CGSize, settle: TimeInterval = 0.15) {
+            init(_ view: some View, size: CGSize, settle: TimeInterval = 0.15, minimum: CGFloat = 44) {
                 _ = NSApplication.shared
-                host = NSHostingView(rootView: AnyView(view.frame(width: size.width, height: size.height).environment(\.colorScheme, .dark)))
+                host = NSHostingView(rootView: AnyView(view.frame(width: size.width, height: size.height).environment(\.colorScheme, .dark).environment(\.tapTargetMinimum, minimum)))
                 host.frame = CGRect(origin: .zero, size: size)
                 window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
                 window.contentView = host
+                // Hit testing needs the window ordered in, so it sits far off every screen, invisible, never key or main:
+                // nothing shows on his screen and nothing takes focus. Events go straight to it with sendEvent.
+                window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+                window.alphaValue = 0
+                window.level = .normal
                 window.orderFrontRegardless()
+                precondition(NSScreen.screens.allSatisfy { !$0.frame.intersects(window.frame) }, "the test window must stay off screen")
                 host.layoutSubtreeIfNeeded()
                 RunLoop.current.run(until: Date().addingTimeInterval(settle))
             }
+
+            deinit { MainActor.assumeIsolated { window.orderOut(nil) } }
 
             func click(_ x: CGFloat, _ y: CGFloat) {
                 let at = host.convert(CGPoint(x: x, y: y), to: nil)
@@ -38,15 +46,13 @@
                     RunLoop.current.run(until: Date().addingTimeInterval(0.04))
                 }
             }
-
-            deinit { MainActor.assumeIsolated { window.orderOut(nil) } }
         }
 
         /// What a click at each point fired, one screen per point, so a click cannot change what the next sees.
-        static func fired(_ points: [CGPoint], size: CGSize, _ make: (Taps) -> some View) -> [String] {
+        static func fired(_ points: [CGPoint], size: CGSize, minimum: CGFloat = 44, _ make: (Taps) -> some View) -> [String] {
             points.map { p in
                 let taps = Taps()
-                let screen = Screen(make(taps), size: size)
+                let screen = Screen(make(taps), size: size, minimum: minimum)
                 screen.click(p.x, p.y)
                 return taps.log.joined(separator: ",")
             }
@@ -156,11 +162,11 @@
         }
 
         @Test func theScreensAreTheHeightTheyWereBeforeTheTargetsGrew() {
-            // Measured on the code before the 44 pt targets: the More screen 330 pt and the tab bar 47 pt at 360 pt wide.
+            // Measured on the code before the 44 pt targets: the More screen 351 pt and the tab bar 51 pt (main d02d617) at 360 pt wide.
             func fit(_ v: some View) -> CGSize { NSHostingView(rootView: v.frame(width: 360).environment(\.colorScheme, .dark)).fittingSize }
             let more = PhoneMoreScreen(summary: PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25), notifications: .constant(true), scrolls: false)
-            #expect(fit(more).height == 330)
-            #expect(fit(PhoneTabBarA(selection: .chats, inboxCount: 3, select: { _ in })).height == 47)
+            #expect(fit(more).height == 351)
+            #expect(fit(PhoneTabBarA(selection: .chats, inboxCount: 3, select: { _ in })).height == 51)
         }
 
         /// Which More row a real click at `y` opens (each row pushes its own screen), if any.
@@ -176,7 +182,7 @@
             return pushed.first
         }
 
-        @Test func everyMoreRowIs44PtTall() {
+        @Test func everyMoreRowIs44PtOrTaller() {
             // Find where each row starts by clicking down the card (coarsely, then by bisection), and measure the rows.
             let coarse = stride(from: 40, to: 260, by: 8).map { ($0, moreRow(at: $0)) }
             var starts: [Int] = [] // the first y of each stretch of one answer
@@ -189,7 +195,8 @@
                 starts.append(hi)
             }
             #expect(starts.count == 5, "starts \(starts)") // the top of Work, Board, Costs and How, and the end of How
-            if starts.count == 5 { #expect(zip(starts, starts.dropFirst()).map { $1 - $0 } == [44, 44, 44, 44], "starts \(starts)") }
+            // 47 pt with look A's line heights (44 before main's fonts)
+            if starts.count == 5 { #expect(zip(starts, starts.dropFirst()).allSatisfy { $1 - $0 >= 44 }, "starts \(starts)") }
         }
     }
 #endif

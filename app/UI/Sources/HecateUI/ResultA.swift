@@ -214,6 +214,7 @@ struct FoldRow: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .tapTarget(shareGap: true, enabled: canOpen) { open.toggle() }
             .accessibilityHint(canOpen ? (open ? "Hides the output" : "Shows the output") : "")
             if open {
                 Rectangle().fill(RL.border).frame(height: 1)
@@ -263,7 +264,7 @@ struct TaskResultPage: View {
         VStack(spacing: 0) {
             header
             if let r = model.result {
-                let page = content(r).padding(.horizontal, compact ? 14 : 28).padding(.top, compact ? 14 : 24).padding(.bottom, compact ? 20 : 32)
+                let page = content(r).padding(.horizontal, compact ? 14 : 28).padding(.top, compact ? 14 : 24).padding(.bottom, compact ? 20 : 32).tapTargets()
                 if scrolls { ScrollView { page } } else { page.frame(maxHeight: .infinity, alignment: .top) }
             } else {
                 Spacer()
@@ -369,13 +370,14 @@ struct TaskResultPage: View {
         Button(model.wasSentBack ? "Sent back" : "Send back") { sendBackOpen = true }
             .buttonStyle(ResultButtonStyle(kind: model.wasSentBack ? .locked : .secondary, wide: compact))
             .disabled(!canSendBack)
+            .tapTarget(enabled: canSendBack) { sendBackOpen = true }
             .help(model.drafts.isEmpty ? "Send this task back with a note" : "Send this task back with your \(model.drafts.count) \(model.drafts.count == 1 ? "comment" : "comments")")
             .popover(isPresented: $sendBackOpen, arrowEdge: .bottom) { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "") }
-        Button("Ship") {
-            Task { if await model.ship(store.client, task: taskId) { shipConfirm = true } }
-        }
+        let ship = { Task { if await model.ship(store.client, task: taskId) { shipConfirm = true } } }
+        Button("Ship") { ship() }
             .buttonStyle(ResultButtonStyle(kind: .primary, wide: compact))
             .disabled(shipBlocked != nil || model.result == nil)
+            .tapTarget(enabled: shipBlocked == nil && model.result != nil) { ship() }
             .help(shipBlocked ?? "Run the project's ship recipe on this task's code")
             .shipWarning(isPresented: $shipConfirm, files: model.shipWarning) {
                 Task { await model.ship(store.client, task: taskId, confirmed: model.shipWarning) }
@@ -410,6 +412,7 @@ struct TaskResultPage: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 18)
+        .tapTargets()
         .background(RL.window.opacity(0.94))
         .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1) }
     }
@@ -642,6 +645,9 @@ struct ResultLink: View {
             Button(title) { store.openResult = ResultTarget(taskId) }.accessibilityHint(hint)
         #else
             NavigationLink(title) { TaskResultPage(taskId: taskId, compact: true) }.accessibilityHint(hint)
+                .tapTarget { region in
+                    AnyView(NavigationLink { TaskResultPage(taskId: taskId, compact: true) } label: { region }.buttonStyle(.plain))
+                }
         #endif
     }
 }

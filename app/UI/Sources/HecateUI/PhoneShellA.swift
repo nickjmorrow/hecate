@@ -58,7 +58,20 @@ struct TapTargetItem {
     let bounds: Anchor<CGRect>
     let shareGap: Bool
     let enabled: Bool
-    let action: () -> Void
+    /// Wraps the clear region the layer lays over the control: a tap gesture for a button, a NavigationLink for a link.
+    let wrap: (AnyView) -> AnyView
+}
+
+extension EnvironmentValues {
+    /// The smallest tap target the registered controls get: 44 pt on iPhone, none on the Mac (a pointer needs no more,
+    /// and the Mac keeps the sizes it has). Tests set it to 44 to try the layer on the Mac.
+    @Entry var tapTargetMinimum: CGFloat = {
+        #if os(macOS)
+            0
+        #else
+            TapTargets.minimum
+        #endif
+    }()
 }
 
 struct TapTargetsKey: PreferenceKey {
@@ -68,16 +81,18 @@ struct TapTargetsKey: PreferenceKey {
 
 private struct TapTargetLayer: View {
     let items: [TapTargetItem]
+    @Environment(\.tapTargetMinimum) private var minimum
 
     var body: some View {
-        GeometryReader { proxy in
-            let hit = TapTargets.resolve(items.map { TapTargets.Item(rect: proxy[$0.bounds], shareGap: $0.shareGap) })
-            ForEach(items.indices, id: \.self) { i in
-                Color.clear.frame(width: hit[i].width, height: hit[i].height).contentShape(.rect)
-                    .onTapGesture(perform: items[i].action)
-                    .allowsHitTesting(items[i].enabled)
-                    .position(x: hit[i].midX, y: hit[i].midY)
-                    .accessibilityHidden(true)
+        if minimum > 0 {
+            GeometryReader { proxy in
+                let hit = TapTargets.resolve(items.map { TapTargets.Item(rect: proxy[$0.bounds], shareGap: $0.shareGap) }, minimum: minimum)
+                ForEach(items.indices, id: \.self) { i in
+                    items[i].wrap(AnyView(Color.clear.frame(width: hit[i].width, height: hit[i].height).contentShape(.rect)))
+                        .allowsHitTesting(items[i].enabled)
+                        .position(x: hit[i].midX, y: hit[i].midY)
+                        .accessibilityHidden(true)
+                }
             }
         }
     }
@@ -87,8 +102,13 @@ extension View {
     /// Registers this control (a button's frame as drawn) for a 44 pt tap target in the enclosing `.tapTargets()`.
     /// The control stays as it is for VoiceOver; `action` is what a tap in the enlarged region does.
     func tapTarget(shareGap: Bool = false, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        tapTarget(shareGap: shareGap, enabled: enabled) { region in AnyView(region.onTapGesture(perform: action)) }
+    }
+
+    /// The same for a control that is not a plain action (a NavigationLink): `wrap` makes the clear region do its job.
+    func tapTarget(shareGap: Bool = false, enabled: Bool = true, wrap: @escaping (AnyView) -> AnyView) -> some View {
         anchorPreference(key: TapTargetsKey.self, value: .bounds) {
-            [TapTargetItem(bounds: $0, shareGap: shareGap, enabled: enabled, action: action)]
+            [TapTargetItem(bounds: $0, shareGap: shareGap, enabled: enabled, wrap: wrap)]
         }
     }
 
@@ -177,7 +197,7 @@ struct PhoneTabBarA: View {
         .accessibilityLabel("Tabs")
         .padding(.horizontal, 8)
         .background(LookA.window.opacity(0.96))
-        .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1) }
+        .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1).allowsHitTesting(false) }
     }
 }
 

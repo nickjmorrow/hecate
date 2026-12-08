@@ -97,6 +97,7 @@ private struct DiffLineView: View, Equatable {
             .overlay(alignment: .trailing) {
                 if let key, hover || composing {
                     Button("Comment") { model.toggleComposer(key) }
+                        .tapTarget { model.toggleComposer(key) }
                         .buttonStyle(.plain).font(RL.text(11)).foregroundStyle(RL.ink)
                         .padding(.horizontal, 8).padding(.vertical, 1)
                         .background(RL.buttonFill, in: RoundedRectangle(cornerRadius: RL.r4, style: .continuous))
@@ -179,6 +180,7 @@ private struct LineComposer: View {
             Button("Add") { model.commitComposer() }
                 .buttonStyle(ResultButtonStyle(kind: .secondary, small: true))
                 .disabled(model.composerText.trimmingCharacters(in: .whitespaces).isEmpty)
+                .tapTarget(enabled: !model.composerText.trimmingCharacters(in: .whitespaces).isEmpty) { model.commitComposer() }
         }
         .frame(maxWidth: 520)
     }
@@ -226,6 +228,7 @@ struct CommentCard: View {
                         Image(systemName: "xmark").font(LookA.icon(10, .semibold)).frame(width: 18, height: 18).contentShape(.rect)
                     }
                     .buttonStyle(.plain).accessibilityLabel("Remove this comment")
+                    .tapTarget(action: remove)
                 }
             }
             .font(RL.text(11)).foregroundStyle(RL.muted)
@@ -344,18 +347,21 @@ struct SendBackNote: View {
             HStack(alignment: .center, spacing: 10) {
                 if let error = model.sendError { SendErrorNote(text: error, leading: true) }
                 Spacer(minLength: 0)
-                Button("Cancel") { dismiss() }.buttonStyle(ResultButtonStyle(kind: .ghost))
-                Button("Send back") {
+                Button("Cancel") { dismiss() }.buttonStyle(ResultButtonStyle(kind: .ghost)).tapTarget { dismiss() }
+                let sendBack = {
                     Task {
                         await model.sendBack(store.client, task: taskId)
                         if model.sent != nil { dismiss() }
                     }
                 }
-                .buttonStyle(ResultButtonStyle(kind: .primary))
-                .disabled(model.sending || (count == 0 && empty))
+                Button("Send back") { sendBack() }
+                    .buttonStyle(ResultButtonStyle(kind: .primary))
+                    .disabled(model.sending || (count == 0 && empty))
+                    .tapTarget(enabled: !(model.sending || (count == 0 && empty))) { sendBack() }
             }
         }
         .padding(16)
+        .tapTargets()
         #if os(macOS)
             .frame(width: 400)
         #endif
@@ -418,8 +424,10 @@ struct ShotSheet: View {
                     Image(systemName: "xmark").font(LookA.icon(12, .medium)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
                 }
                 .buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction)
+                .tapTarget { dismiss() }
             }
             .padding(.horizontal, 18).padding(.vertical, 13)
+            .tapTargets()
             .background(RGB(0x1B1D1E).color)
             .overlay(alignment: .bottom) { Rectangle().fill(RGB(0x242424).color).frame(height: 1) }
             ScrollView {
@@ -437,11 +445,12 @@ struct ShotSheet: View {
                         HStack(spacing: 10) {
                             Text(status).font(RL.text(12)).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
-                            Button("Add comment") { add() }.buttonStyle(ResultButtonStyle(kind: .secondary))
+                            Button("Add comment") { add() }.buttonStyle(ResultButtonStyle(kind: .secondary)).tapTarget { add() }
                         }
                     }
                 }
                 .padding(18)
+                .tapTargets()
             }
         }
         #if os(macOS)

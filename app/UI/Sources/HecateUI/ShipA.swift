@@ -163,6 +163,7 @@ struct ShipRecipeView: View {
                         field("Add command (e.g. npm run lint)…", text: $newCommand, label: "New ship command").onSubmit(add)
                         Button("Add", action: add).buttonStyle(ResultButtonStyle(kind: .secondary))
                             .disabled(newCommand.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .tapTarget(enabled: !newCommand.trimmingCharacters(in: .whitespaces).isEmpty, action: add)
                     }
                 }
             }
@@ -204,6 +205,7 @@ struct ShipRecipeView: View {
                 }
                 Spacer(minLength: 0)
                 Button("Save", action: save).buttonStyle(ResultButtonStyle(kind: .primary)).disabled(saving || !loaded)
+                    .tapTarget(enabled: !(saving || !loaded), action: save)
             }
         }
         .task(id: projectId) { await load() }
@@ -232,8 +234,8 @@ struct ShipRecipeView: View {
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .accessibilityLabel("Step \(i + 1)")
                     HStack(spacing: 2) {
-                        control("chevron.up", "Move step \(i + 1) up") { steps.swapAt(i, i - 1) }.disabled(i == 0)
-                        control("chevron.down", "Move step \(i + 1) down") { steps.swapAt(i, i + 1) }.disabled(i == steps.count - 1)
+                        control("chevron.up", "Move step \(i + 1) up", enabled: i != 0) { steps.swapAt(i, i - 1) }.disabled(i == 0)
+                        control("chevron.down", "Move step \(i + 1) down", enabled: i != steps.count - 1) { steps.swapAt(i, i + 1) }.disabled(i == steps.count - 1)
                         control("xmark", "Remove step \(i + 1)") { steps.remove(at: i) }
                     }
                 }
@@ -244,11 +246,12 @@ struct ShipRecipeView: View {
         .resultCard(radius: RL.r10)
     }
 
-    private func control(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+    private func control(_ symbol: String, _ label: String, enabled: Bool = true, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(LookA.icon(11, .semibold)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
         }
         .buttonStyle(.plain).accessibilityLabel(label)
+        .tapTarget(shareGap: true, enabled: enabled, action: action)
     }
 
     private func field(_ prompt: String, text: Binding<String>, label: String) -> some View {
@@ -416,7 +419,7 @@ private extension View {
         let projectId: String
 
         var body: some View {
-            ScrollView { ShipRecipeView(projectId: projectId).padding(16) }
+            ScrollView { ShipRecipeView(projectId: projectId).padding(16).tapTargets() }
                 .background(RL.window)
                 .preferredColorScheme(.dark)
                 .navigationTitle("Ship recipe")

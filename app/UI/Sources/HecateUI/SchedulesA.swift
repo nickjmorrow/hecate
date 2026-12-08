@@ -257,6 +257,7 @@ struct SchedSwitch: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .tapTarget(action: toggle)
         .accessibilityLabel(label)
         .accessibilityValue(on ? "On" : "Off")
         .accessibilityAddTraits(.isToggle)
@@ -295,6 +296,7 @@ struct ScheduleCard: View {
                     Button(running ? "Running…" : "Run now", action: run)
                         .buttonStyle(SchedButtonStyle(kind: .secondary))
                         .disabled(running)
+                        .tapTarget(enabled: !running, action: run)
                 }
             }
         }
@@ -417,7 +419,7 @@ struct ScheduleForm: View {
                 Text(editing ? "Edit schedule" : "New schedule").schedText(14, .semibold).foregroundStyle(SchedLook.ink)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Button("Cancel", action: cancel).buttonStyle(.plain).schedText(12).foregroundStyle(SchedLook.muted)
+                Button("Cancel", action: cancel).buttonStyle(.plain).schedText(12).foregroundStyle(SchedLook.muted).tapTarget(action: cancel)
             }
             .padding(.bottom, 12)
             .overlay(alignment: .bottom) { Rectangle().fill(SchedLook.cardBorder).frame(height: 1) }
@@ -466,14 +468,16 @@ struct ScheduleForm: View {
             }
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button(editing ? "Reset" : "Clear", action: clear).buttonStyle(SchedButtonStyle(kind: .ghost))
+                Button(editing ? "Reset" : "Clear", action: clear).buttonStyle(SchedButtonStyle(kind: .ghost)).tapTarget(action: clear)
                 Button(editing ? "Save changes" : "Create schedule", action: submit)
                     .buttonStyle(SchedButtonStyle(kind: .primary))
                     .disabled(!draft.isValid || busy)
+                    .tapTarget(enabled: draft.isValid && !busy, action: submit)
             }
             .padding(.top, 8)
         }
         .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 24)
+        .tapTargets()
         .background(SchedLook.window)
     }
 }
@@ -564,7 +568,7 @@ struct SchedulesScreen: View {
                 if compact {
                     Text("Schedules").schedText(15, .semibold).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
-                    Button("+ New") { editor = ScheduleEditor() }.buttonStyle(SchedButtonStyle(kind: .secondary))
+                    Button("+ New") { editor = ScheduleEditor() }.buttonStyle(SchedButtonStyle(kind: .secondary)).tapTarget { editor = ScheduleEditor() }
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Schedules").schedText(16, .semibold).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
@@ -575,6 +579,7 @@ struct SchedulesScreen: View {
                 }
             }
             .padding(.horizontal, compact ? 16 : 26).padding(.top, compact ? 8 : 16).padding(.bottom, compact ? 12 : 16)
+            .tapTargets()
             Rectangle().fill(SchedLook.rule).frame(height: 1)
         }
     }
@@ -603,6 +608,7 @@ struct SchedulesScreen: View {
         }
         .padding(.horizontal, compact ? 14 : 24).padding(.top, compact ? 14 : 20).padding(.bottom, compact ? 20 : 24)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .tapTargets()
     }
 }
 
