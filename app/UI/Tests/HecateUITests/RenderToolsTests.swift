@@ -69,16 +69,19 @@
     @Test func aRefusalGoesBackToTheListTheHubLastConfirmed() async {
         let sync = ToolPicksSync(picks: [])
         var calls = 0
-        sync.send = { list in
+        // The hub's reply to the first send differs from what was sent: a server no longer in his setup is left out.
+        let reply = [ToolPick(name: "Atlas", mode: "ask")]
+        sync.send = { _ in
             calls += 1
             if calls == 2 { throw Refused() }
-            return list
+            return reply
         }
-        sync.change([ToolPick(name: "Atlas", mode: "ask")])
+        sync.change([ToolPick(name: "Atlas", mode: "ask"), ToolPick(name: "Gone", mode: "ask")])
         await sync.settled()
-        sync.change([ToolPick(name: "Atlas", mode: "ask"), ToolPick(name: "Orchard", mode: "ask")])
+        #expect(sync.picks == reply, "the screen shows what the hub holds, not what was sent")
+        sync.change([ToolPick(name: "Atlas", mode: "allow"), ToolPick(name: "Orchard", mode: "ask")])
         await sync.settled()
-        #expect(sync.picks == [ToolPick(name: "Atlas", mode: "ask")])
+        #expect(sync.picks == reply, "the refusal restores the hub's reply, not the list sent before it")
     }
 
     @MainActor

@@ -108,6 +108,7 @@
 
         /// A list read from the hub: shown and taken as confirmed.
         func load(_ list: [ToolPick]) {
+            generation += 1 // changes queued before this read must not overwrite it
             picks = list
             confirmed = list
             problem = nil
