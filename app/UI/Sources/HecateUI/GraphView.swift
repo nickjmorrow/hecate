@@ -320,7 +320,8 @@ struct FlowLine: Layout {
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
         let laid = arrange(subviews, width: bounds.width)
         for (i, frame) in laid.frames.enumerated() {
-            subviews[i].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading, proposal: .unspecified)
+            subviews[i].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
+                                proposal: ProposedViewSize(width: frame.width, height: frame.height))
         }
     }
 
@@ -333,7 +334,8 @@ struct FlowLine: Layout {
         // Items of a line share its height; their frames are centred once the line is known.
         var starts = [0]
         for (i, s) in subviews.enumerated() {
-            let size = s.sizeThatFits(.unspecified)
+            // An item wider than the line is offered the line's width, so its text wraps or truncates instead of overflowing.
+            let size = s.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
             if x > 0, x + size.width > width {
                 y += line + spacing
                 x = 0

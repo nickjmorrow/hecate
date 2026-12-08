@@ -78,10 +78,13 @@
         ]
         let harness = rules.map { #"{"rule":"\#($0.0)","enforced":\#($0.1),"how":""}"# }.joined(separator: ",")
         return try decode(Setup.self, """
-        {"loop":[{"title":"Brief","what":"Scopes the files, reads project rules, and plans the steps before editing.","value":"12 skills on"},
-                 {"title":"Work","what":"Edits code and runs commands in the project's working tree.","value":"Automatic"},
-                 {"title":"Check","what":"Runs tests, captures screenshots, flags out-of-scope edits, writes a verdict.","value":"Hecate verdict"},
-                 {"title":"Done","what":"Waits for you to inspect the result and ship, or send it back with notes.","value":"Manual Ship"}],
+        {"loop":[{"title":"You ask","what":"You tell the orchestrator what you want, or give a project a task yourself.","value":"3 of its tasks at once"},
+                 {"title":"Brief","what":"A brief says what to do, the command that proves it is done, and the files the agent may change.","value":null},
+                 {"title":"Work","what":"A fresh agent session works in the project's folder, inside the Mac's sandbox.","value":"45 min of work, 10 min silent at most"},
+                 {"title":"Check at the finish","what":"When the agent says it's done, the project's check and the brief's command run.","value":"turned back up to 3 times"},
+                 {"title":"Independent check","what":"A separate read-only reviewer judges the files against the brief.","value":"the worker's model, Sonnet at the least"},
+                 {"title":"Send back","what":"A failed check sends the work back with the reasons.","value":"3 rounds in all"},
+                 {"title":"Commit and report","what":"Work that passes is committed in your name, and never pushed.","value":null}],
          "models":{"orchestrator":"claude-sonnet-5-5","worker":"claude-sonnet-5-5","verifier":"claude-opus-4-5"},
          "harness":[\(harness)]}
         """)
@@ -170,8 +173,37 @@
         }
     }
 
-    @Test func theLoopShowsItsLabels() {
-        #expect(LoopCardA.labels["Work"] == "Mode")
-        #expect(LoopCardA.labels["Brief"] == "Rules & skills")
+    /// The footers the hub's real steps (src/hub/setup.ts) get: a limit is labelled a limit, never a mode.
+    @Test func theLoopFootersFollowTheHubsSteps() throws {
+        let loop = try setup().loop
+        let footers = loop.map { LoopCardA.footer(title: $0.title, value: $0.value) }
+        #expect(footers[0]?.label == nil && footers[0]?.value == "3 of its tasks at once")
+        #expect(footers[1] == nil)
+        #expect(footers[2]?.label == "Limit" && footers[2]?.value == "45 min of work, 10 min silent at most")
+        #expect(footers[3]?.label == "Retries")
+        #expect(footers[4]?.label == "Reviewer")
+        #expect(footers[5]?.label == "Rounds")
+        #expect(footers[6] == nil)
+        #expect(!LoopCardA.labels.values.contains("Mode"))
+    }
+
+    /// An item wider than the line is cut to the line, not laid out past its edge.
+    @MainActor
+    @Test func aVeryLongProjectNameStaysInsideItsLine() throws {
+        SharedTheme.appDefault = .hecate
+        let name = String(repeating: "VeryLongProjectName", count: 12)
+        var g = try graph()
+        let t = g.requests[0].tasks[0]
+        g.requests[0].tasks[0] = GraphTask(id: t.id, projectId: t.projectId, project: name, objective: t.objective, origin: t.origin, createdAt: t.createdAt,
+                                           ended: false, round: 1, stages: t.stages, costUsd: t.costUsd, model: t.model, modelUsed: nil)
+        let store = try HubStore(board: board(), inbox: [])
+        let view = WorkBody(graph: g, compact: true).environment(store)
+        let r = ImageRenderer(content: view.frame(width: 358).fixedSize(horizontal: false, vertical: true).environment(\.colorScheme, .dark))
+        #expect(try #require(r.nsImage).size.width == 358)
+        // The line itself: a 600-wide item in a 200-wide flow measures no wider than the flow.
+        let long = Text(name).font(LookA.text(13)).lineLimit(2)
+        let flow = FlowLine(spacing: 8) { long }.frame(width: 200)
+        let h = try height(flow, width: 200)
+        #expect(h > 0 && h < 80)
     }
 #endif

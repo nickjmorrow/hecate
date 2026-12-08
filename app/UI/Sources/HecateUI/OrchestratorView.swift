@@ -288,14 +288,23 @@ struct LoopCardA: View {
 }
 
 extension LoopCardA {
-    /// The drawing's footer: the setting under a label ("Rules & skills: On (12 skills)", "Mode: Automatic"), the value in bold.
-    /// The label is by step; a step with no drawn label shows its value alone.
-    static let labels = ["Brief": "Rules & skills", "Work": "Mode", "Check": "Reviewer", "Independent check": "Reviewer", "Done": "Auto-ship"]
+    /// The footer's label by the step titles the hub sends (src/hub/setup.ts). Brief and Commit and report have no value, so
+    /// no footer; You ask's value says what it is on its own.
+    static let labels = [
+        "Work": "Limit", "Check at the finish": "Retries", "Independent check": "Reviewer", "Send back": "Rounds",
+    ]
+
+    /// The footer: the setting under its label ("Limit: 20 min of work, 5 min silent at most", the value in bold), or the
+    /// value alone for a step with no label; nil with no value.
+    static func footer(title: String, value: String?) -> (label: String?, value: String)? {
+        guard let value else { return nil }
+        return (labels[title], value.hasPrefix("claude-") ? ModelName.display(value) : value)
+    }
 
     func setting(_ value: String) -> Text {
-        let shown = value.hasPrefix("claude-") ? ModelName.display(value) : value
-        guard let label = Self.labels[step.title] else { return Text(shown) }
-        return Text("\(label): ") + Text(shown).fontWeight(.semibold)
+        guard let f = Self.footer(title: step.title, value: value) else { return Text(value) }
+        guard let label = f.label else { return Text(f.value) }
+        return Text("\(label): ") + Text(f.value).fontWeight(.semibold)
     }
 }
 
