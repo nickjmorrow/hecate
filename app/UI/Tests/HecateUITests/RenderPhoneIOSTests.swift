@@ -67,7 +67,8 @@
         .background(LookA.window).environment(store)
         try snapshot(chats, size, "chats-iphone", dir)
         let kiln = try fxFeed("kiln", fxKilnEvents())
-        try snapshot(NavigationStack { PhoneProjectChat(projectID: "kiln", feed: kiln) }.background(LookA.window).environment(store), size, "project-chat-iphone", dir)
+        let kilnStore = try fxStore(board: board, inbox: [fxApproval("a1", "kiln", "Run npm test", "npm test -- --filter parser")], chat: fxOrchestratorChat(), graph: graph)
+        try snapshot(NavigationStack { PhoneProjectChat(projectID: "kiln", feed: kiln) }.background(LookA.window).environment(kilnStore), size, "project-chat-iphone", dir)
         try snapshot(NavigationStack { PhoneOrchestratorChat(open: { _ in }) }.background(LookA.window).environment(store), size, "orchestrator-iphone", dir)
     }
 #endif

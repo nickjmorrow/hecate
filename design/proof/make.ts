@@ -18,7 +18,7 @@ const juice = join(root, "design", "juice");
 const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SIM = "hecate-proof";
 
-type Design = { file: string; target: string; click?: string; wide?: number };
+type Design = { file: string; target: string; click?: string; hide?: string; css?: string };
 type Screen = {
   id: string; // also the design PNG's name
   title: string;
@@ -42,12 +42,12 @@ const screens: Screen[] = [
   { id: "mac-inbox", title: "Inbox", app: "Mac", design: { file: "updates.html", target: ".app-window" }, built: "inbox-mac", test: "RenderInboxTests", note: "the design also shows update notes (see Updates); the render is the centred column only" },
   { id: "mac-updates", title: "Updates (notes in the Inbox)", app: "Mac", design: { file: "updates.html", target: ".app-window" }, built: "updates-mac", test: "RenderScreensTests" },
   { id: "mac-settings", title: "Settings", app: "Mac", design: { file: "updates.html", target: ".settings-window" }, built: "settings-mac", test: "RenderScreensTests" },
-  { id: "mac-result", title: "Result / ship", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Task result page", ".result-column") }, built: "result-mac", test: "RenderResultTests", note: "the result page only" },
+  { id: "mac-result", title: "Result / ship", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Task result page", ".result-column") }, built: "fresh-mac", test: "RenderResultTests", note: "the result page only, in its fresh state" },
   { id: "mac-ship-recipe", title: "Ship recipe (project settings)", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Project settings — Ship recipe", ".settings-window") }, test: "none", note: "no render test: the sheet needs the hub" },
   { id: "mac-sent-back", title: "Sent back", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Task result page after sending back", ".result-column") }, built: "sent-mac", test: "RenderResultTests", note: "the result page only" },
   { id: "mac-before-send", title: "Before sending (comments, Send back box)", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", ".settings-window") }, built: "before-mac", test: "RenderResultTests", note: "the render is the page only, not the window around it" },
   { id: "mac-send-box", title: "Send back box", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", "#send-back-box") }, built: "sendbox-comments", test: "RenderResultTests" },
-  { id: "mac-schedules", title: "Schedules", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Schedules screen and New schedule sheet", ".main-col") }, built: "schedules-mac", test: "RenderSchedulesTests", note: "the main pane only" },
+  { id: "mac-schedules", title: "Schedules", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Schedules screen and New schedule sheet", ".main-col"), hide: "#new-schedule-form", css: ".schedules-list-pane{flex:1 1 auto !important;border-right:none !important}" }, built: "schedules-mac", test: "RenderSchedulesTests", note: "the main pane only" },
   { id: "mac-schedule-sheet", title: "New schedule sheet", app: "Mac", design: { file: "setup-schedules-phone.html", target: "#new-schedule-form" }, built: "schedules-sheet", test: "RenderSchedulesTests" },
   { id: "mac-talk", title: "Talk: a project's conversation", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="kiln"]' }, built: "talk-mac", test: "RenderScreensTests" },
   { id: "mac-talk-done", title: "Talk: a finished task", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="demo"]' }, built: "talk-done-mac", test: "RenderScreensTests" },
@@ -69,7 +69,7 @@ const screens: Screen[] = [
   { id: "iphone-chats", title: "Chats", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Project chat list") }, built: "chats-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
   { id: "iphone-orchestrator", title: "Orchestrator chat", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Orchestrator chat") }, built: "orchestrator-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
   { id: "iphone-project-chat", title: "Project chat", app: "iPhone", built: "project-chat-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
-  { id: "iphone-result", title: "Result", app: "iPhone", design: { file: "result-ship.html", target: phone("iPhone: Task result page") }, built: "hosted-iphone", test: "RenderResultTests", note: "the page as the app shows it" },
+  { id: "iphone-result", title: "Result", app: "iPhone", design: { file: "result-ship.html", target: phone("iPhone: Task result page") }, built: "fresh-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it, in its fresh state" },
   { id: "iphone-sent-back", title: "Result: sent back", app: "iPhone", design: { file: "sent-back.html", target: phone("iPhone: Task result page after sending back") }, built: "sent-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it" },
   { id: "iphone-schedules", title: "Schedules", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Schedules list") }, built: "schedules-iphone", test: "RenderSchedulesTests" },
   { id: "iphone-settings", title: "Settings (notifications switch, push off)", app: "iPhone", built: "phone-more-off", test: "RenderPhoneShellTests", note: "the iPhone has no settings screen of its own: the switch sits on More" },
@@ -134,6 +134,8 @@ const script = (d: Design, mode: "measure" | "shoot", w = 0, h = 0) => `<script>
 addEventListener("load", async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await document.fonts.ready;
+  ${d.css ? `document.head.insertAdjacentHTML("beforeend", "<style>" + ${JSON.stringify(d.css)} + "</style>");` : ""}
+  ${d.hide ? `document.querySelectorAll(${JSON.stringify(d.hide)}).forEach((e) => (e.style.display = "none"));` : ""}
   ${d.click ? `document.querySelector(${JSON.stringify(d.click)})?.click(); await sleep(300);` : ""}
   const el = document.querySelector(${JSON.stringify(d.target)});
   if (!el) { document.title = "NOTFOUND"; return; }
@@ -205,6 +207,14 @@ const known: string[] = [
   "iPhone panes (Costs, Board, Work and the rest) are drawn without the design's header and tab bar.",
   "Type weight: the built text can look heavier than the design's. The mapping is right in the code (regular text uses Inter Regular, a test checks the faces register), so the weight is not mislabelled; the extra heaviness is probably the Mac's text smoothing and the 2x-to-1x downscale of the renders. Not verified further.",
   "iPhone Project chat render: the first message bubble draws over the title row. Inferred to be an artifact of drawing a scrolling view in the simulator render, not checked in the running app.",
+  "Screenshot thumbnails on the Result page are empty placeholders in the iPhone render (the pictures come from the hub, which the render has not got). The Mac and fresh-state renders have none.",
+  "Mac sidebar: the app has an extra block of nav rows (Schedules, Work, Board, How it works) and the status filters; the Orchestrator dot is grey where the design's is blue; and a waiting-on-you project reads \"waiting on you\" where the design says \"failed\".",
+  "Mac How it works: the card footers and copy differ from the design on purpose (the hub's real values). The list is in design/juice/MANIFEST.md, under \"Differences from the design\".",
+  "Mac Settings: the render has no title bar, and shows 3 updates where the design has 5.",
+  "Mac Schedules: the app has an extra Day picker in the sheet, and the last-run details are shorter than the design's.",
+  "\"Before sending\": the Send back box has its own section here instead of sitting inside the page render. The app's box is about 400 pt wide; the design's is 776 px wide, so the render shows it centred in a 776 px frame.",
+  "Missing orchestrator-design states: Atlas queued, Orchard waiting and Abacus failed project views, and the design's Inbox view inside the orchestrator window, are not rendered (only Kiln working and Demo done are).",
+  "Time: the renders use times relative to the moment of the run, so the \"x min ago\" texts hold still. Two things can't be held: the clock time on a message bubble (for example \"8:01 PM\" on the orchestrator's first message) follows the wall clock, and Updates notes and the Claude Code chats list read the real clock inside the views, so they cannot be given the fixed 2026-12-07 date the Inbox and Schedules renders use.",
   "Not built at all: the message box with attachments, Connected tools, Your rules and skills (all in setup-schedules-phone.html), the Ship recipe sheet and the lock-screen notification (system UI).",
   "No design for: the Claude Code chats list and chat, the question with pictures, the iPhone project chat, and the iPhone Settings (the switch sits on More).",
 ];

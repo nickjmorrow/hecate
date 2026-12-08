@@ -55,7 +55,7 @@ func fxChatMessage(_ id: String, _ from: String, _ text: String, _ ago: Int, det
 }
 
 func fxEvent(_ seq: Int, _ kind: String, _ data: String, task: String = "t1") throws -> HubEvent {
-    try fxDecode(HubEvent.self, #"{"seq":\#(seq),"at":"2026-12-07T11:\#(String(format: "%02d", seq)):00Z","taskId":"\#(task)","kind":"\#(kind)","data":\#(data)}"#)
+    try fxDecode(HubEvent.self, #"{"seq":\#(seq),"at":"\#(fxAgo(Double(40 - seq)))","taskId":"\#(task)","kind":"\#(kind)","data":\#(data)}"#)
 }
 
 func fxFeed(_ project: String, _ events: [HubEvent]) -> ConversationFeed {
@@ -110,7 +110,7 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
 
     /// Draws a view in an offscreen window (it scrolls and has sheets and navigation, which an image renderer cannot draw).
     @MainActor
-    private func hosted(_ view: some View, _ size: CGSize, _ name: String, _ dir: String, wait: TimeInterval = 0.6) throws {
+    func hosted(_ view: some View, _ size: CGSize, _ name: String, _ dir: String, wait: TimeInterval = 0.6) throws {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).environment(\.colorScheme, .dark))
         host.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -129,7 +129,7 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         try fxDecode(InboxItem.self, """
         {"id":"\(id)","projectId":"\(project)","kind":"question","title":"\(title)","detail":"\(detail)","command":null,
          "options":[{"label":"Keep hand-rolled","text":"Stay on the lexer."},{"label":"Use tree-sitter","text":"Switch to tree-sitter."}],
-         "defaultLabel":"Use tree-sitter","status":"open","answer":null,"usedDefault":false,"createdAt":"\(fxAgo(8))","answeredAt":null}
+         "defaultLabel":"Use tree-sitter","status":"open","answer":null,"usedDefault":false,"createdAt":"2026-12-07T11:58:00.000Z","answeredAt":null}
         """)
     }
 
@@ -257,9 +257,9 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
 
         // Claude Code chats in a project: the list, and one chat with the line where outside changes begin.
         let chats = try fxDecode([ClaudeChat].self, """
-        [{"id":"c1","title":"Why the importer drops trailing commas","lastActivity":"2026-12-07T11:30:00Z","branch":"main","busy":null,"changedOutside":true,"hecate":false,"command":"cd ~/Projects/kiln && claude --resume c1"},
-         {"id":"c2","title":"Plan the settings panel","lastActivity":"2026-12-06T16:00:00Z","branch":"main","busy":"Open in another terminal","changedOutside":false,"hecate":false,"command":"cd ~/Projects/kiln && claude --resume c2"},
-         {"id":"c3","title":"Rename the config keys","lastActivity":"2026-11-28T10:00:00Z","branch":null,"busy":null,"changedOutside":false,"hecate":true,"command":"cd ~/Projects/kiln && claude --resume c3"}]
+        [{"id":"c1","title":"Why the importer drops trailing commas","lastActivity":"\(fxAgo(30))","branch":"main","busy":null,"changedOutside":true,"hecate":false,"command":"cd ~/Projects/kiln && claude --resume c1"},
+         {"id":"c2","title":"Plan the settings panel","lastActivity":"\(fxAgo(20 * 60))","branch":"main","busy":"Open in another terminal","changedOutside":false,"hecate":false,"command":"cd ~/Projects/kiln && claude --resume c2"},
+         {"id":"c3","title":"Rename the config keys","lastActivity":"\(fxAgo(9 * 1440))","branch":null,"busy":null,"changedOutside":false,"hecate":true,"command":"cd ~/Projects/kiln && claude --resume c3"}]
         """)
         let store = fxStore(board: board, inbox: [])
         try hosted(ChatListA(chats: chats, problem: nil) { _ in }.environment(store), CGSize(width: 420, height: 230), "chats-list-mac", dir)
