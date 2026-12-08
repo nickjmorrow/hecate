@@ -18,7 +18,7 @@ import {
   type SettingSource,
   type StopHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
-import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
+import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { joinReasons } from "../shared/sentences.ts";
 import { taskDiff } from "./diff.ts";
 import { runProof } from "./proof.ts";
@@ -26,7 +26,8 @@ import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readC
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
-import { OWN_REPO, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
+import { OWN_REPO, assertOwnGit, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
+import { chatBranch, cloneFence, openClone } from "./chatclone.ts";
 import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
 import { SECRETISH, refreshOwnerSetup } from "./setup-sync.ts";
 import { configConfinement } from "./private-paths.ts";
@@ -70,6 +71,8 @@ export interface RunnerSettings {
   maxSendBacks: number;
   /** Hecate's own checkout, whose tasks work in a clone (null: none; unset: the one this runner runs from). */
   ownRepo?: string | null;
+  /** Where build chats' clones of their projects live (the config's clonesDir). */
+  clonesDir: string;
   /** Commit passed tasks as this identity, unsigned, instead of the repo's own (off unless the config sets it). */
   agentCommitIdentity?: { name: string; email: string } | null;
   /** Work time a task may take in all (waiting for him does not count). */
@@ -476,7 +479,8 @@ function oneLine(text: string, max = 160): string {
 /** Runs one SDK session and turns its messages into hub events. */
 async function runSession(
   s: RunnerSettings,
-  ctx: { project: Project; task: Task; hubSessionId: string; role: "worker" | "verifier"; model: ModelPick },
+  /** `fence`: folders it may never write besides the private paths (for a chat's clone: his folder and the other clones). */
+  ctx: { project: Project; task: Task; hubSessionId: string; role: "worker" | "verifier"; model: ModelPick; fence?: string[] },
   prompt: string,
   opts: {
     resume: string | null;
@@ -684,7 +688,7 @@ async function runSession(
         Stop: [{ hooks: [stop], timeout: 2 * 15 * 60 + 60 }],
       },
       canUseTool: role === "worker" ? canUseTool : undefined,
-      ...confinement(opts.chat ? { ...s, privatePaths: chatPrivatePaths(s.privatePaths, opts.chat.configDir) } : s, setupReadable(setupDir), projectHecate(project.path), opts.chat ? undefined : configConfinement(s.home)),
+      ...confinement(opts.chat ? { ...s, privatePaths: chatPrivatePaths(s.privatePaths, opts.chat.configDir) } : s, setupReadable(setupDir), [...projectHecate(project.path), ...(ctx.fence ?? [])], opts.chat ? undefined : configConfinement(s.home)),
       abortController: opts.abort,
     },
   });
@@ -806,7 +810,25 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       return;
     }
   }
-  if (isSelf) {
+  // A chat with a folder of its own: every turn works in the chat's clone (made on its first), never in his folder.
+  // The agent, the check, the verifier, the commit and the diff all happen there, and the worker's sandbox is kept
+  // out of his folder and every other clone.
+  let fence: string[] = [];
+  const projectChat = task.chatId ? await hub.call<ProjectChat>("GET", `/v1/chats/${encodeURIComponent(task.chatId)}`) : null;
+  const inClone = !!projectChat && !projectChat.inPlace;
+  if (inClone) {
+    try {
+      const made = openClone(s.clonesDir, listed, projectChat!);
+      if (projectChat!.workDir !== made.path || projectChat!.branch !== made.branch) {
+        await hub.call("PUT", `/v1/chats/${encodeURIComponent(projectChat!.id)}/clone`, { workDir: made.path, branch: made.branch });
+      }
+      project = { ...listed, path: made.path };
+      fence = cloneFence(listed.path, s.clonesDir, made.path);
+    } catch (e) {
+      await hub.event({ ...base, kind: "task_failed", data: { reason: `Hecate couldn't make the chat's copy of the project: ${oneLine(String(e instanceof Error ? e.message : e))}` } });
+      return;
+    }
+  } else if (isSelf) {
     try {
       project = { ...listed, path: workCopy(listed.path, task.id) };
     } catch (e) {
@@ -814,6 +836,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       return;
     }
   }
+  /** In a copy (a chat's clone, or Hecate's own repo's task clone), throws unless its .git is still its own. */
+  const copyGitOwn = () => {
+    if (inClone || isSelf) assertOwnGit(project.path);
+  };
   // His MCP servers switched on for this project (none for a turn of his chat). Unknown when the hub can't say: none.
   const tools: ToolChoice[] = chat
     ? []
@@ -921,7 +947,17 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     // His attached files go into the project on every run (a resumed one finds them there); the task's own are named
     // in its first prompt, a message's when that message is handed over.
     const files = await fetchAttachments(hub, task.id).catch((e) => (s.log(`[${project.id}] could not fetch the task's files: ${e instanceof Error ? e.message : e}`), []));
-    const written = writeAttachments(project.path, task.id, files);
+    // In a copy nothing is written under .git (its exclude line was written when it was made); a .git that is no
+    // longer its own still stops the turn here, before anything is written into the copy at all.
+    if (files.length) {
+      try {
+        copyGitOwn();
+      } catch (e) {
+        await hub.event({ ...base, kind: "task_failed", data: { reason: `Hecate stopped before writing into the copy: ${oneLine(String(e instanceof Error ? e.message : e))}` } });
+        return;
+      }
+    }
+    const written = writeAttachments(project.path, task.id, files, undefined, inClone || isSelf);
     const own = new Set(files.filter((f) => f.messageId === null).map((f) => f.name));
     const note = attachmentNote(written.filter((w) => own.has(w.name)).map((w) => w.path));
     if (note) prompt += `\n\n${note}`;
@@ -962,7 +998,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // Cost is recorded turn by turn as the running total grows, so a crash loses at most the turn in progress.
       let last: number | null = null;
       let spent = 0;
-      const r = await runSession(s, { project, task, hubSessionId: worker.id, role: "worker", model: workerModel }, prompt, {
+      const r = await runSession(s, { project, task, hubSessionId: worker.id, role: "worker", model: workerModel, fence }, prompt, {
         resume: sdkSessionId,
         budgetUsd: budget.remainingUsd,
         abort,
@@ -1139,7 +1175,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           await gitSummary(s, project.path),
         ].join("\n");
         const review = async (sessionId: string) => {
-          const v = await runSession(s, { project, task, hubSessionId: sessionId, role: "verifier", model: verifierModel }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
+          const v = await runSession(s, { project, task, hubSessionId: sessionId, role: "verifier", model: verifierModel, fence }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
           await hub.cost({ ...base, sessionId, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: v.model ?? verifierModel.model, paidBy: v.paidBy });
           await hub.event({ ...base, sessionId, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd ?? 0, isError: v.isError } });
           return v;
@@ -1186,11 +1222,14 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         const who = s.agentCommitIdentity ? { ...s.agentCommitIdentity, signing: null } : (state.start.who ?? { name: null, email: null, signing: null });
         const made = await commitTask(s, project.path, own, start.commit, subject, who);
         // Hecate's own code comes back from its clone as a branch, merged only into a clean checkout.
-        const landed = isSelf && made.commit && start.commit ? await land(listed.path, project.path, task.id, start.commit, s) : null;
+        // A chat's clone keeps its commits on the chat's branch for the chat's later turns; it comes back only by landing.
+        const taskCopy = isSelf && !inClone;
+        const landed = taskCopy && made.commit && start.commit ? await land(listed.path, project.path, task.id, start.commit, s) : null;
         // Nothing to bring back (no changes): its clone goes; work left uncommitted stays in the clone for him.
-        if (isSelf && !made.commit && !made.problem) removeCopy(project.path);
-        const self = isSelf ? { branch: landed?.branch ?? null, merged: landed?.merged ?? false, landNote: landed?.note ?? (made.problem ? `Its work is in ${project.path}.` : "It changed nothing.") } : {};
-        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done.", commit: made.commit, ...(made.problem ? { commitProblem: made.problem } : {}), ...self } });
+        if (taskCopy && !made.commit && !made.problem) removeCopy(project.path);
+        const self = taskCopy ? { branch: landed?.branch ?? null, merged: landed?.merged ?? false, landNote: landed?.note ?? (made.problem ? `Its work is in ${project.path}.` : "It changed nothing.") } : {};
+        const inChat = inClone ? { chatId: projectChat!.id, chatBranch: projectChat!.branch ?? chatBranch(projectChat!.id) } : {};
+        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done.", commit: made.commit, ...(made.problem ? { commitProblem: made.problem } : {}), ...self, ...inChat } });
         return;
       }
       // The same failure after a fix is a loop: stop rather than spend another round. After the last round, he is
@@ -1281,7 +1320,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   async function withFiles(m: { id: string; text: string }): Promise<string> {
     try {
       const files = await fetchAttachments(hub, task.id, m.id);
-      const note = attachmentNote(writeAttachments(project.path, task.id, files).map((w) => w.path));
+      // The worker is live here and may be rewriting its copy's .git, so no check of it could hold until a write:
+      // in a copy nothing outside the sandbox writes under .git at all, only the files into .hecate/ (each guarded).
+      const note = attachmentNote(writeAttachments(project.path, task.id, files, undefined, inClone || isSelf).map((w) => w.path));
       return note ? `${m.text}\n\n${note}` : m.text;
     } catch (e) {
       s.log(`[${project.id}] could not write the files attached to a message: ${e instanceof Error ? e.message : e}`);
@@ -1347,6 +1388,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   async function firstState(): Promise<TaskState> {
     const files = checkedBy ? readCheckFiles(project.path, checkedBy) : null;
     const start = await startPoint(s, project.path);
+    // The identity is read by git outside the sandbox: in a copy, only from its own .git.
+    if (start.commit !== null) copyGitOwn();
     return { start: { commit: start.commit, dirty: [...start.dirty], who: start.commit === null ? null : repoIdentity(project.path) }, checkFiles: toPairs(files), round: 0, park: null, interrupted: false, interrupts: 0 };
   }
 

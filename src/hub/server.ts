@@ -14,13 +14,14 @@ import { detectCheck, idFor, orchestratorRoutes } from "./orchestrator.ts";
 import { busyReason, chatInfo, claudeDir, listChats, newestChat, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
 import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf, sweep, type Status } from "./status.ts";
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
+import { chatCopyFor, safeId } from "../runner/chatclone.ts";
 import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { resultRoutes } from "./results.ts";
 import { pushRoutes, type PushOptions } from "./push.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes, trackAutoShip } from "./ship.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setupView } from "./setup.ts";
 import { graphView } from "./graph.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
@@ -295,6 +296,32 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       projectChats: store.projectChats(project.id),
     };
   });
+  /**
+   * A new build chat with a folder of its own (a clone of the project, made by the runner on its first turn), so its
+   * work runs beside the project's other chats. His devices only: the orchestrator gets no way to this yet. Tasks join
+   * it with chatId.
+   */
+  route("POST", "/v1/projects/:id/chats", ["app"], (_r, b, p) => {
+    const project = projectOr404(p.id);
+    if (b.kind !== "build") fail(400, "kind must be build (the only kind of chat made here yet)");
+    const title = typeof b.title === "string" ? b.title.trim() : "";
+    if (!title || title.length > 120) fail(400, "title is required, at most 120 characters");
+    // Its clone is taken from the project's committed HEAD: a folder that isn't a git repository has none.
+    if (!existsSync(join(project.path, ".git"))) fail(409, `${project.name} isn't a git repository, so a chat can't have a copy of its own`);
+    return store.addChat({ projectId: project.id, kind: "build", title, inPlace: false, startedBy: "owner" }, config);
+  });
+  /** A chat, for the app and for the runner as it starts the chat's turn (where it works). */
+  route("GET", "/v1/chats/:id", ["app", "runner"], (_r, _b, p) => store.chat(p.id) ?? fail(404, "no such chat"));
+  /** The runner records the clone it made for a chat (or, with null, that it removed it). */
+  route("PUT", "/v1/chats/:id/clone", ["runner"], (_r, b, p) => {
+    if (b.workDir !== null && typeof b.workDir !== "string") fail(400, "workDir must be a path or null");
+    if (b.branch != null && (typeof b.branch !== "string" || !/^hecate\/[0-9a-z-]{1,64}$/.test(b.branch))) fail(400, "branch must be hecate/<chat id>");
+    return store.setChatClone(p.id, b.workDir, b.branch ?? null, (projectId, chatId) => chatCopyFor(expand(config.clonesDir), projectId, chatId));
+  });
+  /** He closes a chat with a folder of its own; the runner removes its clone once nothing in it can land. */
+  route("POST", "/v1/chats/:id/close", ["app"], (_r, _b, p) => store.closeChat(p.id));
+  /** What the runner looks after in the clones folder. */
+  route("GET", "/v1/clones", ["runner"], () => ({ chats: store.cloneChats() }));
   route("GET", "/v1/projects/:id/chats/:sid", ["app"], async (_r, _b, p) => {
     const project = projectOr404(p.id);
     const info = await chatOr404(project.path, p.sid);
@@ -394,7 +421,11 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("POST", "/v1/projects/suggestions/refresh", ["app"], async () => ({ made: await sweep(store, config.inactiveAfterDays, chatAt) }));
 
   route("GET", "/v1/projects/:id", ["app", "runner"], (_r, _b, p) => store.project(p.id) ?? fail(404, "no such project"));
-  route("PUT", "/v1/projects/:id", ["app"], (_r, b, p) => store.upsertProject({ ...b, id: p.id }));
+  route("PUT", "/v1/projects/:id", ["app"], (_r, b, p) => {
+    // An id names folders (a chat's clone lives under it): lower-case letters, digits and dashes only, never `..`.
+    if (!safeId(p.id) || !/^[a-z0-9][a-z0-9-]*$/.test(p.id)) fail(400, "a project's id is lower-case letters, digits and dashes");
+    return store.upsertProject({ ...b, id: p.id });
+  });
   route("GET", "/v1/projects/:id/events", ["app", "runner"], (_r, _b, p, url) => {
     const latest = url.searchParams.get("latest");
     if (latest === null) return store.events(p.id, Number(url.searchParams.get("after") ?? 0));

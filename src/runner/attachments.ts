@@ -71,14 +71,21 @@ function realDir(p: string): boolean {
 /**
  * Writes the files into the project; returns the paths (in the project) of those now there with his content. A
  * file already there with other content is left alone and not named.
+ *
+ * `copy`: the project is a copy an agent works in (a chat's clone, a task clone of Hecate's own repo). Its .git is
+ * then never touched: the agent may be rewriting it while this runs (a message's files arrive mid-session), and a
+ * `.git` or `.git/info` swapped for a link between any check and the write would send the exclude line into his
+ * repository or another clone. A copy's exclude line was written when it was made, before any agent ran in it.
  */
-export function writeAttachments(projectPath: string, taskId: string, files: { name: string; data: string }[], beforeOpen?: () => void): { name: string; path: string }[] {
+export function writeAttachments(projectPath: string, taskId: string, files: { name: string; data: string }[], beforeOpen?: () => void, copy = false): { name: string; path: string }[] {
   if (!files.length || !/^[0-9a-f-]{8,64}$/i.test(taskId)) return [];
-  try {
-    excludeHecate(projectPath);
-  } catch (e) {
-    // Not fatal: untracked attachments are still left out of the changed files, and committing them fails the task.
-    console.error(`[attachments] .hecate/ not added to git's exclude file: ${e instanceof Error ? e.message : e}`);
+  if (!copy) {
+    try {
+      excludeHecate(projectPath);
+    } catch (e) {
+      // Not fatal: untracked attachments are still left out of the changed files, and committing them fails the task.
+      console.error(`[attachments] .hecate/ not added to git's exclude file: ${e instanceof Error ? e.message : e}`);
+    }
   }
   const parts = [".hecate", "attachments", taskId];
   let dir = projectPath;
@@ -165,6 +172,9 @@ function excludeFile(projectPath: string): string | null {
   return realDir(info) ? join(info, "exclude") : null;
 }
 
+/** The lines that leave his attachments out of git (in his folder by excludeHecate; in a copy when it is made). */
+export const HECATE_EXCLUDE = "# Hecate's own files (his attachments): never committed\n/.hecate/\n";
+
 /** Adds `.hecate/` to the exclude file git reads for this repo, unless it is there. */
 export function excludeHecate(projectPath: string): void {
   const file = excludeFile(projectPath);
@@ -179,7 +189,7 @@ export function excludeHecate(projectPath: string): void {
   if (text.split("\n").some((l) => /^\/?\.hecate(\/\*?)?\s*$/i.test(l.trim()))) return;
   const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o644);
   try {
-    writeSync(fd, `${text && !text.endsWith("\n") ? "\n" : ""}# Hecate's own files (his attachments): never committed\n/.hecate/\n`);
+    writeSync(fd, `${text && !text.endsWith("\n") ? "\n" : ""}${HECATE_EXCLUDE}`);
   } finally {
     closeSync(fd);
   }

@@ -5,8 +5,10 @@
 // clone. A clone and not a git worktree: everything git writes for the task stays inside the clone, and the clone's
 // .git (which the agent can write) is never read by git running outside the sandbox.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { HECATE_EXCLUDE } from "./attachments.ts";
 import { SAFE_GIT, sandboxedExec } from "./check.ts";
 
 /**
@@ -41,30 +43,106 @@ const gitHere = (own: string, args: string[]) => execFileSync("/usr/bin/git", ["
  * and signing settings are copied into it, as they come from his global config, which tasks' git doesn't read.
  */
 export function workCopy(own: string, taskId: string): string {
-  const copy = copyFor(real(own), taskId);
-  if (existsSync(join(copy, ".git"))) return copy;
-  removeCopy(copy);
   mkdirSync(join(own, ".worktrees"), { recursive: true });
-  // No hardlinks: the agent may write anything in its clone, and a shared object file would reach this repo.
-  execFileSync("/usr/bin/git", [...SAFE_GIT, "clone", "--quiet", "--no-hardlinks", "--no-local", own, copy], { timeout: 120_000, stdio: "ignore" });
-  const g = (args: string[]) => execFileSync("/usr/bin/git", ["-C", copy, ...args], { timeout: 60_000, stdio: "ignore" });
-  g(["checkout", "--quiet", "-B", branchFor(taskId)]);
-  for (const key of ["user.name", "user.email", "commit.gpgsign", "gpg.format", "user.signingkey", "gpg.ssh.program", "gpg.program"]) {
-    let value = "";
-    try {
-      value = gitHere(own, ["config", "--get", key]);
-    } catch {
-      continue; // not set
+  return cloneRepo(own, copyFor(real(own), taskId), branchFor(taskId), (copy) => {
+    // Its packages are this checkout's (read-only to the agent: the sandbox writes only inside the clone). The link
+    // is never committed: excluded here, and a branch holding node_modules is never merged.
+    if (existsSync(join(own, "node_modules")) && !existsSync(join(copy, "node_modules"))) {
+      symlinkSync(join(own, "node_modules"), join(copy, "node_modules"));
+      appendFileSync(join(copy, ".git", "info", "exclude"), "\nnode_modules\n");
     }
-    if (value) g(["config", key, value]);
+  });
+}
+
+/**
+ * A clone of `source`'s committed HEAD at `dest`, on `branch`, with his commit identity and signing settings copied in
+ * (they come from his global config, which tasks' git doesn't read). `source` is only read: nothing is checked out,
+ * stashed or written there. The clone is made under a temporary name beside `dest` and renamed into place only when
+ * whole, `prepare` (a setup step) included, so a runner killed mid-clone never leaves a half clone under `dest`; a
+ * temporary copy left by a runner that is gone is removed before the next try. A clone already at `dest` is kept as it
+ * is (a resumed task, a chat's next turn).
+ */
+export function cloneRepo(source: string, dest: string, branch: string, prepare?: (copy: string) => void): string {
+  if (existsSync(join(dest, ".git"))) return dest;
+  removeCopy(dest); // not a clone: something half made by an older version
+  mkdirSync(dirname(dest), { recursive: true });
+  removeDeadTemps(dest);
+  const temp = `${dest}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  try {
+    // No hardlinks: the agent may write anything in its clone, and a shared object file would reach the source.
+    execFileSync("/usr/bin/git", [...SAFE_GIT, "clone", "--quiet", "--no-hardlinks", "--no-local", source, temp], { timeout: 120_000, stdio: "ignore" });
+    const g = (args: string[]) => execFileSync("/usr/bin/git", ["-C", temp, ...args], { timeout: 60_000, stdio: "ignore" });
+    g(["checkout", "--quiet", "-B", branch]);
+    // His attachments' folder is left out of git here, once, while the clone is still only the runner's: once an agent
+    // runs in it, its .git is the agent's to rewrite, so the runner never writes under it again (see writeAttachments).
+    appendFileSync(join(temp, ".git", "info", "exclude"), `\n${HECATE_EXCLUDE}`);
+    for (const key of ["user.name", "user.email", "commit.gpgsign", "gpg.format", "user.signingkey", "gpg.ssh.program", "gpg.program"]) {
+      let value = "";
+      try {
+        value = gitHere(source, ["config", "--get", key]);
+      } catch {
+        continue; // not set
+      }
+      if (value) g(["config", key, value]);
+    }
+    prepare?.(temp);
+    renameSync(temp, dest);
+  } finally {
+    removeCopy(temp); // gone after the rename; what a failed try left otherwise
   }
-  // Its packages are this checkout's (read-only to the agent: the sandbox writes only inside the clone). The link is
-  // never committed: excluded here, and a branch holding node_modules is never merged.
-  if (existsSync(join(own, "node_modules")) && !existsSync(join(copy, "node_modules"))) {
-    symlinkSync(join(own, "node_modules"), join(copy, "node_modules"));
-    appendFileSync(join(copy, ".git", "info", "exclude"), "\nnode_modules\n");
+  return dest;
+}
+
+/**
+ * Refuses (throws) unless a clone's git folder is its own: `.git` a real folder (not a link, not a `.git` file naming
+ * another repository's folder) that lies inside the clone, with no `commondir` or `info` leading elsewhere. The agent
+ * may write anything in its clone, `.git` included, so this is checked at the start of a turn, before the runner
+ * writes his files into the clone or reads the commit identity from it: a swapped `.git` would otherwise point git at
+ * his own repository or another clone. A check can't hold while a worker is live, so the runner never writes under a
+ * clone's `.git` after making it (writeAttachments' `copy`).
+ */
+export function assertOwnGit(copy: string): void {
+  const top = real(copy);
+  const git = join(copy, ".git");
+  const st = lstatSync(git, { throwIfNoEntry: false });
+  if (!st?.isDirectory() || st.isSymbolicLink()) throw new Error("the copy's .git is not a folder of its own (replaced by a file or a link)");
+  const inside = (p: string) => {
+    const r = real(p);
+    return r.startsWith(top + "/");
+  };
+  if (!inside(git)) throw new Error("the copy's .git leads outside it");
+  if (lstatSync(join(git, "commondir"), { throwIfNoEntry: false })) throw new Error("the copy's .git names another git folder (commondir)");
+  const info = join(git, "info");
+  const ist = lstatSync(info, { throwIfNoEntry: false });
+  if (ist && (!ist.isDirectory() || !inside(info))) throw new Error("the copy's .git/info leads outside it");
+  const exclude = join(info, "exclude");
+  const est = lstatSync(exclude, { throwIfNoEntry: false });
+  if (est && !est.isFile()) throw new Error("the copy's .git/info/exclude is not a plain file");
+  const config = lstatSync(join(git, "config"), { throwIfNoEntry: false });
+  if (config && !config.isFile()) throw new Error("the copy's .git/config is not a plain file");
+}
+
+/** Temporary clones beside `dest` whose maker has exited (a runner killed mid-clone): removed, never one still being made. */
+function removeDeadTemps(dest: string): void {
+  const prefix = `${basename(dest)}.tmp-`;
+  let names: string[] = [];
+  try {
+    names = readdirSync(dirname(dest));
+  } catch {
+    return;
   }
-  return copy;
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const pid = Number(name.slice(prefix.length).split("-")[0]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    try {
+      process.kill(pid, 0);
+      continue; // still running
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ESRCH") continue;
+    }
+    removeCopy(join(dirname(dest), name));
+  }
 }
 
 export interface Landed {

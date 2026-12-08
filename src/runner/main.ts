@@ -16,6 +16,7 @@ import { haikuClassifier } from "./classify.ts";
 import { RULES, type Classifier } from "../shared/models.ts";
 import { Billing } from "./billing.ts";
 import { runShip, type Lookup } from "./ship.ts";
+import { sweepClones } from "./chatclone.ts";
 import { refreshOwnerSetup } from "./setup-sync.ts";
 import { homePrivatePaths, homeSecretMatches, setConfigAllow, userHome } from "./private-paths.ts";
 import type { Ship, ShipRun } from "../shared/types.ts";
@@ -26,6 +27,8 @@ const MODEL_LIST_RETRY_MS = 60_000;
 const ORCH_LOOK_MS = 3000;
 /** Ships run at once (each in a different project). */
 const MAX_SHIPS = 2;
+/** How often the chats' clones are looked after. */
+const CLONE_SWEEP_MS = 60_000;
 
 /** An empty folder the model list and the classifier run in (they read and write nothing there). */
 function modelsDir(): string {
@@ -64,6 +67,8 @@ export interface StartRunner {
   classifiers?: Classifier[];
   /** Hecate's own checkout, whose tasks work in a clone (default: the one this runs from). */
   ownRepo?: string | null;
+  /** Where build chats' clones live (the config's clonesDir; default its default). */
+  clonesDir?: string;
   /** The orchestrator agent: its token (for its tools only). Left out, it does not run. */
   orchestrator?: { token: string };
   /** When the orchestrator's conversation is summarised or started afresh (default: the config's defaults). */
@@ -124,6 +129,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
     maxSendBacks: (o.maxRounds ?? 3) - 1,
     agentCommitIdentity: o.agentCommitIdentity ?? null,
     ownRepo: o.ownRepo,
+    clonesDir: o.clonesDir ?? expand(DEFAULTS.clonesDir),
     runLimitMs: o.runLimitMs ?? 60 * 60_000,
     idleLimitMs: o.idleLimitMs ?? 20 * 60_000,
     controlMs: o.pollMs ?? 1000,
@@ -136,6 +142,17 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
   const ticking = new Set<Promise<void>>();
 
   let ready = false;
+  // Chats' clones: a closed chat's goes once nothing in it can land; open chats' stay for their next turn, across
+  // restarts. Looked at when the runner comes up and every minute after.
+  const keptClones = new Set<string>();
+  let sweeping: Promise<unknown> | null = null;
+  const sweep = () => {
+    if (sweeping || stopped) return;
+    sweeping = sweepClones(hub, settings, keptClones)
+      .catch((e) => log(`could not look after the chats' copies: ${e instanceof Error ? e.message : e}`))
+      .finally(() => (sweeping = null));
+  };
+  const sweepTimer = setInterval(() => ready && sweep(), CLONE_SWEEP_MS);
   const beat = () => hub.heartbeat().catch(() => {});
   beat();
   const heartbeat = setInterval(beat, 10_000);
@@ -154,6 +171,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
         void reportModels();
         // His rules and skills, copied now so the app can show them before the first task (and again before each session).
         if (o.env.CLAUDE_CONFIG_DIR) void refreshOwnerSetup(hub, o.env.CLAUDE_CONFIG_DIR).catch((e) => log(`could not copy his rules and skills: ${e instanceof Error ? e.message : e}`));
+        sweep();
       } catch {
         return; // hub not up yet
       }
@@ -241,11 +259,13 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
       stopped = true;
       clearInterval(poll);
       clearInterval(heartbeat);
+      clearInterval(sweepTimer);
       if (orchPoll) clearInterval(orchPoll);
       orchAbort.abort();
       for (const r of [...running.values(), ...shipping.values()]) r.abort.abort();
       await Promise.all([...running.values(), ...shipping.values()].map((r) => r.done));
       await orchBusy;
+      await sweeping;
     },
   };
 }
@@ -294,6 +314,7 @@ if (import.meta.main) {
     maxRounds: config.maxRounds,
     maxParallel: config.maxConcurrent,
     agentCommitIdentity: config.agentCommitIdentity,
+    clonesDir: expand(config.clonesDir),
     orchestrator: { token: orchestratorToken() },
     orchestratorMemory: memorySettings(config),
     // The stand-in model plays scripted sessions: a classifier call would take one of their turns.

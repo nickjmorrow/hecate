@@ -6,7 +6,7 @@ import type { UpdateNote } from "./updates.ts";
 import { DEFAULTS, type ChatLimits } from "./config.ts";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, existsSync, linkSync, openSync, readdirSync, renameSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, linkSync, lstatSync, openSync, readdirSync, renameSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   CHAT_ENDS,
@@ -559,7 +559,12 @@ export class Store {
       this.db.prepare("VACUUM INTO ?").run(temp);
       chmodSync(temp, 0o600);
       // Another start may have migrated between the look above and the copy: then its copy is the one from before.
-      if (!wholeCopy(temp, true)) return;
+      // Any other reason means the copy couldn't be taken: the migration goes on, but the log says so.
+      if (!wholeCopy(temp, true)) {
+        const migrated = (this.db.prepare("PRAGMA table_info(tasks)").all() as Row[]).some((c) => c.name === "chat_id");
+        if (!migrated) console.error(`db: the copy of the database taken before adding chats did not read back as whole; going on without ${copy}`);
+        return;
+      }
       // A link never replaces: when two starts race, the first whole copy keeps the name and the second is dropped.
       try {
         linkSync(temp, copy);
@@ -1023,7 +1028,8 @@ export class Store {
    * asked is settled; until then it keeps its chat's place but not a runner's (limits.maxConcurrent counts running
    * tasks only). A task in his own folder (an in-place chat, or no chat yet) runs alone in its project, so two never
    * work on the same files. Chats with a folder of their own may run beside each other, one task per chat, at most
-   * limits.chatsPerProject build and artifact chats per project and limits.askChats ask chats in all.
+   * limits.chatsPerProject build and artifact chats per project and limits.askChats ask chats in all. A task queued in
+   * his folder stops new turns of those chats from starting in its project, so it never waits behind a stream of them.
    */
   claimTask(limits: ChatLimits = DEFAULTS): Task | null {
     return this.tx(() => {
@@ -1045,6 +1051,12 @@ export class Store {
                THEN NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND o.id != t.id AND ${holding("o")})
                ELSE NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND ${inPlace("o")} AND ${holding("o")})
                  AND NOT EXISTS (SELECT 1 FROM tasks o WHERE o.chat_id = t.chat_id AND o.id != t.id AND ${holding("o")})
+                 -- Fairness: once a task in his folder is queued, no new turn of a chat in its own folder starts in the
+                 -- project, so the ones running drain and his folder's task goes next. A turn already under way (back
+                 -- from his answer, or handed back by a restart) still runs: his folder's task waits for it anyway.
+                 AND (t.state IS NOT NULL OR NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND ${inPlace("o")}
+                   AND o.claimed_at IS NULL AND o.state IS NULL AND o.stop_requested = 0
+                   AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN (${ends}))))
                  AND (c.kind NOT IN ('build','artifact')
                    OR ${chatsHeld("o.project_id = t.project_id AND k.in_place = 0 AND k.kind IN ('build','artifact') AND o.chat_id != t.chat_id")} < :perProject)
              END
@@ -1114,6 +1126,66 @@ export class Store {
         .run(id, x.projectId, x.kind, x.title, x.inPlace ? 1 : 0, x.workDir ?? null, x.branch ?? null, x.model ?? this.project(x.projectId)!.model, x.startedBy ?? "owner", JSON.stringify(x.owns ?? []));
       return this.chat(id)!;
     });
+  }
+
+  /**
+   * Records (or, with null, clears) the folder of a chat that works in its own clone, as the runner made it. One chat
+   * keeps one folder: a different one while it has a folder is refused, and so is one that lies in the project's own
+   * folder (or holds it), where the chat's work would be his.
+   */
+  setChatClone(id: string, workDir: string | null, branch: string | null, place: (projectId: string, chatId: string) => string): ProjectChat {
+    return this.tx(() => {
+      const c = this.chat(id) ?? fail(404, "no such chat");
+      if (c.inPlace) fail(409, "this chat works in the project's own folder");
+      if (workDir === null) {
+        // Forgotten only once it is gone from the disk: a clone the hub no longer names would be one nothing removes.
+        if (c.workDir !== null && lstatSync(c.workDir, { throwIfNoEntry: false })) fail(409, "the chat's clone is still there: remove it first");
+        this.db.prepare("UPDATE chats SET work_dir = NULL WHERE id = ?").run(id);
+        return this.chat(id)!;
+      }
+      // Exactly the chat's own place in the clones folder (by real path), spelled the same: nothing else.
+      let expected: string;
+      try {
+        expected = place(c.projectId, c.id);
+      } catch {
+        return fail(409, "this chat's project can't have a clone");
+      }
+      if (workDir !== expected) fail(409, "workDir must be the chat's own place in the clones folder");
+      if (branch !== null && branch !== `hecate/${c.id}`) fail(409, "branch must be hecate/<chat id>");
+      if (c.workDir !== null && c.workDir !== workDir) fail(409, "the chat already has its folder");
+      const project = this.project(c.projectId)!.path.replace(/\/+$/, "");
+      if (workDir === project || workDir.startsWith(project + "/") || project.startsWith(workDir + "/")) fail(409, "a chat's folder can't lie in the project's own folder");
+      this.db.prepare("UPDATE chats SET work_dir = ?, branch = ? WHERE id = ?").run(workDir, branch, id);
+      return this.chat(id)!;
+    });
+  }
+
+  /** Closes a chat that has no task open (queued, running or waiting for him). Main, his folder's chat, stays open. */
+  closeChat(id: string): ProjectChat {
+    return this.tx(() => {
+      const c = this.chat(id) ?? fail(404, "no such chat");
+      if (c.inPlace) fail(409, "a chat in the project's own folder can't be closed");
+      if (CHAT_ENDS.includes(c.state)) fail(409, `the chat is already ${c.state}`);
+      if (this.db.prepare(`SELECT 1 FROM tasks t WHERE chat_id = ? AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))`).get(id)) {
+        fail(409, "the chat has a task open: stop it or let it finish first");
+      }
+      this.db.prepare("UPDATE chats SET state = 'closed', last_active_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(id);
+      return this.chat(id)!;
+    });
+  }
+
+  /** Chats with folders of their own that are open or still have a folder, with their project's folder: what the runner looks after. */
+  cloneChats(): { id: string; projectId: string; projectPath: string; state: string; workDir: string | null; branch: string | null; openTask: boolean }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT c.*, p.path AS project_path,
+           EXISTS (SELECT 1 FROM tasks t WHERE t.chat_id = c.id AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))) AS open_task
+         FROM chats c JOIN projects p ON p.id = c.project_id
+         WHERE c.in_place = 0 AND (c.work_dir IS NOT NULL OR c.state NOT IN (${chatEnds}))
+         ORDER BY c.created_at, c.rowid`,
+      )
+      .all() as Row[];
+    return rows.map((r) => ({ id: String(r.id), projectId: String(r.project_id), projectPath: String(r.project_path), state: String(r.state), workDir: s(r.work_dir), branch: s(r.branch), openTask: Number(r.open_task) === 1 }));
   }
 
   /** A project's chats, the most recently active first, each with its newest task that has not ended. */
@@ -1618,4 +1690,8 @@ export class HttpError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+function fail(status: number, message: string): never {
+  throw new HttpError(status, message);
 }
