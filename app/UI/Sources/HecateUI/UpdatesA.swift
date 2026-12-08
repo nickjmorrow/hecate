@@ -184,7 +184,7 @@
                     .background(UpdatesLook.card, in: RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous).strokeBorder(UpdatesLook.subtleBorder))
                 }
-                section(OwnerSetupText.title) { OwnerSetupCardA() }
+                section("Your rules and skills", sub: "~/.claude") { OwnerSetupCardA() }
                 section("Recent updates") {
                     VStack(spacing: 0) {
                         if store.updates.isEmpty {
@@ -211,9 +211,14 @@
             }
         }
 
-        private func section(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
+        private func section(_ title: String, sub: String? = nil, @ViewBuilder _ content: () -> some View) -> some View {
             VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(LookA.text(12, .medium)).foregroundStyle(UpdatesLook.label).padding(.horizontal, 2).accessibilityAddTraits(.isHeader)
+                HStack(spacing: 12) {
+                    Text(title).font(LookA.text(12, .medium)).foregroundStyle(UpdatesLook.label).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    if let sub { Text(sub).font(LookA.text(12)).foregroundStyle(LookA.muted) }
+                }
+                .padding(.horizontal, 2)
                 content()
             }
         }
