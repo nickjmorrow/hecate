@@ -13,8 +13,8 @@ public struct RootView: View {
         /// The screen pushed inside More (a link to Work, Board, Costs or How it works opens it).
         @State private var morePath = NavigationPath()
         @State private var keyboardUp = false
-        /// Bumped to pop a tab (Chats, Schedules, Inbox) back to its root when its own tab is picked again.
-        @State private var popped: [PhoneTab: Int] = [:]
+        /// The chats pushed in the Chats tab, popped when its tab is picked again.
+        @State private var chatsPath: [PhoneChatRoute] = []
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #endif
 
@@ -52,9 +52,9 @@ public struct RootView: View {
         private var tabs: some View {
             TabView(selection: $phoneTab) {
                 // The system's bar is hidden, so these symbols are never drawn.
-                Tab("Chats", systemImage: "bubble.left", value: PhoneTab.chats) { PhoneChatsTab().id(popped[.chats, default: 0]) }
-                Tab("Schedules", systemImage: "clock", value: PhoneTab.schedules) { PhoneSchedulesTab().id(popped[.schedules, default: 0]) }
-                Tab("Inbox", systemImage: "tray", value: PhoneTab.inbox) { NavigationStack { InboxView() }.id(popped[.inbox, default: 0]) }
+                Tab("Chats", systemImage: "bubble.left", value: PhoneTab.chats) { PhoneChatsTab(path: $chatsPath) }
+                Tab("Schedules", systemImage: "clock", value: PhoneTab.schedules) { PhoneSchedulesTab() }
+                Tab("Inbox", systemImage: "tray", value: PhoneTab.inbox) { NavigationStack { InboxView() } }
                 Tab("More", systemImage: "ellipsis", value: PhoneTab.more) { PhoneMoreTab(path: $morePath) }
             }
             .toolbarVisibility(.hidden, for: .tabBar)
@@ -68,10 +68,12 @@ public struct RootView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in setKeyboard(false) }
         }
 
-        /// Picking the tab that is already open pops it back to its first screen, as the system's bar does.
+        /// Picking the tab that is already open pops it back to its first screen, as the system's bar does. A tab already
+        /// at its first screen is left alone (Schedules and Inbox open only sheets, which cover the bar).
         private func pick(_ tab: PhoneTab) {
             if tab == phoneTab {
-                if tab == .more { morePath = NavigationPath() } else { popped[tab, default: 0] += 1 }
+                if tab == .more, !morePath.isEmpty { morePath = NavigationPath() }
+                if tab == .chats, !chatsPath.isEmpty { chatsPath = [] }
             }
             phoneTab = tab
         }

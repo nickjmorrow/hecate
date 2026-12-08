@@ -39,7 +39,8 @@ struct FeatherIcon: View {
     }
 }
 
-/// A shape from SVG path strings on a 24 grid (M L H V C A Z, absolute and relative; what Feather uses).
+/// A shape from SVG path strings on a 24 grid (M L H V C A Z, absolute and relative; what the icons use). S, Q, T are not
+/// supported: their numbers are skipped, and a command with too few numbers is dropped, so no string can crash or hang it.
 struct SVGPathShape: Shape {
     let paths: [String]
 
@@ -61,12 +62,40 @@ private struct SVGPathParser {
         var number = ""
         func flush() { if !number.isEmpty { t.append(number); number = "" } }
         for ch in d {
-            if ch.isLetter { flush(); t.append(String(ch)) } else if ch == "-" { flush(); number = "-" } else if ch == " " || ch == "," { flush() } else if ch == ".", number.contains(".") { flush(); number = "." } else { number.append(ch) }
+            let last = number.last
+            let afterExponent = last == "e" || last == "E"
+            if ch == "e" || ch == "E", let last, last.isNumber || last == "." {
+                number.append(ch) // 1e-5: the exponent belongs to the number
+            } else if ch.isLetter {
+                flush()
+                t.append(String(ch))
+            } else if ch == "-" || ch == "+" {
+                if afterExponent { number.append(ch) } else { flush(); number = ch == "-" ? "-" : "" }
+            } else if ch == " " || ch == "," || ch == "\n" || ch == "\t" {
+                flush()
+            } else if ch == ".", number.contains(".") || number.contains("e") || number.contains("E") {
+                flush()
+                number = "."
+            } else {
+                number.append(ch)
+            }
         }
         flush()
         tokens = t
         self.scale = scale
         self.origin = origin
+    }
+
+    /// How many numbers a command takes (nil: not supported, so its numbers are skipped).
+    private static func arity(_ cmd: String) -> Int? {
+        switch cmd.uppercased() {
+        case "M", "L": 2
+        case "H", "V": 1
+        case "C": 6
+        case "A": 7
+        case "Z": 0
+        default: nil
+        }
     }
 
     func draw(into path: inout Path) {
@@ -76,8 +105,27 @@ private struct SVGPathParser {
         var start = CGPoint.zero
         func num() -> CGFloat { defer { i += 1 }; return CGFloat(Double(tokens[i]) ?? 0) }
         func pt(_ p: CGPoint) -> CGPoint { CGPoint(x: origin.x + p.x * scale, y: origin.y + p.y * scale) }
+        func isCommand(_ token: String) -> Bool { token.first?.isLetter ?? false }
         while i < tokens.count {
-            if let f = tokens[i].first, f.isLetter { cmd = tokens[i]; i += 1 }
+            if isCommand(tokens[i]) {
+                cmd = tokens[i]
+                i += 1
+                // Z takes nothing: do it now, so a number after it can't make us loop.
+                if cmd.uppercased() == "Z" {
+                    path.closeSubpath()
+                    cur = start
+                    continue
+                }
+            }
+            guard let arity = Self.arity(cmd), arity > 0 else {
+                i += 1 // numbers with no command to use them, or one we don't support: skip them
+                continue
+            }
+            // Stop at a command that has too few numbers left, rather than reading past the end.
+            guard tokens.count - i >= arity, !tokens[i..<(i + arity)].contains(where: isCommand) else {
+                i += 1
+                continue
+            }
             let rel = cmd.first!.isLowercase
             let ox = rel ? cur.x : 0, oy = rel ? cur.y : 0
             switch cmd.uppercased() {
@@ -100,16 +148,11 @@ private struct SVGPathParser {
                 let e = CGPoint(x: num() + ox, y: num() + oy)
                 path.addCurve(to: pt(e), control1: pt(c1), control2: pt(c2))
                 cur = e
-            case "A":
+            default: // "A"
                 let rx = num(), ry = num(), rot = num(), large = num() != 0, sweep = num() != 0
                 let e = CGPoint(x: num() + ox, y: num() + oy)
                 arc(&path, from: cur, rx: rx, ry: ry, rotation: rot, large: large, sweep: sweep, to: e)
                 cur = e
-            case "Z":
-                path.closeSubpath()
-                cur = start
-            default:
-                i += 1
             }
         }
     }

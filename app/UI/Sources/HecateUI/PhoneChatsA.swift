@@ -137,7 +137,8 @@ enum PhoneChatLine {
     /// 04b: the list of conversations: the orchestrator pinned, then every project with its status.
     struct PhoneChatsTab: View {
         @Environment(HubStore.self) private var store
-        @State private var path: [PhoneChatRoute] = []
+        /// The pushed chats, kept by the root so picking the Chats tab again can pop them.
+        @Binding var path: [PhoneChatRoute]
         @State private var archivedOpen = false
 
         var body: some View {
@@ -288,7 +289,7 @@ enum PhoneChatLine {
     struct PhoneOrchestratorChat: View {
         @Environment(HubStore.self) private var store
         let open: (String) -> Void
-        @State private var draft = ""
+        private var draft: Binding<String> { Binding(get: { store.drafts[HubStore.orchestratorDraftKey] ?? "" }, set: { store.drafts[HubStore.orchestratorDraftKey] = $0.isEmpty ? nil : $0 }) }
 
         private var thinking: Bool { store.chat.awaitsReply }
 
@@ -316,7 +317,7 @@ enum PhoneChatLine {
                         .textRole(.caption).foregroundStyle(PhoneLook.muted)
                 }
             } composer: {
-                PhoneComposer(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
+                PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
                               busy: store.sending.contains("chat"), stop: nil, send: send)
             }
             .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy,
@@ -389,11 +390,12 @@ enum PhoneChatLine {
         }
 
         private func send() {
-            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
-            draft = ""
-            // Refused (the hub is down, or the text is too long): give the text back so nothing is lost.
-            Task { if await !store.say(text) { draft = text } }
+            draft.wrappedValue = ""
+            // Refused (the hub is down, or the text is too long): give the text back so nothing is lost. It goes to the
+            // store's draft, so it arrives even if the chat was closed meanwhile.
+            Task { if await !store.say(text) { store.putBack(text, chat: HubStore.orchestratorDraftKey) } }
         }
     }
 
@@ -405,9 +407,9 @@ enum PhoneChatLine {
         @Environment(HubStore.self) private var store
         let projectID: String
         @State private var feed = ConversationFeed()
-        @State private var draft = ""
+        private var draft: Binding<String> { Binding(get: { store.drafts[projectID] ?? "" }, set: { store.drafts[projectID] = $0.isEmpty ? nil : $0 }) }
         /// Set when the draft holds a message the agent never read (the task stopped first).
-        @State private var returned = false
+        private var returned: Bool { store.returnedWarnings.contains(projectID) }
 
         var body: some View {
             Group {
@@ -452,7 +454,7 @@ enum PhoneChatLine {
                     .textRole(.caption).foregroundStyle(PhoneLook.muted)
                 }
             } composer: {
-                PhoneComposer(draft: $draft, placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
+                PhoneComposer(draft: draft, placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
                               fieldName: open ? "Message to \(p.name)" : "New task for \(p.name)",
                               busy: store.sending.contains("message-\(projectID)"), stop: stop, send: send,
                               warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
@@ -525,16 +527,17 @@ enum PhoneChatLine {
             let fresh = unsent.seqs.filter { !store.returnedUnsent.contains($0) }
             guard !fresh.isEmpty else { return }
             store.returnedUnsent.formUnion(fresh)
-            draft = draft.isEmpty ? unsent.text : unsent.text + "\n\n" + draft
-            returned = true
+            store.putBack(unsent.text, chat: projectID)
+            store.returnedWarnings.insert(projectID)
         }
 
         private func send() {
-            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
-            draft = ""
-            returned = false
-            Task { if await !store.message(project: projectID, text: text) { draft = text } }
+            draft.wrappedValue = ""
+            store.returnedWarnings.remove(projectID)
+            let id = projectID
+            Task { if await !store.message(project: id, text: text) { store.putBack(text, chat: id) } }
         }
     }
 
