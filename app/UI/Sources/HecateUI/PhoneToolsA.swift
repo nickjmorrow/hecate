@@ -51,6 +51,7 @@ extension HubClient {
 enum PhoneToolsText {
     static let note = "Agents get only the tools you switch on here."
 
+    /// All of his servers, switched on or not, as the design counts them (Calendar off still says 4).
     static func connected(_ n: Int) -> String { "\(n) connected" }
 
     /// How the hub says a server runs, in his words: it holds no description of what a server is for.
@@ -100,7 +101,7 @@ enum PhoneToolsText {
                             Text("Connected tools").lookARole(.footnote).foregroundStyle(PhoneLook.label)
                                 .accessibilityAddTraits(.isHeader)
                             Spacer(minLength: 8)
-                            Text(PhoneToolsText.connected(chosen.count)).lookARole(.caption).foregroundStyle(PhoneLook.muted)
+                            Text(PhoneToolsText.connected(all.count)).lookARole(.caption).foregroundStyle(PhoneLook.muted)
                         }
                         .padding(.horizontal, 2).padding(.top, 2)
                         if all.isEmpty {
