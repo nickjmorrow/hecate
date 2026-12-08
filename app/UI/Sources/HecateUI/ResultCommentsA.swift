@@ -111,7 +111,7 @@ private struct DiffLineView: View, Equatable {
                 if !sent.isEmpty || !drafts.isEmpty || composing {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(sent) { c in
-                            CommentCard(author: "You · line \(key.line)", detail: "Sent" + (c.createdAt.map { " · \(DisplayFormat.ago($0))" } ?? ""), text: c.text)
+                            CommentCard(author: "You · line \(key.line)", detail: "Sent", sentAt: c.createdAt, text: c.text)
                         }
                         ForEach(drafts) { d in
                             CommentCard(author: "You · line \(key.line)", detail: "Not sent yet", text: d.text) { model.removeDraft(d.id) }
@@ -188,8 +188,21 @@ private struct LineComposer: View {
 struct CommentCard: View {
     let author: String
     let detail: String
+    /// When a sent comment went: its detail then reads "Sent · 2 min ago", worked out again each minute on its own, so the
+    /// line holding it (which skips redraws when nothing it shows changed) need not be redrawn for the age to move.
+    var sentAt: Date?
     let text: String
     var remove: (() -> Void)?
+
+    /// A card for a comment already sent, its age ticking.
+    static func sent(author: String, _ c: SentComment) -> CommentCard {
+        CommentCard(author: author, detail: "Sent", sentAt: c.createdAt, text: c.text)
+    }
+
+    /// "Sent · 2 min ago", or just "Sent" for a comment with no time.
+    static func sentDetail(_ createdAt: Date?, now: Date) -> String {
+        "Sent" + (createdAt.map { " · \(DisplayFormat.ago($0, now: now))" } ?? "")
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: RL.r6, style: .continuous)
@@ -197,7 +210,11 @@ struct CommentCard: View {
             HStack(spacing: 8) {
                 Text(author).fontWeight(.medium).foregroundStyle(RL.row)
                 Spacer(minLength: 8)
-                Text(detail)
+                if sentAt != nil {
+                    TimelineView(.everyMinute) { context in Text(Self.sentDetail(sentAt, now: context.date)) }
+                } else {
+                    Text(detail)
+                }
                 if let remove {
                     Button(action: remove) { Image(systemName: "xmark").font(RL.text(10, .semibold)) }
                         .buttonStyle(.plain).accessibilityLabel("Remove this comment")
@@ -320,7 +337,7 @@ struct ShotSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     PictureView(id: target.id, maxHeight: 520, radius: 10, label: target.title)
-                    ForEach(sent) { c in CommentCard(author: "You", detail: "Sent" + (c.createdAt.map { " · \(DisplayFormat.ago($0))" } ?? ""), text: c.text) }
+                    ForEach(sent) { c in CommentCard.sent(author: "You", c) }
                     ForEach(mine) { d in CommentCard(author: "You", detail: "Not sent yet", text: d.text) { model.removeDraft(d.id) } }
                     VStack(alignment: .leading, spacing: 8) {
                         TextField("Comment to send it back…", text: $text, axis: .vertical)

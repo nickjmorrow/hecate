@@ -383,7 +383,7 @@ struct TaskResultPage: View {
     private func sentNotes(_ list: [SentComment]) -> some View {
         ResultSection(title: "Sent back") {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(list) { c in CommentCard(author: "You", detail: "Sent" + (c.createdAt.map { " · \(DisplayFormat.ago($0))" } ?? ""), text: c.text) }
+                ForEach(list) { c in CommentCard.sent(author: "You", c) }
             }
         }
     }

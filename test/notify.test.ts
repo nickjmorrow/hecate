@@ -51,7 +51,7 @@ test("claims that find nothing and a plain heartbeat leave the stream quiet", as
 });
 
 test("each kind of change still reaches the stream", async () => {
-  const h = await startHub();
+  const h = await startHub({}, { onlineCheckMs: 0 }); // the timeout look is tested below; here the row is aged by hand
   try {
     const w = await watch(h);
     assert.equal(await w.during(() => h.runner("POST", "/v1/runner/heartbeat")), 1, "runner online");
@@ -88,6 +88,69 @@ test("the answered inbox takes a limit; without one the list is as before", asyn
     assert.deepEqual(some.map((i: any) => i.id), all.slice(0, 2).map((i: any) => i.id));
     assert.equal((await h.app("GET", "/v1/inbox?limit=0")).status, 400);
     assert.equal((await h.app("GET", "/v1/inbox?limit=x")).status, 400);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the runner timing out reaches the stream within the check interval, once", async () => {
+  const h = await startHub({}, { onlineCheckMs: 50 });
+  try {
+    await h.runner("POST", "/v1/runner/heartbeat");
+    const w = await watch(h);
+    assert.equal(await w.during(() => new Promise((r) => setTimeout(r, 300))), 0, "still online: quiet");
+    const lines = await w.during(async () => {
+      h.store.db.prepare("UPDATE runner SET last_seen = '2000-01-01T00:00:00.000Z'").run();
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    assert.equal(lines, 1, "went offline: one notice, not one per look");
+    assert.equal((await h.app("GET", "/v1/board")).body.runner.online, false);
+    w.stop();
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the hello and the board carry an id that stays with the database and is new for a new one", async () => {
+  const h = await startHub();
+  try {
+    const ac = new AbortController();
+    const res = await fetch(h.url + "/v1/stream", { headers: { authorization: "Bearer app-token-for-tests" }, signal: ac.signal });
+    const hello = JSON.parse(new TextDecoder().decode((await res.body!.getReader().read()).value).replace(/^data: /, ""));
+    ac.abort();
+    const board = (await h.app("GET", "/v1/board")).body;
+    assert.ok(typeof board.epoch === "string" && board.epoch.length >= 8, JSON.stringify(board.epoch));
+    assert.equal(hello.epoch, board.epoch);
+    assert.equal((await h.app("GET", "/v1/board")).body.epoch, board.epoch, "unchanged by reads and writes");
+    await h.app("PUT", "/v1/projects/demo", { name: "Demo", path: "/tmp/demo" });
+    assert.equal((await h.app("GET", "/v1/board")).body.epoch, board.epoch);
+    const other = await startHub();
+    try {
+      assert.notEqual((await other.app("GET", "/v1/board")).body.epoch, board.epoch);
+    } finally {
+      await other.stop();
+    }
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a flip a request already reported is not reported again by the timer", async () => {
+  const h = await startHub({}, { onlineCheckMs: 50 });
+  try {
+    await h.runner("POST", "/v1/runner/heartbeat");
+    const w = await watch(h);
+    await w.during(async () => {
+      h.store.db.prepare("UPDATE runner SET last_seen = '2000-01-01T00:00:00.000Z'").run();
+      await new Promise((r) => setTimeout(r, 250)); // the timer reports it going offline
+    });
+    // The heartbeat brings it back: one notice from the request, and none from the timer's next looks.
+    const lines = await w.during(async () => {
+      await h.runner("POST", "/v1/runner/heartbeat");
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    assert.equal(lines, 1);
+    w.stop();
   } finally {
     await h.stop();
   }
