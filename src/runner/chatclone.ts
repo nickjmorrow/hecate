@@ -14,8 +14,12 @@ import { cloneRepo, removeCopy } from "./selfrepo.ts";
 /** A chat's branch, in its clone (and, once landing exists, the name its work is known by). */
 export const chatBranch = (chatId: string) => `hecate/${chatId}`;
 
-/** A project's or chat's id as it may name a folder: letters, digits and dashes, never `.`, `..` or a separator. */
-export const safeId = (id: string) => /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(id);
+/**
+ * A project's or chat's id as it may name a folder: lower-case letters, digits and dashes (the hub's rule), never
+ * `.`, `..` or a separator. Lower case only, so two spellings of one id can't name two folders (or, on a disk that
+ * ignores case, one folder under two names).
+ */
+export const safeId = (id: string) => /^[a-z0-9][a-z0-9-]{0,127}$/.test(id);
 
 /** Where a chat's clone lives: one folder per project, one per chat in it, by real path. */
 export const chatCopyFor = (root: string, projectId: string, chatId: string) => {

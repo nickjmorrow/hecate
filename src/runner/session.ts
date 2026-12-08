@@ -947,7 +947,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     // His attached files go into the project on every run (a resumed one finds them there); the task's own are named
     // in its first prompt, a message's when that message is handed over.
     const files = await fetchAttachments(hub, task.id).catch((e) => (s.log(`[${project.id}] could not fetch the task's files: ${e instanceof Error ? e.message : e}`), []));
-    // Writing them also adds .hecate/ to git's exclude file, outside the sandbox: in a copy, only into its own .git.
+    // In a copy nothing is written under .git (its exclude line was written when it was made); a .git that is no
+    // longer its own still stops the turn here, before anything is written into the copy at all.
     if (files.length) {
       try {
         copyGitOwn();
@@ -956,7 +957,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         return;
       }
     }
-    const written = writeAttachments(project.path, task.id, files);
+    const written = writeAttachments(project.path, task.id, files, undefined, inClone || isSelf);
     const own = new Set(files.filter((f) => f.messageId === null).map((f) => f.name));
     const note = attachmentNote(written.filter((w) => own.has(w.name)).map((w) => w.path));
     if (note) prompt += `\n\n${note}`;
@@ -1319,8 +1320,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   async function withFiles(m: { id: string; text: string }): Promise<string> {
     try {
       const files = await fetchAttachments(hub, task.id, m.id);
-      if (files.length) copyGitOwn(); // refused: the message goes in without its files
-      const note = attachmentNote(writeAttachments(project.path, task.id, files).map((w) => w.path));
+      // The worker is live here and may be rewriting its copy's .git, so no check of it could hold until a write:
+      // in a copy nothing outside the sandbox writes under .git at all, only the files into .hecate/ (each guarded).
+      const note = attachmentNote(writeAttachments(project.path, task.id, files, undefined, inClone || isSelf).map((w) => w.path));
       return note ? `${m.text}\n\n${note}` : m.text;
     } catch (e) {
       s.log(`[${project.id}] could not write the files attached to a message: ${e instanceof Error ? e.message : e}`);

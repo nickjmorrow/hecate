@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { HECATE_EXCLUDE } from "./attachments.ts";
 import { SAFE_GIT, sandboxedExec } from "./check.ts";
 
 /**
@@ -72,6 +73,9 @@ export function cloneRepo(source: string, dest: string, branch: string, prepare?
     execFileSync("/usr/bin/git", [...SAFE_GIT, "clone", "--quiet", "--no-hardlinks", "--no-local", source, temp], { timeout: 120_000, stdio: "ignore" });
     const g = (args: string[]) => execFileSync("/usr/bin/git", ["-C", temp, ...args], { timeout: 60_000, stdio: "ignore" });
     g(["checkout", "--quiet", "-B", branch]);
+    // His attachments' folder is left out of git here, once, while the clone is still only the runner's: once an agent
+    // runs in it, its .git is the agent's to rewrite, so the runner never writes under it again (see writeAttachments).
+    appendFileSync(join(temp, ".git", "info", "exclude"), `\n${HECATE_EXCLUDE}`);
     for (const key of ["user.name", "user.email", "commit.gpgsign", "gpg.format", "user.signingkey", "gpg.ssh.program", "gpg.program"]) {
       let value = "";
       try {
@@ -92,9 +96,10 @@ export function cloneRepo(source: string, dest: string, branch: string, prepare?
 /**
  * Refuses (throws) unless a clone's git folder is its own: `.git` a real folder (not a link, not a `.git` file naming
  * another repository's folder) that lies inside the clone, with no `commondir` or `info` leading elsewhere. The agent
- * may write anything in its clone, `.git` included, so this is checked before every step the runner takes there
- * outside the sandbox (his attachments' exclude line, reading the commit identity): a swapped `.git` would otherwise
- * point those steps at his own repository or another clone.
+ * may write anything in its clone, `.git` included, so this is checked at the start of a turn, before the runner
+ * writes his files into the clone or reads the commit identity from it: a swapped `.git` would otherwise point git at
+ * his own repository or another clone. A check can't hold while a worker is live, so the runner never writes under a
+ * clone's `.git` after making it (writeAttachments' `copy`).
  */
 export function assertOwnGit(copy: string): void {
   const top = real(copy);

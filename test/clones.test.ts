@@ -361,6 +361,44 @@ test("a worker that swaps its clone's .git for a file naming his repository stop
   }
 });
 
+test("once a clone is made nothing outside the sandbox writes under its .git: a .git/info turned into a link to his mid-session, then a message with a file, leaves his folder as it was", { timeout: 300_000 }, async () => {
+  const t = await setup("cinder");
+  try {
+    const before = snapshot(t.dir);
+    const a = await t.chat("Rake the ash");
+    const id = await t.task(a.id, "Listen. STUB:listen Target: cwd");
+    await until(async () => (await t.events()).some((e) => e.taskId === id && e.kind === "tool_use"), 60_000);
+    const clone = chatCopyFor(t.clonesDir, "cinder", a.id);
+    // Left out of git when the clone was made, before any agent ran in it.
+    const made = readFileSync(join(clone, ".git", "info", "exclude"), "utf8");
+    assert.equal(made.split("\n").filter((l) => l === "/.hecate/").length, 1);
+    // What the live worker can do in its own clone: point .git/info at his repository's, then the whole .git (a
+    // gitdir file names his: git outside the sandbox would follow it, and no check before it could hold).
+    renameSync(join(clone, ".git", "info"), join(clone, "kept-info"));
+    symlinkSync(join(t.dir, ".git", "info"), join(clone, ".git", "info"));
+    renameSync(join(clone, ".git"), join(clone, "kept-git"));
+    writeFileSync(join(clone, ".git"), `gitdir: ${join(t.dir, ".git")}\n`);
+    const sent = await t.h.app("POST", "/v1/projects/cinder/messages", { text: "MSG here are the notes", attachments: [{ name: "notes.txt", type: "text/plain", data: Buffer.from("cinders\n").toString("base64") }] });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.equal(sent.body.taskId, id, "the running chat turn takes the message");
+    await until(async () => (await t.events()).some((e) => e.taskId === id && e.kind === "assistant_text" && /Got your message: here are the notes/.test(e.data.text)), 60_000);
+    // The file went into the clone's .hecate/, and nothing under any .git was written from outside the sandbox.
+    assert.equal(readFileSync(join(clone, ".hecate", "attachments", id, "notes.txt"), "utf8"), "cinders\n");
+    assert.equal(readFileSync(join(clone, "kept-info", "exclude"), "utf8"), made);
+    assert.deepEqual(snapshot(t.dir), before, "his folder, .git/info/exclude included, is as it was");
+    // Put back before the turn ends, so its sandboxed git steps run in the clone's own .git.
+    rmSync(join(clone, ".git"));
+    renameSync(join(clone, "kept-git"), join(clone, ".git"));
+    rmSync(join(clone, ".git", "info"));
+    renameSync(join(clone, "kept-info"), join(clone, ".git", "info"));
+    await t.h.app("POST", `/v1/tasks/${id}/stop`, {});
+    await t.ended(id);
+    assert.deepEqual(snapshot(t.dir), before);
+  } finally {
+    await t.stop();
+  }
+});
+
 test("a copy's .git must be its own folder: a file, a link or a commondir naming another is refused, for chat clones and Hecate's own task clones", () => {
   const p = project("forge");
   const root = join(scratch, "clones-forge");
@@ -472,6 +510,10 @@ test("the hub records a chat's clone only at its own place in the clones folder,
     assert.equal(await retireClone(hub, root, { id: "..", projectId: "quay", workDir: join(root, "quay", "..") }), false);
     assert.equal(await retireClone(hub, root, { id: c.id, projectId: "..", workDir: join(root, "..", c.id) }), false);
     assert.throws(() => chatCopyFor(root, "..", c.id), /can't name a folder/);
+    // Upper case too, as the hub's id rule: two spellings of one id never name two folders.
+    assert.throws(() => chatCopyFor(root, "Quay", c.id), /can't name a folder/);
+    assert.throws(() => chatCopyFor(root, "quay", c.id.toUpperCase()), /can't name a folder/);
+    assert.equal(await retireClone(hub, root, { id: c.id, projectId: "Quay", workDir: join(root, "Quay", c.id) }), false);
     assert.equal(existsSync(root), true);
   } finally {
     await h.stop();
