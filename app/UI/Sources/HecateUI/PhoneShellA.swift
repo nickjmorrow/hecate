@@ -79,25 +79,8 @@ struct PhoneTabBarA: View {
 /// The drawing's brand mark: a hand-drawn "h" (a stem and an arch), 14 x 16 pt, in A's grey.
 struct BrandMarkA: View {
     var body: some View {
-        BrandH().stroke(style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+        BrandHA().stroke(style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
             .frame(width: 14, height: 16).foregroundStyle(LookA.secondary).accessibilityHidden(true)
-    }
-
-    /// The SVG's two paths (viewBox 24 x 28), scaled to the frame.
-    private struct BrandH: Shape {
-        func path(in rect: CGRect) -> Path {
-            let k = min(rect.width / 24, rect.height / 28)
-            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * k, y: rect.minY + y * k) }
-            var p = Path()
-            p.move(to: pt(7, 4))
-            p.addLine(to: pt(7, 22))
-            p.move(to: pt(7, 15))
-            p.addCurve(to: pt(12, 10), control1: pt(7, 11.8), control2: pt(9.4, 10))
-            p.addCurve(to: pt(16.5, 15), control1: pt(14.6, 10), control2: pt(16.5, 11.8))
-            p.addLine(to: pt(16.5, 20))
-            p.addCurve(to: pt(19.5, 23.5), control1: pt(16.5, 22.2), control2: pt(17.7, 23.5))
-            return p
-        }
     }
 }
 
