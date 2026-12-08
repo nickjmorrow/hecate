@@ -120,17 +120,19 @@ extension HubStore {
     struct PhoneDot: View {
         let color: ThemeExtra
         var live = false
-        @State private var dim = false
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        private var dot: some View { Circle().fill(color).frame(width: Look.dot, height: Look.dot) }
 
         var body: some View {
-            Circle().fill(color).frame(width: Look.dot, height: Look.dot)
-                .opacity(live && dim ? 0.45 : 1)
-                // The pulse is scoped to the dot's own opacity: a repeating animation started with withAnimation also
-                // took whatever else changed in that moment (the header settling under the bar) and kept it moving.
-                .animation(live && !reduceMotion ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true) : nil, value: dim)
-                // Follows the live state, so a dot that goes live later starts pulsing and one that stops goes still.
-                .onChange(of: live, initial: true) { _, isLive in dim = isLive && !reduceMotion }
+            Group {
+                if live && !reduceMotion {
+                    // The pulse changes the dot's opacity and nothing else: a repeating animation put on the view itself
+                    // also took the header's layout settling and left the dot drifting.
+                    dot.phaseAnimator([1.0, 0.45]) { content, phase in content.opacity(phase) } animation: { _ in .easeInOut(duration: 1.1) }
+                } else {
+                    dot
+                }
+            }
                 .accessibilityHidden(true)
         }
     }

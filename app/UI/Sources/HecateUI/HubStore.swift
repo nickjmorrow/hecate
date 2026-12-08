@@ -11,7 +11,7 @@ public final class HubStore {
     public private(set) var answered: [InboxItem] = []
     /// His conversation with the orchestrator.
     public private(set) var chat: [ChatMessage] = []
-    public private(set) var setup: Setup?
+    public internal(set) var setup: Setup?
     public private(set) var graph: Graph?
     /// Tasks the hub starts on a timetable (Schedules).
     public private(set) var schedules: [Schedule] = []
