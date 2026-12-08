@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 public struct AttachedFile: Equatable, Sendable, Identifiable {
     public static let limit = 6
     public static let maxBytes = 5 * 1024 * 1024
+    /// All the files of one message together.
+    public static let totalMaxBytes = 15 * 1024 * 1024
     public let id = UUID()
     public let name: String
     public let type: String
@@ -21,17 +23,20 @@ public struct AttachedFile: Equatable, Sendable, Identifiable {
     public static let pickerTypes: [UTType] = [.png, .jpeg, .gif, .webP, .pdf, .plainText, .json, .commaSeparatedText,
                                                UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap(\.self)
 
-    /// The files a picker returned, read in. `alreadyAttached` counts toward the limit. Files that are too many, too big,
+    /// The files a picker returned, read in. `alreadyAttached` and `alreadyBytes` (what is attached already) count toward the limits. Files that are too many, too big,
     /// empty or unreadable are left out, each named in `problems` (plain sentences, ready to show).
-    public static func load(urls: [URL], alreadyAttached: Int = 0) -> (files: [AttachedFile], problems: [String]) {
+    public static func load(urls: [URL], alreadyAttached: Int = 0, alreadyBytes: Int = 0) -> (files: [AttachedFile], problems: [String]) {
         var files: [AttachedFile] = []
         var problems: [String] = []
+        var total = alreadyBytes
         for url in urls {
             guard alreadyAttached + files.count < limit else { problems.append("At most \(limit) files"); break }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url), !data.isEmpty else { problems.append("\(url.lastPathComponent) couldn't be read"); continue }
             guard data.count <= maxBytes else { problems.append("\(url.lastPathComponent) is over 5 MB"); continue }
+            guard total + data.count <= totalMaxBytes else { problems.append("\(url.lastPathComponent) would take the files over 15 MB in all"); continue }
+            total += data.count
             let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
             files.append(AttachedFile(name: url.lastPathComponent, type: type, data: data))
         }

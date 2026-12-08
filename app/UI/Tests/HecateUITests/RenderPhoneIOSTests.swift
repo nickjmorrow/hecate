@@ -42,8 +42,8 @@
         SharedTheme.appDefault = .hecate
         let board = try fxBoard([
             aged(fxProject("kiln", "Kiln", "working", doing: "Fix failing parser tests", task: "t1"), minutes: 2),
-            aged(fxProject("atlas", "Atlas", "queued", doing: "Update README test count", task: "t2", cost: 0), minutes: 12),
-            aged(fxProject("orchard", "Orchard", "waiting", doing: "Run database migration", needsYou: true), minutes: 4),
+            aged(fxProject("atlas", "Atlas", "queued", doing: "Update README test count", task: "t2", cost: 0), minutes: 4),
+            aged(fxProject("orchard", "Orchard", "waiting", doing: "Run database migration", needsYou: true), minutes: 12),
             aged(fxProject("demo", "Demo", "done", last: "Wrote GREETING.md", task: "t3"), minutes: 60),
             aged(fxProject("abacus", "Abacus", "failed", task: "t4"), minutes: 180),
         ])
