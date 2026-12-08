@@ -1,7 +1,8 @@
 // What a chat's judged checkout gets besides the frozen commit, and how Hecate makes sure it still is that commit.
 //
-// - The tree Hecate recorded when it made the checkout (from its own git, before anything ran there): before the
-//   acceptance command and before the proof, every tracked file must still hash to its entry, or the turn fails.
+// - The tree Hecate recorded when it made the checkout (from its own git, before anything ran there): after the
+//   check, every tracked file must still hash to its entry, or the turn goes back to the chat (the acceptance command
+//   and the screenshots each get a fresh checkout of their own).
 // - The files of his project's opt-in list (checkFiles): ignored files (an .env, a local config) copied from his own
 //   folder, never from the chat's clone. These are visible to the sandboxed check.
 // - The project's dependencies, installed in the checkout from the frozen lockfile when the turn changed them.
@@ -9,10 +10,8 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { gitIn, SAFE_GIT } from "./check.ts";
+import { SAFE_GIT } from "./check.ts";
 import { entryOf } from "./landing.ts";
-
-type Sandbox = { privatePaths: string[]; hubPort: number };
 
 /** Hecate's own git in a repository it made: no system or global config, no replace refs. */
 function ownGit(dir: string, args: string[]): string {
@@ -125,34 +124,45 @@ function dependencyFields(text: string): string | null {
 /**
  * Whether the frozen commit changes the project's dependencies against his folder's HEAD (whose installed packages
  * the checkout was given): a lockfile differs, or package.json's dependency fields do (a package.json either side
- * can't parse counts as no change). When it does, the command that installs them from the frozen lockfile.
+ * can't parse counts as no change). When it does, the files that differ and the command that installs them from the
+ * frozen lockfile. His folder is only read, by Hecate's own git with hooks and fsmonitor off and no sandbox: no
+ * sandboxed process is ever given his folder to write.
  */
-export async function dependencySetup(s: Sandbox, dir: string, tree: JudgedTree, folder: string, configured: string | null): Promise<string | null> {
+export interface DependencySetup {
+  command: string;
+  changed: string[];
+}
+
+export async function dependencySetup(dir: string, tree: JudgedTree, folder: string, configured: string | null): Promise<DependencySetup | null> {
   const names = ["package.json", ...LOCKFILES];
   if (!names.some((n) => tree.has(n))) return null;
   const his = new Map<string, string>();
-  const listed = await gitIn(s, folder)(["ls-tree", "-z", "HEAD", "--", ...names], 1 << 20);
-  if (listed.ok) {
-    for (const rec of listed.stdout.split("\0")) {
-      const m = rec.match(/^(\d{6}) \w+ ([0-9a-f]{40,64})\t([\s\S]+)$/);
-      if (m) his.set(m[3], `${m[1]} ${m[2]}`);
+  const read = (args: string[]) => {
+    try {
+      return ownGit(folder, args);
+    } catch {
+      return null;
     }
+  };
+  for (const rec of (read(["ls-tree", "-z", "HEAD", "--", ...names]) ?? "").split("\0")) {
+    const m = rec.match(/^(\d{6}) \w+ ([0-9a-f]{40,64})\t([\s\S]+)$/);
+    if (m) his.set(m[3], `${m[1]} ${m[2]}`);
   }
   const blob = (e: string | undefined) => e?.split(" ")[1];
-  let changed = LOCKFILES.some((n) => blob(tree.get(n)) !== blob(his.get(n)));
-  if (!changed && blob(tree.get("package.json")) !== blob(his.get("package.json"))) {
+  const changed = LOCKFILES.filter((n) => blob(tree.get(n)) !== blob(his.get(n)));
+  if (blob(tree.get("package.json")) !== blob(his.get("package.json"))) {
     const ours = tree.has("package.json") ? dependencyFields(ownGit(dir, ["cat-file", "blob", blob(tree.get("package.json"))!])) : null;
     const hisBlob = blob(his.get("package.json"));
     // No package.json at his HEAD: every dependency the commit names is new.
-    const theirs = hisBlob ? await gitIn(s, folder)(["cat-file", "blob", hisBlob], 1 << 24) : { ok: true, stdout: "{}" };
-    const before = theirs.ok ? dependencyFields(theirs.stdout) : null;
-    changed = ours !== null && before !== null && ours !== before;
+    const theirs = hisBlob ? read(["cat-file", "blob", hisBlob]) : "{}";
+    const before = theirs === null ? null : dependencyFields(theirs);
+    if (ours !== null && before !== null && ours !== before) changed.unshift("package.json");
   }
-  if (!changed) return null;
-  if (configured) return configured;
-  if (tree.has("package-lock.json") || tree.has("npm-shrinkwrap.json")) return "npm ci";
-  if (tree.has("pnpm-lock.yaml")) return "pnpm install --frozen-lockfile";
-  if (tree.has("yarn.lock")) return "yarn install --frozen-lockfile";
-  if (tree.has("bun.lock") || tree.has("bun.lockb")) return "bun install --frozen-lockfile";
-  return "npm install";
+  if (!changed.length) return null;
+  const by = (command: string) => ({ command: configured ?? command, changed });
+  if (tree.has("package-lock.json") || tree.has("npm-shrinkwrap.json")) return by("npm ci");
+  if (tree.has("pnpm-lock.yaml")) return by("pnpm install --frozen-lockfile");
+  if (tree.has("yarn.lock")) return by("yarn install --frozen-lockfile");
+  if (tree.has("bun.lock") || tree.has("bun.lockb")) return by("bun install --frozen-lockfile");
+  return by("npm install");
 }

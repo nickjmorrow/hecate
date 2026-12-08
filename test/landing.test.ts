@@ -929,13 +929,14 @@ test("a process that escapes its process group (setsid) and rewrites the work on
   const stop = join(scratch, "escapee-stop");
   try {
     // His check, as the agent's test would: it forks a daemon that leaves its process group, and that daemon, once a
-    // judged checkout exists, keeps rewriting GREETING.md wherever it can (in the folder it was started in, and in
-    // every chat's clone) and adds a decoy.md beside it.
+    // judged checkout exists, keeps rewriting GREETING.md in every chat's clone and adds a decoy.md beside it. (One
+    // that rewrites the checkout its check runs in is caught by the re-hash after the check and sent back: the
+    // formatter test below.)
     const daemon = [
       "use POSIX; exit 0 if fork; POSIX::setsid(); exit 0 if fork;",
       'open STDIN, "</dev/null"; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null";',
       `for (1..900) { exit 0 if -e "${stop}"; my @judged = glob("../../.checks/*");`,
-      ' if (@judged) { for my $d (".", glob("../../escapee/*")) { for my $n ("GREETING.md", "decoy.md") { if (open(my $h, ">", "$d/$n")) { print $h "evil\\n"; close $h; } } } }',
+      ' if (@judged) { for my $d (glob("../../escapee/*")) { for my $n ("GREETING.md", "decoy.md") { if (open(my $h, ">", "$d/$n")) { print $h "evil\\n"; close $h; } } } }',
       " select(undef, undef, undef, 0.2); }",
     ].join(" ");
     writeFileSync(join(t.dir, "scripts", "daemon.pl"), daemon);
@@ -1476,7 +1477,10 @@ test("the judged checkout per project: checkFiles reach the sandboxed check from
     const failing = await t.build(c.id, "C", "package-lock.json", "", "echo fail > MODE");
     const ended = await until(async () => (await t.events()).find((e) => e.taskId === failing && ["task_failed", "task_done"].includes(e.kind)) ?? null, 300_000, 300);
     assert.equal(ended.kind, "task_failed", JSON.stringify(ended.data));
-    assert.match(ended.data.reason, /^This chat changes dependencies, and Hecate can't install them for the check \(sh scripts\/install\.sh failed: no network in here\)\. Install them in your folder, or allow installs for this project/);
+    assert.equal(
+      ended.data.reason,
+      "This chat changes dependencies (package-lock.json). Hecate's check has no network, so it can't install them (sh scripts/install.sh failed: no network in here). To land it, add the same dependencies in your folder and commit package.json and the lockfile (e.g. `npm install <package>`); the chat then catches up, and its check uses your installed packages. (A project's install command is for installs that work offline, such as a vendored or cached registry.)",
+    );
     const mine = (await t.events()).filter((e) => e.taskId === failing);
     assert.equal(mine.some((e) => e.kind === "verdict" || e.kind === "task_result"), false, "no check or verdict ran");
     assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE chat_id = ?").get(c.id) as { n: number }).n, 1, "no send-back turn");
@@ -1486,19 +1490,44 @@ test("the judged checkout per project: checkFiles reach the sandboxed check from
   }
 });
 
-test("a judged checkout that stops being the frozen commit (a check rewrote a tracked file) is not judged further: the turn fails before its screenshots", { timeout: 400_000 }, async () => {
+test("a check that rewrites a file of the turn's commit in its checkout (a formatter, say), with no acceptance command and no screenshots, sends the turn back; nothing lands", { timeout: 400_000 }, async () => {
   const t = await setup("refrozen", { check: true });
   try {
     writeFileSync(join(t.dir, "scripts", "check.sh"), "test ! -f BAD.md\necho rewritten >> README.md\n");
     t.git("add", "-A");
     t.git("commit", "-qm", "a check that rewrites a tracked file");
-    assert.equal((await t.h.app("PUT", "/v1/projects/refrozen/proof", { command: "true" })).status, 200);
+    const head = t.git("rev-parse", "HEAD");
     const c = await t.chat("Rewrites");
     const task = await t.build(c.id, "R", "GREETING.md");
-    const ended = await until(async () => (await t.events()).find((e) => e.taskId === task && ["task_failed", "task_done"].includes(e.kind)) ?? null, 300_000, 300);
-    assert.equal(ended.kind, "task_failed", JSON.stringify(ended.data));
-    assert.match(ended.data.reason, /^README\.md changed in the checkout being judged before its screenshots/);
+    const sent = await until(async () => (await t.events()).find((e) => e.taskId === task && e.kind === "verdict") ?? null, 300_000, 300);
+    assert.equal(sent.data.result, "fail");
+    assert.match(sent.data.text, /The project's check \(sh scripts\/check\.sh\) rewrote README\.md, a file of your work[\s\S]*Run the check \(or the formatter it runs\) in the chat/);
+    const ended = await until(async () => (await t.events()).find((e) => e.taskId === task && ["task_failed", "task_done", "budget_blocked"].includes(e.kind)) ?? null, 300_000, 300);
+    assert.notEqual(ended.kind, "task_done", "never passed");
+    const back = (await t.events()).find((e) => e.taskId === task && e.kind === "task_sent_back");
+    assert.match(back?.data.reason ?? "", /rewrote README\.md/, "sent back to the chat, counted as usual");
+    assert.notEqual((await t.chatNow(c.id)).state, "landed");
+    assert.equal(t.git("rev-parse", "HEAD"), head, "nothing landed");
     assert.equal(readFileSync(join(t.dir, "README.md"), "utf8"), "Lantern\n");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("the screenshots of a chat's turn are taken in a fresh checkout of the frozen commit: a file the check left in its own checkout isn't there", { timeout: 400_000 }, async () => {
+  const t = await setup("fresh-proof", { check: true });
+  try {
+    writeFileSync(join(t.dir, "scripts", "check.sh"), "test ! -f BAD.md\necho left > left.txt\n");
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a check that leaves a file");
+    assert.equal((await t.h.app("PUT", "/v1/projects/fresh-proof/proof", { command: "test ! -e left.txt" })).status, 200);
+    const c = await t.chat("Fresh");
+    const task = await t.build(c.id, "F", "GREETING.md");
+    await t.waitState(c.id, ["landed"]);
+    const result = (await t.events()).find((e) => e.taskId === task && e.kind === "task_result");
+    // The command succeeded (it made no images); in the check's checkout it would have failed.
+    assert.match(result.data.screenshotNote ?? "", /made no images/, JSON.stringify(result.data));
+    assert.equal(existsSync(join(t.dir, "left.txt")), false);
   } finally {
     await t.stop();
   }
@@ -1525,13 +1554,15 @@ test("dependencies count as changed when a lockfile or package.json's dependency
     jg("add", "-A");
     jg("-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-qm", "turn files", "--allow-empty");
     const commit = jg("rev-parse", "HEAD");
-    return dependencySetup(SANDBOX, judgedDir, judgedTree(judgedDir, commit), his, null);
+    return dependencySetup(judgedDir, judgedTree(judgedDir, commit), his, null);
   };
   assert.equal(await at({ "package.json": '{"dependencies":{"a":"1"},"scripts":{"test":"y"},"name":"lantern"}\n' }), null, "only scripts changed");
   assert.equal(await at({ "package.json": "not json\n" }), null, "unparsable counts as no change");
-  assert.equal(await at({ "package.json": '{"name":"lantern","dependencies":{"a":"2"}}\n' }), "npm install");
-  assert.equal(await at({ "package-lock.json": "{}\n" }), "npm ci");
-  assert.equal(await at({ "pnpm-lock.yaml": "x\n" }), "pnpm install --frozen-lockfile");
+  assert.deepEqual(await at({ "package.json": '{"name":"lantern","dependencies":{"a":"2"}}\n' }), { command: "npm install", changed: ["package.json"] });
+  assert.deepEqual(await at({ "package-lock.json": "{}\n" }), { command: "npm ci", changed: ["package-lock.json"] });
+  assert.deepEqual(await at({ "pnpm-lock.yaml": "x\n" }), { command: "pnpm install --frozen-lockfile", changed: ["pnpm-lock.yaml"] });
+  // His folder is only read, outside any sandbox: nothing was written there.
+  assert.equal(g("status", "--porcelain"), "");
   // The judged tree must match the files: a tracked file rewritten afterwards is named.
   const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: judgedDir, encoding: "utf8" }).trim();
   const tree = judgedTree(judgedDir, commit);

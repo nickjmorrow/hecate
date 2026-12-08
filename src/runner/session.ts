@@ -21,7 +21,7 @@ import {
 import { DONE_CHECK_TRIES, type GitStep, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { joinReasons } from "../shared/sentences.ts";
 import { commitDiff, taskDiff } from "./diff.ts";
-import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, type JudgedTree } from "./judged.ts";
+import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, type DependencySetup, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
 import { changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
@@ -1207,6 +1207,44 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       let summary: string | null = null;
       // A chat's files changed: exactly what the frozen commit changes.
       let frozenFiles: string[] | null = null;
+      let judging: { checkFiles: string[]; installCommand: string | null } = { checkFiles: [], installCommand: null };
+      // What installs the dependencies the commit changes (null when it changes none).
+      let deps: DependencySetup | null = null;
+      // A judged checkout gets his opt-in files and, when the commit changes them, its dependencies installed there.
+      // A plain reason when it can't be made ready; "stopped" when he stopped the task meanwhile.
+      const prepareJudged = async (dir: string): Promise<string | null> => {
+        if (judging.checkFiles.length) copyCheckFiles(listed.path, dir, judging.checkFiles);
+        if (!deps) return null;
+        const ran = await runCheck({ command: deps.command, projectPath: dir, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: true });
+        if (stoppedByOwner || abort.signal.aborted) return "stopped";
+        if (ran.ok) return null;
+        const why = oneLine(ran.text.split("\n").filter(Boolean).slice(-1)[0] ?? "", 200);
+        return [
+          `This chat changes dependencies (${deps.changed.join(", ")}). Hecate's check has no network, so it can't install them (${deps.command} failed: ${why}).`,
+          "To land it, add the same dependencies in your folder and commit package.json and the lockfile (e.g. `npm install <package>`); the chat then catches up, and its check uses your installed packages.",
+          "(A project's install command is for installs that work offline, such as a vendored or cached registry.)",
+        ].join(" ");
+      };
+      // A further fresh checkout of the frozen commit, made ready, for one step (the acceptance command, the
+      // screenshots): nothing the check or anything it left behind did to the first one can reach it. Null when it
+      // couldn't be made (the turn has failed).
+      const freshJudged = async (step: string): Promise<string | null | "stopped"> => {
+        let dir: string;
+        try {
+          dir = await checkCopy(s, project.path, frozen?.commit ?? start.commit ?? "", { clonesDir: s.clonesDir, modulesFrom: listed.path });
+          judgedCopies.add(dir);
+        } catch (e) {
+          await hub.event({ ...base, kind: "task_failed", data: { reason: `Hecate couldn't make a fresh copy of the turn's commit for ${step}: ${oneLine(String(e instanceof Error ? e.message : e))}` } });
+          return null;
+        }
+        const why = await prepareJudged(dir);
+        if (why === "stopped") return "stopped";
+        if (why) {
+          await hub.event({ ...base, kind: "task_failed", data: { reason: why } });
+          return null;
+        }
+        return dir;
+      };
       if (inClone) {
         const f = await hecateCommit(s, project.path, {
           start: start.commit ?? "",
@@ -1238,51 +1276,49 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         if (shown) await hub.diff(task.id, shown).catch(() => undefined);
         summary = await commitSummary(s, judged, start.commit ?? "", f.commit);
         // His opt-in ignored files, from his own folder (never the clone): the sandboxed check can read them.
-        const judging = await hub.judging(project.id).catch(() => ({ checkFiles: [] as string[], installCommand: null as string | null }));
-        if (judging.checkFiles.length) copyCheckFiles(listed.path, judged, judging.checkFiles);
-        // Dependencies the commit changes are installed in the checkout from its frozen lockfile, in the check's
+        judging = await hub.judging(project.id).catch(() => ({ checkFiles: [] as string[], installCommand: null as string | null }));
+        // Dependencies the commit changes are installed in each checkout from its frozen lockfile, in the check's
         // sandbox (never copied from the clone); when that can't run, the turn fails now, plainly, without a send-back.
-        if (project.checkCommand || task.spec) {
-          const install = await dependencySetup(s, judged, tree, listed.path, judging.installCommand);
-          if (install) {
-            const ran = await runCheck({ command: install, projectPath: judged, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: true });
-            if (stoppedByOwner || abort.signal.aborted) {
-              await stopped(state);
-              return;
-            }
-            if (!ran.ok) {
-              const why = oneLine(ran.text.split("\n").filter(Boolean).slice(-1)[0] ?? "", 200);
-              await hub.event({
-                ...base,
-                kind: "task_failed",
-                data: { reason: `This chat changes dependencies, and Hecate can't install them for the check (${install} failed: ${why}). Install them in your folder, or allow installs for this project (its install command).` },
-              });
-              return;
-            }
-          }
+        if (project.checkCommand || task.spec) deps = await dependencySetup(judged, tree, listed.path, judging.installCommand);
+        const why = await prepareJudged(judged);
+        if (why === "stopped") {
+          await stopped(state);
+          return;
+        }
+        if (why) {
+          await hub.event({ ...base, kind: "task_failed", data: { reason: why } });
+          return;
         }
       }
-      // Before each later step in a chat's checkout: it must still be exactly the frozen commit.
-      const stillFrozen = async (step: string): Promise<boolean> => {
-        if (!tree) return true;
-        const moved = judgedChanged(judged, tree, frozen?.commit ?? start.commit ?? "");
-        if (moved === null) return true;
-        await hub.event({ ...base, kind: "task_failed", data: { reason: `${moved} changed in the checkout being judged before ${step}, so it's no longer the turn's commit: Hecate stopped judging it.` } });
-        return false;
-      };
       const det = await projectCheck(worker.id, baseline, judged);
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);
         return;
       }
       const result: TaskResult = { status: "failed", summary: oneLine(r.text, 500), filesChanged: [], outsideOwned: [], checks: [], verdict: null };
-      if (det) result.checks.push({ name: "project check", command: project.checkCommand!, ok: det.ok, output: det.text, ...(det.ms === undefined ? {} : { ms: det.ms }) });
+      // A check that rewrote a file of the frozen commit in its checkout (a formatter, say): what it checked isn't
+      // what would land, so the turn goes back to the chat to make that change itself.
+      const rewrote = tree && det?.ok ? judgedChanged(judged, tree, frozen?.commit ?? start.commit ?? "") : null;
+      if (det && rewrote)
+        result.checks.push({
+          name: "project check",
+          command: project.checkCommand!,
+          ok: false,
+          output: `The project's check (${project.checkCommand}) rewrote ${rewrote}, a file of your work, so what it checked isn't what would land. Run the check (or the formatter it runs) in the chat, keep what it changes, and finish again.`,
+          ...(det.ms === undefined ? {} : { ms: det.ms }),
+        });
+      else if (det) result.checks.push({ name: "project check", command: project.checkCommand!, ok: det.ok, output: det.text, ...(det.ms === undefined ? {} : { ms: det.ms }) });
       const judgedFiles = frozenFiles ?? changed;
       result.filesChanged = judgedFiles ?? [];
       if (task.spec) result.outsideOwned = judgedFiles === null ? [] : outsideOwned(judgedFiles, task.spec.owns);
-      if (task.spec && det?.ok !== false) {
-        if (!(await stillFrozen("the acceptance command"))) return;
-        const acc = await runCheck({ command: task.spec.acceptance, projectPath: judged, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone });
+      if (task.spec && !result.checks.some((c) => !c.ok)) {
+        const at = inClone ? await freshJudged("the acceptance command") : judged;
+        if (at === "stopped") {
+          await stopped(state);
+          return;
+        }
+        if (at === null) return;
+        const acc = await runCheck({ command: task.spec.acceptance, projectPath: at, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone });
         result.checks.push({ name: "acceptance", command: task.spec.acceptance, ok: acc.ok, output: acc.text, ...(acc.ms === undefined ? {} : { ms: acc.ms }) });
       }
       if (stoppedByOwner || abort.signal.aborted) {
@@ -1292,9 +1328,15 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       const failedCheck = result.checks.find((c) => !c.ok);
       // Checks passed: the project's screenshot command, if it has one. It never fails the task.
       if (!failedCheck) {
-        // (Only when there are screenshots to take: a check that rewrote a tracked file in the copy changes nothing else.)
-        if (tree && (await hub.proof(project.id).catch(() => ({ command: null }))).command && !(await stillFrozen("its screenshots"))) return;
-        const proof = await runProof(hub, { projectId: project.id, taskId: task.id, projectPath: judged, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
+        // A chat's screenshots are taken in a fresh checkout of their own too (only when there are some to take).
+        let shotsAt: string | null | "stopped" = judged;
+        if (inClone && (await hub.proof(project.id).catch(() => ({ command: null }))).command) shotsAt = await freshJudged("its screenshots");
+        if (shotsAt === "stopped") {
+          await stopped(state);
+          return;
+        }
+        if (shotsAt === null) return;
+        const proof = await runProof(hub, { projectId: project.id, taskId: task.id, projectPath: shotsAt, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
         if (proof.screenshots.length) result.screenshots = proof.screenshots;
         if (proof.note) result.screenshotNote = proof.note;
         if (stoppedByOwner || abort.signal.aborted) {
