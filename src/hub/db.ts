@@ -202,6 +202,9 @@ CREATE TABLE IF NOT EXISTS chat_commits (
   manifest TEXT CHECK (manifest IS NULL OR json_valid(manifest)),
   -- 1 once the check and verifier passed a fresh checkout of exactly this commit; only such commits land.
   passed INTEGER NOT NULL DEFAULT 0 CHECK (passed IN (0,1)),
+  -- Why part of the check couldn't run when this commit was judged (null when all of it did): such a commit lands
+  -- only on his OK of exactly this commit. The latest judgement of the commit counts.
+  unrun TEXT,
   PRIMARY KEY (chat_id, commit_id)
 );
 CREATE INDEX IF NOT EXISTS landings_by_project ON landings(project_id, landed_at);
@@ -808,6 +811,7 @@ export class Store {
     const commitCols = this.db.prepare("PRAGMA table_info(chat_commits)").all() as Row[];
     addColumn("chat_commits", commitCols, "manifest", "TEXT CHECK (manifest IS NULL OR json_valid(manifest))");
     addColumn("chat_commits", commitCols, "passed", "INTEGER NOT NULL DEFAULT 0 CHECK (passed IN (0,1))");
+    addColumn("chat_commits", commitCols, "unrun", "TEXT");
     const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];
     if (projects.length && !projects.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");

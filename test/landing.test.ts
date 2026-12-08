@@ -16,7 +16,7 @@ import { forbidden, landChat, landingTick, settle } from "../src/runner/landfold
 import { checkCopy, hecateCommit, pinToRecorded } from "../src/runner/landing.ts";
 import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, validCheckFile } from "../src/runner/judged.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
-import { gitIn, runCheck, sandboxedExec } from "../src/runner/check.ts";
+import { gitIn, runCheck, sandboxedExec, splitCheck } from "../src/runner/check.ts";
 import { removeCopy } from "../src/runner/selfrepo.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { ownsMeet } from "../src/hub/db.ts";
@@ -1569,4 +1569,232 @@ test("dependencies count as changed when a lockfile or package.json's dependency
   assert.equal(judgedChanged(judgedDir, tree, commit), null);
   writeFileSync(join(judgedDir, "package.json"), "{}\n");
   assert.equal(judgedChanged(judgedDir, tree, commit), "package.json");
+});
+
+// A check that builds Swift can't run in the check's sandbox: the chat's work ends held for his OK of exactly its
+// commit. Which part of a check can't run is decided from the command and the files it names, never by running it.
+const HOLD = "Ready to land, check cannot run here yet";
+const SWIFT_WHY = "builds Swift, which can't run inside the check's sandbox yet";
+
+/** A project with a made-up Package.swift and the given check command (nothing here ever builds it). */
+async function swiftProject(name: string, checkCommand: string, opts: { check?: boolean } = {}) {
+  const t = await setup(name, opts);
+  writeFileSync(join(t.dir, "Package.swift"), "// stand-in manifest: never built\n");
+  t.git("add", "-A");
+  t.git("commit", "-qm", "a manifest");
+  assert.equal((await t.h.app("PUT", `/v1/projects/${name}`, { name: `Demo ${name}`, path: t.dir, checkCommand })).status, 200);
+  const readyOf = (id: string) => (t.h.store.db.prepare("SELECT ready_commit FROM chats WHERE id = ?").get(id) as { ready_commit: string }).ready_commit;
+  const isHeld = (c: any) => c.state === "open" && !!c.landNote?.startsWith(HOLD);
+  const ok = (id: string, commit?: string) => t.h.app("POST", `/v1/chats/${id}/land-ok`, commit === undefined ? {} : { commit });
+  return { ...t, readyOf, isHeld, ok };
+}
+
+test("what of a check can't run in the sandbox is decided from the command and the files it names: a Swift part is left out, the rest runs, anything of another kind runs as it is", () => {
+  const dir = join(scratch, "split");
+  mkdirSync(join(dir, "scripts"), { recursive: true });
+  writeFileSync(join(dir, "scripts", "builds.sh"), "set -e\nnpm test\nswift build\n");
+  writeFileSync(join(dir, "scripts", "plain.sh"), "set -e\nnpm test\n");
+  writeFileSync(join(dir, "scripts", "gen.swift"), "print(1)\n");
+  const split = (c: string) => splitCheck(c, dir);
+  assert.deepEqual(split("npm test"), { run: "npm test", cannotRun: null });
+  assert.deepEqual(split("make test"), { run: "make test", cannotRun: null }, "a kind it doesn't know is run (and fails if it fails)");
+  assert.deepEqual(split("sh scripts/plain.sh && echo done"), { run: "sh scripts/plain.sh && echo done", cannotRun: null });
+  assert.deepEqual(split("swift test"), { run: null, cannotRun: `this project's check ${SWIFT_WHY}` });
+  assert.deepEqual(split("xcodebuild -scheme Lantern test"), { run: null, cannotRun: `this project's check ${SWIFT_WHY}` });
+  assert.deepEqual(split("npm test && swift test"), { run: "npm test", cannotRun: `part of this project's check (swift test) ${SWIFT_WHY}` });
+  assert.deepEqual(split("npm test; ./scripts/gen.swift"), { run: "npm test", cannotRun: `part of this project's check (./scripts/gen.swift) ${SWIFT_WHY}` });
+  assert.deepEqual(split("npm test\nswift build"), { run: "npm test", cannotRun: `part of this project's check (swift build) ${SWIFT_WHY}` });
+  assert.deepEqual(split("sh scripts/builds.sh"), { run: null, cannotRun: `this project's check ${SWIFT_WHY}` }, "a script that builds Swift");
+  assert.deepEqual(split("sh scripts/plain.sh && sh scripts/builds.sh"), { run: "sh scripts/plain.sh", cannotRun: `part of this project's check (sh scripts/builds.sh) ${SWIFT_WHY}` });
+  assert.deepEqual(split("npm test | tee out && swift test"), { run: null, cannotRun: `this project's check ${SWIFT_WHY}` }, "a command it can't take apart stays whole");
+  assert.deepEqual(split("sh -c 'npm test && swift test'"), { run: null, cannotRun: `this project's check ${SWIFT_WHY}` });
+});
+
+test("a Swift-only project's chat ends held with the reason, its folder byte for byte unchanged; his OK binds to the commit he was shown, so an OK for an older commit is refused after a new turn; a restart or a chat made ready by mistake never lands it; his OK of the commit lands exactly it as a --no-ff merge", { timeout: 900_000 }, async () => {
+  const t = await swiftProject("swiftonly", "swift test");
+  try {
+    const start = t.git("rev-parse", "HEAD");
+    const folder = snapshot(t.dir);
+    const a = await t.chat("Hold for Swift");
+    const task = await t.build(a.id, "A", "a.md");
+    const held = await t.waitChat(a.id, t.isHeld, 300_000);
+    assert.equal(held.landNote, `${HOLD}: this project's check ${SWIFT_WHY}`);
+    const c1 = t.readyOf(a.id);
+    // Judged without a check to run, but the verifier read the diff, and the check's result says nothing ran.
+    const ev = await t.events();
+    assert.ok(ev.some((e) => e.taskId === task && e.kind === "session_result" && e.data.role === "verifier"), "the verifier ran");
+    assert.deepEqual(ev.find((e) => e.taskId === task && e.kind === "task_result")?.data.checks, [], "no check ran");
+    const ask = (await t.h.app("GET", "/v1/inbox")).body.find((i: any) => i.group === `land:${a.id}` && i.status === "open");
+    assert.match(ask.title, /its check can't run here yet/);
+    assert.ok(ask.options.some((o: any) => o.label === "Land it"));
+    assert.deepEqual((await t.h.app("GET", `/v1/chats/${a.id}/held`)).body, { files: [], unrun: { commit: c1, reason: `this project's check ${SWIFT_WHY}` } });
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(t.git("rev-parse", "HEAD"), start);
+    assert.equal(t.git("status", "--porcelain"), "");
+    assert.deepEqual(snapshot(t.dir), folder, "his folder is byte for byte as it was");
+
+    // His OK is his devices' only, and names the commit he was shown.
+    assert.equal((await t.h.runner("POST", `/v1/chats/${a.id}/land-ok`, { commit: c1 })).status, 403);
+    assert.equal((await t.ok(a.id)).status, 409, "no commit named");
+    assert.equal((await t.ok(a.id, "0".repeat(40))).status, 409, "another commit");
+    assert.ok(t.isHeld(await t.chatNow(a.id)));
+
+    // His OK of c1, then a new turn before it lands: the OK no longer applies.
+    t.setBusy("held by the test");
+    assert.equal((await t.ok(a.id, c1)).status, 200);
+    await t.build(a.id, "B", "a.md");
+    await t.waitChat(a.id, (c) => t.isHeld(c) && t.readyOf(a.id) !== c1, 300_000);
+    const c2 = t.readyOf(a.id);
+    assert.equal((await t.ok(a.id, c1)).status, 409, "an OK for the older commit");
+    assert.ok(t.isHeld(await t.chatNow(a.id)));
+    assert.equal(t.git("rev-parse", "HEAD"), start);
+
+    // A runner restart, and a chat made ready by mistake: the runner's own gate holds it again before anything moves.
+    await t.stopRunner();
+    t.startRunner();
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.ok(t.isHeld(await t.chatNow(a.id)));
+    await t.stopRunner();
+    t.h.store.db.prepare("UPDATE chats SET state = 'ready' WHERE id = ?").run(a.id);
+    t.setBusy(null);
+    const settings = { ...SANDBOX, hubPort: Number(new URL(t.h.url).port), clonesDir: t.clonesDir, log: () => {} };
+    assert.equal(await landingTick(new HubClient(t.h.url, RUNNER), settings, null), "held");
+    assert.ok(t.isHeld(await t.chatNow(a.id)));
+    assert.equal(t.git("rev-parse", "HEAD"), start);
+    assert.deepEqual(snapshot(t.dir), folder);
+    assert.equal(t.h.store.db.prepare("SELECT land_before FROM chats WHERE id = ?").get(a.id)?.land_before, null, "nothing was begun");
+
+    // His OK of the commit he was shown lands exactly it.
+    t.startRunner();
+    assert.equal((await t.ok(a.id, c2)).status, 200);
+    await t.waitState(a.id, ["landed"], 300_000);
+    const head = t.git("rev-parse", "HEAD");
+    assert.equal(t.git("log", "-1", "--format=%s"), "Land: Hold for Swift");
+    assert.deepEqual(parents(t.git, head), [start, c2], "a --no-ff merge of the commit he was shown");
+    assert.equal(readFileSync(join(t.dir, "a.md"), "utf8"), "Hello from Hecate\nB\n");
+    t.assertNothingPushed();
+    t.assertNoHecateRefs();
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a commit caught up with his branch is a new commit and needs a new OK; an OK of the commit before it is refused", { timeout: 900_000 }, async () => {
+  const t = await swiftProject("swiftcatch", "swift test");
+  try {
+    const a = await t.chat("First");
+    const b = await t.chat("Second");
+    await t.build(a.id, "A", "a.md");
+    await t.build(b.id, "B", "b.md");
+    await t.waitChat(a.id, t.isHeld, 300_000);
+    await t.waitChat(b.id, t.isHeld, 300_000);
+    const b1 = t.readyOf(b.id);
+    assert.equal((await t.ok(a.id, t.readyOf(a.id))).status, 200);
+    await t.waitState(a.id, ["landed"], 300_000);
+    // His branch moved, so the OK of b's commit lands a catch-up first: the commit it ends with is a new one.
+    assert.equal((await t.ok(b.id, b1)).status, 200);
+    await t.waitChat(b.id, (c) => t.isHeld(c) && t.readyOf(b.id) !== b1, 300_000);
+    const b2 = t.readyOf(b.id);
+    assert.ok((await t.events()).some((e) => e.kind === "task_queued" && /This is a catch-up turn/.test(e.data.brief)));
+    assert.equal(existsSync(join(t.dir, "b.md")), false, "nothing of it landed on the old OK");
+    assert.equal((await t.ok(b.id, b1)).status, 409);
+    assert.equal((await t.ok(b.id, b2)).status, 200);
+    await t.waitState(b.id, ["landed"], 300_000);
+    assert.equal(readFileSync(join(t.dir, "b.md"), "utf8"), "Hello from Hecate\nB\n");
+    assert.equal(parents(t.git, t.git("rev-parse", "HEAD"))[1], b2);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a check with a part that can run: the part runs and a failure is sent back, not held; when it passes the chat is held for the part that could not run", { timeout: 900_000 }, async () => {
+  const t = await swiftProject("swiftmixed", "sh scripts/check.sh && swift test", { check: true });
+  try {
+    const start = t.git("rev-parse", "HEAD");
+    const bad = await t.chat("Bad file");
+    const badTask = await t.build(bad.id, "oops", "BAD.md");
+    await until(async () => (await t.events()).find((e) => e.taskId === badTask && e.kind === "task_failed"), 300_000);
+    const ev = await t.events();
+    assert.match(ev.find((e) => e.taskId === badTask && e.kind === "task_sent_back")?.data.reason ?? "", /The project's check \(sh scripts\/check\.sh\) failed/);
+    const now = await t.chatNow(bad.id);
+    assert.equal(now.state, "open");
+    assert.ok(!now.landNote?.startsWith(HOLD), "a failure is not a hold");
+    assert.equal((await t.h.app("GET", "/v1/inbox")).body.some((i: any) => i.group === `land:${bad.id}`), false);
+
+    const good = await t.chat("Good file");
+    const goodTask = await t.build(good.id, "fine", "good.md");
+    const held = await t.waitChat(good.id, t.isHeld, 300_000);
+    assert.equal(held.landNote, `${HOLD}: part of this project's check (swift test) ${SWIFT_WHY}`);
+    const checks = (await t.events()).find((e) => e.taskId === goodTask && e.kind === "task_result")?.data.checks;
+    assert.deepEqual(checks.map((c: any) => [c.name, c.ok]), [["project check", true]], "the runnable part ran and passed");
+    assert.equal(t.git("rev-parse", "HEAD"), start);
+    assert.equal(existsSync(join(t.dir, "good.md")), false);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a failing verdict is sent back, not held, even when the check could not run", { timeout: 600_000 }, async () => {
+  const t = await swiftProject("swiftverdict", "swift test");
+  try {
+    const c = await t.chat("Wrong work");
+    // The turn turns its own file into a link to nothing, so the verifier can't read it, in every round.
+    const task = await t.build(c.id, "X", "GREETING.md", "", "ln -sf nothing.md GREETING.md");
+    await until(async () => (await t.events()).find((e) => e.taskId === task && e.kind === "task_failed"), 120_000).catch(async (e) => {
+      console.error(await t.dump(c.id));
+      throw e;
+    });
+    const ev = await t.events();
+    assert.ok(ev.some((e) => e.taskId === task && e.kind === "verdict" && e.data.result === "fail"));
+    assert.ok(ev.some((e) => e.taskId === task && e.kind === "task_sent_back"));
+    const now = await t.chatNow(c.id);
+    assert.equal(now.state, "open");
+    assert.ok(!now.landNote?.startsWith(HOLD));
+    assert.equal((await t.h.app("GET", "/v1/inbox")).body.some((i: any) => i.group === `land:${c.id}`), false);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a project whose check changes kind between turns is judged by the check it has at each turn: a commit the new check couldn't run is held, and one it ran lands", { timeout: 900_000 }, async () => {
+  const t = await swiftProject("swiftkind", "sh scripts/check.sh", { check: true });
+  try {
+    const start = t.git("rev-parse", "HEAD");
+    const a = await t.chat("Kind change");
+    t.setBusy("held by the test");
+    await t.build(a.id, "A", "a.md");
+    await t.waitChat(a.id, (c) => c.state === "ready", 300_000);
+    // The check becomes one that builds Swift; the turn after it is judged by that.
+    assert.equal((await t.h.app("PUT", "/v1/projects/swiftkind", { name: "Demo swiftkind", path: t.dir, checkCommand: "swift test" })).status, 200);
+    await t.build(a.id, "B", "a.md");
+    await t.waitChat(a.id, t.isHeld, 300_000);
+    assert.equal(t.git("rev-parse", "HEAD"), start, "nothing landed");
+    // And back: a turn judged in full by a check that runs is no longer held for it.
+    assert.equal((await t.h.app("PUT", "/v1/projects/swiftkind", { name: "Demo swiftkind", path: t.dir, checkCommand: "sh scripts/check.sh" })).status, 200);
+    await t.build(a.id, "C", "a.md");
+    t.setBusy(null);
+    await t.waitState(a.id, ["landed"], 400_000);
+    assert.equal(readFileSync(join(t.dir, "a.md"), "utf8"), "Hello from Hecate\nC\n");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("an ordinary Node project's chat lands on its own, as before, with no hold", { timeout: 600_000 }, async () => {
+  const t = await setup("nodeplain", { check: true });
+  try {
+    writeFileSync(join(t.dir, "package.json"), '{"name":"lantern","scripts":{"test":"sh scripts/check.sh"}}\n');
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a package");
+    assert.equal((await t.h.app("PUT", "/v1/projects/nodeplain", { name: "Demo nodeplain", path: t.dir, checkCommand: "npm test" })).status, 200);
+    const c = await t.chat("Plain work");
+    const task = await t.build(c.id, "N", "n.md");
+    await t.waitState(c.id, ["landed"], 400_000);
+    assert.equal(readFileSync(join(t.dir, "n.md"), "utf8"), "Hello from Hecate\nN\n");
+    const ev = await t.events();
+    assert.deepEqual(ev.find((e) => e.taskId === task && e.kind === "task_result")?.data.checks.map((x: any) => [x.name, x.ok]), [["project check", true]]);
+    assert.equal(ev.some((e) => e.kind === "land_stopped"), false, "never held");
+  } finally {
+    await t.stop();
+  }
 });

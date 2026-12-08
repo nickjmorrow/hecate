@@ -23,7 +23,7 @@ import { joinReasons } from "../shared/sentences.ts";
 import { commitDiff, taskDiff } from "./diff.ts";
 import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, type DependencySetup, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
-import { changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
+import { changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, splitCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
@@ -1290,7 +1290,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           return;
         }
       }
-      const det = await projectCheck(worker.id, baseline, judged);
+      // What of the check couldn't run here (a chat's check that builds Swift): decided from the command, never by running it.
+      const notRun: string[] = [];
+      const det = await projectCheck(worker.id, baseline, judged, notRun);
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);
         return;
@@ -1318,8 +1320,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           return;
         }
         if (at === null) return;
-        const acc = await runCheck({ command: task.spec.acceptance, projectPath: at, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone });
-        result.checks.push({ name: "acceptance", command: task.spec.acceptance, ok: acc.ok, output: acc.text, ...(acc.ms === undefined ? {} : { ms: acc.ms }) });
+        const split = inClone ? splitCheck(task.spec.acceptance, at) : { run: task.spec.acceptance, cannotRun: null };
+        if (split.cannotRun) notRun.push(split.cannotRun);
+        const acc = split.run ? await runCheck({ command: split.run, projectPath: at, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone }) : null;
+        if (acc) result.checks.push({ name: "acceptance", command: task.spec.acceptance, ok: acc.ok, output: acc.text, ...(acc.ms === undefined ? {} : { ms: acc.ms }) });
       }
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);
@@ -1382,7 +1386,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           task.brief,
           "",
           ...result.checks.map((c) => `${c.name === "acceptance" ? "The brief's acceptance command" : "The project's own check"} (${c.command}) passed:\n${c.output}\n`),
-          ...(result.checks.length ? [] : ["This project has no check command.", ""]),
+          ...notRun.map((n) => `Not run, and not counted as passed (${n}). Read the diff against the brief with extra care.\n`),
+          ...(result.checks.length || notRun.length ? [] : ["This project has no check command.", ""]),
           `Files changed since the task started: ${result.filesChanged.join(", ") || "(none, or not a git repository)"}`,
           "",
           summary ?? (await gitSummary(s, project.path)),
@@ -1454,6 +1459,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
               chatHead: made.problem ? null : (made.commit ?? start.commit),
               // What that commit changes, as hashed from the checked files: his folder lands it only if git there agrees.
               ...("manifest" in made && made.commit && made.manifest ? { chatManifest: made.manifest } : {}),
+              // Only the parts that could run did: the hub holds the commit for his OK, whatever the rest said.
+              ...(notRun.length ? { checkNotRun: oneLine(notRun.join("; "), 300) } : {}),
               ...(task.gitStep ? {} : { builderModel: workerModel.model }),
               ...(state.gitPrep && task.gitStep?.op === "catch_up" ? { gitBase: state.gitPrep.base } : {}),
             }
@@ -1498,7 +1505,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
    * The project's own check, in the sandbox. If the worker deleted or cut lines from the files that define it, he
    * decides first whether it still counts; by default it does not, and the work is sent back.
    */
-  async function projectCheck(sessionId: string, baseline: { files: CheckFiles | null }, dir: string): Promise<{ ok: boolean; text: string; ms?: number } | null> {
+  async function projectCheck(sessionId: string, baseline: { files: CheckFiles | null }, dir: string, notRun: string[]): Promise<{ ok: boolean; text: string; ms?: number } | null> {
     if (!baseline.files) return null;
     const changed = weakenedCheckFiles(baseline.files, dir);
     if (changed.length) {
@@ -1543,7 +1550,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       await saveBaseline(baseline.files);
     }
     if (!project.checkCommand) return null;
-    return runCheck({ command: project.checkCommand, projectPath: dir, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone });
+    const split = inClone ? splitCheck(project.checkCommand, dir) : { run: project.checkCommand, cannotRun: null };
+    if (split.cannotRun) notRun.push(split.cannotRun);
+    if (!split.run) return null;
+    return runCheck({ command: split.run, projectPath: dir, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone });
   }
 
   /** A message as the session reads it: with the files he attached to it written into the project and named. */
@@ -1600,11 +1610,14 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   async function runDoneChecks(): Promise<{ ok: boolean; text: string }> {
     for (const command of [project.checkCommand, task.spec?.acceptance]) {
       if (!command) continue;
+      // What can't run in a chat's sandbox is left to the hold; the worker isn't sent back for it.
+      const run = inClone ? splitCheck(command, project.path).run : command;
+      if (!run) continue;
       // A long check is not the agent going quiet.
       const alive = setInterval(() => (lastSign = Date.now()), 5_000);
       lastSign = Date.now();
       try {
-        const c = await runCheck({ command, projectPath: project.path, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
+        const c = await runCheck({ command: run, projectPath: project.path, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
         if (!c.ok) return c;
       } finally {
         clearInterval(alive);

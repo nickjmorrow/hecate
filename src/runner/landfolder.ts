@@ -15,7 +15,7 @@ import { existsSync, lstatSync, readlinkSync, rmSync, unlinkSync } from "node:fs
 import { join } from "node:path";
 import type { HubClient } from "./hub-client.ts";
 import type { LandJob } from "../hub/landing.ts";
-import { SAFE_GIT, sandboxedExec } from "./check.ts";
+import { SAFE_GIT, sandboxedExec, unrunDigest } from "./check.ts";
 import { chatCopyFor, real, retireClone } from "./chatclone.ts";
 import { assertOwnGit } from "./selfrepo.ts";
 import { riskyChanges, type TreeView } from "./ship.ts";
@@ -284,6 +284,10 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
     s.log(`[${job.projectId}] a landing of ${job.title} was cut short; nothing of it is in your folder, and it is tried again`);
     return report({ outcome: "waiting", note: "Ready to land · a landing cut short was put back; it is tried again" });
   }
+
+  // A commit whose check couldn't fully run lands only with his OK of exactly this commit: whatever route brought the
+  // chat here (a restart, a retry, a catch-up), nothing of it moves toward his folder without it.
+  if (job.unrun && !job.landOk.includes(unrunDigest(job.readyCommit))) return report({ outcome: "held", note: job.unrun, files: [], digests: [unrunDigest(job.readyCommit)] });
 
   // The chat's copy: still exactly where Hecate keeps it, with a .git of its own.
   try {

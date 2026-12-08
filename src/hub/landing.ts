@@ -6,6 +6,7 @@
 // ship: Ship (with its privacy scan) stays the only way out of his folder.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { unrunDigest } from "../runner/check.ts";
 import { validCheckFile } from "../runner/judged.ts";
 import { CHAT_ENDS, TASK_ENDS, type HubEvent, type InboxItem, type Landing, type ProjectChat } from "../shared/types.ts";
 import { HttpError, type Store } from "./db.ts";
@@ -67,8 +68,10 @@ export interface LandJob {
   recorded: { commit: string; manifest: Record<string, string | null> | null }[];
   /** The project's ship recipe: the files its steps run are on the list that waits for his OK. */
   recipe: { steps: string[]; privacyCheck: string | null };
-  /** The files on that list he has said may land, as "<path>:<mode>:<blob>". */
+  /** The files on that list he has said may land, as "<path>:<mode>:<blob>", and commits he has said may land unchecked ("unrun:<commit>"). */
   landOk: string[];
+  /** Why part of the check couldn't run when readyCommit was judged, or null when all of it did: such a commit lands only on his OK of it. */
+  unrun: string | null;
 }
 
 const fail = (status: number, message: string): never => {
@@ -145,12 +148,14 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
     if (!chat) return;
     const row = chatRow(store, chatId);
     const taskId = (row?.ready_task as string | null) ?? null;
+    // Held because part of the check couldn't run here (no risky files named), not because of what it changes.
+    const unrun = !!asked && !asked.files.length;
     if (asked) {
       // Held for his OK: it keeps its place in the queue's order and its commit; only his OK (or a new turn) moves it.
       const ok = landOk(row ?? {});
       store.db
         .prepare("UPDATE chats SET state = 'open', land_note = ?, land_before = NULL, land_checked_at = NULL, land_ok = ? WHERE id = ?")
-        .run(`Ready to land, waiting for your OK: ${reason}`, JSON.stringify({ asked: asked.digests, ok: ok.ok }), chatId);
+        .run(unrun ? `Ready to land, check cannot run here yet: ${reason}` : `Ready to land, waiting for your OK: ${reason}`, JSON.stringify({ asked: asked.digests, ok: ok.ok }), chatId);
     } else {
       store.db.prepare("UPDATE chats SET state = 'open', ready_at = NULL, land_note = ?, land_before = NULL, land_checked_at = NULL WHERE id = ?").run(`Stopped: ${reason}`, chatId);
     }
@@ -160,8 +165,10 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
       taskId: null,
       group: `land:${chatId}`,
       kind: "question",
-      title: asked ? `${chat.title} is ready to land: waiting for your OK` : `${chat.title} can't land on its own`,
-      detail: asked
+      title: unrun ? `${chat.title} is ready to land: its check can't run here yet` : asked ? `${chat.title} is ready to land: waiting for your OK` : `${chat.title} can't land on its own`,
+      detail: unrun
+        ? `${reason}.\n\nWhat could run passed, and the verifier read its diff against the brief. Read the diff and run the rest of the check yourself if you want it. Its work is kept on its branch (hecate/${chat.id}) in its own copy; nothing of it is in your folder until you say it may land, and your OK covers exactly the commit you were shown: a new turn needs a new OK.`
+        : asked
         ? `It changes files that can change what runs as you: ${reason}.\n\nRead them in its diff. Its work is kept on its branch (hecate/${chat.id}) in its own copy; nothing of it is in your folder until you say it may land. It then lands through the same queue and gates as any work.`
         : `${reason}\n\nIts work is kept on its branch (hecate/${chat.id}) in its own copy; nothing of it is in your folder. Try again, close the chat (its copy is kept while it holds work), or leave it: a new message to the chat starts a turn, and once that passes it lands as usual.`,
       options: [
@@ -171,7 +178,7 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
       ],
       defaultLabel: LAND_LEAVE,
     });
-    store.addEvent({ projectId: chat.projectId, taskId, kind: "land_stopped", data: { chatId, title: chat.title, reason, ...(asked ? { needsOk: asked.files } : {}) } });
+    store.addEvent({ projectId: chat.projectId, taskId, kind: "land_stopped", data: { chatId, title: chat.title, reason, ...(asked ? { needsOk: asked.files, ...(unrun ? { checkNotRun: true } : {}) } : {}) } });
   });
 }
 
@@ -186,16 +193,39 @@ function landOk(r: Row): { asked: string[]; ok: string[] } {
   }
 }
 
+/** Why part of the check couldn't run when this commit of the chat was judged, or null when all of it did. */
+function unrunReason(store: Store, chatId: string, commit: unknown): string | null {
+  if (typeof commit !== "string") return null;
+  const r = store.db.prepare("SELECT unrun FROM chat_commits WHERE chat_id = ? AND commit_id = ?").get(chatId, commit) as Row | undefined;
+  return r?.unrun == null ? null : String(r.unrun);
+}
+
+/**
+ * A chat that has just become ready whose commit's check couldn't fully run here is held at once, unless he has OK'd
+ * exactly this commit: it never waits in the queue for the runner to notice.
+ */
+function holdUnchecked(store: Store, chatId: string): void {
+  const row = chatRow(store, chatId);
+  const reason = unrunReason(store, chatId, row?.ready_commit);
+  if (!row || !reason || landOk(row).ok.includes(unrunDigest(String(row.ready_commit)))) return;
+  stopLanding(store, chatId, reason, { files: [], digests: [unrunDigest(String(row.ready_commit))] });
+}
+
 /**
  * His OK for a chat held because it changes files on Ship's risky list: exactly those files, with the content he was
- * shown, may land. It goes back into the queue (its old place) and lands through every other gate as usual.
+ * shown, may land. It goes back into the queue (its old place) and lands through every other gate as usual. A chat held
+ * because part of its check couldn't run needs the commit he was shown (`commit`): his OK is for that commit only, and
+ * is refused when the chat's work has moved on.
  */
-export function okLanding(store: Store, chatId: string): ProjectChat {
+export function okLanding(store: Store, chatId: string, commit?: string): ProjectChat {
   return store.tx(() => {
     const chat = store.chat(chatId) ?? fail(404, "no such chat");
     const row = chatRow(store, chatId)!;
     const held = landOk(row);
     if (chat.state !== "open" || !held.asked.length || row.ready_commit == null) fail(409, "the chat isn't waiting for your OK to land");
+    if (commit === undefined ? held.asked.some((d) => /^unrun:/.test(d)) : commit !== row.ready_commit || (held.asked.some((d) => /^unrun:/.test(d)) && !held.asked.includes(unrunDigest(commit)))) {
+      fail(409, commit === undefined ? "name the commit you were shown" : "the chat's work has changed since you looked: read it again");
+    }
     store.db
       .prepare("UPDATE chats SET state = 'ready', ready_at = COALESCE(ready_at, ?), land_ok = ?, land_note = NULL, land_checked_at = NULL WHERE id = ?")
       .run(now(), JSON.stringify({ asked: [], ok: [...new Set([...held.ok, ...held.asked])] }), chatId);
@@ -225,6 +255,9 @@ export function afterTaskEvent(store: Store, e: HubEvent, chatManifest?: unknown
     store.db
       .prepare("INSERT OR IGNORE INTO chat_commits (chat_id, commit_id, task_id, manifest, passed) VALUES (?, ?, ?, ?, 1)")
       .run(chat.id, head, task.id, manifest ? JSON.stringify(manifest) : null);
+    // Whether all of the check ran on this commit, by this turn's judgement (a commit carried over from an earlier
+    // turn is judged again, by the project's check as it is now).
+    store.db.prepare("UPDATE chat_commits SET unrun = ? WHERE chat_id = ? AND commit_id = ?").run(typeof d.checkNotRun === "string" && d.checkNotRun ? d.checkNotRun.slice(0, 300) : null, chat.id, head);
     store.db.prepare("UPDATE chats SET head_commit = ? WHERE id = ?").run(head, chat.id);
   }
   if (task.gitStep?.op === "catch_up") {
@@ -233,6 +266,7 @@ export function afterTaskEvent(store: Store, e: HubEvent, chatManifest?: unknown
       store.db
         .prepare("UPDATE chats SET state = 'ready', base_commit = ?, ready_commit = ?, catchups_failed = 0, land_note = NULL, land_checked_at = NULL WHERE id = ?")
         .run(d.gitBase, head, chat.id);
+      holdUnchecked(store, chat.id);
       return;
     }
     const failed = Number(chatRow(store, chat.id)?.catchups_failed ?? 0) + 1;
@@ -260,6 +294,7 @@ export function afterTaskEvent(store: Store, e: HubEvent, chatManifest?: unknown
          land_note = NULL, land_checked_at = NULL, catchups_failed = 0 WHERE id = ?`,
     )
     .run(now(), head, task.id, typeof d.builderModel === "string" ? d.builderModel : null, chat.id);
+  holdUnchecked(store, chat.id);
 }
 
 /** A commit's manifest as the runner sent it ({path: "<mode> <blob>" or null}), or null when it isn't one. */
@@ -410,6 +445,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       recorded,
       recipe: { steps: shipRecipe.steps, privacyCheck: shipRecipe.privacyCheck },
       landOk: landOk(r).ok,
+      unrun: unrunReason(store, chat.id, r.ready_commit),
     };
   }
   return null;
@@ -457,7 +493,7 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
       case "held": {
         const held = files(b.files);
         const digests = files(b.digests);
-        if (!held.length || !digests.length) fail(400, "a hold names its files");
+        if (!digests.length || (!held.length && !digests.every((x) => /^unrun:/.test(x)))) fail(400, "a hold names its files");
         stopLanding(store, chatId, note || held.join(", "), { files: held, digests });
         return { ok: true };
       }
@@ -550,12 +586,15 @@ export function landingAnswered(store: Store, item: InboxItem): void {
   if (!chat || CHAT_ENDS.includes(chat.state)) return;
   if (item.answer === LAND_OK) {
     try {
-      okLanding(store, chatId);
+      // The question was asked for the commit the chat is ready with (a new hold cancels the old question).
+      const row = chatRow(store, chatId);
+      okLanding(store, chatId, row && landOk(row).asked.some((d) => /^unrun:/.test(d)) ? String(row.ready_commit) : undefined);
     } catch {
       // no longer held (a new turn made it ready again): nothing to do
     }
   } else if (item.answer === LAND_RETRY && chat.state === "open" && chatRow(store, chatId)?.ready_commit != null) {
     store.db.prepare("UPDATE chats SET state = 'ready', ready_at = ?, catchups_failed = 0, land_note = NULL, land_checked_at = NULL WHERE id = ?").run(now(), chatId);
+    holdUnchecked(store, chatId);
   } else if (item.answer === LAND_CLOSE) {
     try {
       store.closeChat(chatId);
@@ -582,7 +621,7 @@ export function heldFiles(store: Store, chatId: string): { file: string; mode: s
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" },
     });
-  return landOk(chatRow(store, chatId)!).asked.map((d) => {
+  return landOk(chatRow(store, chatId)!).asked.filter((d) => !/^unrun:[0-9a-f]{40,64}$/.test(d)).map((d) => {
     // "<path>:<mode>:<blob>", the path itself possibly holding colons.
     const m = d.match(/^([\s\S]+):([^:]*):([^:]*)$/);
     const file = m?.[1] ?? d;
@@ -655,7 +694,13 @@ export function landingRoutes(route: RouteFn, store: Store, config: Config, opts
     return j;
   });
   /** What a chat held for his OK would land: each file's content from his folder's store, by the blob he would OK. */
-  route("GET", "/v1/chats/:id/held", ["app"], (_r, _b, p) => ({ files: heldFiles(store, p.id) }));
+  route("GET", "/v1/chats/:id/held", ["app"], (_r, _b, p) => {
+    const row = chatRow(store, p.id);
+    // A chat held because part of its check couldn't run: the commit his OK would cover, and why.
+    const commit = row?.ready_commit == null ? null : String(row.ready_commit);
+    const asked = row ? landOk(row).asked.includes(unrunDigest(commit ?? "")) : false;
+    return { files: heldFiles(store, p.id), unrun: asked && commit ? { commit, reason: unrunReason(store, p.id, commit) } : null };
+  });
   /** A project's landings (newest first, each with its Undo state) and its landing queue. */
   route("GET", "/v1/projects/:id/landings", ["app"], (_r, _b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
@@ -665,7 +710,7 @@ export function landingRoutes(route: RouteFn, store: Store, config: Config, opts
   /** Undo, from his devices only: a revert of the landing, landed through the same queue and gates. */
   route("POST", "/v1/landings/:id/undo", ["app"], (_r, _b, p) => undoLanding(store, config, p.id));
   /** His OK, from his devices only, for a chat held because it changes files that can change what runs as him. */
-  route("POST", "/v1/chats/:id/land-ok", ["app"], (_r, _b, p) => okLanding(store, p.id));
+  route("POST", "/v1/chats/:id/land-ok", ["app"], (_r, b, p) => okLanding(store, p.id, typeof b?.commit === "string" ? b.commit : undefined));
   /** The runner asks for the next landing (ownRepo: Hecate's own checkout, which lands only when nothing runs). */
   route("POST", "/v1/landings/claim", ["runner"], async (_r, b) => ({ job: await claimLanding(store, opts, typeof b.ownRepo === "string" ? b.ownRepo : null) }));
   route("POST", "/v1/chats/:id/landing", ["runner"], (_r, b, p) => reportLanding(store, p.id, b));
