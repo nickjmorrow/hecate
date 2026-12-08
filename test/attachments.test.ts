@@ -394,6 +394,24 @@ test("a message to the orchestrator carries files: checked like a task's, shown 
   }
 });
 
+test("a task that fails while its files are copied leaves nothing behind: no task and no Started step", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: join(scratch, "kiln") });
+    const sent = await h.app("POST", "/v1/chat", { text: "Use this", attachments: [{ name: "spec.md", type: "text/markdown", data: b64("# Spec\n") }] });
+    const tasks = () => (h.store.db.prepare("SELECT count(*) AS n FROM tasks").get() as { n: number }).n;
+    const chat = (await h.app("GET", "/v1/chat")).body.length;
+    h.store.db.exec("CREATE TRIGGER copy_fails BEFORE INSERT ON task_attachments BEGIN SELECT RAISE(ABORT, 'copy failed'); END");
+    const res = await h.orch("POST", "/v1/orchestrator/tasks", { projectId: "kiln", objective: "Use the spec.", acceptance: "npm test", owns: ["src/"], requestId: sent.body.id });
+    assert.notEqual(res.status, 200);
+    assert.equal(tasks(), 0, "no orphan task");
+    assert.equal((await h.app("GET", "/v1/chat")).body.length, chat, "no Started step");
+    assert.equal((await h.app("GET", "/v1/board")).body.projects.find((p: any) => p.id === "kiln").taskId ?? null, null);
+  } finally {
+    await h.stop();
+  }
+});
+
 test("the orchestrator's wake-up prompt names his files and says how to pass them on", async () => {
   const { wakePrompt } = await import("../src/runner/orchestrator.ts");
   const p = wakePrompt({ messages: [{ id: "m1", text: "Use these in Kiln", at: "x", attachments: [{ name: "spec.md", type: "text/markdown", size: 2048 }] }, { id: "m2", text: "plain", at: "x", attachments: [] }], finished: [], answers: [], cursor: 0, sdkSessionId: null, model: "auto" });

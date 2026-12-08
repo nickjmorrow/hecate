@@ -554,7 +554,7 @@ extension HubStore {
             case let .note(id, title, detail, kind):
                 VStack(alignment: .leading, spacing: 4) {
                     PhoneToolRow(symbol: Self.noteSymbol(kind), title: title, detail: detail)
-                    if kind == "task_done", let task = feed.event(id)?.taskId { openResult(task) }
+                    if kind == "task_done" || kind == "task_failed", let task = feed.event(id)?.taskId { openResult(task) }
                 }
             }
         }
