@@ -90,6 +90,16 @@
         """)
     }
 
+    /// The hub's own /v1/setup (HECATE_SETUP_JSON, from setupView in src/hub/setup.ts) drawn too, to see the real rule list.
+    @MainActor
+    private func realSetupViews(mac: CGFloat, phone: CGFloat) -> [(String, AnyView, CGFloat)] {
+        guard let path = ProcessInfo.processInfo.environment["HECATE_SETUP_JSON"],
+              let data = FileManager.default.contents(atPath: path),
+              let real = try? JSONDecoder().decode(Setup.self, from: data) else { return [] }
+        return [("how-real-mac", AnyView(HowItWorksBody(setup: real, compact: false)), mac),
+                ("how-real-iphone", AnyView(HowItWorksBody(setup: real, compact: true)), phone)]
+    }
+
     @MainActor
     @Test func renderWorkBoardCostsHow() throws {
         guard let dir = ProcessInfo.processInfo.environment["HECATE_RENDER_DIR"] else { return }
@@ -119,7 +129,7 @@
             ("how-mac", page("How it works", "The loop every task goes round, your current settings, models, and harness rules", "",
                              HowItWorksBody(setup: setup, compact: false)), mac),
             ("how-iphone", AnyView(HowItWorksBody(setup: setup, compact: true)), phone),
-        ]
+        ] + realSetupViews(mac: mac, phone: phone)
         for (name, view, width) in views {
             let content = view.frame(width: width).fixedSize(horizontal: false, vertical: true)
                 .background(LookA.window).environment(store).environment(\.colorScheme, .dark)
@@ -173,18 +183,30 @@
         }
     }
 
-    /// The footers the hub's real steps (src/hub/setup.ts) get: a limit is labelled a limit, never a mode.
+    /// The hub's seven steps (src/hub/setup.ts) land on the design's four cards, each footer labelled for what it is: a
+    /// limit is a limit, never a mode.
     @Test func theLoopFootersFollowTheHubsSteps() throws {
         let loop = try setup().loop
-        let footers = loop.map { LoopCardA.footer(title: $0.title, value: $0.value) }
-        #expect(footers[0]?.label == nil && footers[0]?.value == "3 of its tasks at once")
-        #expect(footers[1] == nil)
-        #expect(footers[2]?.label == "Limit" && footers[2]?.value == "45 min of work, 10 min silent at most")
-        #expect(footers[3]?.label == "Retries")
-        #expect(footers[4]?.label == "Reviewer")
-        #expect(footers[5]?.label == "Rounds")
-        #expect(footers[6] == nil)
+        #expect(loop.count == 7)
+        let cards = LoopCardA.cards(from: loop)
+        #expect(cards.map(\.title) == ["Brief", "Work", "Check", "Done"])
+        #expect(cards.map(\.number) == [1, 2, 3, 4])
+        // Brief = You ask + Brief: the open-task limit from You ask.
+        #expect(cards[0].footers == [.init(label: "Open", value: "3 of its tasks at once")])
+        // Work = Work.
+        #expect(cards[1].footers == [.init(label: "Limit", value: "45 min of work, 10 min silent at most")])
+        // Check = Independent check + Check at the finish + Send back: the reviewer, the retries, then the rounds.
+        #expect(cards[2].footers == [.init(label: "Reviewer", value: "the worker's model, Sonnet at the least"), .init(label: "Retries", value: "turned back up to 3 times"),
+                                     .init(label: "Rounds", value: "3 rounds in all")])
+        // Done = Commit and report, which has no setting.
+        #expect(cards[3].footers.isEmpty)
+        // The iPhone row shows a labelled footer: Check's is its rounds, never a bare reviewer.
+        #expect(LoopCardA.phoneFooter(cards[2]) == .init(label: "Rounds", value: "3 rounds in all"))
+        #expect(LoopCardA.phoneFooter(cards[3]) == nil)
         #expect(!LoopCardA.labels.values.contains("Mode"))
+        // Every hub step is held by exactly one card.
+        #expect(LoopCardA.stages.flatMap(\.steps).count == 7)
+        #expect(Set(LoopCardA.stages.flatMap(\.steps)) == Set(loop.map(\.title)))
     }
 
     /// An item wider than the line is cut to the line, not laid out past its edge.
