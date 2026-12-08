@@ -475,6 +475,9 @@ private extension View {
         let projectId: String
         let projectName: String
         var preset: (recipe: ShipRecipe, proof: String)?
+        /// Servers and choices to show without asking the hub (the render tests').
+        var tools: ToolsPreset?
+        @Environment(HubStore.self) private var store
 
         var body: some View {
             VStack(spacing: 0) {
@@ -490,7 +493,14 @@ private extension View {
                 .padding(.horizontal, 16).frame(height: 48)
                 .background(RGB(0x1B1D1E).color)
                 .overlay(alignment: .bottom) { Rectangle().fill(RGB(0x242424).color).frame(height: 1) }
-                ScrollView { ShipRecipeView(projectId: projectId, preset: preset).padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 24) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        // Connected tools first, as the design draws it; saved on each change. Not drawn with no hub to ask.
+                        if tools != nil || store.client != nil { ConnectedToolsA(projectId: projectId, preset: tools) }
+                        ShipRecipeView(projectId: projectId, preset: preset)
+                    }
+                    .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 24)
+                }
             }
             .frame(width: 822, height: 590)
             .background(RL.window)

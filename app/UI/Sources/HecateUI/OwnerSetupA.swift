@@ -2,8 +2,9 @@
     import SharedUI
     import SwiftUI
 
-    /// The "Workers know your setup" card in Settings: the switch, a plain statement that the filter is a heuristic,
-    /// and the lists of what is copied and what is left out, so he sees them before turning it on.
+    /// "Your rules and skills" in Settings, as setup-schedules-phone.html draws it: one card with the switch and the dry run's
+    /// counts under it. Under the card (his ask: keep them) are the plain statement that the filter is a heuristic and the
+    /// lists of what is copied and what is left out, so he sees them before turning it on.
     struct OwnerSetupCardA: View {
         @Environment(HubStore.self) private var store
         private static let shown = 8
@@ -11,18 +12,22 @@
         var body: some View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Copy my Claude Code setup to workers").font(LookA.text(14, .medium)).foregroundStyle(LookA.ink)
-                        Text(OwnerSetupText.what)
-                            .font(LookA.text(12)).foregroundStyle(LookA.secondary).lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(ToolsText.rulesTitle).lookAText(14, .medium, line: 20).foregroundStyle(LookA.ink)
+                        Text(ToolsText.rulesHelp(store.ownerSetupPreview)).lookAText(12, line: 18).foregroundStyle(LookA.secondary)
                     }
                     Spacer(minLength: 0)
-                    SwitchA(on: store.ownerSetupOn, label: OwnerSetupText.title) {
+                    SwitchA(on: store.ownerSetupOn, label: ToolsText.rulesTitle) {
                         Task { await store.setOwnerSetup(!store.ownerSetupOn) }
                     }
-                    .padding(.top, 2)
                 }
+                .padding(.horizontal, 15).padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(UpdatesLook.card, in: RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous).strokeBorder(UpdatesLook.subtleBorder))
+                Text(OwnerSetupText.what)
+                    .font(LookA.text(12)).foregroundStyle(LookA.secondary).lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(OwnerSetupText.filter)
                     .font(LookA.text(12)).foregroundStyle(UpdatesLook.amberLine).lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -33,10 +38,6 @@
                     }
                 }
             }
-            .padding(.horizontal, 15).padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(UpdatesLook.card, in: RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous).strokeBorder(UpdatesLook.subtleBorder))
         }
 
         private func list(_ heading: String, _ rows: [(String, String?)]) -> some View {
