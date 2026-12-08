@@ -246,7 +246,7 @@ export const checksDir = (clonesDir: string) => join(real(clonesDir), ".checks")
 /**
  * A fresh checkout of exactly `commit`, in a new folder under the clones folder's .checks, for the check or the
  * verifier to judge. Nothing an earlier sandboxed process could write is in it: the clone's sandboxed git bundles the
- * commit (a bundle in the clone), Hecate's own git fetches it with fsck into a new repository it made, the fetched
+ * commit (into a folder of Hecate's, not the clone), Hecate's own git fetches it with fsck into a new repository it made, the fetched
  * commit must be `commit` (its id names its whole content), and that is checked out with hooks, filters and his git
  * settings off. His project's installed packages (node_modules, from his folder, not the clone's) are copied in when
  * `modulesFrom` is given. Every sandboxed command's write grant is its own folder, so no process a turn or an earlier
@@ -261,7 +261,11 @@ export async function checkCopy(s: Sandbox, clone: string, commit: string, x: { 
   mkdirSync(dir);
   const id = randomUUID().slice(0, 8);
   const ref = `refs/hecate-check/${id}`;
-  const bundle = join(clone, `.hecate-check-${id}.bundle`);
+  // The bundle goes into a folder of Hecate's beside the judged copies, never into the clone, where a process the
+  // turn left behind could swap it: the clone's git, sandboxed, may write only there for this one command.
+  const holder = join(root, `bundle-${id}`);
+  mkdirSync(holder);
+  const bundle = join(holder, "judged.bundle");
   const git = gitIn(s, clone);
   const ours = (args: string[]) =>
     execFileSync("/usr/bin/git", ["-C", dir, ...SAFE_GIT, "-c", "core.symlinks=true", "-c", "core.autocrlf=false", ...args], {
@@ -273,7 +277,14 @@ export async function checkCopy(s: Sandbox, clone: string, commit: string, x: { 
   try {
     const marked = await git(["update-ref", ref, commit], 1 << 12);
     if (!marked.ok) throw new Error(`git couldn't mark the commit to judge (${firstLine(marked.out)})`);
-    const made = await git(["bundle", "create", "-q", bundle, ref], 1 << 16);
+    const made = await sandboxedExec(["/usr/bin/git", ...SAFE_GIT, "-C", clone, "bundle", "create", "-q", bundle, ref], {
+      projectPath: holder,
+      privatePaths: s.privatePaths,
+      hubPort: s.hubPort,
+      timeoutMs: 300_000,
+      maxBuffer: 1 << 16,
+      env: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" },
+    });
     await git(["update-ref", "-d", ref], 1 << 12);
     if (!made.ok) throw new Error(`git couldn't bundle the commit to judge (${firstLine(made.out)})`);
     if (!lstatSync(bundle, { throwIfNoEntry: false })?.isFile()) throw new Error("the bundle of the commit to judge isn't a plain file");
@@ -286,7 +297,7 @@ export async function checkCopy(s: Sandbox, clone: string, commit: string, x: { 
     removeCopy(dir);
     throw e;
   } finally {
-    await inSandbox(s, clone, ["/bin/rm", "-f", "--", bundle]).catch(() => {});
+    removeCopy(holder);
   }
   if (x.modulesFrom && copyModules(x.modulesFrom, dir)) appendFileSync(join(dir, ".git", "info", "exclude"), "\nnode_modules\n");
   return dir;

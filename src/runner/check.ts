@@ -349,6 +349,20 @@ export async function gitSummary(s: { privatePaths: string[]; hubPort: number },
   return `git status --short:\n${status.stdout || "(clean)"}\n\nrecent commits:\n${log.stdout}\n\ngit diff HEAD (cut at 20,000 characters):\n${diff.stdout.slice(0, 20_000)}`;
 }
 
+/**
+ * What the verifier of a chat's turn is shown about git: the commit Hecate froze against the turn's start, read in a
+ * judged checkout Hecate made before anything ran in it (never the chat's clone).
+ */
+export async function commitSummary(s: { privatePaths: string[]; hubPort: number }, dir: string, base: string, commit: string | null): Promise<string> {
+  if (!commit) return "The turn changed no files (Hecate made no commit).";
+  const git = gitIn(s, dir);
+  const names = await git(["diff", "--name-status", "--no-renames", base, commit], 1 << 20);
+  const log = await git(["log", "--no-show-signature", "--oneline", "-5", commit], 1 << 20);
+  const diff = await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, commit], 8 << 20);
+  if (!names.ok || !diff.ok) return "(git couldn't read the turn's commit)";
+  return `The turn's commit ${commit.slice(0, 12)} against where it started (${base.slice(0, 12)}):\n${names.stdout || "(no files)"}\n\nrecent commits:\n${log.stdout}\n\ngit diff (cut at 20,000 characters):\n${diff.stdout.slice(0, 20_000)}`;
+}
+
 /** `-c` settings that turn off every filter driver the repo's config names (a filter runs code on add and diff). */
 export async function blankFilters(git: (args: string[], maxBuffer: number) => Promise<{ stdout: string }>): Promise<string[]> {
   const filters = (await git(["config", "--get-regexp", "^filter\\."], 1 << 20)).stdout

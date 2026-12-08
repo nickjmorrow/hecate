@@ -4,7 +4,9 @@
 // the queue, the journal of a landing under way, the catch-up turns, the questions to him and the record of every
 // landing, with its Undo. Landing never pushes, never touches a remote, never runs the ship recipe and never queues a
 // ship: Ship (with its privacy scan) stays the only way out of his folder.
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { validCheckFile } from "../runner/judged.ts";
 import { CHAT_ENDS, TASK_ENDS, type HubEvent, type InboxItem, type Landing, type ProjectChat } from "../shared/types.ts";
 import { HttpError, type Store } from "./db.ts";
 import type { Config, Role } from "./config.ts";
@@ -563,7 +565,97 @@ export function landingAnswered(store: Store, item: InboxItem): void {
   }
 }
 
+/** The most of a held file shown as text. */
+const HELD_MAX = 1 << 20;
+
+/**
+ * The files a chat is held for, as his OK would land them: each digest's blob read from his own folder's store (where
+ * the landing's merge wrote it), never from the chat's clone. Text when it is under HELD_MAX and not binary.
+ */
+export function heldFiles(store: Store, chatId: string): { file: string; mode: string; blob: string | null; text: string | null; note: string | null }[] {
+  const chat = store.chat(chatId) ?? fail(404, "no such chat");
+  const project = store.project(chat.projectId) ?? fail(404, "no such project");
+  const git = (args: string[], maxBuffer: number) =>
+    execFileSync("/usr/bin/git", ["-C", project.path, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "--no-replace-objects", "--no-pager", ...args], {
+      maxBuffer,
+      timeout: 30_000,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" },
+    });
+  return landOk(chatRow(store, chatId)!).asked.map((d) => {
+    // "<path>:<mode>:<blob>", the path itself possibly holding colons.
+    const m = d.match(/^([\s\S]+):([^:]*):([^:]*)$/);
+    const file = m?.[1] ?? d;
+    const mode = m?.[2] ?? "";
+    const blob = m && SHA.test(m[3]) ? m[3] : null;
+    if (!blob) return { file, mode, blob: null, text: null, note: "This change removes the file." };
+    try {
+      const size = Number(git(["cat-file", "-s", blob], 1 << 10).toString().trim());
+      if (git(["cat-file", "-t", blob], 1 << 10).toString().trim() !== "blob") return { file, mode, blob, text: null, note: "Not a file's content." };
+      if (size > HELD_MAX) return { file, mode, blob, text: null, note: `Too long to show here (${size} bytes).` };
+      const body = git(["cat-file", "blob", blob], HELD_MAX + 1024);
+      if (body.includes(0)) return { file, mode, blob, text: null, note: "A binary file." };
+      return { file, mode, blob, text: body.toString("utf8"), note: mode === "120000" ? "A link; its text is where it points." : null };
+    } catch {
+      return { file, mode, blob, text: null, note: "Your folder's git couldn't read this content." };
+    }
+  });
+}
+
+/** What a project's chats are judged with besides the commit: his ignored files to copy in, and its install command. */
+export interface Judging {
+  checkFiles: string[];
+  installCommand: string | null;
+}
+
+export function judging(store: Store, projectId: string): Judging {
+  const r = store.db.prepare("SELECT check_files, install_command FROM project_judging WHERE project_id = ?").get(projectId) as Row | undefined;
+  let files: unknown = [];
+  try {
+    files = JSON.parse(String(r?.check_files ?? "[]"));
+  } catch {
+    files = [];
+  }
+  return { checkFiles: Array.isArray(files) ? files.filter(validCheckFile) : [], installCommand: r?.install_command == null ? null : String(r.install_command) };
+}
+
+function readJudging(b: any): Judging {
+  if (!b || typeof b !== "object") fail(400, "body must be {checkFiles: [paths], installCommand: text or null}");
+  const files: unknown = b.checkFiles ?? [];
+  if (!Array.isArray(files) || files.length > 100) fail(400, "checkFiles must be a list of at most 100 paths");
+  for (const f of files as unknown[])
+    if (!validCheckFile(f)) fail(400, `checkFiles: ${JSON.stringify(f)} isn't allowed: give a path inside the project (no leading /, no .., nothing in .git)`);
+  const c: unknown = b.installCommand ?? null;
+  if (c !== null && typeof c !== "string") fail(400, "installCommand must be text, or null for the usual one");
+  const command = typeof c === "string" ? c.trim() : "";
+  if (command.length > 1000 || /[\0\r\n]/.test(command)) fail(400, "installCommand must be one line of at most 1000 characters");
+  return { checkFiles: [...new Set(files as string[])], installCommand: command || null };
+}
+
 export function landingRoutes(route: RouteFn, store: Store, config: Config, opts: LandingOptions): void {
+  store.db.exec(`CREATE TABLE IF NOT EXISTS project_judging (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id),
+    check_files TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(check_files)),
+    install_command TEXT
+  )`);
+  /**
+   * How his chats are judged: checkFiles (ignored files of his folder copied into each judged checkout, so the
+   * sandboxed check can read them) and installCommand (what installs changed dependencies there; by lockfile if null).
+   */
+  route("GET", "/v1/projects/:id/judging", ["app", "runner"], (_r, _b, p) => {
+    if (!store.project(p.id)) fail(404, "no such project");
+    return judging(store, p.id);
+  });
+  route("PUT", "/v1/projects/:id/judging", ["app"], (_r, b, p) => {
+    if (!store.project(p.id)) fail(404, "no such project");
+    const j = readJudging(b);
+    store.db
+      .prepare("INSERT INTO project_judging (project_id, check_files, install_command) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET check_files = excluded.check_files, install_command = excluded.install_command")
+      .run(p.id, JSON.stringify(j.checkFiles), j.installCommand);
+    return j;
+  });
+  /** What a chat held for his OK would land: each file's content from his folder's store, by the blob he would OK. */
+  route("GET", "/v1/chats/:id/held", ["app"], (_r, _b, p) => ({ files: heldFiles(store, p.id) }));
   /** A project's landings (newest first, each with its Undo state) and its landing queue. */
   route("GET", "/v1/projects/:id/landings", ["app"], (_r, _b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");

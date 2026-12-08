@@ -20,9 +20,10 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { DONE_CHECK_TRIES, type GitStep, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { joinReasons } from "../shared/sentences.ts";
-import { taskDiff } from "./diff.ts";
+import { commitDiff, taskDiff } from "./diff.ts";
+import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
-import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
+import { changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
@@ -1182,7 +1183,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       const changed = (await changedFiles(s, project.path, start))?.filter((f) => !checkMade.has(f) && (!isAttachmentPath(f) || inGit.has(f))) ?? null;
       // The full diff for his result page, read now for the same reason; it never fails the task.
       // `start` is the task's own, kept in the hub since its first run, so every round and resume diffs from the same base.
-      const diff = changed ? await taskDiff(s, project.path, start.commit, changed, task.spec?.owns ?? null, new Set(start.dirty.keys())).catch(() => null) : null;
+      // A chat's turn shows what its frozen commit holds instead (below): nothing shown of it is read from the clone.
+      const diff = changed && !inClone ? await taskDiff(s, project.path, start.commit, changed, task.spec?.owns ?? null, new Set(start.dirty.keys())).catch(() => null) : null;
       if (diff) await hub.diff(task.id, diff).catch(() => undefined);
       const subject = (task.spec?.objective ?? task.brief).split("\n")[0].trim().slice(0, 72) || "Hecate task";
       // Never a file he had changed before the task, even one the agent changed too: his edits stay his to commit.
@@ -1199,6 +1201,12 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // group) can write. Only that commit is ever adopted, and only if they pass.
       let frozen: { commit: string | null; manifest?: Manifest } | null = null;
       let judged = project.path;
+      // The frozen commit's tree as Hecate's own git read it in the judged checkout before anything ran there.
+      let tree: JudgedTree | null = null;
+      // What the verifier is told about git: from the frozen commit for a chat, read before any check ran.
+      let summary: string | null = null;
+      // A chat's files changed: exactly what the frozen commit changes.
+      let frozenFiles: string[] | null = null;
       if (inClone) {
         const f = await hecateCommit(s, project.path, {
           start: start.commit ?? "",
@@ -1214,14 +1222,54 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           return;
         }
         frozen = f;
+        const judgedAt = f.commit ?? start.commit ?? "";
         try {
-          judged = await checkCopy(s, project.path, f.commit ?? start.commit ?? "", { clonesDir: s.clonesDir, modulesFrom: listed.path });
+          judged = await checkCopy(s, project.path, judgedAt, { clonesDir: s.clonesDir, modulesFrom: listed.path });
           judgedCopies.add(judged);
+          tree = judgedTree(judged, judgedAt);
         } catch (e) {
           await hub.event({ ...base, kind: "task_failed", data: { reason: `Hecate couldn't make a fresh copy of the turn's commit to check: ${oneLine(String(e instanceof Error ? e.message : e))}` } });
           return;
         }
+        // What he and the verifier see: `git diff <start> <commit>`, read in the checkout Hecate just made, before
+        // anything ran in it. The clone (where a process the turn left behind may still write) is never read again.
+        frozenFiles = Object.keys(f.manifest ?? {}).sort();
+        const shown = await commitDiff(s, judged, start.commit ?? "", f.commit, frozenFiles, task.spec?.owns ?? null).catch(() => null);
+        if (shown) await hub.diff(task.id, shown).catch(() => undefined);
+        summary = await commitSummary(s, judged, start.commit ?? "", f.commit);
+        // His opt-in ignored files, from his own folder (never the clone): the sandboxed check can read them.
+        const judging = await hub.judging(project.id).catch(() => ({ checkFiles: [] as string[], installCommand: null as string | null }));
+        if (judging.checkFiles.length) copyCheckFiles(listed.path, judged, judging.checkFiles);
+        // Dependencies the commit changes are installed in the checkout from its frozen lockfile, in the check's
+        // sandbox (never copied from the clone); when that can't run, the turn fails now, plainly, without a send-back.
+        if (project.checkCommand || task.spec) {
+          const install = await dependencySetup(s, judged, tree, listed.path, judging.installCommand);
+          if (install) {
+            const ran = await runCheck({ command: install, projectPath: judged, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: true });
+            if (stoppedByOwner || abort.signal.aborted) {
+              await stopped(state);
+              return;
+            }
+            if (!ran.ok) {
+              const why = oneLine(ran.text.split("\n").filter(Boolean).slice(-1)[0] ?? "", 200);
+              await hub.event({
+                ...base,
+                kind: "task_failed",
+                data: { reason: `This chat changes dependencies, and Hecate can't install them for the check (${install} failed: ${why}). Install them in your folder, or allow installs for this project (its install command).` },
+              });
+              return;
+            }
+          }
+        }
       }
+      // Before each later step in a chat's checkout: it must still be exactly the frozen commit.
+      const stillFrozen = async (step: string): Promise<boolean> => {
+        if (!tree) return true;
+        const moved = judgedChanged(judged, tree, frozen?.commit ?? start.commit ?? "");
+        if (moved === null) return true;
+        await hub.event({ ...base, kind: "task_failed", data: { reason: `${moved} changed in the checkout being judged before ${step}, so it's no longer the turn's commit: Hecate stopped judging it.` } });
+        return false;
+      };
       const det = await projectCheck(worker.id, baseline, judged);
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);
@@ -1229,9 +1277,11 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       const result: TaskResult = { status: "failed", summary: oneLine(r.text, 500), filesChanged: [], outsideOwned: [], checks: [], verdict: null };
       if (det) result.checks.push({ name: "project check", command: project.checkCommand!, ok: det.ok, output: det.text, ...(det.ms === undefined ? {} : { ms: det.ms }) });
-      result.filesChanged = changed ?? [];
-      if (task.spec) result.outsideOwned = changed === null ? [] : outsideOwned(changed, task.spec.owns);
+      const judgedFiles = frozenFiles ?? changed;
+      result.filesChanged = judgedFiles ?? [];
+      if (task.spec) result.outsideOwned = judgedFiles === null ? [] : outsideOwned(judgedFiles, task.spec.owns);
       if (task.spec && det?.ok !== false) {
+        if (!(await stillFrozen("the acceptance command"))) return;
         const acc = await runCheck({ command: task.spec.acceptance, projectPath: judged, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone });
         result.checks.push({ name: "acceptance", command: task.spec.acceptance, ok: acc.ok, output: acc.text, ...(acc.ms === undefined ? {} : { ms: acc.ms }) });
       }
@@ -1242,6 +1292,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       const failedCheck = result.checks.find((c) => !c.ok);
       // Checks passed: the project's screenshot command, if it has one. It never fails the task.
       if (!failedCheck) {
+        // (Only when there are screenshots to take: a check that rewrote a tracked file in the copy changes nothing else.)
+        if (tree && (await hub.proof(project.id).catch(() => ({ command: null }))).command && !(await stillFrozen("its screenshots"))) return;
         const proof = await runProof(hub, { projectId: project.id, taskId: task.id, projectPath: judged, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
         if (proof.screenshots.length) result.screenshots = proof.screenshots;
         if (proof.note) result.screenshotNote = proof.note;
@@ -1259,7 +1311,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         verdict = { pass: false, reasons: [`Hecate's own files were put into git: ${hecateInGit.join(", ")}. Don't commit: run git reset --soft ${start.commit} && git reset to undo your commits and unstage, keeping your changes; Hecate commits the work itself once it passes.`], checked: ["git"] };
       } else if (failedCheck) {
         verdict = { pass: false, reasons: [failedCheck.name === "acceptance" ? `The brief's acceptance command (${failedCheck.command}) failed:\n${failedCheck.output}` : failedCheck.output], checked: [failedCheck.command] };
-      } else if (task.spec && changed === null) {
+      } else if (task.spec && judgedFiles === null) {
         verdict = { pass: false, reasons: ["Could not tell from git what this task changed (was the history rewritten?), so the brief's owned paths could not be checked."], checked: ["git"] };
       } else if (result.outsideOwned.length) {
         verdict = { pass: false, reasons: [`Changed files the brief did not give you: ${result.outsideOwned.join(", ")}. Undo those changes, or say in one sentence why the brief needs them.`], checked: ["git"] };
@@ -1291,7 +1343,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           ...(result.checks.length ? [] : ["This project has no check command.", ""]),
           `Files changed since the task started: ${result.filesChanged.join(", ") || "(none, or not a git repository)"}`,
           "",
-          await gitSummary(s, project.path),
+          summary ?? (await gitSummary(s, project.path)),
         ].join("\n");
         const review = async (sessionId: string) => {
           const v = await runSession(s, { project: reviewed, task, hubSessionId: sessionId, role: "verifier", model: verifierModel, fence }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });

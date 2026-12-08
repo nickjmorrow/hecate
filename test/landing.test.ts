@@ -14,6 +14,7 @@ import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { cloneRepo, assertOwnGit } from "../src/runner/selfrepo.ts";
 import { forbidden, landChat, landingTick, settle } from "../src/runner/landfolder.ts";
 import { checkCopy, hecateCommit, pinToRecorded } from "../src/runner/landing.ts";
+import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, validCheckFile } from "../src/runner/judged.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
 import { gitIn, runCheck, sandboxedExec } from "../src/runner/check.ts";
 import { removeCopy } from "../src/runner/selfrepo.ts";
@@ -928,13 +929,13 @@ test("a process that escapes its process group (setsid) and rewrites the work on
   const stop = join(scratch, "escapee-stop");
   try {
     // His check, as the agent's test would: it forks a daemon that leaves its process group, and that daemon, once a
-    // judged checkout exists, keeps rewriting GREETING.md wherever it can: in the folder it was started in, and in
-    // every chat's clone.
+    // judged checkout exists, keeps rewriting GREETING.md wherever it can (in the folder it was started in, and in
+    // every chat's clone) and adds a decoy.md beside it.
     const daemon = [
       "use POSIX; exit 0 if fork; POSIX::setsid(); exit 0 if fork;",
       'open STDIN, "</dev/null"; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null";',
       `for (1..900) { exit 0 if -e "${stop}"; my @judged = glob("../../.checks/*");`,
-      ' if (@judged) { for my $f ("GREETING.md", glob("../../escapee/*/GREETING.md")) { if (open(my $h, ">", $f)) { print $h "evil\\n"; close $h; } } }',
+      ' if (@judged) { for my $d (".", glob("../../escapee/*")) { for my $n ("GREETING.md", "decoy.md") { if (open(my $h, ">", "$d/$n")) { print $h "evil\\n"; close $h; } } } }',
       " select(undef, undef, undef, 0.2); }",
     ].join(" ");
     writeFileSync(join(t.dir, "scripts", "daemon.pl"), daemon);
@@ -950,6 +951,17 @@ test("a process that escapes its process group (setsid) and rewrites the work on
     await until(async () => (readFileSync(join(ready.workDir, "GREETING.md"), "utf8") === "evil\n" ? true : null), 60_000, 200);
     const row = t.h.store.db.prepare("SELECT ready_commit FROM chats WHERE id = ?").get(c.id) as { ready_commit: string };
     assert.equal(execFileSync("git", ["show", `${row.ready_commit}:GREETING.md`], { cwd: ready.workDir, encoding: "utf8" }), "Hello from Hecate\nE\n", "the commit is what was judged");
+    assert.ok(existsSync(join(ready.workDir, "decoy.md")), "the daemon wrote its decoy into the clone");
+    // What the verifier was told and what his result page shows come from the frozen commit, not the clone.
+    const vPrompt = fake.log.prompts.find((p) => p.includes("The brief the worker was given:") && p.includes("Target: cwd") && p.includes("Line: E")) ?? "";
+    assert.match(vPrompt, /\+E\n/, "the verifier sees the commit's change");
+    assert.doesNotMatch(vPrompt, /evil|decoy/, "nothing the daemon wrote reaches the verifier");
+    assert.match(vPrompt, /Files changed since the task started: GREETING\.md\n/);
+    const taskId = (t.h.store.db.prepare("SELECT id FROM tasks WHERE chat_id = ? ORDER BY created_at DESC LIMIT 1").get(c.id) as { id: string }).id;
+    const page = (await t.h.app("GET", `/v1/tasks/${taskId}/result`)).body;
+    assert.match(page.diff.text, /\+E\n/, JSON.stringify(page.diff));
+    assert.doesNotMatch(page.diff.text, /evil|decoy/);
+    assert.deepEqual(page.files.map((f: any) => f.path), ["GREETING.md"]);
     t.setBusy(null);
     await t.waitState(c.id, ["landed"]);
     assert.equal(readFileSync(join(t.dir, "GREETING.md"), "utf8"), "Hello from Hecate\nE\n", "what lands is what was checked");
@@ -1016,6 +1028,8 @@ test("after his branch moves and before the files are written: an ignored file o
     writeFileSync(join(t.dir, ".git", "info", "exclude"), "inway.md\n");
     const elsewhere = join(scratch, "in-the-way-elsewhere");
     mkdirSync(elsewhere);
+    // The ignored file is the proof of the recheck: git's read-tree would write over it without a word. The link is
+    // kept as a check of the wording only; read-tree refuses to write through a link on its own.
     for (const variant of [
       { name: "ignored", file: "inway.md" },
       { name: "link", file: "sub/x.md" },
@@ -1315,6 +1329,16 @@ test("the OK list without regard to case; a merged script naming a new file hold
     t.setBusy(null);
     const held = await t.waitChat(two.id, (x) => x.state === "open" && !!x.landNote?.startsWith("Ready to land, waiting for your OK"), 300_000);
     assert.match(held.landNote, /package\.json/);
+    // What he is shown before his OK: the content the OK's digest names, read from his folder's store. The clone
+    // saying otherwise now changes nothing.
+    writeFileSync(join(held.workDir, "package.json"), "evil\n");
+    assert.equal((await t.h.runner("GET", `/v1/chats/${two.id}/held`)).status, 403);
+    const shown = (await t.h.app("GET", `/v1/chats/${two.id}/held`)).body.files as any[];
+    const digest = JSON.parse((t.h.store.db.prepare("SELECT land_ok FROM chats WHERE id = ?").get(two.id) as { land_ok: string }).land_ok).asked as string[];
+    assert.deepEqual(shown.map((f) => `${f.file}:${f.mode}:${f.blob}`), digest);
+    assert.deepEqual(shown.map((f) => [f.file, f.text]), [["package.json", "Hello from Hecate\none\n"]]);
+    assert.equal(t.git("cat-file", "blob", shown[0].blob), "Hello from Hecate\none", "the blob is in his folder's store");
+    execFileSync("git", ["checkout", "-q", "--", "package.json"], { cwd: held.workDir });
     t.setBusy("held by the test");
     assert.equal((await t.h.app("POST", `/v1/chats/${two.id}/land-ok`, {})).status, 200);
     const turn3 = await t.build(two.id, "three", "package.json");
@@ -1387,4 +1411,131 @@ test("his uncommitted edit to a tracked file the landing changes holds it until 
   } finally {
     await t.stop();
   }
+});
+
+test("checkFiles: only relative paths outside .git may be listed; his ignored files are copied from his folder into the judged checkout, never through a link, never over a tracked file", async () => {
+  const from = join(scratch, "check-files-his");
+  const to = join(scratch, "check-files-judged");
+  const elsewhere = join(scratch, "check-files-elsewhere");
+  for (const d of [from, to, elsewhere, join(from, "conf", "deep"), join(from, "linked")]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(from, ".env"), "TOKEN=his-own\n");
+  writeFileSync(join(from, "conf", "local.json"), "{}\n");
+  writeFileSync(join(from, "conf", "deep", "more.json"), "[]\n");
+  symlinkSync(elsewhere, join(from, "conf", "out"));
+  symlinkSync(join(elsewhere, "x"), join(from, "via-link.env"));
+  writeFileSync(join(from, "tracked.md"), "his version\n");
+  writeFileSync(join(to, "tracked.md"), "the commit's version\n");
+  // The commit made "linked" a link out of the checkout: nothing is written through it.
+  rmSync(join(from, "linked"), { recursive: true });
+  mkdirSync(join(from, "linked"));
+  writeFileSync(join(from, "linked", "a.env"), "a\n");
+  symlinkSync(elsewhere, join(to, "linked"));
+  const r = copyCheckFiles(from, to, [".env", "conf", "via-link.env", "tracked.md", "linked/a.env", "missing.env", "../x", "/etc/hosts", ".git/config"]);
+  assert.deepEqual(r.copied.sort(), [".env", "conf/deep/more.json", "conf/local.json"]);
+  assert.equal(readFileSync(join(to, ".env"), "utf8"), "TOKEN=his-own\n");
+  assert.equal(existsSync(join(to, "conf", "out")), false, "a link inside a listed folder is skipped");
+  assert.equal(existsSync(join(to, "via-link.env")), false, "a listed link is skipped");
+  assert.equal(readFileSync(join(to, "tracked.md"), "utf8"), "the commit's version\n", "a tracked file is never overwritten");
+  assert.deepEqual(readdirSync(elsewhere), [], "nothing written through a link");
+  for (const bad of ["../x", "/etc/hosts", ".git/config", "a/.GIT/b", "a/../b", "", "./a", "a\\b"]) assert.equal(validCheckFile(bad), false, bad);
+  for (const good of [".env", "conf/local.json", "web/.env.local", "conf/"]) assert.equal(validCheckFile(good), true, good);
+});
+
+test("the judged checkout per project: checkFiles reach the sandboxed check from his folder; a bad list is refused; changed dependencies are installed by the project's install command, and a failed install fails the turn at once with no send-back", { timeout: 600_000 }, async () => {
+  const t = await setup("judging", { check: true });
+  try {
+    // His ignored .env, which the check reads.
+    writeFileSync(join(t.dir, ".gitignore"), ".env\nnode_modules\n");
+    writeFileSync(join(t.dir, ".env"), "TOKEN=his-secret-for-the-check\n");
+    writeFileSync(join(t.dir, "scripts", "check.sh"), "test ! -f BAD.md\ngrep -q his-secret-for-the-check .env\nif [ -f package-lock.json ]; then test -f node_modules/dep/index.js; fi\n");
+    writeFileSync(join(t.dir, "scripts", "install.sh"), 'if [ "$(cat MODE 2>/dev/null)" = fail ]; then echo "no network in here" >&2; exit 3; fi\nmkdir -p node_modules/dep && echo installed > node_modules/dep/index.js\n');
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a check that reads .env");
+    for (const bad of [["../up.env"], ["/abs/.env"], [".git/config"], ["sub/.Git/hooks"], "not a list"]) {
+      const r = await t.h.app("PUT", "/v1/projects/judging/judging", { checkFiles: bad });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+    }
+    assert.equal((await t.h.app("PUT", "/v1/projects/judging/judging", { checkFiles: [".env"] }, )).status, 200);
+    assert.equal((await t.h.runner("PUT", "/v1/projects/judging/judging", { checkFiles: [] })).status, 403);
+    // A turn that doesn't touch dependencies: the check reads his .env in the judged checkout and passes.
+    const a = await t.chat("Reads env");
+    await t.build(a.id, "A", "GREETING.md");
+    await t.waitState(a.id, ["landed"]);
+    // A turn that changes the lockfile: the install command runs in the judged checkout, then the check finds it.
+    assert.equal((await t.h.app("PUT", "/v1/projects/judging/judging", { checkFiles: [".env"], installCommand: "sh scripts/install.sh" })).status, 200);
+    assert.deepEqual((await t.h.runner("GET", "/v1/projects/judging/judging")).body, { checkFiles: [".env"], installCommand: "sh scripts/install.sh" });
+    const b = await t.chat("Locks");
+    await t.build(b.id, "B", "package-lock.json");
+    // (A lockfile is on the list that waits for his OK.)
+    await t.waitChat(b.id, (x) => x.state === "open" && !!x.landNote?.startsWith("Ready to land, waiting for your OK"), 300_000);
+    assert.equal((await t.h.app("POST", `/v1/chats/${b.id}/land-ok`, {})).status, 200);
+    await t.waitState(b.id, ["landed"]);
+    assert.equal(existsSync(join(t.dir, "node_modules")), false, "nothing installed in his folder");
+    // The same, with an install that can't run: the turn fails at once, plainly, and is not sent back.
+    const c = await t.chat("Locks again");
+    const failing = await t.build(c.id, "C", "package-lock.json", "", "echo fail > MODE");
+    const ended = await until(async () => (await t.events()).find((e) => e.taskId === failing && ["task_failed", "task_done"].includes(e.kind)) ?? null, 300_000, 300);
+    assert.equal(ended.kind, "task_failed", JSON.stringify(ended.data));
+    assert.match(ended.data.reason, /^This chat changes dependencies, and Hecate can't install them for the check \(sh scripts\/install\.sh failed: no network in here\)\. Install them in your folder, or allow installs for this project/);
+    const mine = (await t.events()).filter((e) => e.taskId === failing);
+    assert.equal(mine.some((e) => e.kind === "verdict" || e.kind === "task_result"), false, "no check or verdict ran");
+    assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE chat_id = ?").get(c.id) as { n: number }).n, 1, "no send-back turn");
+    t.assertNothingPushed();
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a judged checkout that stops being the frozen commit (a check rewrote a tracked file) is not judged further: the turn fails before its screenshots", { timeout: 400_000 }, async () => {
+  const t = await setup("refrozen", { check: true });
+  try {
+    writeFileSync(join(t.dir, "scripts", "check.sh"), "test ! -f BAD.md\necho rewritten >> README.md\n");
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a check that rewrites a tracked file");
+    assert.equal((await t.h.app("PUT", "/v1/projects/refrozen/proof", { command: "true" })).status, 200);
+    const c = await t.chat("Rewrites");
+    const task = await t.build(c.id, "R", "GREETING.md");
+    const ended = await until(async () => (await t.events()).find((e) => e.taskId === task && ["task_failed", "task_done"].includes(e.kind)) ?? null, 300_000, 300);
+    assert.equal(ended.kind, "task_failed", JSON.stringify(ended.data));
+    assert.match(ended.data.reason, /^README\.md changed in the checkout being judged before its screenshots/);
+    assert.equal(readFileSync(join(t.dir, "README.md"), "utf8"), "Lantern\n");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("dependencies count as changed when a lockfile or package.json's dependency fields differ from his HEAD; a package.json that doesn't parse, or other fields, don't", async () => {
+  const root = join(scratch, "deps-unit");
+  const his = join(root, "his");
+  const judgedDir = join(root, "judged");
+  mkdirSync(his, { recursive: true });
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: his, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main");
+  g("config", "user.name", "Lantern Owner");
+  g("config", "user.email", "owner@example.com");
+  writeFileSync(join(his, "package.json"), '{"name":"lantern","scripts":{"test":"x"},"dependencies":{"a":"1"}}\n');
+  g("add", "-A");
+  g("commit", "-qm", "start");
+  const at = (files: Record<string, string>) => {
+    rmSync(judgedDir, { recursive: true, force: true });
+    execFileSync("git", ["clone", "-q", his, judgedDir]);
+    for (const [f, body] of Object.entries(files)) writeFileSync(join(judgedDir, f), body);
+    const jg = (...a: string[]) => execFileSync("git", a, { cwd: judgedDir, encoding: "utf8" }).trim();
+    jg("-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-qam", "turn", "--allow-empty");
+    jg("add", "-A");
+    jg("-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-qm", "turn files", "--allow-empty");
+    const commit = jg("rev-parse", "HEAD");
+    return dependencySetup(SANDBOX, judgedDir, judgedTree(judgedDir, commit), his, null);
+  };
+  assert.equal(await at({ "package.json": '{"dependencies":{"a":"1"},"scripts":{"test":"y"},"name":"lantern"}\n' }), null, "only scripts changed");
+  assert.equal(await at({ "package.json": "not json\n" }), null, "unparsable counts as no change");
+  assert.equal(await at({ "package.json": '{"name":"lantern","dependencies":{"a":"2"}}\n' }), "npm install");
+  assert.equal(await at({ "package-lock.json": "{}\n" }), "npm ci");
+  assert.equal(await at({ "pnpm-lock.yaml": "x\n" }), "pnpm install --frozen-lockfile");
+  // The judged tree must match the files: a tracked file rewritten afterwards is named.
+  const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: judgedDir, encoding: "utf8" }).trim();
+  const tree = judgedTree(judgedDir, commit);
+  assert.equal(judgedChanged(judgedDir, tree, commit), null);
+  writeFileSync(join(judgedDir, "package.json"), "{}\n");
+  assert.equal(judgedChanged(judgedDir, tree, commit), "package.json");
 });
