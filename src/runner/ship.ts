@@ -916,6 +916,13 @@ export function gitMetaChanged(before: [string, string][] | null, now: [string, 
   return [...new Set([...a.keys(), ...b.keys()])].filter((k) => a.get(k) !== b.get(k)).sort();
 }
 
+/** Claude Code's own settings, hooks, commands, agents and skills, and .mcp.json: they run in his own unsandboxed sessions. */
+export const CLAUDE_CODE_FILES = /(?:^|\/)\.claude\/(?:settings[^/]*\.json|hooks\/|commands\/|agents\/|skills\/)|(?:^|\/)\.mcp\.json$/;
+/** CLAUDE.md and AGENTS.md: every agent session reads them as instructions. */
+export const AGENT_INSTRUCTION_FILES = /(?:^|\/)(?:CLAUDE(?:\.local)?\.md|AGENTS\.md)$/;
+/** The reason riskyChanges gives a file the ship recipe or its privacy check runs. */
+export const WHY_RECIPE = "the recipe runs it";
+
 /** Files that decide what runs as him, whatever the recipe says: build scripts, hooks, CI. */
 const ALWAYS_RISKY: [RegExp, string][] = [
   [/(?:^|\/)package\.json$/, "npm scripts and dependencies"],
@@ -933,11 +940,11 @@ const ALWAYS_RISKY: [RegExp, string][] = [
   [/(?:^|\/)(?:\.yarnrc(?:\.ya?ml)?|\.pnpmfile\.c?js|bunfig\.toml|\.yarn\/(?:plugins|releases)\/.*)$/, "package manager settings"],
   [/(?:^|\/)\.?justfile$/, "build settings"],
   [/(?:^|\/)(?:\.?mise(?:\.[^/]*)?\.toml|\.mise\/.*|\.tool-versions|\.node-version|\.nvmrc|\.python-version|\.ruby-version)$/, "tool versions (an installer runs)"],
-  [/(?:^|\/)\.claude\/(?:settings[^/]*\.json|hooks\/|commands\/|agents\/|skills\/)|(?:^|\/)\.mcp\.json$/, "Claude Code settings, hooks or commands"],
+  [CLAUDE_CODE_FILES, "Claude Code settings, hooks or commands"],
   [/(?:^|\/)\.vscode\/(?:tasks|settings|launch|extensions)\.json$|(?:^|\/)\.idea\//, "editor tasks and run settings"],
   [/(?:^|\/)(?:Dockerfile(?:\.[^/]*)?|[^/]*\.Dockerfile|docker-compose[^/]*\.ya?ml|compose(?:\.[^/]*)?\.ya?ml)$/, "container build settings"],
   [/(?:^|\/)(?:requirements[^/]*\.txt|Pipfile|go\.mod|go\.sum)$/, "dependencies (their install scripts run)"],
-  [/(?:^|\/)(?:CLAUDE(?:\.local)?\.md|AGENTS\.md)$/, "instructions every agent session reads"],
+  [AGENT_INSTRUCTION_FILES, "instructions every agent session reads"],
 ];
 
 /**
@@ -973,7 +980,7 @@ export function riskyChanges(projectPath: string, steps: string[], privacyCheck:
     const low = f.toLowerCase();
     const named = runs.find((p) => low === p || low.startsWith(p + "/"));
     if (named) {
-      out.set(f, "the recipe runs it");
+      out.set(f, WHY_RECIPE);
       continue;
     }
     const rule = RISKY_RULES.find(([re]) => re.test(f));

@@ -83,6 +83,18 @@ let inboxJSON = """
     #expect(Pairing(url: URL(string: "hecate://pair?hub=file%3A%2F%2F%2Fetc&token=a")!) == nil)
 }
 
+@Test func aLandedEventReadsLandedWithItsNoteAndNothingWhenThereIsNone() throws {
+    let note = "Landed without waiting for your OK, as your setting says. .github/workflows/ci.yml: runs on every push (CI workflow)"
+    let json = #"{"seq":2,"at":"2026-12-08T10:00:00.000Z","kind":"landed","data":{"chatId":"c","note":"\#(note)"}}"#
+    let landed = try HubJSON.decoder.decode(HubEvent.self, from: Data(json.utf8))
+    #expect(EventText.line(landed).title == "Landed")
+    #expect(EventText.line(landed).detail == note)
+    #expect(EventText.tone(landed) == .done)
+    let plain = try HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":3,"at":"2026-12-08T10:00:00.000Z","kind":"landed","data":{"chatId":"c"}}"#.utf8))
+    #expect(EventText.line(plain).title == "Landed")
+    #expect(EventText.line(plain).detail == nil)
+}
+
 @Test func eventLines() throws {
     let e = try HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":1,"at":"2026-12-06T04:25:09.603Z","kind":"inbox_answered","data":{"answer":"Howdy","usedDefault":false}}"#.utf8))
     #expect(EventText.line(e).title == "You answered")
@@ -490,8 +502,12 @@ let inboxJSON = """
 
 @Test func theLandingSettingSaysTheVerifierIsTheOnlyGateAndWhatStillWaits() {
     #expect(RiskyLandingText.help.contains("verifier is the only gate"))
-    #expect(RiskyLandingText.help.contains("Swift project file"))
     #expect(RiskyLandingText.off.hasPrefix("Off"))
+    // What always waits is the hub's list, shown as it came, with the Swift project files; nothing before the hub answers.
+    let waits = RiskyLandingText.alwaysWaits(["files its ship recipe runs", "CLAUDE.md"])
+    #expect(waits.contains("files its ship recipe runs; CLAUDE.md"))
+    #expect(waits.contains("Swift project file"))
+    #expect(RiskyLandingText.alwaysWaits([]).isEmpty)
 }
 
 @Test func decodesWhatWorkersWouldGetAndSaysTheFilterIsAHeuristic() throws {

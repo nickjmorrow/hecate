@@ -20,7 +20,7 @@ import { resultRoutes } from "./results.ts";
 import { pushRoutes, type PushOptions } from "./push.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes, trackAutoShip } from "./ship.ts";
-import { afterTaskEvent, landingAnswered, landingRoutes, type LandingOptions } from "./landing.ts";
+import { afterTaskEvent, ensureRiskyLanding, landingAnswered, landingRoutes, type LandingOptions } from "./landing.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { setupView } from "./setup.ts";
@@ -206,6 +206,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   // The hub's id: made once and kept with the database, so a database started over has a new one. The app reads
   // everything again when it sees the id change, even if the event seq happens to have come back above its saved one.
   if (store.setting("hubEpoch") === null) store.setSetting("hubEpoch", randomUUID());
+  // His answered choice of 8 Dec 2026 for files that run on their own, stored once on a hub's first start.
+  ensureRiskyLanding(store);
   // Whether the runner counted as online at the last look. A heartbeat timing out is a change with no request behind it,
   // so a timer looks for it and tells the stream.
   let lastOnline = runnerOnline(store);

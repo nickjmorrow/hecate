@@ -69,6 +69,8 @@ const LANDING_COLUMNS: [string, string][] = [
   ["head_commit", "TEXT"],
   ["land_ok", "TEXT"],
   ["land_claim", "TEXT"],
+  // 1 when the setting was "auto" as this claim was handed out: the files a landing may name as landed automatically.
+  ["land_auto", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 /**
@@ -211,6 +213,9 @@ CREATE TABLE IF NOT EXISTS chat_commits (
   check_cmd TEXT,
   -- The task that last judged this commit: his OK of the unrun hold names it, so a new turn voids it.
   unrun_task TEXT,
+  -- 1 when, by the latest judgement of this commit, at least one check (the project's or the acceptance command) ran
+  -- and every one that ran passed. Files that run on their own land by his setting only then.
+  check_ran INTEGER NOT NULL DEFAULT 0 CHECK (check_ran IN (0,1)),
   PRIMARY KEY (chat_id, commit_id)
 );
 CREATE INDEX IF NOT EXISTS landings_by_project ON landings(project_id, landed_at);
@@ -820,6 +825,7 @@ export class Store {
     addColumn("chat_commits", commitCols, "unrun", "TEXT");
     addColumn("chat_commits", commitCols, "check_cmd", "TEXT");
     addColumn("chat_commits", commitCols, "unrun_task", "TEXT");
+    addColumn("chat_commits", commitCols, "check_ran", "INTEGER NOT NULL DEFAULT 0 CHECK (check_ran IN (0,1))");
     const landingCols = this.db.prepare("PRAGMA table_info(landings)").all() as Row[];
     addColumn("landings", landingCols, "auto_landed", "TEXT CHECK (auto_landed IS NULL OR json_valid(auto_landed))");
     const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];

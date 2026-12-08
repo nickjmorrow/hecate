@@ -13,6 +13,7 @@ import { HttpError, type Store } from "./db.ts";
 import type { Config, Role } from "./config.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
 import { recipe } from "./ship.ts";
+import { alwaysWaitsText, fileAlwaysWaits } from "../runner/landwaits.ts";
 
 type Row = Record<string, unknown>;
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
@@ -76,33 +77,60 @@ export interface LandJob {
   unrunOk: boolean;
   /** His setting "land automatically": risky files land without his OK when the check ran and passed (never with `unrun`, never the Swift markers). */
   riskyAuto: boolean;
+  /** Whether, by the latest judgement of readyCommit, at least one check ran and every one that ran passed. Auto-landing needs it. */
+  checked: boolean;
 }
 
-/** How files on Ship's risky list land: "auto" (his choice of 8 Dec 2026, the default) or "wait" for his OK. */
+/** How files on Ship's risky list land: "auto" (his choice of 8 Dec 2026) or "wait" for his OK. */
 export type RiskyLanding = "auto" | "wait";
 
-/** The setting: "auto" when nothing is stored or "auto" is; anything else stored holds the files for his OK. */
+/** The stored setting; anything but "auto" (nothing stored, unreadable, unknown) fails closed to "wait". */
 export function riskyLanding(store: Store): RiskyLanding {
-  const v = store.setting("riskyLanding");
-  return v === null || v === "auto" ? "auto" : "wait";
+  return store.setting("riskyLanding") === "auto" ? "auto" : "wait";
 }
 
 export function setRiskyLanding(store: Store, v: RiskyLanding): void {
   store.setSetting("riskyLanding", v);
 }
 
-/** Each file that landed on his setting, with why it is on the list, as the landing's note says it. */
-export function autoLandedNote(list: { file: string; why: string }[]): string | null {
-  if (!list.length) return null;
-  const shown = list.slice(0, 8).map((f) => `${f.file}: ${f.why}`).join("; ");
-  return `Landed without waiting for your OK, as your setting says. ${shown}${list.length > 8 ? `; and ${list.length - 8} more` : ""}`;
+/**
+ * On a hub's first start (nothing stored) writes his answered choice of 8 Dec 2026, "auto", explicitly, once, and says
+ * so. From then on the stored value is the only truth: a stored "wait" (or anything unknown) is never touched.
+ */
+export function ensureRiskyLanding(store: Store, log: (line: string) => void = (l) => console.log(l)): void {
+  if (store.setting("riskyLanding") !== null) return;
+  setRiskyLanding(store, "auto");
+  log('landing: stored "auto" for the setting "Land files that run on their own" (your choice of 8 Dec 2026); change it in Settings');
 }
 
-/** What a runner reports as landed automatically: a list of {file, why}, anything else dropped. */
-function autoList(v: unknown): { file: string; why: string }[] {
+/** A file name or reason as shown in a line of text: control characters and line breaks written out, and cut at `max`. */
+function plain(s: string, max: number): string {
+  const out = s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  /* superseded character class, kept inert: [\u0000-\u001f\u007f-\u009f  ‪-‮⁦-⁩]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  */
+  return out.length > max ? `${out.slice(0, max - 1)}…` : out;
+}
+
+const NOTE_NAMES = 4;
+
+/** Each file that landed on his setting, with why it is on the list, as the landing's note says it. Safe to show: names are escaped and cut. */
+export function autoLandedNote(list: { file: string; why: string }[]): string | null {
+  if (!list.length) return null;
+  // The first few names fit a row of the Activity list; the full list is the landing's own `autoLanded` (GET /v1/landings/:id).
+  const shown = list.slice(0, NOTE_NAMES).map((f) => `${plain(f.file, 200)}: ${plain(f.why, 120)}`).join("; ");
+  const note = `Landed without waiting for your OK, as your setting says. ${shown}${list.length > NOTE_NAMES ? `; and ${list.length - NOTE_NAMES} more (all of them are in the landing's record)` : ""}`;
+  return note.length > 1500 ? `${note.slice(0, 1499)}…` : note;
+}
+
+/**
+ * What a runner reports as landed automatically: a list of {file, why}, anything else dropped; with `touched`, only
+ * files the landing touches (the runner's list is never taken on trust).
+ */
+function autoList(v: unknown, touched?: string[]): { file: string; why: string }[] {
   if (!Array.isArray(v)) return [];
+  const among = touched ? new Set(touched) : null;
   return v
-    .filter((x): x is { file: string; why: string } => typeof x?.file === "string" && typeof x?.why === "string" && x.file.length <= 4096)
+    .filter((x): x is { file: string; why: string } => typeof x?.file === "string" && typeof x?.why === "string" && x.file.length <= 4096 && (!among || among.has(x.file)))
     .slice(0, 5000)
     .map((x) => ({ file: x.file, why: x.why.slice(0, 200) }));
 }
@@ -163,6 +191,22 @@ export function landingQueue(store: Store, projectId: string): ProjectChat[] {
     .prepare("SELECT id FROM chats WHERE project_id = ? AND in_place = 0 AND state IN ('ready','landing','catching_up') ORDER BY ready_at, rowid")
     .all(projectId) as Row[];
   return rows.map((r) => store.chat(String(r.id))!);
+}
+
+/** Whether, by the latest judgement of this commit, a check ran and everything that ran passed (recorded at the turn's end). */
+function checkRan(store: Store, chatId: string, commit: unknown): boolean {
+  return (store.db.prepare("SELECT check_ran FROM chat_commits WHERE chat_id = ? AND commit_id = ?").get(chatId, String(commit)) as Row | undefined)?.check_ran === 1;
+}
+
+/** A task's last result lists at least one check that ran, and each one passed. */
+function checksRan(store: Store, taskId: string): boolean {
+  const r = store.db.prepare("SELECT data FROM events WHERE task_id = ? AND kind = 'task_result' ORDER BY seq DESC LIMIT 1").get(taskId) as Row | undefined;
+  try {
+    const checks = (JSON.parse(String(r?.data ?? "{}")) as { checks?: { ok?: unknown }[] }).checks;
+    return Array.isArray(checks) && checks.length > 0 && checks.every((c) => c?.ok === true);
+  } catch {
+    return false;
+  }
 }
 
 const chatRow = (store: Store, id: string) => store.db.prepare("SELECT * FROM chats WHERE id = ?").get(id) as Row | undefined;
@@ -340,6 +384,9 @@ export function afterTaskEvent(store: Store, e: HubEvent, chatManifest?: unknown
     // Sticky: once a part of the check couldn't run on a commit, a later turn that changed nothing can't clear it. It
     // clears only when the project's check command itself has changed since and that check fully ran.
     store.db.prepare("UPDATE chat_commits SET unrun_task = ? WHERE chat_id = ? AND commit_id = ?").run(task.id, chat.id, head);
+    // Whether a check actually ran and passed: the turn's last task_result (the one the verdict was made on) lists each
+    // check that ran, and none ran when the project has no check and no acceptance command.
+    store.db.prepare("UPDATE chat_commits SET check_ran = ? WHERE chat_id = ? AND commit_id = ?").run(checksRan(store, task.id) ? 1 : 0, chat.id, head);
     const was = store.db.prepare("SELECT unrun, check_cmd FROM chat_commits WHERE chat_id = ? AND commit_id = ?").get(chat.id, head) as Row | undefined;
     const cmd = store.project(chat.projectId)?.checkCommand ?? null;
     if (typeof d.checkNotRun === "string" && d.checkNotRun) {
@@ -494,9 +541,10 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     // Claimed: the chat is "landing" from now (no turn of it starts, it can't be closed) until the runner reports, and
     // only reports carrying this claim are taken. Checked and set at once, so two claims never take the same job.
     const claim = randomUUID();
+    const auto = riskyLanding(store) === "auto";
     const took = store.db
-      .prepare("UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')")
-      .run(now(), claim, chat.id);
+      .prepare("UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ?, land_auto = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')")
+      .run(now(), claim, auto ? 1 : 0, chat.id);
     if (Number(took.changes) !== 1) continue;
     let journal: LandJob["journal"] = null;
     if (r.land_before != null) {
@@ -544,7 +592,8 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       landOk: landOk(r).ok,
       unrun: unrunInfo(store, chat.id, r.ready_commit)?.reason ?? null,
       unrunOk: unrunInfo(store, chat.id, r.ready_commit)?.digest === landOk(r).unrunOk,
-      riskyAuto: riskyLanding(store) === "auto",
+      riskyAuto: auto,
+      checked: checkRan(store, chat.id, r.ready_commit),
     };
   }
   return null;
@@ -589,9 +638,21 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
       case "begin": {
         if (typeof b.before !== "string" || !SHA.test(b.before) || typeof b.merge !== "string" || !SHA.test(b.merge)) fail(400, "before and merge must be commits");
         if (typeof b.branch !== "string" || !b.branch) fail(400, "branch must be named");
+        const touched = files(b.touched);
+        // Files the runner says land on his setting: the hub looks again, as it journals, at the setting, at the claim's
+        // own record and at what it knows of the commit. Anything not covered is held for his OK instead, nothing begun.
+        const said: { file: string; raw?: unknown; digest?: unknown }[] = (Array.isArray(b.autoLanded) ? b.autoLanded : []).filter((x: any) => typeof x?.file === "string" && touched.includes(x.file));
+        const allowed = row.land_auto === 1 && riskyLanding(store) === "auto" && unrunInfo(store, chatId, row.ready_commit) === null && checkRan(store, chatId, row.ready_commit);
+        const refused = said.filter((x) => !allowed || fileAlwaysWaits({ file: x.file, why: typeof x.raw === "string" ? x.raw : "" }));
+        if (refused.length) {
+          const digests = refused.map((x) => (typeof x.digest === "string" ? x.digest : fail(400, "a file landed on the setting names its digest")));
+          store.db.prepare("UPDATE chats SET land_claim = NULL WHERE id = ?").run(chatId);
+          stopLanding(store, chatId, refused.slice(0, 6).map((x) => plain(x.file, 200)).join(", "), { files: refused.map((x) => x.file), digests });
+          return { ok: true, held: true } as any;
+        }
         store.db
           .prepare("UPDATE chats SET state = 'landing', land_before = ? WHERE id = ?")
-          .run(JSON.stringify({ before: b.before, merge: b.merge, branch: String(b.branch).slice(0, 200), touched: files(b.touched), autoLanded: autoList(b.autoLanded) }), chatId);
+          .run(JSON.stringify({ before: b.before, merge: b.merge, branch: String(b.branch).slice(0, 200), touched, autoLanded: autoList(said, touched) }), chatId);
         return { ok: true };
       }
       case "held": {
@@ -612,10 +673,12 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         const id = randomUUID();
         const branch = typeof b.branch === "string" ? b.branch.slice(0, 200) : (chat.baseBranch ?? "");
         // Files that landed on his setting, not his OK: as the runner says now, else as the journal of this landing says.
-        let auto = autoList(b.autoLanded);
-        if (!auto.length && row.land_before != null) {
+        // Only files this landing touched, and none at all when the claim wasn't handed out on "auto".
+        const touchedNow = files(b.touched);
+        let auto = row.land_auto === 1 ? autoList(b.autoLanded, touchedNow) : [];
+        if (!auto.length && row.land_auto === 1 && row.land_before != null) {
           try {
-            auto = autoList(JSON.parse(String(row.land_before)).autoLanded);
+            auto = autoList(JSON.parse(String(row.land_before)).autoLanded, touchedNow);
           } catch {
             auto = [];
           }
@@ -831,11 +894,12 @@ export function landingRoutes(route: RouteFn, store: Store, config: Config, opts
     return { landings: landings(store, p.id), queue: landingQueue(store, p.id) };
   });
   /** How files on Ship's risky list land: "auto" (the default) or "wait" for his OK. His devices only. */
-  route("GET", "/v1/landing/settings", ["app"], () => ({ riskyLanding: riskyLanding(store) }));
+  // `alwaysWaits` is the one list (src/runner/landwaits.ts) of what waits for his OK whatever the setting says; the apps show it.
+  route("GET", "/v1/landing/settings", ["app"], () => ({ riskyLanding: riskyLanding(store), alwaysWaits: alwaysWaitsText() }));
   route("PUT", "/v1/landing/settings", ["app"], (_r, b) => {
     if (b?.riskyLanding !== "auto" && b?.riskyLanding !== "wait") fail(400, 'riskyLanding must be "auto" or "wait"');
     setRiskyLanding(store, b.riskyLanding);
-    return { riskyLanding: riskyLanding(store) };
+    return { riskyLanding: riskyLanding(store), alwaysWaits: alwaysWaitsText() };
   });
   route("GET", "/v1/landings/:id", ["app"], (_r, _b, p) => landing(store, p.id) ?? fail(404, "no such landing"));
   /** Undo, from his devices only: a revert of the landing, landed through the same queue and gates. */

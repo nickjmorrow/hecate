@@ -19,6 +19,7 @@ import { SAFE_GIT, isSwiftMarker, sandboxedExec } from "./check.ts";
 import { chatCopyFor, real, retireClone } from "./chatclone.ts";
 import { assertOwnGit } from "./selfrepo.ts";
 import { riskyChanges, type TreeView } from "./ship.ts";
+import { landsAutomatically } from "./landwaits.ts";
 
 type Sandbox = { privatePaths: string[]; hubPort: number };
 type Settings = Sandbox & { clonesDir: string; log: (line: string) => void };
@@ -235,7 +236,7 @@ type Report = {
   /** A hold for a commit whose check couldn't fully run: the hub names it from its own record. */
   unrun?: boolean;
   /** Risky files that land on his setting, not his OK, each with why it is on the list (begin and landed). */
-  autoLanded?: { file: string; why: string }[];
+  autoLanded?: { file: string; why: string; raw?: string; digest?: string }[];
 };
 
 /** Why his folder holds a landing that would write `touched` on top of `head`, or null: his uncommitted work and anything in the way. */
@@ -359,16 +360,23 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
     return report({ outcome: "held", note: `files that decide whether its check can run here: ${named}`, files: markers.map((c) => c.file), digests: markerDigests });
   }
   const risky =riskyChanges(path, job.recipe.steps, job.recipe.privacyCheck, touched, (f) => byFile.get(f)?.mode ?? null, treeView(path, tree)).filter((w) => !w.warnOnly);
-  const digests = risky.map((w) => `${w.file}:${byFile.get(w.file)?.mode}:${byFile.get(w.file)?.blob ?? "gone"}`);
   // His setting "land automatically" (8 Dec 2026): when the check ran in full and passed (a commit with `unrun` set never
   // gets here without his OK, and then still waits for these files: the check didn't run on them) and the verifier passed
   // (only such commits are here), the files land without his OK, and the landing names each with why it is on the list.
   // The Swift markers above are never covered by it.
-  const waiting = risky.filter((w, i) => !job.landOk.includes(digests[i]));
-  const auto = job.riskyAuto && job.unrun === null && waiting.length ? waiting.map((w) => ({ file: w.file, why: riskyWhy(w.why) })) : [];
-  if (waiting.length && !auto.length) {
-    const named = risky.slice(0, 6).map((w) => `${w.file} (${w.why})`).join(", ") + (risky.length > 6 ? ` and ${risky.length - 6} more` : "");
-    return report({ outcome: "held", note: named, files: risky.map((w) => w.file), digests });
+  // What always waits (src/runner/landwaits.ts: no check that ran and passed, files the ship recipe runs, Claude Code and
+  // agent-instruction files) is judged by that one list, whatever the setting says.
+  const digestOf = (w: { file: string }) => `${w.file}:${byFile.get(w.file)?.mode}:${byFile.get(w.file)?.blob ?? "gone"}`;
+  const waiting = risky.filter((w) => !job.landOk.includes(digestOf(w)));
+  const automatic = waiting.filter((w) => landsAutomatically(job, w));
+  const mustHold = waiting.filter((w) => !landsAutomatically(job, w));
+  const auto = mustHold.length ? [] : automatic.map((w) => ({ file: w.file, why: riskyWhy(w.why), raw: w.why, digest: digestOf(w) }));
+  if (mustHold.length) {
+    // The setting in play: only the files that still wait are asked about (the rest land by it once those are OK'd).
+    // Otherwise every risky file is named, as it always was.
+    const listed = automatic.length ? mustHold : risky;
+    const named = listed.slice(0, 6).map((w) => `${w.file} (${w.why})`).join(", ") + (listed.length > 6 ? ` and ${listed.length - 6} more` : "");
+    return report({ outcome: "held", note: named, files: listed.map((w) => w.file), digests: listed.map(digestOf) });
   }
 
   const holds = folderHolds(path, head, touched);
@@ -389,7 +397,12 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
   if (again) return report({ outcome: "waiting", note: `Ready to land · waiting for your folder (${again})` });
 
   // Journal first. Then his branch moves only if it is still where it was; then the files.
-  await report({ outcome: "begin", before: head, merge, touched, branch, autoLanded: auto });
+  // The hub looks at the setting once more as it journals: switched to "wait" meanwhile, it holds these files instead.
+  const began = await hub.call("POST", `/v1/chats/${encodeURIComponent(job.chatId)}/landing`, { outcome: "begin", before: head, merge, touched, branch, autoLanded: auto, claim: job.claim });
+  if (began?.held === true) {
+    progress.reported = true;
+    return "held";
+  }
   const journal = { before: head, merge, branch, touched };
   const moved = his(path, ["update-ref", "-m", `Hecate: ${job.subject}`, ref, merge, head]);
   // Refused (his branch moved on a moment ago): nothing moved and no file was written.

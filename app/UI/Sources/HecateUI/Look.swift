@@ -59,7 +59,7 @@ struct TimelineRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.xxs) {
                 Text(title).lookARole(.callout, .medium).foregroundStyle(ThemeColor.text)
-                if let detail, !detail.isEmpty { Text(detail).lookARole(.fine).foregroundStyle(ThemeColor.dim).lineLimit(4) }
+                if let detail, !detail.isEmpty { Text(detail).lookARole(.fine).foregroundStyle(ThemeColor.dim).lineLimit(4).help(detail) }
             }
             Spacer(minLength: Space.s)
             Text(time).lookARole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)

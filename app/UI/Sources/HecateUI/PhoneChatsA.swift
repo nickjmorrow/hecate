@@ -281,7 +281,9 @@ extension HubStore {
                                 note: push.note,
                                 rules: Binding(get: { store.ownerSetupOn }, set: { on in Task { await store.setOwnerSetup(on) } }),
                                 rulesHelp: PhoneToolsText.rulesHelp(store.ownerSetupPreview),
-                                riskyAuto: Binding(get: { store.riskyLandAuto }, set: { on in Task { await store.setRiskyLanding(auto: on) } }))
+                                riskyAuto: Binding(get: { store.riskyLandAuto ?? false }, set: { on in Task { await store.setRiskyLanding(auto: on) } }),
+                                riskyLoaded: store.riskyLandAuto != nil,
+                                riskyWaits: RiskyLandingText.alwaysWaits(store.riskyAlwaysWaits))
                     .toolbar(.hidden, for: .navigationBar)
                     .task(id: tabIsVisible) {
                         guard tabIsVisible else { return }

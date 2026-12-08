@@ -188,16 +188,23 @@
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(RiskyLandingText.title).font(LookA.text(14, .medium)).foregroundStyle(LookA.ink)
-                            Text(store.riskyLandAuto ? RiskyLandingText.on : RiskyLandingText.off)
+                            Text(store.riskyLandAuto.map { $0 ? RiskyLandingText.on : RiskyLandingText.off } ?? RiskyLandingText.loading)
                                 .lookAText(12, line: 17).foregroundStyle(LookA.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text(RiskyLandingText.help)
-                                .lookAText(12, line: 17).foregroundStyle(LookA.muted)
-                                .fixedSize(horizontal: false, vertical: true)
+                            if store.riskyLandAuto == true {
+                                Text(RiskyLandingText.help)
+                                    .lookAText(12, line: 17).foregroundStyle(LookA.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            let waits = RiskyLandingText.alwaysWaits(store.riskyAlwaysWaits)
+                            if !waits.isEmpty {
+                                Text(waits).lookAText(12, line: 17).foregroundStyle(LookA.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Spacer(minLength: 0)
-                        SwitchA(on: store.riskyLandAuto, label: RiskyLandingText.label) {
-                            Task { await store.setRiskyLanding(auto: !store.riskyLandAuto) }
+                        SwitchA(on: store.riskyLandAuto ?? false, label: RiskyLandingText.label, enabled: store.riskyLandAuto != nil) {
+                            Task { await store.setRiskyLanding(auto: !(store.riskyLandAuto ?? false)) }
                         }
                         .padding(.top, 2)
                     }
@@ -277,6 +284,8 @@
     struct SwitchA: View {
         let on: Bool
         let label: String
+        /// False while the setting is unknown (not read from the hub yet): the switch is dimmed and does nothing.
+        var enabled = true
         let toggle: () -> Void
 
         var body: some View {
@@ -291,8 +300,10 @@
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.4)
             .accessibilityLabel(label)
-            .accessibilityValue(on ? "On" : "Off")
+            .accessibilityValue(enabled ? (on ? "On" : "Off") : "Not loaded")
             .accessibilityAddTraits(.isToggle)
         }
     }
