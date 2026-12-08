@@ -43,6 +43,8 @@ export const HOME_SECRETS = [
   ".profile",
   ".zlogin",
   ".envrc",
+  // The agent-setup harness keeps the tokens its ship and merge use in this folder: no worker may read them.
+  ".config/personal-agent-harness",
 ];
 
 /**
