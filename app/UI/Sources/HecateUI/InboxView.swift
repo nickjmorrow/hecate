@@ -262,6 +262,11 @@ struct InboxCard: View {
                     }
                 }
             }
+            // updates.html: "Snooze 1h" at the right of a question's answers (an approval can't wait).
+            if !compact, item.kind == .question {
+                Spacer(minLength: 8)
+                SnoozeButtonA(item: item).disabled(busy || lock?.locked == true)
+            }
         }
         .accessibilityAddTraits(isMarked ? .isSelected : [])
     }
@@ -304,6 +309,32 @@ struct InboxCard: View {
         .disabled(busy || lock?.locked == true)
         .help(option.text)
         .accessibilityHint(suggested ? "Suggested answer" : "")
+    }
+}
+
+/// updates.html's quiet "Snooze 1h": 12 pt muted text, a faint fill on hover. The hub leaves the question out of the
+/// list for an hour.
+struct SnoozeButtonA: View {
+    @Environment(HubStore.self) private var store
+    @Environment(InboxLock.self) private var lock: InboxLock?
+    let item: InboxItem
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            lock?.engage(snapshot: store.inbox)
+            Task { await store.snooze(item) }
+        } label: {
+            Text("Snooze 1h").lookAText(12, line: LookA.line(12))
+                .foregroundStyle(hovering ? LookA.ink : LookA.muted)
+                .padding(.horizontal, 6).padding(.vertical, 4)
+                .background(hovering ? Color.white.opacity(0.04) : .clear, in: RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Hide this question for an hour")
+        .accessibilityHint("Hides the question for an hour")
     }
 }
 

@@ -120,6 +120,38 @@ test("use all defaults answers questions but never approvals", async () => {
   }
 });
 
+test("snooze hides a question from his list for an hour, never an approval, and use-all skips it", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/demo", { name: "Demo", path: "/tmp/demo" });
+    const opts = [
+      { label: "Allow", text: "" },
+      { label: "Deny", text: "" },
+    ];
+    const q = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "question", title: "Q", options: opts, defaultLabel: "Allow" })).body;
+    const a = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "approval", title: "Run rm?", command: "rm -rf build", options: opts, defaultLabel: "Deny" })).body;
+    assert.equal((await h.app("POST", `/v1/inbox/${a.id}/snooze`, {})).status, 400);
+    assert.equal((await h.app("POST", `/v1/inbox/${q.id}/snooze`, { minutes: 0 })).status, 400);
+    assert.equal((await h.app("POST", "/v1/inbox/nope/snooze", {})).status, 404);
+    const before = Date.now();
+    const snoozed = (await h.app("POST", `/v1/inbox/${q.id}/snooze`, {})).body;
+    const until = Date.parse(snoozed.snoozedUntil);
+    assert.ok(until >= before + 59 * 60_000 && until <= Date.now() + 61 * 60_000, "an hour by default");
+    // His list leaves it out; the runner's still has it, and it is still open.
+    assert.deepEqual((await h.app("GET", "/v1/inbox")).body.map((i: any) => i.id), [a.id]);
+    assert.equal((await h.runner("GET", "/v1/inbox")).body.length, 2);
+    assert.equal((await h.app("POST", "/v1/inbox/defaults", {})).body.answered, 0);
+    // Once its time has passed it shows again.
+    h.store.snooze(q.id, new Date(Date.now() - 1000).toISOString());
+    assert.equal((await h.app("GET", "/v1/inbox")).body.length, 2);
+    assert.equal((await h.app("POST", "/v1/inbox/defaults", {})).body.answered, 1);
+    // Answered: nothing to snooze.
+    assert.equal((await h.app("POST", `/v1/inbox/${q.id}/snooze`, {})).status, 409);
+  } finally {
+    await h.stop();
+  }
+});
+
 test("board is derived from events, and the spend caps are computed by the hub", async () => {
   const h = await startHub({ monthlyCapUsd: 5, perTaskCapUsd: 1 });
   try {

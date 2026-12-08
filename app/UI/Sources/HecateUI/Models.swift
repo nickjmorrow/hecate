@@ -242,6 +242,8 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     public var answeredAt: Date?
     /// A picture the question is about, fetched from the hub by id.
     public var image: String?
+    /// Set while the question is snoozed (the hub leaves a snoozed question out of this list until then).
+    public var snoozedUntil: Date?
 }
 
 public struct HubEvent: Codable, Equatable, Identifiable, Sendable {

@@ -12,6 +12,8 @@
         let projectID: String
         @State private var feed = ConversationFeed()
         @State private var draft = ""
+        /// The files picked for the next message (or the new task it starts).
+        @State private var files: [PendingFile] = []
         /// Set when the draft holds a message the agent never read (the task stopped first).
         @State private var returned = false
         /// The model he picked in the box for the next task or a retry; nil: the project's default (a retry keeps its own).
@@ -206,7 +208,8 @@
                              hints: open ? "Esc to stop · hold right ⌥ to talk" : "Starts a task · hold right ⌥ to talk",
                              send: send,
                              onEscape: stop,
-                             warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
+                             warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil,
+                             attach: .files($files))
         }
 
         /// A message the agent never read comes back into the box, once, ahead of anything he has typed since.
@@ -222,11 +225,17 @@
         private func send() {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
+            let sending = files
             draft = ""
+            files = []
             returned = false
             Task {
-                // Refused (the hub is down, or the text is too long): give the text back so nothing is lost.
-                if await !store.message(project: projectID, text: text, model: nextModel) { draft = text } else { nextModel = nil }
+                // Refused (the hub is down, the text is too long, a file is refused): give the text and files back so nothing is lost.
+                let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
+                if await !store.message(project: projectID, text: text, model: nextModel, files: out) {
+                    draft = text
+                    files = sending + files
+                } else { nextModel = nil }
             }
         }
     }

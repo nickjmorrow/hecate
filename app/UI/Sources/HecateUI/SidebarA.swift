@@ -147,9 +147,11 @@
         }
 
         private var orchestratorRow: some View {
+            // Blue while it is answering or any task it started is open, as its header says (orch-a.html).
             let thinking = store.chat.awaitsReply
+            let open = ((store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])).contains { !$0.ended }
             return NavRowA(picked: pick == .tab(.orchestrator), action: { pick = .tab(.orchestrator) }) {
-                DotA(color: thinking ? LookA.working : LookA.stopped, live: thinking)
+                DotA(color: thinking || open ? LookA.working : LookA.stopped, live: thinking || open)
             } name: {
                 "Orchestrator"
             } meta: {

@@ -88,6 +88,29 @@ func fxOrchestratorChat() throws -> [ChatMessage] {
     ]
 }
 
+/// The orchestrator as orch-a.html writes it, with the hub's own step titles (src/hub/orchestrator.ts: "Started agent in X",
+/// "Read X's progress"): the first prompt and the reply in the design's words, the steps in its order. Ages are minutes
+/// before now.
+func fxMacOrchestratorChat() throws -> [ChatMessage] {
+    try [
+        fxChatMessage("r1", "owner", "Get the parser tests green in Kiln, then update Atlas's README with the new test count.", 4),
+        fxChatMessage("m2", "step", "Started agent in Kiln", 3, detail: "Fix failing parser tests; done when npm test -- --filter parser passes"),
+        fxChatMessage("m3", "step", "Read Kiln's progress", 3, detail: "working: Fix failing parser tests"),
+        fxChatMessage("m4", "orchestrator", "I'll start two agents: Kiln fixes the parser tests, then Atlas updates its README once Kiln's check passes.", 2),
+    ]
+}
+
+/// Kiln's conversation as orch-a.html's Kiln view has it: what it patched, a tool call with its result, the push it asks to make.
+func fxMacKilnEvents() throws -> [HubEvent] {
+    try [
+        fxEvent(1, "task_queued", #"{"brief":"Fix failing parser tests"}"#),
+        fxEvent(2, "assistant_text", #"{"role":"worker","text":"Patched the escaped quote handling in `tokenizer.py`. All 48 parser tests now pass. Ready to push to `origin/main` when approved."}"#),
+        fxEvent(3, "tool_use", #"{"role":"worker","name":"Bash","summary":"Ran pytest tests/parser — 48 passed"}"#),
+        fxEvent(4, "tool_result", #"{"role":"worker","text":"0 failed, 48 passed · elapsed 1.42s"}"#),
+        fxEvent(5, "inbox_opened", #"{"itemId":"a9","kind":"approval","title":"Push to origin/main?"}"#),
+    ]
+}
+
 /// A store that looks connected (no "Reconnecting to the hub…" in the sidebar).
 @MainActor
 func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph: Graph? = nil, updates: [UpdateNote] = [],
@@ -139,9 +162,13 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         SharedTheme.appDefault = .hecate
         let board = try fixtureBoard()
         let graph = try fixtureGraph()
+        // Orch-a.html's two approvals (Kiln's push, Orchard's migration); Inbox counts them, as the design's sidebar does.
+        let push = try fxApproval("a9", "kiln", "Push to origin/main?", "git push origin main")
+        let migrate = try fxApproval("a2", "orchard", "Run database migration?", "npm run db:migrate -- --env=local")
         let ask = try fxApproval("a1", "kiln", "Run npm test", "npm test -- --filter parser")
         let store = fxStore(board: board, inbox: [ask, try question("q1", "orchard", "Which parser should the importer use?", "Found both tree-sitter and the lexer.")],
                              chat: try fxOrchestratorChat(), graph: graph)
+        let orchStore = fxStore(board: board, inbox: [push, migrate], chat: try fxMacOrchestratorChat(), graph: graph)
         let size = CGSize(width: 1216, height: 800)
         func window(_ main: some View, pick: MacPick) -> some View {
             HStack(spacing: 0) {
@@ -152,8 +179,34 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         }
 
         // A project's conversation: an agent working, a message typed mid-task, an approval waiting.
-        let working = fxFeed("kiln", try fxKilnEvents())
-        try hosted(window(ConversationPane(projectID: "kiln", feed: working), pick: .project("kiln")), size, "talk-mac", dir)
+        let working = fxFeed("kiln", try fxMacKilnEvents())
+        func orchWindow(_ main: some View, pick: MacPick) -> some View {
+            HStack(spacing: 0) {
+                SidebarA(pick: .constant(pick), selection: .constant([]), onNew: {})
+                main
+            }
+            .environment(orchStore).background(LookA.window)
+        }
+        try hosted(orchWindow(ConversationPane(projectID: "kiln", feed: working), pick: .project("kiln")), size, "talk-mac", dir)
+
+        // The other project views orch-a.html draws: Atlas queued, Orchard waiting on an approval, Abacus failed.
+        let atlas = fxFeed("atlas", try [fxEvent(1, "task_queued", #"{"brief":"Update README test count"}"#, task: "t2")])
+        try hosted(orchWindow(ConversationPane(projectID: "atlas", feed: atlas), pick: .project("atlas")), size, "talk-atlas-mac", dir)
+        let orchard = fxFeed("orchard", try [
+            fxEvent(1, "task_queued", #"{"brief":"Run the database migration"}"#, task: "t5"),
+            fxEvent(2, "assistant_text", #"{"role":"worker","text":"Migration script is ready. Waiting for your approval to run it against the local database."}"#, task: "t5"),
+            fxEvent(3, "inbox_opened", #"{"itemId":"a2","kind":"approval","title":"Run database migration?"}"#, task: "t5"),
+        ])
+        try hosted(orchWindow(ConversationPane(projectID: "orchard", feed: orchard), pick: .project("orchard")), size, "talk-orchard-mac", dir)
+        let abacus = fxFeed("abacus", try [
+            fxEvent(1, "task_queued", #"{"brief":"Run the Stripe webhook tests"}"#, task: "t4"),
+            fxEvent(2, "assistant_text", #"{"role":"worker","text":"Stopped with an error: `stripe_webhook_test.go` failed due to a missing local signing secret."}"#, task: "t4"),
+            fxEvent(3, "task_failed", #"{"reason":"stripe_webhook_test.go failed: missing local signing secret"}"#, task: "t4"),
+        ])
+        try hosted(orchWindow(ConversationPane(projectID: "abacus", feed: abacus), pick: .project("abacus")), size, "talk-abacus-mac", dir)
+
+        // The design's Inbox view in the orchestrator window: the two approvals waiting.
+        try hosted(orchWindow(MacInbox(now: HubJSON.parse("2026-12-07T12:00:00.000Z") ?? .now), pick: .tab(.inbox)), size, "orch-inbox-mac", dir)
 
         // A finished task: the check's verdict and "Open result".
         let done = fxFeed("demo", try [
@@ -166,7 +219,7 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         try hosted(window(ConversationPane(projectID: "demo", feed: done), pick: .project("demo")), size, "talk-done-mac", dir)
 
         // The orchestrator: his request, what it did, the tasks it started.
-        try hosted(window(OrchestratorA(pick: .constant(.tab(.orchestrator)), draft: .constant("")), pick: .tab(.orchestrator)), size, "orchestrator-mac", dir)
+        try hosted(orchWindow(OrchestratorA(pick: .constant(.tab(.orchestrator)), draft: .constant("")), pick: .tab(.orchestrator)), size, "orchestrator-mac", dir)
 
         // Status: the orchestrator with Hecate's proposed statuses, beside a sidebar with filters and an archived fold.
         let statusBoard = try fxBoard([
@@ -187,7 +240,7 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         try hosted(statusWindow, size, "status-mac", dir)
 
         // The sidebar alone.
-        try hosted(SidebarA(pick: .constant(.project("kiln")), selection: .constant([]), onNew: {}).environment(store).background(LookA.window),
+        try hosted(SidebarA(pick: .constant(.tab(.orchestrator)), selection: .constant([]), onNew: {}).environment(orchStore).background(LookA.window),
                    CGSize(width: 240, height: 800), "sidebar-mac", dir)
     }
 

@@ -61,8 +61,30 @@
     /// The 7-pt status mark.
     struct StatusDotA: View {
         let status: ProjectStatus
+        /// The sidebar's mark for a project whose status just follows its tasks (see `ProjectRow.sidebarMark`).
+        var color: Color?
         var body: some View {
-            Circle().fill(StatusLook.color(status)).frame(width: 7, height: 7).accessibilityHidden(true)
+            Circle().fill(color ?? StatusLook.color(status)).frame(width: 7, height: 7).accessibilityHidden(true)
+        }
+    }
+
+    extension ProjectRow {
+        /// What the sidebar row says: orch-a.html's own words for a project that follows its tasks (queued, waiting, failed,
+        /// with the mark to match), the status's colour and name when he or a rule has set it somewhere else.
+        /// A kept status that a task state maps to (failed and waiting are both "Waiting on you", queued and working both
+        /// "Working") is still that state's row.
+        var sidebarMark: (word: String, color: Color) {
+            let follows = status.map { $0.status == ProjectStatus.from(state) } ?? true
+            guard follows else { return (shownStatus.label.lowercased(), StatusLook.color(shownStatus)) }
+            switch state {
+            case .queued: return ("queued", StatusLook.color(.paused))
+            case .waiting: return ("waiting", StatusLook.color(.waiting))
+            case .failed: return ("failed", RGB(0xD63039).color)
+            case .working, .stuck: return ("working", StatusLook.color(.working))
+            case .checking: return ("checking", StatusLook.color(.checking))
+            case .done, .idle: return ("done", StatusLook.color(.done))
+            case .paused, .stopped: return (shownStatus.label.lowercased(), StatusLook.color(shownStatus))
+            }
         }
     }
 
@@ -151,7 +173,7 @@
         var body: some View {
             HStack(spacing: 8) {
                 HStack(spacing: 9) {
-                    if hovering || selected { checkbox } else { StatusDotA(status: status).frame(width: 13) }
+                    if hovering || selected { checkbox } else { StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color).frame(width: 13) }
                     Text(project.name).lookAText(14, line: LookA.line(14)).lineLimit(1).truncationMode(.tail)
                         .foregroundStyle(selected ? AnyShapeStyle(LookA.white) : picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
                 }
@@ -173,7 +195,7 @@
                 StatusMenuItems(ids: targets, current: targets.count == 1 ? project.status?.status : nil)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(project.name), \(status.label)")
+            .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)")
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(picked || selected ? .isSelected : [])
             .accessibilityAction { open() }
@@ -201,7 +223,7 @@
 
         /// The status word, or for a resting project how long since anything happened.
         @ViewBuilder private var meta: some View {
-            let text = status == .inactive ? (project.status.map { DisplayFormat.ago($0.at) } ?? "inactive") : status.label.lowercased()
+            let text = status == .inactive ? (project.status.map { DisplayFormat.ago($0.at) } ?? "inactive") : status.resting ? status.label.lowercased() : project.sidebarMark.word
             Text(text).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
         }
 
@@ -431,6 +453,7 @@
     struct SuggestionsCardA: View {
         @Environment(HubStore.self) private var store
         let rows: [(ProjectRow, StatusSuggestion)]
+        @State private var listHeight: CGFloat = 0
 
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
@@ -440,13 +463,11 @@
                     Spacer(minLength: 0)
                     Text("Nothing is archived without you").lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.muted)
                 }
-                ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(rows, id: \.1.id) { p, s in row(p, s) }
-                    }
-                }
-                .frame(maxHeight: 6 * 38)
-                .scrollIndicators(.automatic)
+                // As tall as its rows, up to six, then it scrolls. (A bare ScrollView fills the height it is capped at, which left
+                // an empty gap under two rows.) The height is measured from the rows.
+                ScrollView { list.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 } }
+                    .scrollIndicators(.automatic)
+                    .frame(height: min(listHeight, 6 * 38))
                 HStack(spacing: 8) {
                     Button("Accept all") { Task { await store.decideSuggestions(accept: true) } }.buttonStyle(InlineButtonA())
                     Button("Dismiss") { Task { await store.decideSuggestions(accept: false) } }.buttonStyle(InlineButtonA(ghost: true))
@@ -458,6 +479,12 @@
             .padding(.horizontal, 16).padding(.vertical, 14)
             .background(StatusLook.card, in: RoundedRectangle(cornerRadius: StatusLook.r10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: StatusLook.r10, style: .continuous).strokeBorder(StatusLook.cardBorder))
+        }
+
+        private var list: some View {
+            VStack(spacing: 6) {
+                ForEach(rows, id: \.1.id) { p, s in row(p, s) }
+            }
         }
 
         private func row(_ p: ProjectRow, _ s: StatusSuggestion) -> some View {

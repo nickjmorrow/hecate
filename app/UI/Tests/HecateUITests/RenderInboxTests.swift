@@ -65,12 +65,18 @@
         ]
         var phoneOpen = open
         phoneOpen[0].detail = nil // the phone drawing has no context line
-        let store = HubStore(board: board, inbox: open, answered: answered)
+        let store = HubStore(board: board, inbox: open, answered: answered, live: true)
         let phoneStore = HubStore(board: board, inbox: phoneOpen, answered: answered)
         let views: [(String, AnyView, CGSize)] = [
             ("inbox-iphone", AnyView(InboxScreen(compact: true, now: now, scrolls: false).environment(phoneStore)), CGSize(width: 358, height: 1100)),
-            ("inbox-mac", AnyView(MacInbox(scrolls: false, now: now).environment(store).background(LookA.window)), CGSize(width: 880, height: 1150)),
         ]
+        // The Mac's Inbox in its window, beside the sidebar, as updates.html draws it (880 by 760).
+        let window = HStack(spacing: 0) {
+            SidebarA(pick: .constant(.tab(.inbox)), selection: .constant([]), onNew: {})
+            MacInbox(now: now)
+        }
+        .environment(store).background(LookA.window)
+        try hosted(window, CGSize(width: 880, height: 760), "inbox-mac", dir)
         for (name, view, size) in views {
             let r = ImageRenderer(content: view.frame(width: size.width, height: size.height).environment(\.colorScheme, .dark))
             r.scale = 2
