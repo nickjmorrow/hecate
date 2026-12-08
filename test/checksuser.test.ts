@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REAL_CHECKS_USER, checksProfile, checksUserReady, inboxEntries, parseConfig, runParts, runViaChecksUser, type ChecksUserResult } from "../src/runner/checksuser.ts";
@@ -37,7 +37,7 @@ test("the shipped profile is the generated one, and the real install uses fixed 
   if (!real.ok) assert.equal(typeof real.why, "string");
 });
 
-test("the profile, applied with its parameters: localhost except the hub's port, nothing of his home, writes only in the run's folders", async () => {
+test("the profile, applied with its parameters: no network at all (not even localhost), nothing of his home, writes only in the run's folders, no terminal", async () => {
   const r = rig();
   const open = (port = 0) => new Promise<{ port: number; close(): void }>((res) => { const s = createServer((c) => c.end()).listen(port, "127.0.0.1", () => res({ port: (s.address() as { port: number }).port, close: () => s.close() })); });
   const a = await open();
@@ -46,9 +46,12 @@ test("the profile, applied with its parameters: localhost except the hub's port,
     const w = join(r.base, "w");
     mkdirSync(w);
     const sb = (cmd: string[]) =>
-      spawnSync("/usr/bin/sandbox-exec", ["-f", join(r.libexec, "check.sb"), "-D", `WORK=${w}`, "-D", `TMP=${r.temp}`, "-D", `CACHE=${r.cache}`, "-D", `HUB_PORT=${hub.port}`, "-D", `OWNER_HOME=${r.ownerHome}`, "-D", `HCHOME=${join(r.root, "home")}`, "-D", `INBOX=${join(r.root, "inbox")}`, ...cmd], { encoding: "utf8" });
-    assert.equal(sb(["/usr/bin/nc", "-z", "127.0.0.1", String(a.port)]).status, 0, "another localhost port is reachable");
-    assert.notEqual(sb(["/usr/bin/nc", "-z", "127.0.0.1", String(hub.port)]).status, 0, "the hub's port is not");
+      spawnSync("/usr/bin/sandbox-exec", ["-f", join(r.libexec, "check.sb"), "-D", `WORK=${w}`, "-D", `TMP=${r.temp}`, "-D", `CACHE=${r.cache}`, "-D", `OWNER_HOME=${r.ownerHome}`, "-D", `HCHOME=${join(r.root, "home")}`, "-D", `INBOX=${join(r.root, "inbox")}`, ...cmd], { encoding: "utf8" });
+    // The control: outside the profile both ports answer; inside it, neither does.
+    for (const p of [a.port, hub.port]) assert.equal(spawnSync("/usr/bin/nc", ["-z", "127.0.0.1", String(p)]).status, 0, `outside the profile, port ${p} answers`);
+    assert.notEqual(sb(["/usr/bin/nc", "-z", "127.0.0.1", String(a.port)]).status, 0, "a localhost port is refused");
+    assert.notEqual(sb(["/usr/bin/nc", "-z", "127.0.0.1", String(hub.port)]).status, 0, "the hub's port is refused");
+    assert.notEqual(sb(["/usr/bin/nc", "-z", "-w", "2", "203.0.113.1", "80"]).status, 0, "an outside address (a documentation one) is refused");
     writeFileSync(join(r.ownerHome, "secret"), "s");
     assert.notEqual(sb(["/bin/cat", join(r.ownerHome, "secret")]).status, 0, "his home is closed");
     assert.notEqual(sb(["/bin/ls", join(r.root, "inbox")]).status, 0, "the inbox is closed");
@@ -60,6 +63,51 @@ test("the profile, applied with its parameters: localhost except the hub's port,
   } finally {
     a.close();
     hub.close();
+    r.cleanup();
+  }
+});
+
+test("the profile: the run's own folders can't be replaced (moved, removed, swapped for a link), and /dev/tty is closed", () => {
+  const r = rig();
+  try {
+    // The folders sit INSIDE an allowed area here (the work folder), so only the profile's own deny stops their replacement.
+    const w = join(r.base, "w");
+    const t = join(w, "t");
+    const c = join(w, "c");
+    for (const d of [w, t, c, join(w, "src"), join(w, "shots")]) mkdirSync(d);
+    const sb = (cmd: string[], profile = join(r.libexec, "check.sb")) =>
+      spawnSync("/usr/bin/sandbox-exec", ["-f", profile, "-D", `WORK=${w}`, "-D", `TMP=${t}`, "-D", `CACHE=${c}`, "-D", `OWNER_HOME=${r.ownerHome}`, "-D", `HCHOME=${join(r.root, "home")}`, "-D", `INBOX=${join(r.root, "inbox")}`, ...cmd], { encoding: "utf8" });
+    // What is inside is the check's own.
+    assert.equal(sb(["/bin/sh", "-c", `echo x > ${t}/f && mkdir ${c}/d && echo y > ${w}/src/g && echo z > ${w}/shots/s && rm ${t}/f`]).status, 0);
+    // The folders themselves are not.
+    for (const [name, cmd] of [
+      ["move the temp folder", `/bin/mv ${t} ${w}/t2`],
+      ["move the cache folder", `/bin/mv ${c} ${w}/c2`],
+      ["remove the temp folder", `/bin/rmdir ${t}`],
+      ["remove the cache folder", `/bin/rmdir ${c}`],
+      ["move the checked copy (src)", `/bin/mv ${w}/src ${w}/src2`],
+      ["swap the checked copy for a link", `/bin/rm -rf ${w}/src && /bin/ln -s ${r.ownerHome} ${w}/src`],
+      ["move the shots folder", `/bin/mv ${w}/shots ${w}/shots2`],
+      ["move the work folder", `/bin/mv ${w} ${w}.x`],
+    ] as const) {
+      assert.notEqual(sb(["/bin/sh", "-c", cmd]).status, 0, name);
+    }
+    for (const d of [t, c, join(w, "src"), join(w, "shots")]) assert.ok(lstatSync(d).isDirectory() && !lstatSync(d).isSymbolicLink(), d);
+    assert.ok(!existsSync(`${w}.x`));
+    // The control: a profile without that line lets src be moved (so the test above proves the line, not the folders' modes).
+    const without = join(r.base, "without.sb");
+    writeFileSync(without, checksProfile().split("\n").filter((l) => !l.startsWith("(deny file-write* (literal (param \"TMP\"))")).join("\n"));
+    assert.equal(sb(["/bin/mv", `${w}/src`, `${w}/src2`], without).status, 0, "without the line the same move works");
+    // /dev/tty: a pseudo-terminal gives the command a controlling terminal; the profile still refuses its /dev/tty.
+    const probe = "echo X > /dev/tty && echo WROTE_TTY";
+    const stdio: ["ignore" | number, "pipe", "pipe"] = [openSync("/dev/null", "r"), "pipe", "pipe"];
+    const viaPty = (profile: string) =>
+      spawnSync("/usr/bin/script", ["-q", "/dev/null", "/usr/bin/sandbox-exec", "-f", profile, "-D", `WORK=${w}`, "-D", `TMP=${t}`, "-D", `CACHE=${c}`, "-D", `OWNER_HOME=${r.ownerHome}`, "-D", `HCHOME=${join(r.root, "home")}`, "-D", `INBOX=${join(r.root, "inbox")}`, "/bin/sh", "-c", probe], { encoding: "utf8", stdio, timeout: 30_000 }).stdout;
+    const open = join(r.base, "open.sb");
+    writeFileSync(open, "(version 1)\n(allow default)\n");
+    assert.match(viaPty(open), /WROTE_TTY/, "control: with no profile, /dev/tty is writable here");
+    assert.doesNotMatch(viaPty(join(r.libexec, "check.sb")), /WROTE_TTY/, "with the profile it is not");
+  } finally {
     r.cleanup();
   }
 });

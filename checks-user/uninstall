@@ -4,8 +4,12 @@
 # folders it owns under /private/var/folders, then the user record and the group record. Hecate then says "check cannot
 # run here yet" for Swift checks, as it did before setup. See README.md, "Swift checks as a separate user".
 #
-#   sudo /bin/sh <repo>/checks-user/uninstall --expect <digest>    remove it (the digest comes from the dry run)
-#   /bin/sh <repo>/checks-user/uninstall --dry-run                 print everything it would do; changes nothing, needs no sudo
+#   /bin/sh <repo>/checks-user/uninstall --dry-run   print everything it would do, and the ONE command that does it; changes
+#                                                    nothing, needs no sudo
+#
+# Like setup, the real run is never started from the repo: the command the dry run prints copies the four files into a
+# fresh mode-0700 folder under /private/var/root, checks their digest on the copy, and only then runs the copy's
+# uninstall, which refuses a real run from anywhere else.
 #
 # Refuses, and changes nothing, if either record carries an attribute setup did not set (a password, an
 # AuthenticationAuthority, extra group members) or a path is not what setup made: something else may be using it.
@@ -16,12 +20,10 @@ LABEL="Hecate checks"
 REPO_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 
 DRY=0
-EXPECT=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
-    --expect) shift; EXPECT=${1:-} ;;
-    *) echo "usage: uninstall [--dry-run] [--expect <digest>]" >&2; exit 2 ;;
+    *) echo "usage: uninstall [--dry-run]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -35,6 +37,25 @@ for _v in HC_TEST_PREFIX HC_TEST_DSCL; do
   fi
 done
 if [ "$DRY" = 1 ]; then P=${HC_TEST_PREFIX:-}; DSCL=${HC_TEST_DSCL:-$DSCL}; fi
+
+# A real run starts only from the root-only copy the printed command makes (see above).
+COPY_DIR_GLOB=/private/var/root/hecate-checks-user.??????/c
+if [ "$DRY" = 0 ]; then
+  case "$REPO_DIR" in
+    $COPY_DIR_GLOB) ;;
+    *) echo "uninstall: a real run starts only from the one command the dry run prints, which runs this script from a root-only copy ($REPO_DIR is not one)" >&2; exit 2 ;;
+  esac
+  _parent=${REPO_DIR%/c}
+  [ ! -L "$_parent" ] && [ ! -L "$REPO_DIR" ] && [ "$(/usr/bin/stat -f '%u %Lp' "$_parent")" = "0 700" ] && [ "$(/usr/bin/stat -f '%u %Lp' "$REPO_DIR")" = "0 700" ] \
+    || { echo "uninstall: the copy's folders are not root's with mode 0700" >&2; exit 2; }
+  [ "$(/bin/ls -A "$REPO_DIR" | /usr/bin/tr '\n' ' ')" = "check.sb run setup uninstall " ] || { echo "uninstall: the copy does not hold exactly check.sb, run, setup and uninstall" >&2; exit 2; }
+  for _f in check.sb run setup uninstall; do
+    [ -f "$REPO_DIR/$_f" ] && [ ! -L "$REPO_DIR/$_f" ] && [ "$(/usr/bin/stat -f '%u' "$REPO_DIR/$_f")" = 0 ] || { echo "uninstall: $_f in the copy is not a plain file of root's" >&2; exit 2; }
+  done
+  OWN_COPY=${REPO_DIR%/c}
+else
+  OWN_COPY=
+fi
 
 HC_ROOT=$P/private/var/hecate-check
 LIBEXEC=$P/usr/local/libexec/hecate-check
@@ -76,7 +97,9 @@ act() {
 if [ "$DRY" = 0 ]; then
   [ "$(/usr/bin/id -u)" = 0 ] || { echo "uninstall: run it with sudo (a real run needs root; --dry-run needs none)" >&2; exit 2; }
 fi
-DIGEST=$(/bin/cat "$0" | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
+# The same digest setup prints: each of the four files hashed with its name, then that list hashed.
+DIGEST=$(cd "$REPO_DIR" && /usr/bin/shasum -a 256 check.sb run setup uninstall 2>/dev/null | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
+RUN_FROM_COPY="sudo /bin/sh -c 'd=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/uninstall\"; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
 
 dattr() { "$DSCL" . -read "$1" "$2" 2>/dev/null | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/^[^:]*: *//; s/ *$//'; }
 dnames() { "$DSCL" . -read "$1" 2>/dev/null | /usr/bin/sed -n 's/^\([A-Za-z0-9:_.-]*\):.*/\1/p'; }
@@ -104,13 +127,9 @@ for d in "$HC_ROOT" "$LIBEXEC"; do
   if [ -L "$d" ]; then problem "${d#"$P"} is a link"; fi
   if [ -e "$d" ] && [ -z "$P" ] && [ "$(/usr/bin/stat -f '%Su' "$d")" != root ]; then problem "${d#"$P"} is not owned by root"; fi
 done
-if [ "$DRY" = 0 ]; then
-  [ -n "$EXPECT" ] || problem "no --expect <digest>: run the dry run, read it, and pass the digest it prints"
-  [ -z "$EXPECT" ] || [ "$EXPECT" = "$DIGEST" ] || problem "this script changed since the dry run (digest $DIGEST, expected $EXPECT)"
-fi
 
 echo "Hecate checks user: uninstall$([ "$DRY" = 1 ] && echo ' (dry run: nothing is changed)')"
-echo "  digest:       $DIGEST"
+echo "  digest:       $DIGEST (of check.sb, run, setup and uninstall: each hashed with its name, then the list)"
 if [ -n "$PROBLEMS" ]; then
   echo "REFUSED. Nothing was changed. Look at these first:$PROBLEMS"
   exit 1
@@ -129,6 +148,8 @@ if [ -e "$SUDOERS_FILE" ]; then
     # END REAL-ONLY
   fi
 else echo "  ok: ${SUDOERS_FILE#"$P"} is already gone"; fi
+# A half-finished setup can leave the staged copy of the rule (a name with a dot is never read by #includedir, but it goes too).
+if [ -e "$SUDOERS_FILE.new" ] || [ -L "$SUDOERS_FILE.new" ]; then act /bin/rm -f "$SUDOERS_FILE.new"; else echo "  ok: ${SUDOERS_FILE#"$P"}.new is not there"; fi
 
 echo "2. Every process of $USER_NAME"
 if [ "$USER_EXISTS" = 1 ] || [ "$DRY" = 1 ]; then
@@ -137,7 +158,8 @@ if [ "$USER_EXISTS" = 1 ] || [ "$DRY" = 1 ]; then
     if [ -n "$left" ]; then echo "  would run: /usr/bin/pkill -9 -U $ID"; else echo "  ok: none running (the real run still sweeps once)"; fi
   else
     # BEGIN REAL-ONLY (reached only when DRY is 0)
-    echo "  run: /usr/bin/pkill -9 -U $ID"
+    echo "  run: /usr/bin/pkill -STOP -U $ID, then /usr/bin/pkill -9 -U $ID"
+    /usr/bin/pkill -STOP -U "$ID" || true
     /usr/bin/pkill -9 -U "$ID" || true
     # END REAL-ONLY
   fi
@@ -164,11 +186,26 @@ echo "6. The user record, then the group record"
 if [ "$USER_EXISTS" = 1 ]; then act "$DSCL" . -delete "$USER_REC"; else echo "  ok: no user record"; fi
 if [ "$GROUP_EXISTS" = 1 ]; then act "$DSCL" . -delete "$GROUP_REC"; else echo "  ok: no group record"; fi
 
+echo "7. Leftovers of setup in root's own folder (staged sudoers files, copies of the scripts from a run that was killed)"
+left=""
+if [ -d "$P/private/var/root" ]; then left=$(/usr/bin/find "$P/private/var/root" -mindepth 1 -maxdepth 1 -name 'hecate-*' 2>/dev/null); fi
+found=0
+for d in $left; do
+  # (This run's own copy goes last, with the command that made it.)
+  [ -z "$OWN_COPY" ] || [ "$d" != "$OWN_COPY" ] || continue
+  found=1
+  act /bin/rm -rf "$d"
+done
+[ "$found" = 1 ] || echo "  ok: none"
+
 echo
 if [ "$CHANGES" = 0 ]; then echo "Nothing to do: the checks user is not installed."; fi
 if [ "$DRY" = 1 ]; then
-  echo "Dry run only: nothing was changed. To remove exactly this:"
-  echo "  sudo /bin/sh $REPO_DIR/uninstall --expect $DIGEST"
+  echo "Dry run only: nothing was changed. To remove exactly this, run this ONE command. As root it copies check.sb, run, setup and"
+  echo "uninstall into a fresh mode-0700 folder under /private/var/root, checks their digest (above) on the copy, only then runs the"
+  echo "copy's uninstall, and removes the copy:"
+  echo
+  echo "  $RUN_FROM_COPY"
 else
   echo "Done. Hecate will say 'check cannot run here yet' for Swift checks."
 fi

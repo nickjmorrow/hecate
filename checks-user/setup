@@ -3,13 +3,20 @@
 # root-owned wrapper with its sandbox profile, and one sudoers rule that lets YOU run that wrapper as that user. Nothing
 # runs as root afterwards. See README.md, "Swift checks as a separate user".
 #
-#   sudo /bin/sh <repo>/checks-user/setup --expect <digest>    set up (the digest comes from the dry run)
-#   /bin/sh <repo>/checks-user/setup --dry-run                 print everything it would do; changes nothing, needs no sudo
-#   ... --update                                               also replace installed files that differ from this repo's
+#   /bin/sh <repo>/checks-user/setup --dry-run   print everything it would do, and the ONE command that does it; changes
+#                                                nothing, needs no sudo
+#   ... --dry-run --update                       also plan replacing installed files that differ from this repo's
+#
+# The real run is never started from the repo (his writable folder: a shell re-reads a script while it runs, and install
+# follows links, so root running from there would run, or leak, whatever he or anything running as him swaps in). The
+# command the dry run prints, as root: copies check.sb, run, setup and uninstall into a fresh mode-0700 folder under
+# /private/var/root (links copied as links), checks the digest of the COPY against the dry run's, and only then runs the
+# copy's setup, which installs from the copy only and refuses a source that is not a plain file. This script refuses a
+# real run from anywhere else.
 #
 # Dry run: no command that changes anything is ever started. Every change goes through act() or put_file(), which only
 # print under --dry-run. (test/checksuser-setup.test.ts runs the dry run under a profile that refuses every write and
-# every launch of sudo, visudo and the user tools.)
+# every launch of sudo, visudo, chown and install.)
 #
 # Real run: refuses unless it is root with a non-root SUDO_USER; checks everything first and changes nothing until all
 # of it passes; each step checks the current state and skips what already matches, so a second run says "nothing to do".
@@ -21,20 +28,18 @@ REPO_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 2
 
 DRY=0
 UPDATE=0
-EXPECT=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --update) UPDATE=1 ;;
-    --expect) shift; EXPECT=${1:-} ;;
-    *) echo "usage: setup [--dry-run] [--update] [--expect <digest>]" >&2; exit 2 ;;
+    *) echo "usage: setup [--dry-run] [--update]" >&2; exit 2 ;;
   esac
   shift
 done
 
 # Test hooks: honoured only in a dry run (which changes nothing), so a real install can never use them.
-P=""; DSCL=/usr/bin/dscl; XCODE_SELECT=/usr/bin/xcode-select; DEFAULTS=/usr/bin/defaults; DRY_USER=; ROOT_UID_WANT=0
-for _v in HC_TEST_PREFIX HC_TEST_DSCL HC_TEST_XCODE_SELECT HC_TEST_DEFAULTS HC_TEST_USER HC_TEST_ROOT_UID; do
+P=""; DSCL=/usr/bin/dscl; XCODE_SELECT=/usr/bin/xcode-select; DEFAULTS=/usr/bin/defaults; DRY_USER=; ROOT_UID_WANT=0; TEST_SUDOL_BEFORE=; TEST_SUDOL_AFTER=
+for _v in HC_TEST_PREFIX HC_TEST_DSCL HC_TEST_XCODE_SELECT HC_TEST_DEFAULTS HC_TEST_USER HC_TEST_ROOT_UID HC_TEST_SUDOL_BEFORE HC_TEST_SUDOL_AFTER; do
   eval "_set=\${$_v:-}"
   if [ -n "$_set" ]; then
     [ "$DRY" = 1 ] || { echo "setup: $_v is a test setting and works only with --dry-run" >&2; exit 2; }
@@ -47,6 +52,24 @@ if [ "$DRY" = 1 ]; then
   DEFAULTS=${HC_TEST_DEFAULTS:-$DEFAULTS}
   DRY_USER=${HC_TEST_USER:-}
   ROOT_UID_WANT=${HC_TEST_ROOT_UID:-0}
+  TEST_SUDOL_BEFORE=${HC_TEST_SUDOL_BEFORE:-}
+  TEST_SUDOL_AFTER=${HC_TEST_SUDOL_AFTER:-}
+fi
+
+# A real run starts only from the root-only copy the printed command makes (see above).
+COPY_DIR_GLOB=/private/var/root/hecate-checks-user.??????/c
+if [ "$DRY" = 0 ]; then
+  case "$REPO_DIR" in
+    $COPY_DIR_GLOB) ;;
+    *) echo "setup: a real run starts only from the one command the dry run prints, which runs this script from a root-only copy ($REPO_DIR is not one)" >&2; exit 2 ;;
+  esac
+  _parent=${REPO_DIR%/c}
+  [ ! -L "$_parent" ] && [ ! -L "$REPO_DIR" ] && [ "$(/usr/bin/stat -f '%u %Lp' "$_parent")" = "0 700" ] && [ "$(/usr/bin/stat -f '%u %Lp' "$REPO_DIR")" = "0 700" ] \
+    || { echo "setup: the copy's folders are not root's with mode 0700" >&2; exit 2; }
+  [ "$(/bin/ls -A "$REPO_DIR" | /usr/bin/tr '\n' ' ')" = "check.sb run setup uninstall " ] || { echo "setup: the copy does not hold exactly check.sb, run, setup and uninstall" >&2; exit 2; }
+  for _f in check.sb run setup uninstall; do
+    [ -f "$REPO_DIR/$_f" ] && [ ! -L "$REPO_DIR/$_f" ] && [ "$(/usr/bin/stat -f '%u' "$REPO_DIR/$_f")" = 0 ] || { echo "setup: $_f in the copy is not a plain file of root's" >&2; exit 2; }
+  done
 fi
 
 HC_ROOT=$P/private/var/hecate-check
@@ -112,7 +135,9 @@ case "$OWNER_HOME" in *[!A-Za-z0-9._/:+@-]*) echo "setup: the home folder path h
 SRC_RUN=$REPO_DIR/run
 SRC_PROFILE=$REPO_DIR/check.sb
 for f in "$SRC_RUN" "$SRC_PROFILE"; do [ -f "$f" ] || { echo "setup: missing $f" >&2; exit 2; }; done
-DIGEST=$(/bin/cat "$SRC_RUN" "$SRC_PROFILE" "$0" | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
+# The digest: each of the four files hashed on its own, with its name, and then that list hashed, so moving bytes from
+# one file to another changes it. The printed command computes the same on the root-only copy before running anything in it.
+DIGEST=$(cd "$REPO_DIR" && /usr/bin/shasum -a 256 check.sb run setup uninstall 2>/dev/null | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
 
 CONFIG_TEXT="# Written by checks-user/setup. Read by the wrapper (parsed, never sourced).
 OWNER_UID=$OWNER_UID
@@ -122,8 +147,35 @@ MAX_TIMEOUT=3600
 MAX_TREE_KB=4194304
 MAX_FILES=500000"
 
-SUDOERS_TEXT="Defaults!$WRAPPER_PATH env_reset, !env_keep, !setenv
-$OWNER ALL = ($USER_NAME : $USER_NAME) NOPASSWD: $WRAPPER_PATH \"\""
+# use_pty is sudo's default; it is written out so a global "!use_pty" elsewhere can't turn it off for the wrapper.
+SUDOERS_TEXT="Defaults!$WRAPPER_PATH env_reset, !env_keep, !setenv, use_pty
+$OWNER ALL = ($USER_NAME) NOPASSWD: $WRAPPER_PATH \"\""
+
+# Two "sudo -l -U <owner>" listings (before setup, after): the only difference may be one new line, the rule above.
+sudo_diff() { # before after; prints why on failure
+  _added=""; _n=0; _removed=""
+  _oldifs=$IFS
+  IFS='
+'
+  set -f
+  for _l in $2; do
+    printf '%s\n' "$1" | /usr/bin/grep -Fxq -- "$_l" && continue
+    _added="$_l"; _n=$((_n + 1))
+  done
+  for _l in $1; do
+    printf '%s\n' "$2" | /usr/bin/grep -Fxq -- "$_l" || _removed="$_removed [$_l]"
+  done
+  set +f
+  IFS=$_oldifs
+  [ -z "$_removed" ] || { echo "sudo -l lost lines:$_removed"; return 1; }
+  [ "$_n" = 1 ] || { echo "sudo -l shows $_n new lines, exactly one is expected: $_added"; return 1; }
+  _t=$(printf '%s' "$_added" | /usr/bin/sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  case "$_t" in
+    "($USER_NAME) NOPASSWD: $WRAPPER_PATH"|"($USER_NAME) NOPASSWD: $WRAPPER_PATH \"\"") return 0 ;;
+  esac
+  echo "the one new line is not the rule setup writes: $_added"
+  return 1
+}
 
 # ------------------------------------------------------------------ preflight (reads only)
 st() { /usr/bin/stat -f "$1" "$2" 2>/dev/null; }
@@ -161,8 +213,9 @@ dexists() { "$DSCL" . -read "$1" RecordName >/dev/null 2>&1; }
 USER_REC=/Users/$USER_NAME
 GROUP_REC=/Groups/$USER_NAME
 # (RealName=LABEL: the word LABEL stands for the real name, which has a space; the loops below swap it in.)
-USER_ATTRS="UniqueID=$ID PrimaryGroupID=$ID UserShell=/usr/bin/false NFSHomeDirectory=/private/var/hecate-check/home RealName=LABEL Password=* IsHidden=1"
-GROUP_ATTRS="PrimaryGroupID=$ID Password=* RealName=LABEL"
+# In this order: no password and no shell first, the uid last, so the record is never usable before it is closed.
+USER_ATTRS="Password=* UserShell=/usr/bin/false NFSHomeDirectory=/private/var/hecate-check/home RealName=LABEL IsHidden=1 PrimaryGroupID=$ID UniqueID=$ID"
+GROUP_ATTRS="Password=* RealName=LABEL PrimaryGroupID=$ID"
 USER_ALLOWED=" RecordName RecordType UniqueID PrimaryGroupID UserShell NFSHomeDirectory RealName Password IsHidden GeneratedUID AppleMetaNodeLocation "
 GROUP_ALLOWED=" RecordName RecordType PrimaryGroupID Password RealName GeneratedUID AppleMetaNodeLocation "
 
@@ -261,17 +314,28 @@ elif ! /usr/bin/xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
   problem "Xcode's first launch is not done (sudo xcodebuild -runFirstLaunch)"
 fi
 
-# The digest of what is about to run as root.
+# What is installed comes from plain files only: install follows links.
+for f in "$SRC_RUN" "$SRC_PROFILE"; do
+  { [ -f "$f" ] && [ ! -L "$f" ]; } || problem "${f##*/} in $REPO_DIR is not a plain file (a link, say): setup installs plain files only"
+done
+
+# What the sudoers rule shows for the owner now; after the install, the only difference may be the rule setup writes.
+SUDOL_BEFORE=""
 if [ "$DRY" = 0 ]; then
-  [ -n "$EXPECT" ] || problem "no --expect <digest>: run the dry run, read it, and pass the digest it prints"
-  [ -z "$EXPECT" ] || [ "$EXPECT" = "$DIGEST" ] || problem "the files in $REPO_DIR changed since the dry run (digest $DIGEST, expected $EXPECT)"
+  # BEGIN REAL-ONLY (reached only when DRY is 0)
+  SUDOL_BEFORE=$(/usr/bin/sudo -l -U "$OWNER" 2>&1)
+  # END REAL-ONLY
 fi
+
+# The one command that does the real run (printed by the dry run). It is a single line he can read; every program is a
+# full path. "$1" is the folder to copy from; the copy's files are checked against the digest BEFORE any of them runs.
+RUN_FROM_COPY="sudo /bin/sh -c 'd=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/setup\"; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
 
 echo "Hecate checks user: setup$([ "$DRY" = 1 ] && echo ' (dry run: nothing is changed)')"
 echo "  owner:        $OWNER (uid $OWNER_UID), home $OWNER_HOME"
 echo "  checks user:  $USER_NAME, uid and gid $ID, hidden, no password, shell /usr/bin/false"
 echo "  files from:   $REPO_DIR"
-echo "  digest:       $DIGEST"
+echo "  digest:       $DIGEST (of check.sb, run, setup and uninstall: each hashed with its name, then the list)"
 if [ -n "$NOTES" ]; then echo "Notes:$NOTES"; fi
 if [ -n "$PROBLEMS" ]; then
   echo "REFUSED. Nothing was changed. Fix these first:$PROBLEMS"
@@ -382,9 +446,14 @@ echo "5. Checks afterwards"
 if [ "$DRY" = 1 ]; then
   echo "  would check: id $USER_NAME shows uid $ID, gid $ID and no other group"
   echo "  would check: dsmemberutil checkmembership says $USER_NAME is not a member of staff, admin or _developer"
-  echo "  would check: sudo -l -U $OWNER lists exactly one new NOPASSWD rule, the one above"
-  echo "  would run a self-test job through the real path (sudo -u $OWNER sudo -n -u $USER_NAME $WRAPPER_PATH): swift --version, a write in its own temp folder, a read of $OWNER_HOME that must fail"
+  echo "  would check: sudo -l -U $OWNER, taken before the install and after it, differs by exactly one new line, the rule above (and loses none)"
+  echo "  would run a self-test job through the real path (sudo -u $OWNER sudo -n -u $USER_NAME $WRAPPER_PATH): swift --version, a write in the checks user's own temp folder (getconf DARWIN_USER_TEMP_DIR), a read of $OWNER_HOME that must fail"
+  echo "  (the self-test job's folders and files are made as $OWNER with sudo -u $OWNER, never as root)"
   echo "  would run a second job and send SIGTERM to its sudo, then check no process of $USER_NAME is left"
+  echo "  if ANY check or self-test fails: would remove $SUDOERS_FILE again (nothing can then run the wrapper) and say so"
+  if [ -n "$TEST_SUDOL_BEFORE" ] && [ -n "$TEST_SUDOL_AFTER" ]; then
+    if _why=$(sudo_diff "$(/bin/cat "$TEST_SUDOL_BEFORE")" "$(/bin/cat "$TEST_SUDOL_AFTER")"); then echo "  sudo -l comparison on the supplied listings: PASS"; else echo "  sudo -l comparison on the supplied listings: FAIL: $_why"; fi
+  fi
 else
   # BEGIN REAL-ONLY (reached only when DRY is 0)
   FAILED=0
@@ -395,23 +464,23 @@ else
   for g in staff admin _developer; do
     /usr/sbin/dsmemberutil checkmembership -U "$USER_NAME" -G "$g" 2>&1 | /usr/bin/grep -q "not a member" && ok "not a member of $g" || bad "$USER_NAME is (or may be) a member of $g"
   done
-  rules=$(/usr/bin/sudo -l -U "$OWNER" 2>&1 | /usr/bin/grep -c "hecate-check")
-  nopw=$(/usr/bin/sudo -l -U "$OWNER" 2>&1 | /usr/bin/grep -c "NOPASSWD")
-  [ "$rules" -ge 1 ] && ok "sudo -l -U $OWNER names the wrapper ($rules lines; NOPASSWD lines in all: $nopw: compare with what you had before)" || bad "sudo -l -U $OWNER does not show the wrapper"
+  SUDOL_AFTER=$(/usr/bin/sudo -l -U "$OWNER" 2>&1)
+  if _why=$(sudo_diff "$SUDOL_BEFORE" "$SUDOL_AFTER"); then ok "sudo -l -U $OWNER differs from before by exactly one new line, the wrapper's rule, and loses none"; else bad "sudo -l -U $OWNER: $_why"; fi
   JID=$(/usr/bin/uuidgen | /usr/bin/tr 'A-Z' 'a-z')
-  mkjob() { # id command
-    _j=$HC_ROOT/inbox/$1
-    /bin/mkdir "$_j" "$_j/tree" && printf 'x\n' > "$_j/tree/a.txt"
-    printf '{"v":1,"command":%s,"timeoutSec":120,"hubPort":1,"shots":false}\n' "$2" > "$_j/job.json"
-    /usr/sbin/chown -R "$OWNER:$USER_NAME" "$_j"
-    /bin/chmod 0750 "$_j"
-    /bin/chmod -R g+rX "$_j"
+  # The self-test jobs are built AS THE OWNER (never as root): the inbox is his, and root writing into a folder he can
+  # rename would follow whatever link he swaps in.
+  mkjob() { # id, the command as a JSON string
+    /usr/bin/sudo -n -u "$OWNER" /bin/sh -c 'umask 027; j=$1; /bin/mkdir -m 750 "$j" "$j/tree" && printf "x\n" > "$j/tree/a.txt" && printf "{\"v\":1,\"command\":%s,\"timeoutSec\":120,\"hubPort\":1,\"shots\":false}\n" "$2" > "$j/job.json" && /bin/chmod -R g+rX "$j"' sh "$HC_ROOT/inbox/$1" "$2"
   }
-  mkjob "$JID" '"/usr/bin/swift --version >/dev/null && echo ok > \"$TMPDIR/t\" && ! /bin/ls \"'"$OWNER_HOME"'\" >/dev/null 2>&1"'
+  dropjob() { # id: removed by the user that owns each part
+    /usr/bin/sudo -n -u "$OWNER" /bin/rm -rf "$HC_ROOT/inbox/$1"
+    /usr/bin/sudo -n -u "$USER_NAME" /bin/rm -rf "$HC_ROOT/home/work/$1" "$HC_ROOT/home/results/$1"
+  }
+  mkjob "$JID" '"/usr/bin/swift --version >/dev/null && echo ok > \"$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)/t\" && ! /bin/ls \"'"$OWNER_HOME"'\" >/dev/null 2>&1"' || bad "the self-test job could not be made as $OWNER"
   out=$(printf '%s' "$JID" | /usr/bin/sudo -u "$OWNER" /usr/bin/sudo -n -u "$USER_NAME" -- "$WRAPPER_PATH" 2>&1); code=$?
-  res=$(/bin/cat "$HC_ROOT/home/results/$JID" 2>/dev/null)
-  [ "$code" = 0 ] && [ "$res" = "ran 0" ] && ok "self-test job ran as $USER_NAME in the sandbox" || bad "self-test job: exit $code, result '$res': $out"
-  /bin/rm -rf "$HC_ROOT/inbox/$JID" "$HC_ROOT/home/work/$JID" "$HC_ROOT/home/results/$JID"
+  res=$(/usr/bin/sudo -n -u "$OWNER" /bin/cat "$HC_ROOT/home/results/$JID" 2>/dev/null)
+  [ "$code" = 0 ] && [ "$res" = "ran 0" ] && ok "self-test job ran as $USER_NAME in the sandbox (swift ran, its own temp folder was written, your home was refused)" || bad "self-test job: exit $code, result '$res': $out"
+  dropjob "$JID"
   JID2=$(/usr/bin/uuidgen | /usr/bin/tr 'A-Z' 'a-z')
   mkjob "$JID2" '"/bin/sleep 120"'
   ( printf '%s' "$JID2" | /usr/bin/sudo -u "$OWNER" /usr/bin/sudo -n -u "$USER_NAME" -- "$WRAPPER_PATH" >/dev/null 2>&1 ) &
@@ -420,17 +489,25 @@ else
   /bin/sleep 5
   left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
   [ -z "$left" ] && ok "SIGTERM to sudo ended the run and left no process of $USER_NAME" || bad "processes of $USER_NAME left after SIGTERM: $left"
-  /bin/rm -rf "$HC_ROOT/inbox/$JID2" "$HC_ROOT/home/work/$JID2" "$HC_ROOT/home/results/$JID2"
+  dropjob "$JID2"
   wait
-  if [ "$FAILED" = 1 ]; then echo "Installed, but a check failed: Hecate will keep saying 'check cannot run here yet' until it is fixed. Uninstall: sudo /bin/sh $REPO_DIR/uninstall"; exit 1; fi
+  if [ "$FAILED" = 1 ]; then
+    # Fail closed: with the rule gone nobody can start the wrapper, whatever is wrong.
+    /bin/rm -f "$SUDOERS_FILE"
+    echo "A check failed, so the sudoers rule was REMOVED again ($SUDOERS_FILE): nothing can run the wrapper now. The rest stays installed; Hecate says 'check cannot run here yet'. Fix the cause and run the same command again, or uninstall."
+    exit 1
+  fi
   # END REAL-ONLY
 fi
 
 echo
 if [ "$CHANGES" = 0 ]; then echo "Nothing to do: everything is already as setup makes it."; fi
 if [ "$DRY" = 1 ]; then
-  echo "Dry run only: nothing was changed. To set up exactly this:"
-  echo "  sudo /bin/sh $REPO_DIR/setup --expect $DIGEST"
+  echo "Dry run only: nothing was changed. To set up exactly this, run this ONE command. As root it copies check.sb, run, setup and"
+  echo "uninstall into a fresh mode-0700 folder under /private/var/root, checks their digest (above) on the copy, only then runs the"
+  echo "copy's setup, and removes the copy:"
+  echo
+  echo "  $RUN_FROM_COPY"
 else
   echo "Done."
 fi

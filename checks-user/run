@@ -14,6 +14,11 @@
 #    without the sandbox or as the owner. Only "ran <code>" means the command ran.
 # Result file: <root>/home/results/<id>. Exit codes: the command's own after "ran", 64 refused, 70 cannot run,
 # 124 timed out, 130 stopped.
+#
+# One caller at a time. Hecate serialises its Swift checks, and this wrapper's lock (LOCK_WAIT seconds, kept well below
+# Hecate's own hard stop of the job's timeout plus 60 s) makes a second caller end as "cannot run: another Swift check is
+# running". The process sweep of the run that holds the lock kills every process of the checks user, a second caller's
+# waiting shell and lockf included: that caller then ends as "cannot run" as well. It is never run without the lock.
 
 # --- BEGIN PATHS: the only lines a test may replace (test/checksuser-wrapper.test.ts builds a variant from them). ---
 HC_ROOT=/private/var/hecate-check
@@ -25,7 +30,7 @@ ROOT_UID=0
 CHAIN_FROM=/
 KILL=/bin/kill
 PS=/bin/ps
-LOCK_WAIT=900
+LOCK_WAIT=20
 FIXED_T=
 FIXED_C=
 # --- END PATHS ---
@@ -105,28 +110,58 @@ cannot() { result "cannot $1"; echo "hecate-check: cannot run: $1" >&2; exit 70;
 # Process sweep: every process of the checks user except this shell, its parent and grandparent (the lock holder and
 # the first stage).
 KEEP="$$"
-sweep() {
+_left=""
+list_left() { # sets _left to every process of the checks user but those kept; returns 1 if the list could not be made
   _ps=$HC_ROOT/home/.ps.$$
+  $PS -U "$SWEEP_UID" -o pid= > "$_ps" 2>/dev/null &
+  _pp=$!
+  wait "$_pp"
+  _left=""
+  while read -r _p; do
+    case "$_p" in ''|*[!0-9]*) continue;; esac
+    [ "$_p" = "$_pp" ] && continue
+    case " $KEEP " in *" $_p "*) continue;; esac
+    _left="$_left $_p"
+  done < "$_ps"
+  /bin/rm -f "$_ps"
+  return 0
+}
+# Stop every one first (SIGSTOP, and again for whatever they started meanwhile), then SIGKILL the lot, then look again.
+sweep() {
   _n=0
-  while [ "$_n" -lt 6 ]; do
-    $PS -U "$SWEEP_UID" -o pid= > "$_ps" 2>/dev/null &
-    _pp=$!
-    wait "$_pp"
-    _left=""
-    while read -r _p; do
-      case "$_p" in ''|*[!0-9]*) continue;; esac
-      [ "$_p" = "$_pp" ] && continue
-      case " $KEEP " in *" $_p "*) continue;; esac
-      _left="$_left $_p"
-    done < "$_ps"
-    if [ -z "$_left" ]; then /bin/rm -f "$_ps"; return 0; fi
+  while [ "$_n" -lt 8 ]; do
+    list_left
+    [ -n "$_left" ] || return 0
     # shellcheck disable=SC2086
-    $KILL -9 $_left 2>/dev/null
+    $KILL -STOP $_left 2>/dev/null
+    _first=$_left
+    list_left
+    # shellcheck disable=SC2086
+    $KILL -STOP $_left 2>/dev/null
+    # shellcheck disable=SC2086
+    $KILL -9 $_first $_left 2>/dev/null
     _n=$((_n + 1))
     /bin/sleep 0.3
   done
-  /bin/rm -f "$_ps"
-  return 1
+  list_left
+  [ -z "$_left" ]
+}
+
+# Everything a check could have left in a folder that only its own user can write: flags (uchg), ACLs (an "everyone deny
+# delete"), modes that stop a removal, then the removal of what is inside (never the folder itself). A few passes,
+# because a folder with a flag and mode 000 hides what is inside it until both are cleared.
+purge() {
+  _i=0
+  while [ "$_i" -lt 3 ]; do
+    # (-R never follows a link; a link's own flags and ACL are cleared separately below, since -R and -h don't go together.)
+    /usr/bin/chflags -R 0 "$1" 2>/dev/null
+    /bin/chmod -R u+rwX "$1" 2>/dev/null
+    /bin/chmod -R -N "$1" 2>/dev/null
+    _i=$((_i + 1))
+  done
+  /usr/bin/find "$1" -type l -exec /usr/bin/chflags -h 0 {} + 2>/dev/null
+  /usr/bin/find "$1" -type l -exec /bin/chmod -h -N {} + 2>/dev/null
+  /usr/bin/find "$1" -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} + 2>/dev/null
 }
 
 # 5. The config (root-owned): plain KEY=VALUE lines, parsed here, never sourced.
@@ -172,7 +207,17 @@ job_ok() {
 if [ "$STAGE" = 1 ]; then
   [ -d "$HC_ROOT/home/results" ] || fail "the results folder is missing" 64
   [ ! -e "$RES" ] && [ ! -L "$RES" ] || fail "this job already has a result" 64
-  trap 'sweep; result "stopped"; exit 130' TERM INT HUP
+  _lp=""
+  # Stopped while waiting for the lock: this caller owns nothing, so nothing of the checks user is swept (it may be
+  # another caller's run). Stopped while its own second stage runs (that stage marks the lock as its own): everything is.
+  stopped() {
+    [ -z "$_lp" ] || /usr/bin/pkill -TERM -P "$_lp" 2>/dev/null
+    if [ -r "$HC_ROOT/home/.running" ] && [ "$(/bin/cat "$HC_ROOT/home/.running" 2>/dev/null)" = "$ID" ]; then sweep; fi
+    [ -z "$_lp" ] || $KILL "$_lp" 2>/dev/null
+    result "stopped"
+    exit 130
+  }
+  trap stopped TERM INT HUP
   _gp=$(/bin/ps -o ppid= -p "$$" 2>/dev/null | /usr/bin/tr -d ' ')
   KEEP="$$ ${_gp:-0}"
   /usr/bin/lockf -s -k -t "$LOCK_WAIT" "$HC_ROOT/home/.lock" /bin/sh "$HC_LIBEXEC/run" --locked "$ID" < /dev/null &
@@ -189,6 +234,11 @@ if [ "$STAGE" = 1 ]; then
     esac
     exit 70
   fi
+  if [ "$_rc" = 75 ]; then
+    result "cannot another Swift check is running (the lock was not free within $LOCK_WAIT seconds)"
+    echo "hecate-check: cannot run: another Swift check is running (no lock within $LOCK_WAIT seconds)" >&2
+    exit 70
+  fi
   result "cannot the lock could not be taken or the second stage did not finish (lockf exit $_rc)"
   echo "hecate-check: cannot run: no lock or no result (exit $_rc)" >&2
   exit 70
@@ -202,19 +252,35 @@ trap 'sweep; result "stopped"; exit 130' TERM INT HUP
 [ ! -e "$RES" ] || refuse "this job already has a result"
 job_ok || refuse "$WHY"
 
-# Leftovers of an earlier run; old work folders (older than two hours) of runs nobody collected.
+# This stage holds the lock: mark it, so a stop of the first stage knows the sweep is its own to make.
+printf '%s\n' "$ID" > "$HC_ROOT/home/.running" 2>/dev/null
+
+# Leftovers of an earlier run.
 sweep || cannot "a process of the checks user would not die"
-/usr/bin/find "$HC_ROOT/home/work" -mindepth 1 -maxdepth 1 -mmin +120 -exec /bin/rm -rf {} + 2>/dev/null
+
+# Old work folders (older than two hours) of runs nobody collected: cleared of flags, ACLs and modes first, then removed.
+for _d in $(/usr/bin/find "$HC_ROOT/home/work" -mindepth 1 -maxdepth 1 -mmin +120 2>/dev/null); do
+  purge "$_d"
+  /bin/rmdir "$_d" 2>/dev/null
+done
 /usr/bin/find "$HC_ROOT/home/results" -mindepth 1 -maxdepth 1 -mmin +120 -exec /bin/rm -f {} + 2>/dev/null
 
-# Its own temp and cache folders (dirhelper makes them), emptied.
+# Its own temp and cache folders (dirhelper makes them): each must be a real folder (not a link) of the checks user's,
+# mode 0700; it is cleared of flags, ACLs and modes, emptied, and must then be empty, or the run is not made.
 if [ -n "$FIXED_T" ]; then T=$FIXED_T; C=$FIXED_C; else T=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR); C=$(/usr/bin/getconf DARWIN_USER_CACHE_DIR); fi
+for _f in "$T" "$C"; do
+  _f=${_f%/}
+  [ -n "$_f" ] && [ -d "$_f" ] && [ ! -L "$_f" ] || cannot "the temp or cache folder is missing or a link"
+done
 T=$(cd -P "$T" 2>/dev/null && pwd -P) || cannot "no temp folder"
 C=$(cd -P "$C" 2>/dev/null && pwd -P) || cannot "no cache folder"
 [ -n "$T" ] && [ -n "$C" ] && [ "$T" != "/" ] && [ "$C" != "/" ] && [ "$T" != "$C" ] || cannot "the temp and cache folders are not usable"
-[ -O "$T" ] && [ -O "$C" ] || cannot "the temp or cache folder is not the checks user's own"
-/usr/bin/find "$T" -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} + 2>/dev/null
-/usr/bin/find "$C" -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} + 2>/dev/null
+for _f in "$T" "$C"; do
+  _s=$(/usr/bin/stat -f '%u %Lp' "$_f" 2>/dev/null) || cannot "the temp or cache folder cannot be read"
+  [ "$_s" = "$RUN_UID 700" ] || cannot "the temp or cache folder is not the checks user's own with mode 0700 ($_f: $_s)"
+  purge "$_f"
+  [ -z "$(/bin/ls -A "$_f" 2>/dev/null)" ] || cannot "the temp or cache folder could not be emptied ($_f)"
+done
 
 # Caps, before anything is copied: the size and the number of entries of the tree (find never follows links).
 _kb=$(/usr/bin/du -sk "$J/tree" 2>/dev/null | /usr/bin/awk '{print $1}')
@@ -245,6 +311,7 @@ TIMEOUT=$(pl timeoutSec integer) || TIMEOUT=$MAX_TIMEOUT
 case "$TIMEOUT" in ''|*[!0-9]*) refuse "the timeout is not a number";; esac
 [ "$TIMEOUT" -ge 1 ] || refuse "the timeout is not positive"
 [ "$TIMEOUT" -le "$MAX_TIMEOUT" ] || TIMEOUT=$MAX_TIMEOUT
+# (The hub's port is no longer a profile parameter: the profile has no network at all. It stays a checked field.)
 HUB_PORT=$(pl hubPort integer) || refuse "job.json has no hub port"
 case "$HUB_PORT" in ''|*[!0-9]*) refuse "the hub port is not a number";; esac
 [ "$HUB_PORT" -ge 1 ] && [ "$HUB_PORT" -le 65535 ] || refuse "the hub port is out of range"
@@ -256,7 +323,7 @@ case "$SHOTS" in true|false) ;; *) refuse "shots is not a boolean";; esac
 PROFILE=$HC_LIBEXEC/check.sb
 [ -f "$PROFILE" ] || cannot "the sandbox profile is missing"
 sbx() {
-  /usr/bin/sandbox-exec -f "$PROFILE" -D "WORK=$W" -D "TMP=$T" -D "CACHE=$C" -D "HUB_PORT=$HUB_PORT" -D "OWNER_HOME=$OWNER_HOME" -D "HCHOME=$HC_ROOT/home" -D "INBOX=$HC_ROOT/inbox" "$@"
+  /usr/bin/sandbox-exec -f "$PROFILE" -D "WORK=$W" -D "TMP=$T" -D "CACHE=$C" -D "OWNER_HOME=$OWNER_HOME" -D "HCHOME=$HC_ROOT/home" -D "INBOX=$HC_ROOT/inbox" "$@"
 }
 sbx /usr/bin/true < /dev/null > /dev/null 2>&1 || cannot "sandbox-exec could not apply the profile"
 if sbx /bin/ls "$HC_ROOT/inbox" < /dev/null > /dev/null 2>&1; then cannot "the sandbox is not in force (the inbox is readable inside it)"; fi
@@ -271,7 +338,7 @@ _shots=""
   cd "$W/src" || exit 70
   # shellcheck disable=SC2086
   exec /usr/bin/env -i "PATH=$RUN_PATH" "HOME=$W/home" "CFFIXED_USER_HOME=$W/home" "TMPDIR=$W/tmp" "USER=_hecatecheck" "LOGNAME=_hecatecheck" "SHELL=/bin/sh" "LANG=en_US.UTF-8" "HECATE_SESSION=1" $_shots \
-    /usr/bin/sandbox-exec -f "$PROFILE" -D "WORK=$W" -D "TMP=$T" -D "CACHE=$C" -D "HUB_PORT=$HUB_PORT" -D "OWNER_HOME=$OWNER_HOME" -D "HCHOME=$HC_ROOT/home" -D "INBOX=$HC_ROOT/inbox" \
+    /usr/bin/sandbox-exec -f "$PROFILE" -D "WORK=$W" -D "TMP=$T" -D "CACHE=$C" -D "OWNER_HOME=$OWNER_HOME" -D "HCHOME=$HC_ROOT/home" -D "INBOX=$HC_ROOT/inbox" \
     /bin/sh -c "$CMD"
 ) < /dev/null &
 CPID=$!

@@ -51,6 +51,7 @@ export function rig(over: { values?: Record<string, string>; config?: Record<str
   for (const d of [root, libexec, ownerHome, temp, cache, join(root, "inbox"), join(root, "home"), join(root, "home", "results"), join(root, "home", "work")]) mkdirSync(d, { mode: 0o755 });
   for (const d of [root, libexec, ownerHome, join(root, "inbox"), join(root, "home"), join(root, "home", "results"), join(root, "home", "work")]) chmodSync(d, 0o755);
   chmodSync(join(root, "inbox"), 0o750);
+  for (const d of [temp, cache]) chmodSync(d, 0o700);
   const values = {
     HC_ROOT: root,
     HC_LIBEXEC: libexec,
@@ -79,7 +80,16 @@ export function rig(over: { values?: Record<string, string>; config?: Record<str
   const expectedRun = join(base, "expected-run");
   writeFileSync(expectedRun, variantText(values));
   const env: ChecksUserEnv = { root, libexec, sudo, user: "_hecatecheck", rootUid: uid, ownerUid: uid, chainFrom: base, expectedRun };
-  return { base, root, libexec, ownerHome, temp, cache, runPath, values, env, cleanup: () => rmSync(base, { recursive: true, force: true }) };
+  // A test may leave flags, ACLs and modes behind (the wrapper's own job is to clear them): clear them before removing.
+  const cleanup = () => {
+    for (let i = 0; i < 3; i++) {
+      spawnSync("/usr/bin/chflags", ["-R", "0", base]);
+      spawnSync("/bin/chmod", ["-R", "u+rwX", base]);
+    }
+    spawnSync("/bin/chmod", ["-R", "-N", base]);
+    rmSync(base, { recursive: true, force: true });
+  };
+  return { base, root, libexec, ownerHome, temp, cache, runPath, values, env, cleanup };
 }
 
 /** Installs a variant with other PATHS values, as both the installed wrapper and the one Hecate expects. */

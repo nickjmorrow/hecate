@@ -6,9 +6,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, openSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { RUN_SOURCE, SOURCE, mkJob, psStub, resultOf, rig, runWrapper, startWrapper, variantText } from "./checksuser-rig.ts";
+import { RUN_SOURCE, SOURCE, mkJob, psStub, reinstall, resultOf, rig, runWrapper, startWrapper, variantText } from "./checksuser-rig.ts";
 
 const source = readFileSync(RUN_SOURCE, "utf8");
 
@@ -323,8 +323,9 @@ test("fails closed when the lock cannot be taken", async () => {
     const res = runWrapper(r, id);
     holder.kill();
     assert.equal(res.code, 70, res.err);
-    assert.match(res.err, /no lock or no result/);
-    assert.match(resultOf(r, id) ?? "", /^cannot /);
+    // A lock that is not free in time is said in words Hecate can show: another Swift check is running.
+    assert.match(res.err, /another Swift check is running/);
+    assert.match(resultOf(r, id) ?? "", /^cannot another Swift check is running/);
     assert.ok(!ran(r));
   } finally {
     r.cleanup();
@@ -424,6 +425,132 @@ test("a SIGTERM to the wrapper (what sudo relays) ends the run and everything it
     assert.equal(spawnSync("/usr/bin/pgrep", ["-f", mark]).status, 1, "the loop is gone");
     assert.doesNotMatch(resultOf(r, id) ?? "", /^ran 0/);
   } finally {
+    r.cleanup();
+  }
+});
+
+test("leftovers between runs: flags, ACLs, unremovable modes and links in its temp and cache folders are cleared before the next run", () => {
+  const r = rig();
+  try {
+    const T = r.temp;
+    const C = r.cache;
+    const trick = mkJob(r, {
+      command: [
+        `echo a > ${T}/f1; /usr/bin/chflags uchg ${T}/f1`,
+        `echo b > ${T}/f2; /bin/chmod +a "everyone deny delete,writesecurity,write,writeattr" ${T}/f2`,
+        `mkdir -p ${T}/d1/d2; echo c > ${T}/d1/d2/f; /usr/bin/chflags uchg ${T}/d1/d2/f; /bin/chmod 000 ${T}/d1/d2; /usr/bin/chflags uchg ${T}/d1/d2 ${T}/d1`,
+        `ln -s /etc/hosts ${T}/link; ln -s ${r.ownerHome} ${C}/homelink`,
+        `mkdir ${C}/x; echo z > ${C}/x/y; /bin/chmod +a "everyone deny delete,file_inherit,directory_inherit" ${C}/x; /bin/chmod 000 ${C}/x`,
+      ].join("\n"),
+    });
+    assert.equal(runWrapper(r, trick).code, 0);
+    // The tricks took: a plain removal fails now.
+    assert.notEqual(spawnSync("/bin/rm", ["-f", join(T, "f1")]).status, 0, "uchg holds");
+    assert.notEqual(spawnSync("/bin/rm", ["-f", join(T, "f2")]).status, 0, "the ACL holds");
+    assert.ok(existsSync(join(T, "f1")) && existsSync(join(T, "f2")) && existsSync(join(T, "d1")) && lstatSync(join(C, "x")).isDirectory());
+    // The next run finds both folders empty, and runs.
+    const next = mkJob(r, { command: `/bin/ls -A ${T} ${C} > seen.txt; echo x > ran.txt` });
+    assert.equal(runWrapper(r, next).code, 0);
+    assert.equal(readFileSync(join(r.root, "home", "work", next, "src", "seen.txt"), "utf8").replace(/\s+/g, " ").trim(), `${C}: ${T}:`);
+    assert.deepEqual(readdirSync(T), []);
+    assert.deepEqual(readdirSync(C), []);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("a temp or cache folder that is a link, or not mode 0700, ends the run as cannot (the command does not run)", () => {
+  const cases: [string, (r: ReturnType<typeof rig>) => void, RegExp][] = [
+    ["a temp folder that is a link", (r) => { const other = join(r.base, "other-t"); mkdirSync(other, { mode: 0o700 }); rmSync(r.temp, { recursive: true }); symlinkSync(other, r.temp); }, /missing or a link/],
+    ["a cache folder that is a link", (r) => { const other = join(r.base, "other-c"); mkdirSync(other, { mode: 0o700 }); rmSync(r.cache, { recursive: true }); symlinkSync(other, r.cache); }, /missing or a link/],
+    ["a temp folder with mode 0755", (r) => chmodSync(r.temp, 0o755), /mode 0700/],
+    ["a cache folder with mode 0770", (r) => chmodSync(r.cache, 0o770), /mode 0700/],
+    ["no temp folder", (r) => rmSync(r.temp, { recursive: true }), /missing or a link/],
+  ];
+  for (const [name, change, why] of cases) {
+    const r = rig();
+    try {
+      const id = mkJob(r, { command: "echo x > ran.txt" });
+      change(r);
+      const res = runWrapper(r, id);
+      assert.equal(res.code, 70, `${name}: ${res.err}`);
+      assert.match(res.err, why, name);
+      assert.match(resultOf(r, id) ?? "", /^cannot /, name);
+      assert.ok(!ran(r), name);
+    } finally {
+      r.cleanup();
+    }
+  }
+});
+
+test("old work folders of runs nobody collected are removed even when they hold flags, ACLs and unreadable folders", () => {
+  const r = rig();
+  try {
+    const old = join(r.root, "home", "work", "old-run");
+    mkdirSync(join(old, "src", "deep"), { recursive: true });
+    writeFileSync(join(old, "src", "deep", "f"), "x");
+    spawnSync("/usr/bin/chflags", ["uchg", join(old, "src", "deep", "f")]);
+    spawnSync("/bin/chmod", ["+a", "everyone deny delete", join(old, "src")]);
+    chmodSync(join(old, "src", "deep"), 0o000);
+    spawnSync("/usr/bin/touch", ["-t", "202001010000", old]);
+    const fresh = join(r.root, "home", "work", "fresh-run");
+    mkdirSync(fresh);
+    const id = mkJob(r, { command: "echo x > ran.txt" });
+    assert.equal(runWrapper(r, id).code, 0);
+    assert.ok(!existsSync(old), "the old folder is gone");
+    assert.ok(existsSync(fresh), "a recent one is left");
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("a stop while waiting for the lock sweeps nothing (it may be another caller's run); a stop of the run itself sweeps everything", async () => {
+  const mark = `hecate-bystander-${process.pid}-${Date.now()}`;
+  const { spawn } = await import("node:child_process");
+  const r = rig({ values: { LOCK_WAIT: "8" } });
+  reinstall(r, { ...r.values, PS: psStub(r, mark) });
+  const bystander = spawn("/bin/sh", ["-c", "while :; do sleep 1; done", mark], { stdio: "ignore" });
+  const holder = spawn("/usr/bin/lockf", ["-s", "-k", join(r.root, "home", ".lock"), "/bin/sleep", "10"], { stdio: "ignore" });
+  try {
+    const id = mkJob(r, { command: "echo x > ran.txt" });
+    await new Promise((res) => setTimeout(res, 800));
+    const w = startWrapper(r, id);
+    await new Promise((res) => setTimeout(res, 1500));
+    w.child.kill("SIGTERM");
+    const code = await Promise.race([w.done, new Promise<number | null>((res) => setTimeout(() => res(-1), 15_000))]);
+    assert.equal(code, 130, w.output());
+    assert.equal(resultOf(r, id), "stopped");
+    assert.equal(bystander.exitCode, null, "the other caller's process was not swept");
+    assert.equal(spawnSync("/bin/kill", ["-0", String(bystander.pid)]).status, 0);
+    assert.ok(!ran(r));
+  } finally {
+    holder.kill("SIGKILL");
+    bystander.kill("SIGKILL");
+    r.cleanup();
+  }
+});
+
+test("the sweep stops every process first (SIGSTOP), then kills them (SIGKILL), then looks again", async () => {
+  const mark = `hecate-stopkill-${process.pid}-${Date.now()}`;
+  const { spawn } = await import("node:child_process");
+  const r = rig();
+  const log = join(r.base, "kill.log");
+  const killer = join(r.base, "kill-stub");
+  writeFileSync(killer, `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\nexec /bin/kill "$@"\n`, { mode: 0o755 });
+  reinstall(r, { ...r.values, PS: psStub(r, mark), KILL: killer });
+  const stray = spawn("/bin/sh", ["-c", "while :; do sleep 1; done", mark], { stdio: "ignore" });
+  const exited = new Promise((res) => stray.on("exit", res));
+  try {
+    const id = mkJob(r, { command: "echo ok" });
+    await new Promise((res) => setTimeout(res, 300));
+    assert.equal(runWrapper(r, id).code, 0);
+    await Promise.race([exited, new Promise((_, rej) => setTimeout(() => rej(new Error("not killed")), 5000))]);
+    const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    const first = calls.findIndex((c) => c.startsWith("-STOP"));
+    const kill = calls.findIndex((c) => c.startsWith("-9"));
+    assert.ok(first >= 0 && kill > first, `STOP before KILL: ${calls.join(" | ")}`);
+  } finally {
+    stray.kill("SIGKILL");
     r.cleanup();
   }
 });
