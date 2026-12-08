@@ -376,7 +376,17 @@ struct PhoneMoreScreen: View {
                     .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(LookA.cardBorder).allowsHitTesting(false))
                     .clipShape(.rect(cornerRadius: LookA.inputRadius, style: .continuous))
             switchCard
-            if let rules { rulesCard(rules) }
+            if let rules {
+                HStack {
+                    Text("Your rules and skills").lookAText(13, .medium, line: LookA.line(13)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    Text("~/.claude").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.muted)
+                }
+                .padding(.horizontal, 2).padding(.top, 6)
+                rulesCard(rules)
+                Text(OwnerSetupText.phoneWarning).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.waiting)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 2)
+            }
         }
         .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
     }

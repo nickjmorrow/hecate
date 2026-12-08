@@ -129,7 +129,8 @@ extension HubStore {
                 // The pulse is scoped to the dot's own opacity: a repeating animation started with withAnimation also
                 // took whatever else changed in that moment (the header settling under the bar) and kept it moving.
                 .animation(live && !reduceMotion ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true) : nil, value: dim)
-                .onAppear { if live, !reduceMotion { dim = true } }
+                // Follows the live state, so a dot that goes live later starts pulsing and one that stops goes still.
+                .onChange(of: live, initial: true) { _, isLive in dim = isLive && !reduceMotion }
                 .accessibilityHidden(true)
         }
     }

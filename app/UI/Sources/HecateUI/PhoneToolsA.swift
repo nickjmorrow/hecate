@@ -92,59 +92,100 @@ enum PhoneToolsText {
         }
 
         var body: some View {
-            let name = store.project(projectID)?.name ?? "Project"
+            let project = store.project(projectID)
             return ScrollView {
                 VStack(spacing: 12) {
                     if let all {
+                        HStack {
+                            Text("Connected tools").lookARole(.footnote).foregroundStyle(PhoneLook.label)
+                                .accessibilityAddTraits(.isHeader)
+                            Spacer(minLength: 8)
+                            Text(PhoneToolsText.connected(chosen.count)).lookARole(.caption).foregroundStyle(PhoneLook.muted)
+                        }
+                        .padding(.horizontal, 2).padding(.top, 2)
                         if all.isEmpty {
                             Text("No MCP servers in your Claude Code setup.").lookARole(.footnote).foregroundStyle(PhoneLook.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            // One card, rows divided by a hairline, as drawn.
+                            VStack(spacing: 0) {
+                                ForEach(Array(all.enumerated()), id: \.element.id) { i, tool in
+                                    if i > 0 { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
+                                    row(tool)
+                                }
+                            }
+                            .background(PhoneLook.card, in: .rect(cornerRadius: Radius.control, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(PhoneLook.cardBorder))
                         }
-                        VStack(spacing: 8) { ForEach(all) { row($0) } }
                     } else if failure == nil {
                         Text("Reading your tools…").lookARole(.footnote).foregroundStyle(PhoneLook.muted).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let failure { Text(failure).lookARole(.footnote).foregroundStyle(PhoneLook.failed).frame(maxWidth: .infinity, alignment: .leading) }
-                    HStack(alignment: .top, spacing: 8) {
-                        FeatherIcon(name: .how, size: 14).foregroundStyle(PhoneLook.muted).padding(.top, 2)
+                    HStack(spacing: 8) {
+                        FeatherIcon(name: .how, size: 14).foregroundStyle(PhoneLook.muted)
                         Text(PhoneToolsText.note).lookARole(.caption).foregroundStyle(PhoneLook.secondary)
                     }
+                    .padding(.horizontal, 14).padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(PhoneLook.card, in: .rect(cornerRadius: Radius.control, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(PhoneLook.cardBorder))
                 }
                 .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
                 .tapTargets()
             }
             .background(PhoneLook.window)
-            .phoneChatTitle(title: "Connected tools", subtitle: all == nil ? name : PhoneToolsText.connected(chosen.count), dot: PhoneLook.muted, live: false) { EmptyView() }
+            // The design's title bar: "Project Settings" and the project's "dot and name" at the right.
+            .phoneChatTitle(title: "Project Settings", subtitle: nil, dot: nil, live: false) {
+                if let project {
+                    HStack(spacing: 6) {
+                        PhoneDot(color: PhoneLook.color(project.state))
+                        Text(project.name).lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
             .task { if all == nil { await load() } }
         }
 
         private func row(_ tool: ConnectedTool) -> some View {
             let current = chosen.first { $0.name == tool.name }
             let on = Binding(get: { current != nil }, set: { set(tool.name, on: $0) })
-            return HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tool.name).lookAText(14, .medium, line: 20).foregroundStyle(current == nil ? PhoneLook.secondary : PhoneLook.ink).lineLimit(1)
-                    Text(PhoneToolsText.kind(tool.type)).lookARole(.caption).foregroundStyle(PhoneLook.muted)
+            return HStack(spacing: 8) {
+                // The design draws an icon per tool; the hub has none, so every row gets the same neutral glyph.
+                Image(systemName: "wrench.and.screwdriver").font(LookA.icon(13)).foregroundStyle(PhoneLook.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(PhoneLook.tool, in: .rect(cornerRadius: Radius.small, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(PhoneLook.cardBorder))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(tool.name).lookAText(14, .medium, line: 18).foregroundStyle(current == nil ? PhoneLook.secondary : PhoneLook.ink).lineLimit(1)
+                    Text(PhoneToolsText.kind(tool.type)).lookAText(11, line: 14).foregroundStyle(PhoneLook.muted).lineLimit(1)
                 }
-                Spacer(minLength: 8)
+                .layoutPriority(1)
+                Spacer(minLength: 4)
                 Menu {
                     ForEach([ToolChoice.ask, ToolChoice.allow], id: \.self) { m in
                         Button { mode(tool.name, m) } label: { if current?.mode == m { Image(systemName: "checkmark") }; Text(PhoneToolsText.mode(m)) }
                     }
                 } label: {
-                    Text(PhoneToolsText.mode(current?.mode ?? ToolChoice.ask)).lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
-                        .padding(.horizontal, 6).frame(minHeight: TapTargets.minimum).contentShape(.rect)
+                    // A bordered box with a chevron, as the design's select; its 44 pt tap frame is the padding around it.
+                    HStack(spacing: 4) {
+                        Text(PhoneToolsText.mode(current?.mode ?? ToolChoice.ask)).lookAText(11, line: 16).lineLimit(1).fixedSize()
+                        Image(systemName: "chevron.down").font(LookA.icon(8, .bold))
+                    }
+                    .foregroundStyle(PhoneLook.row)
+                    .padding(.horizontal, 7).padding(.vertical, 6)
+                    .background(PhoneLook.input, in: .rect(cornerRadius: Radius.small, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(PhoneLook.inputBorder))
+                    .frame(minHeight: TapTargets.minimum).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .disabled(current == nil)
-                .opacity(current == nil ? 0.5 : 1)
+                .opacity(current == nil ? 0.45 : 1)
                 .accessibilityLabel("\(tool.name) permission")
                 PhoneSwitchA(isOn: on, label: "Allow agents to use \(tool.name)")
             }
-            .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 2)
-            .background(PhoneLook.card, in: .rect(cornerRadius: Radius.control, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(PhoneLook.cardBorder))
+            .padding(.leading, 12).padding(.trailing, 4)
         }
 
         private func load() async {

@@ -18,7 +18,9 @@ func fxDecode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     try HubJSON.decoder.decode(type, from: Data(json.utf8))
 }
 
-func fxStr(_ s: String?) -> String { s.map { "\"\($0)\"" } ?? "null" }
+func fxStr(_ s: String?) -> String {
+    s.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) } ?? "null"
+}
 
 func fxProject(_ id: String, _ name: String, _ state: String, doing: String? = nil, last: String? = nil, task: String? = nil, cost: Double = 0.3,
                   needsYou: Bool = false, status: String? = nil, suggestion: (String, String)? = nil, kind: String = "inactive") -> String {
@@ -82,8 +84,8 @@ func fxKilnEvents() throws -> [HubEvent] {
 func fxOrchestratorChat() throws -> [ChatMessage] {
     try [
         fxChatMessage("r1", "owner", "Get the parser tests green in Kiln, then update Atlas's README with the new test count", 20),
-        fxChatMessage("m2", "step", "Started agent in Kiln", 19, detail: "Fix failing parser tests · done when the parser tests pass"),
-        fxChatMessage("m3", "step", "Read Kiln's progress", 19, detail: "Parser tests failing: 3 of 42"),
+        fxChatMessage("m2", "step", "Started agent in Kiln", 19, detail: "Fix failing parser tests\ndone when: the parser tests pass"),
+        fxChatMessage("m3", "step", "Read Kiln's progress", 19, detail: "working: Fix failing parser tests"),
         fxChatMessage("m4", "orchestrator", "On it. I started Kiln on the parser tests, and Atlas's README update will follow once they pass.", 18),
     ]
 }

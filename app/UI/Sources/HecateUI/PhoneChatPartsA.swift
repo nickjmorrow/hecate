@@ -12,7 +12,7 @@ import SwiftUI
         /// bar above it (the design's chat sits at the top of its tabs; here it is pushed). The title is drawn in the
         /// screen, not in the bar: the bar gave the right-hand text a glass button that recoloured it, and let the
         /// transcript pass under the title.
-        func phoneChatTitle(title: String, subtitle: String?, dot: ThemeExtra, live: Bool, @ViewBuilder trailing: () -> some View) -> some View {
+        func phoneChatTitle(title: String, subtitle: String?, dot: ThemeExtra?, live: Bool, @ViewBuilder trailing: () -> some View) -> some View {
             let trailing = trailing()
             return navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(.hidden, for: .navigationBar)
@@ -25,14 +25,14 @@ import SwiftUI
     struct PhoneChatHeader<Trailing: View>: View {
         let title: String
         let subtitle: String?
-        let dot: ThemeExtra
+        let dot: ThemeExtra?
         let live: Bool
         @ViewBuilder var trailing: Trailing
         var body: some View {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     HStack(spacing: 8) {
-                        PhoneDot(color: dot, live: live)
+                        if let dot { PhoneDot(color: dot, live: live) }
                         VStack(alignment: .leading, spacing: 0) {
                             Text(title).lookAText(15, .semibold, line: 20).foregroundStyle(PhoneLook.ink).lineLimit(1)
                             if let subtitle { Text(subtitle).lookAText(12, line: LookA.line(12)).foregroundStyle(PhoneLook.header).lineLimit(1) }
