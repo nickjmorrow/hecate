@@ -46,10 +46,15 @@
                      detail: "Found both tree-sitter and the existing hand-rolled lexer in packages/importer.",
                      options: [("Keep hand-rolled", "Stay on the lexer."), ("Use tree-sitter", "Switch to tree-sitter.")], suggested: "Use tree-sitter",
                      created: "2026-12-07T11:58:00.000Z"),
-            try item("a1", "orchard", "approval", "Orchard asks to run", command: "npm run migrate",
+            // Real shapes (the runner's guard.ts describeCall). Bash with the agent's description and a short command:
+            // "Orchard asks to run" with the chip, the description under it.
+            try item("a1", "orchard", "approval", "Run database migration", command: "npm run migrate",
                      options: [("Allow", "Let this one call run."), ("Deny", "Refuse it.")], suggested: "Deny", created: "2026-12-07T11:52:00.000Z"),
+            // A tool with a path: title and command are the same, so the title stands alone.
+            try item("a3", "kiln", "approval", "Write src/settings/theme.ts", command: "Write src/settings/theme.ts",
+                     options: [("Allow", "Let this one call run."), ("Deny", "Refuse it.")], suggested: "Deny", created: "2026-12-07T11:45:00.000Z"),
             // A long command stays in a box under the title.
-            try item("a2", "demo", "approval", "Demo asks to run", command: "npm run build && npm run deploy -- --env=production --force",
+            try item("a2", "demo", "approval", "Deploy to production", command: "npm run build && npm run deploy -- --env=production --force",
                      options: [("Allow", "Let this one call run."), ("Deny", "Refuse it.")], suggested: "Deny", created: "2026-12-07T11:40:00.000Z"),
         ]
         let answered = [
@@ -63,8 +68,8 @@
         let store = HubStore(board: board, inbox: open, answered: answered)
         let phoneStore = HubStore(board: board, inbox: phoneOpen, answered: answered)
         let views: [(String, AnyView, CGSize)] = [
-            ("inbox-iphone", AnyView(InboxScreen(compact: true, now: now, scrolls: false).environment(phoneStore)), CGSize(width: 358, height: 860)),
-            ("inbox-mac", AnyView(MacInbox(scrolls: false, now: now).environment(store).background(LookA.window)), CGSize(width: 880, height: 900)),
+            ("inbox-iphone", AnyView(InboxScreen(compact: true, now: now, scrolls: false).environment(phoneStore)), CGSize(width: 358, height: 1100)),
+            ("inbox-mac", AnyView(MacInbox(scrolls: false, now: now).environment(store).background(LookA.window)), CGSize(width: 880, height: 1150)),
         ]
         for (name, view, size) in views {
             let r = ImageRenderer(content: view.frame(width: size.width, height: size.height).environment(\.colorScheme, .dark))

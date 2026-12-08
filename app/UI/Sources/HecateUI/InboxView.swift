@@ -188,10 +188,22 @@ struct InboxCard: View {
         static let phone = true
     #endif
 
-    /// A command of 40 characters or fewer on one line reads inside the title; a longer or multi-line one stays in a box.
-    private var inlineCommand: Bool {
-        guard let command = item.command else { return false }
-        return command.count <= 40 && !command.contains(where: \.isNewline)
+    /// How an approval's command is shown, by what the runner builds (guard.ts describeCall): a Bash call has the
+    /// agent's description as its title; a tool with a path has the path as both title and command; anything else
+    /// has "Use <Tool>" and a long "<Tool> {json}" command.
+    private enum Shape { case plain, inline, titleOnly, box }
+
+    private var shape: Shape {
+        guard let command = item.command else { return .plain }
+        if command == item.title { return .titleOnly }
+        return command.count <= 40 && !command.contains(where: \.isNewline) ? .inline : .box
+    }
+
+    /// Inline: "<Project> asks to run" and the chip; the hub's description moves under it, unless it says nothing.
+    private var title: String { shape == .inline ? "\(name) asks to run" : item.title }
+    private var lines: String? {
+        let parts = [shape == .inline && item.title != "Run a command" ? item.title : nil, item.detail].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
 
     private var busy: Bool { store.sending.contains(item.id) }
@@ -203,12 +215,12 @@ struct InboxCard: View {
     private var buttons: [Option] { item.options.allSatisfy { $0.image != nil } ? [] : ordered }
 
     var body: some View {
-        ApprovalCardA(title: item.title, source: nil, command: item.command, header: AnyView(head),
+        ApprovalCardA(title: title, source: nil, command: shape == .titleOnly ? nil : item.command, header: AnyView(head),
                       titleFont: LookA.text(compact ? 13.5 : 15, compact ? .regular : .medium), titleLineSpacing: compact ? 3 : 4,
                       inset: compact ? EdgeInsets(top: 12, leading: 13, bottom: 12, trailing: 13)
                           : EdgeInsets(top: 15, leading: 16, bottom: 15, trailing: 16),
-                      radius: LookA.inputRadius, marked: isMarked, inlineCommand: inlineCommand) {
-            InboxMediaA(item: item, detailSize: compact ? 12 : 13)
+                      radius: LookA.inputRadius, marked: isMarked, inlineCommand: shape == .inline) {
+            InboxMediaA(item: item, detail: lines, detailSize: compact ? 12 : 13)
         } actions: {
             if !buttons.isEmpty {
                 if compact {
@@ -266,6 +278,8 @@ struct InboxCard: View {
 struct InboxMediaA: View {
     @Environment(HubStore.self) private var store
     let item: InboxItem
+    /// The context under the title; the item's own when not given.
+    var detail: String?
     var detailSize: CGFloat = 13
     var showsDetail = true
 
@@ -274,7 +288,7 @@ struct InboxMediaA: View {
     }
 
     var body: some View {
-        if showsDetail, let detail = item.detail, !detail.isEmpty {
+        if showsDetail, let detail = detail ?? item.detail, !detail.isEmpty {
             Text(detail).font(LookA.text(detailSize)).lineSpacing(4).foregroundStyle(LookA.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
