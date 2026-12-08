@@ -13,6 +13,9 @@ public struct RootView: View {
         /// The screen pushed inside More (a link to Work, Board, Costs or How it works opens it).
         @State private var morePath = NavigationPath()
         @State private var keyboardUp = false
+        /// Bumped to pop a tab (Chats, Schedules, Inbox) back to its root when its own tab is picked again.
+        @State private var popped: [PhoneTab: Int] = [:]
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #endif
 
     public init() {}
@@ -48,19 +51,33 @@ public struct RootView: View {
         /// is hidden, so each tab keeps its state as before. The bar steps aside while the keyboard is up.
         private var tabs: some View {
             TabView(selection: $phoneTab) {
-                Tab("Chats", systemImage: PhoneTab.chats.symbol, value: PhoneTab.chats) { PhoneChatsTab() }
-                Tab("Schedules", systemImage: PhoneTab.schedules.symbol, value: PhoneTab.schedules) { PhoneSchedulesTab() }
-                Tab("Inbox", systemImage: PhoneTab.inbox.symbol, value: PhoneTab.inbox) { NavigationStack { InboxView() } }
-                Tab("More", systemImage: PhoneTab.more.symbol, value: PhoneTab.more) { PhoneMoreTab(path: $morePath) }
+                // The system's bar is hidden, so these symbols are never drawn.
+                Tab("Chats", systemImage: "bubble.left", value: PhoneTab.chats) { PhoneChatsTab().id(popped[.chats, default: 0]) }
+                Tab("Schedules", systemImage: "clock", value: PhoneTab.schedules) { PhoneSchedulesTab().id(popped[.schedules, default: 0]) }
+                Tab("Inbox", systemImage: "tray", value: PhoneTab.inbox) { NavigationStack { InboxView() }.id(popped[.inbox, default: 0]) }
+                Tab("More", systemImage: "ellipsis", value: PhoneTab.more) { PhoneMoreTab(path: $morePath) }
             }
             .toolbarVisibility(.hidden, for: .tabBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !keyboardUp {
-                    PhoneTabBarA(selection: phoneTab, inboxWaiting: !store.inbox.isEmpty) { phoneTab = $0 }
+                    PhoneTabBarA(selection: phoneTab, inboxCount: store.inbox.count, select: pick)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in setKeyboard(true) }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in setKeyboard(false) }
+        }
+
+        /// Picking the tab that is already open pops it back to its first screen, as the system's bar does.
+        private func pick(_ tab: PhoneTab) {
+            if tab == phoneTab {
+                if tab == .more { morePath = NavigationPath() } else { popped[tab, default: 0] += 1 }
+            }
+            phoneTab = tab
+        }
+
+        private func setKeyboard(_ up: Bool) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { keyboardUp = up }
         }
     #endif
 }

@@ -19,14 +19,19 @@ enum PhoneTab: Hashable, CaseIterable {
         }
     }
 
-    /// The nearest SF Symbols to the drawing's line icons (message, clock, inbox, three dots).
-    var symbol: String {
+    /// The drawing's line icon.
+    var icon: FeatherIcon.Name {
         switch self {
-        case .chats: "bubble.left"
-        case .schedules: "clock"
-        case .inbox: "tray"
-        case .more: "ellipsis"
+        case .chats: .chat
+        case .schedules: .clock
+        case .inbox: .inbox
+        case .more: .more
         }
+    }
+
+    /// What VoiceOver says: the tab's name, and for Inbox how many items wait ("Inbox, 3 waiting"); nothing extra at 0.
+    func accessibilityName(waiting: Int) -> String {
+        self == .inbox && waiting > 0 ? "\(title), \(waiting) waiting" : title
     }
 
     /// The tab a `hecate://open?tab=` link opens, and the screen inside More it pushes, if any.
@@ -41,24 +46,25 @@ enum PhoneTab: Hashable, CaseIterable {
 }
 
 /// The drawing's tab bar: four equal tabs, icon over a 10.5 pt label, the picked one in the ink colour and the others
-/// muted, an amber dot on Inbox while something waits for him, a hairline above.
+/// muted, an amber dot on Inbox while something waits for him, a hairline above. SwiftUI has no tab-bar trait, so each
+/// tab says "tab N of 4" as its value and the group is a container named "Tabs".
 struct PhoneTabBarA: View {
     let selection: PhoneTab
-    /// Something is waiting in the Inbox: the amber dot.
-    let inboxWaiting: Bool
+    /// How many items wait in the Inbox: the amber dot, and the count in the tab's spoken name.
+    let inboxCount: Int
     let select: (PhoneTab) -> Void
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(PhoneTab.allCases, id: \.self) { tab in
+            ForEach(Array(PhoneTab.allCases.enumerated()), id: \.element) { index, tab in
                 Button { select(tab) } label: {
                     VStack(spacing: 3) {
-                        Image(systemName: tab.symbol).font(LookA.icon(17)).frame(height: 17)
+                        FeatherIcon(name: tab.icon, size: 17, stroke: 1.8)
                         Text(tab.title).font(LookA.text(10.5))
                     }
                     .foregroundStyle(tab == selection ? LookA.ink : LookA.muted)
                     .overlay(alignment: .top) {
-                        if tab == .inbox, inboxWaiting {
+                        if tab == .inbox, inboxCount > 0 {
                             Circle().fill(LookA.waiting).frame(width: 6, height: 6).offset(x: 18, y: -2).accessibilityHidden(true)
                         }
                     }
@@ -66,10 +72,13 @@ struct PhoneTabBarA: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(tab == .inbox && inboxWaiting ? "Inbox, waiting for you" : tab.title)
+                .accessibilityLabel(tab.accessibilityName(waiting: inboxCount))
+                .accessibilityValue("tab \(index + 1) of \(PhoneTab.allCases.count)")
                 .accessibilityAddTraits(tab == selection ? .isSelected : [])
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Tabs")
         .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 6)
         .background(LookA.window.opacity(0.96))
         .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1) }
@@ -145,14 +154,15 @@ struct PhoneMoreScreen: View {
     private var content: some View {
         VStack(spacing: 12) {
             VStack(spacing: 0) {
-                        row(.graph, "Work", "checkmark.square", summary.workDetail)
+                        row(.graph, "Work", .work, summary.workDetail)
                         divider
-                        row(.board, "Board", "square.grid.2x2", summary.boardDetail)
+                        row(.board, "Board", .board, summary.boardDetail)
                         divider
-                        row(.costs, "Costs", "dollarsign", summary.costsDetail, mono: true)
+                        row(.costs, "Costs", .costs, summary.costsDetail, mono: true)
                         divider
-                        row(.how, "How it works", "questionmark.circle", nil)
+                        row(.how, "How it works", .how, nil)
                     }
+                    .padding(1) // the border is outside the rows, as in the CSS
                     .background(LookA.card, in: .rect(cornerRadius: LookA.inputRadius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(LookA.cardBorder))
                     .clipShape(.rect(cornerRadius: LookA.inputRadius, style: .continuous))
@@ -163,19 +173,20 @@ struct PhoneMoreScreen: View {
 
     private var divider: some View { Rectangle().fill(RGB(0x191B1A).color).frame(height: 1) }
 
-    private func row(_ tab: AppTab, _ title: String, _ symbol: String, _ detail: String?, mono: Bool = false) -> some View {
+    private func row(_ tab: AppTab, _ title: String, _ icon: FeatherIcon.Name, _ detail: String?, mono: Bool = false) -> some View {
         NavigationLink(value: tab) {
             HStack(spacing: 12) {
                 HStack(spacing: 10) {
-                    Image(systemName: symbol).font(LookA.icon(15)).foregroundStyle(LookA.secondary).frame(width: 15)
+                    FeatherIcon(name: icon, size: 15).foregroundStyle(LookA.secondary)
                     Text(title).font(LookA.text(14)).foregroundStyle(LookA.ink)
                 }
                 Spacer(minLength: 12)
                 HStack(spacing: 6) {
                     if let detail { Text(detail).font(mono ? LookA.mono(12) : LookA.text(12)).foregroundStyle(LookA.muted) }
-                    Image(systemName: "chevron.right").font(LookA.icon(11, .semibold)).foregroundStyle(LookA.muted)
+                    FeatherIcon(name: .chevron, size: 14, stroke: 1.8).foregroundStyle(LookA.muted)
                 }
             }
+            .frame(minHeight: 17)
             .padding(.horizontal, 14).padding(.vertical, 13)
             .contentShape(.rect)
         }
@@ -186,14 +197,13 @@ struct PhoneMoreScreen: View {
     private var switchCard: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Notifications").font(LookA.text(14, .medium)).foregroundStyle(LookA.ink)
+                Text("Notifications").font(LookA.text(14, .medium)).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
                 Text(note ?? "Notify me when an agent asks or finishes").font(LookA.text(12)).foregroundStyle(LookA.secondary)
-                    .lineSpacing(1)
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: 0)
             PhoneSwitchA(isOn: $notifications, label: "Notify me when an agent asks or finishes")
         }
-        .padding(.horizontal, 14).padding(.vertical, 13)
+        .padding(.horizontal, 15).padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(LookA.card, in: .rect(cornerRadius: LookA.inputRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(LookA.cardBorder))
@@ -219,6 +229,8 @@ struct PhoneSwitchA: View {
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.16), value: isOn)
-        .accessibilityRepresentation { Toggle(label, isOn: $isOn) }
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "on" : "off")
+        .accessibilityAddTraits(.isToggle)
     }
 }

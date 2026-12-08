@@ -52,9 +52,19 @@ struct BoardSections: View {
                     ForEach(board.projects) { p in
                         if let selection {
                             let picked = selection.wrappedValue == p.id
-                            Button { selection.wrappedValue = p.id } label: { ProjectRowView(project: p, isSelected: picked, canRetry: true) }
-                                .buttonStyle(.pressable)
-                                .accessibilityAddTraits(picked ? .isSelected : [])
+                            #if os(macOS)
+                                Button { selection.wrappedValue = p.id } label: { ProjectRowView(project: p, isSelected: picked, canRetry: true) }
+                                    .buttonStyle(.pressable)
+                                    .accessibilityAddTraits(picked ? .isSelected : [])
+                            #else
+                                // Not a Button: the card's Retry chip is a Button of its own, and a Button inside a Button's label
+                                // can fire both on iOS. A tap on the card is a gesture, which a Button inside it takes first.
+                                ProjectRowView(project: p, isSelected: picked, canRetry: true)
+                                    .contentShape(.rect)
+                                    .onTapGesture { selection.wrappedValue = p.id }
+                                    .accessibilityAddTraits(.isButton)
+                                    .accessibilityAddTraits(picked ? .isSelected : [])
+                            #endif
                         } else {
                             NavigationLink(value: p.id) { ProjectRowView(project: p) }
                                 .buttonStyle(.pressable)

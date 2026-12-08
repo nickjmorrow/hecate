@@ -17,7 +17,7 @@
             NavigationStack {
                 VStack(spacing: 0) {
                     PhoneMoreScreen(summary: PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25), notifications: $notifications, scrolls: false)
-                    PhoneTabBarA(selection: tab, inboxWaiting: true, select: { _ in }).padding(.bottom, 14)
+                    PhoneTabBarA(selection: tab, inboxCount: 3, select: { _ in }).padding(.bottom, 14)
                 }
                 .background(LookA.window)
             }
@@ -50,6 +50,12 @@
         #expect(s.header == "$4.12 / $25")
         #expect(PhoneMoreSummary(active: nil, projects: 1, monthUsd: nil, capUsd: nil).boardDetail == "1 project")
         #expect(PhoneMoreSummary(active: nil, projects: nil, monthUsd: nil, capUsd: nil).header == nil)
+    }
+
+    @Test func inboxTabIsNamedWithItsCount() {
+        #expect(PhoneTab.inbox.accessibilityName(waiting: 3) == "Inbox, 3 waiting")
+        #expect(PhoneTab.inbox.accessibilityName(waiting: 0) == "Inbox")
+        #expect(PhoneTab.chats.accessibilityName(waiting: 3) == "Chats")
     }
 
     @Test func tabOrderIsTheDrawings() {
