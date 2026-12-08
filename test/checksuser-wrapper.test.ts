@@ -478,6 +478,22 @@ test("a ulimit that fails inside the check's subshell is a 'cannot' result and e
   const hard = spawnSync("/bin/sh", ["-c", "ulimit -H -u"], { encoding: "utf8" }).stdout.trim();
   assert.match(source, /ulimit -u "\$NPROC" \|\| \{ result "cannot [^"]*"/);
   assert.match(source, /cd "\$W\/src" \|\| \{ result "cannot [^"]*"/);
+  // A cd that fails (forced by pointing it at a folder that is not there): "cannot", exit 70, no "ran", the command never started.
+  const rc = rig();
+  try {
+    const text = variantText(rc.values).replace('cd "$W/src" ||', "cd /nonexistent-hecate-folder ||");
+    assert.notEqual(text, variantText(rc.values), "the variant really differs");
+    writeFileSync(rc.runPath, text, { mode: 0o755 });
+    const idc = mkJob(rc, { command: "echo x > ran.txt" });
+    const resc = runWrapper(rc, idc);
+    assert.equal(resc.code, 70, resc.err);
+    assert.match(resc.err, /the work folder could not be entered/);
+    assert.match(resultOf(rc, idc) ?? "", /^cannot /);
+    assert.doesNotMatch(resultOf(rc, idc) ?? "", /^ran /);
+    assert.ok(!ran(rc));
+  } finally {
+    rc.cleanup();
+  }
   if (!/^\d+$/.test(hard)) return; // an unlimited hard limit cannot be exceeded: the text asserts above are all there is
   const big = String(Number(hard) + 1000 + 256);
   const r = rig({ values: { MAXPROC: big, OWNULIMIT: big } });

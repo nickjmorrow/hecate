@@ -122,7 +122,7 @@ test("the setup dry run prints the plan and the two sudoers lines verbatim, and 
     assert.ok(r.out.includes(`= ${digest} ]`), "the one command checks this digest on the copy");
     // One command, on one line, starting with sudo; every program in it is a full path.
     // Two commands: the setup one, and (to update an install that is there) the same with --update.
-    const lines = r.out.split("\n").filter((l) => l.startsWith("  sudo /bin/sh -c '"));
+    const lines = r.out.split("\n").filter((l) => l.startsWith("  /usr/bin/sudo /bin/sh -c '"));
     assert.equal(lines.length, 2, r.out);
     assert.ok(lines[0].endsWith(` sh ${SOURCE}`) && lines[1].endsWith(` sh ${SOURCE}`), "the folder to copy from is the last word");
     assert.doesNotMatch(r.out, /--expect/);
@@ -130,11 +130,11 @@ test("the setup dry run prints the plan and the two sudoers lines verbatim, and 
     assert.ok(lines[1].includes('/bin/sh "$d/c/setup" --update; rc='));
     assert.equal(lines[1].replace(' --update;', ";"), lines[0], "the update command differs only by --update");
     // The copy's folder is made with umask 077 and mkdir -m 700.
-    for (const l of lines) assert.ok(l.startsWith("  sudo /bin/sh -c 'umask 077; d=$(") && l.includes('/bin/mkdir -m 700 "$d/c"'), l);
+    for (const l of lines) assert.ok(l.startsWith("  /usr/bin/sudo /bin/sh -c 'umask 077; d=$(") && l.includes('/bin/mkdir -m 700 "$d/c"'), l);
     // With --update: only the update command, and the plan says so.
     const up = run(f, SETUP, ["--dry-run", "--update"]);
     assert.equal(up.code, 0, up.out);
-    const ul = up.out.split("\n").filter((l) => l.startsWith("  sudo /bin/sh -c '"));
+    const ul = up.out.split("\n").filter((l) => l.startsWith("  /usr/bin/sudo /bin/sh -c '"));
     assert.equal(ul.length, 1, up.out);
     assert.ok(ul[0].includes('"$d/c/setup" --update; rc='));
     assert.doesNotMatch(up.out, /never replaced in/, "the text says what the code does: the rule is replaced if the sudo -l check passes");
@@ -179,9 +179,9 @@ function copyProfile(f: Fix): string {
 
 /** The printed one-line command with its sudo dropped and root's folder swapped for a folder of the test's own. */
 function printedCommand(out: string, which: "setup" | "uninstall", fakeRoot: string): string {
-  const line = out.split("\n").find((l) => l.startsWith("  sudo /bin/sh -c '"));
+  const line = out.split("\n").find((l) => l.startsWith("  /usr/bin/sudo /bin/sh -c '"));
   assert.ok(line, `${which}: no command printed\n${out}`);
-  return line.replace(/^ {2}sudo /, "").replaceAll("/private/var/root", fakeRoot);
+  return line.replace(/^ {2}\/usr\/bin\/sudo /, "").replaceAll("/private/var/root", fakeRoot);
 }
 
 test("the one command: it copies the four files, checks the digest on the COPY before anything of the copy runs, and removes the copy", () => {
@@ -447,6 +447,21 @@ test("setup holds the wrapper's lock (home/.lock) from before step 1 to after st
     writeFileSync(lock, "");
     const held = sh(`hold_lock; echo "rc=$?"; /usr/bin/lockf -s -k -t 1 ${lock} /usr/bin/true; echo "second=$?"; release_lock; /usr/bin/lockf -s -k -t 1 ${lock} /usr/bin/true; echo "after=$?"; ls ${dir} | grep -c hecate-lock`);
     assert.match(held.stdout, /rc=0\nsecond=75\nafter=0\n0/, held.stdout + held.stderr);
+    // lockf -n: it never creates the file, even if the file vanished after the check (the existence test is removed here to force that).
+    assert.match(fns, /\/usr\/bin\/lockf -n -k -t 20 "\$_lk"/);
+    rmSync(lock);
+    const gone = spawnSync("/bin/sh", ["-c", `HC_ROOT=${hc}\n${fns.replace('{ [ -f "$_lk" ] && [ ! -L "$_lk" ]; } || return 0', "true").replaceAll("/private/var/root/hecate-lock", join(dir, "hecate-lock")).replaceAll("-t 20", "-t 1").replaceAll('"$_t" -lt 120', '"$_t" -lt 15')}\nhold_lock; echo "rc=$?"`], { encoding: "utf8" });
+    assert.match(gone.stdout, /rc=1/, gone.stdout + gone.stderr);
+    assert.ok(!existsSync(lock), "no lock file was created");
+    writeFileSync(lock, "");
+    // A holder that is lost silently (lockf killed): the check before step 4 and the one before the release both fail setup (exit 1, message).
+    for (const step of ["lock_must_hold", "release_lock"]) {
+      const lost = sh(`hold_lock || exit 9; lock_alive || exit 8; /bin/kill -9 "$LOCK_PID"; /bin/sleep 0.3; ${step}; echo REACHED`);
+      assert.equal(lost.status, 1, `${step}: ${lost.stdout}${lost.stderr}`);
+      assert.match(lost.stderr, /the wrapper's lock is no longer held/);
+      assert.doesNotMatch(lost.stdout, /REACHED/);
+    }
+    assert.ok(setup.indexOf("\n  lock_must_hold\n") > setup.indexOf('echo "3. The wrapper, its sandbox profile') && setup.indexOf("\n  lock_must_hold\n") < setup.indexOf('echo "4. The sudoers rule'), "checked before step 4");
     // Someone else holds it: refused (return 1), with the folder removed.
     const other = spawn("/usr/bin/lockf", ["-s", "-k", lock, "/bin/sleep", "6"], { stdio: "ignore" });
     try {
@@ -495,9 +510,12 @@ test("the dry run prints no verification line; the README has one that hashes a 
     for (const which of ["setup", "uninstall"]) assert.doesNotMatch(readFileSync(join(SOURCE, which), "utf8"), /verify_line|fetch -q origin|THE REAL CHECK/);
     // The README's line: a fresh clone from the public URL (here a local repository stands in for it), no config, hashed the way the digest is made.
     const readme = readFileSync(join(SOURCE, "..", "README.md"), "utf8");
-    const line = readme.split("\n").find((l) => l.startsWith("d=$(/usr/bin/mktemp -d) && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git clone -q --depth 1 https://github.com/"));
+    const line = readme.split("\n").find((l) => l.startsWith('d=$(/usr/bin/mktemp -d) && /usr/bin/env -i '));
     assert.ok(line, "the README has the line");
-    assert.match(line, /^d=\$\(\/usr\/bin\/mktemp -d\) && GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=\/dev\/null \/usr\/bin\/git clone -q --depth 1 https:\/\/github\.com\/[A-Za-z0-9_.-]+\/hecate\.git "\$d\/h" && cd "\$d\/h\/checks-user" && \/usr\/bin\/shasum -a 256 check\.sb run setup uninstall \| \/usr\/bin\/shasum -a 256 \| \/usr\/bin\/cut -d' ' -f1; cd \/; rm -rf "\$d"$/);
+    // Cleared environment for git and for the hash, a named branch, full paths, no change of the shell's folder.
+    assert.match(line, /^d=\$\(\/usr\/bin\/mktemp -d\) && \/usr\/bin\/env -i PATH=\/usr\/bin:\/bin HOME="\$d" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=\/dev\/null \/usr\/bin\/git clone -q --depth 1 --branch main https:\/\/github\.com\/[A-Za-z0-9_.-]+\/hecate\.git "\$d\/h" && \/usr\/bin\/env -i PATH=\/usr\/bin:\/bin HOME="\$d" \/bin\/sh -c 'cd "\$1\/h\/checks-user" && \/usr\/bin\/shasum -a 256 check\.sb run setup uninstall \| \/usr\/bin\/shasum -a 256 \| \/usr\/bin\/cut -d" " -f1' sh "\$d"; \/bin\/rm -rf "\$d"$/);
+    assert.doesNotMatch(line, /(^|[ ;&|(])(cd|rm|git|shasum|cut|mktemp) /, "every program by its full path");
+    assert.doesNotMatch(line.replace(/'cd "\$1[^']*'/, ""), /\bcd /, "the shell is left where it was");
     assert.doesNotMatch(line, /@|token|ghp_|password/i, "a public URL, nothing personal");
     const top = join(f.base, "published");
     mkdirSync(join(top, "checks-user"), { recursive: true });
@@ -506,7 +524,8 @@ test("the dry run prints no verification line; the README has one that hashes a 
     git("init", "-q");
     git("add", "-A");
     git("commit", "-q", "-m", "x");
-    const local = line.replace(/https:\/\/github\.com\/[A-Za-z0-9_.-]+\/hecate\.git/, `file://${top}`).replace("--depth 1", "");
+    git("branch", "-M", "main");
+    const local =line.replace(/https:\/\/github\.com\/[A-Za-z0-9_.-]+\/hecate\.git/, `file://${top}`).replace("--depth 1", "");
     const r = spawnSync("/bin/sh", ["-c", local], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", TMPDIR: f.base } });
     assert.equal(r.stdout.trim(), digestOf(join(top, "checks-user")), `${r.stdout}${r.stderr}`);
     assert.equal(r.stdout.trim(), digestOf(SOURCE), "the same digest the dry run prints for these files");
@@ -559,8 +578,8 @@ test("every command that changes anything is reached only through act() or a blo
   }
   // The real-only blocks sit in the branch where DRY is 0.
   const setup = readFileSync(SETUP, "utf8");
-  assert.equal((setup.match(/# BEGIN REAL-ONLY/g) ?? []).length, 7);
-  assert.equal((setup.match(/# END REAL-ONLY/g) ?? []).length, 7);
+  assert.equal((setup.match(/# BEGIN REAL-ONLY/g) ?? []).length, 8);
+  assert.equal((setup.match(/# END REAL-ONLY/g) ?? []).length, 8);
 });
 
 test("a real run starts only from the root-only copy: from the repo's folder it refuses before doing anything, and the test settings work only in a dry run", () => {
@@ -693,7 +712,7 @@ test("uninstall dry run: the sudoers rule first, then the processes, folders and
     assert.doesNotMatch(r.out, /root\/other/, "only what setup makes in root's folder is removed");
     assert.doesNotMatch(r.out, /hecate-keepme|hecate-checks-userX/, "only hecate-checks-user.* and hecate-sudoers.*, nothing else named hecate-*");
     assert.ok(r.out.includes(`= ${digestOf(SOURCE)} ]`), "the one command checks the same digest as setup's");
-    assert.ok(r.out.split("\n").filter((l) => l.startsWith("  sudo /bin/sh -c '")).length === 1);
+    assert.ok(r.out.split("\n").filter((l) => l.startsWith("  /usr/bin/sudo /bin/sh -c '")).length === 1);
     assert.ok(r.out.includes('/bin/sh "$d/c/uninstall"'));
   } finally {
     f.cleanup();
@@ -715,13 +734,13 @@ test("uninstall's real run: processes are stopped and killed again and again unt
     const log = join(dir, "log");
     const pkill = bin("pkill", `#!/bin/sh\necho "$@" >> ${log}\n`);
     const sleep = bin("sleep", "#!/bin/sh\nexit 0\n");
-    const attempt = (psText: string) => {
+    const attempt = (psText: string, noPs = false) => {
       // ps lists a process for the first N calls (counted in a file), then nothing; N = 99 means it never dies.
       const ps = bin("ps", `#!/bin/sh\nn=$(cat ${dir}/n 2>/dev/null || echo 0); n=$((n+1)); echo $n > ${dir}/n\n${psText}\n`);
       writeFileSync(join(dir, "n"), "0");
       writeFileSync(log, "");
-      const script = block.replaceAll("/usr/bin/pkill", pkill).replaceAll("/bin/ps", ps).replaceAll("/bin/sleep", sleep);
-      const r = spawnSync("/bin/sh", ["-c", `ID=460; USER_NAME=_hecatecheck; DRY=0\n${script}\necho REACHED_STEP_3`], { encoding: "utf8" });
+      const script = block.replaceAll("/usr/bin/pkill", pkill).replaceAll("/bin/ps", noPs ? join(dir, "no-such-dir", "ps") : ps).replaceAll("/bin/sleep", sleep);
+      const r =spawnSync("/bin/sh", ["-c", `ID=460; USER_NAME=_hecatecheck; DRY=0\n${script}\necho REACHED_STEP_3`], { encoding: "utf8" });
       return { r, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
     };
     // It takes four looks before the process is gone: three rounds of STOP then KILL, and the run goes on.
@@ -742,8 +761,14 @@ test("uninstall's real run: processes are stopped and killed again and again unt
     assert.equal(broken.r.status, 1);
     assert.doesNotMatch(broken.r.stdout, /REACHED_STEP_3/);
     assert.match(broken.r.stderr, /process list could not be read/);
-    const missing = attempt("true");
-    assert.equal(missing.r.status, 0, "an empty list from a ps that exited 0 is the normal clean case");
+    const empty = attempt("true");
+    assert.equal(empty.r.status, 0, "an empty list from a ps that exited 0 is the normal clean case");
+    assert.deepEqual(empty.calls, []);
+    // A ps that cannot start at all (no such program): processes may remain.
+    const missing = attempt("true", true);
+    assert.equal(missing.r.status, 1, missing.r.stdout + missing.r.stderr);
+    assert.doesNotMatch(missing.r.stdout, /REACHED_STEP_3/);
+    assert.match(missing.r.stderr, /process list could not be read/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -760,6 +785,40 @@ function gitRepo(f: Fix) {
   git("commit", "-q", "-m", "x");
   return { repo, head: git("rev-parse", "HEAD").stdout.trim() };
 }
+
+test("the README's three commands, with the real digest and folder filled in, are byte-identical to what the dry runs print", () => {
+  const f = fix();
+  try {
+    const readme = readFileSync(join(SOURCE, "..", "README.md"), "utf8");
+    const cmds = readme.split("\n").filter((l) => l.startsWith("/usr/bin/sudo /bin/sh -c '"));
+    assert.equal(cmds.length, 3, "setup, setup --update, uninstall");
+    for (const c of cmds) {
+      assert.equal(c.split("<digest>").length, 2, "one blank for the digest");
+      assert.ok(c.endsWith("' sh <repo>"), "one blank for the folder");
+    }
+    for (const name of ["repo-plain", "repo with space"]) {
+      const repo = join(f.base, name);
+      mkdirSync(repo);
+      for (const n of ["check.sb", "run", "setup", "uninstall"]) writeFileSync(join(repo, n), readFileSync(join(SOURCE, n)));
+      const digest = digestOf(repo);
+      const folder = name.includes(" ") ? `'${repo}'` : repo;
+      const fill = (c: string) => c.replace("<digest>", digest).replace("<repo>", folder);
+      const printed = (script: string, args: string[]) => run(f, join(repo, script), ["--dry-run", ...args]).out.split("\n").filter((l) => l.startsWith("  /usr/bin/sudo /bin/sh -c '")).map((l) => l.slice(2));
+      const plain = printed("setup", []);
+      assert.equal(plain.length, 2, "setup prints the setup and the update command");
+      assert.equal(fill(cmds[0]), plain[0], `${name}: setup`);
+      assert.equal(fill(cmds[1]), plain[1], `${name}: setup --update (plain dry run)`);
+      assert.deepEqual(printed("setup", ["--update"]), [plain[1]], `${name}: the --update dry run prints the same one`);
+      assert.deepEqual(printed("uninstall", []), [fill(cmds[2])], `${name}: uninstall`);
+    }
+    // The dry runs point to the README's command and its digest source.
+    for (const [script, args] of [["setup", []], ["setup", ["--update"]], ["uninstall", []]] as const) {
+      assert.match(run(f, join(SOURCE, script), ["--dry-run", ...args]).out, /use the README's (update )?command, with the digest from the README's GitHub clone line and not from this output/);
+    }
+  } finally {
+    f.cleanup();
+  }
+});
 
 test("the dry run says which commit the files came from, and warns when checks-user/ has uncommitted changes or is not a checkout", () => {
   const f = fix();

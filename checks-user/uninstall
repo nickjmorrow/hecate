@@ -101,7 +101,7 @@ fi
 DIGEST=$(cd "$REPO_DIR" && /usr/bin/shasum -a 256 check.sb run setup uninstall 2>/dev/null | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
 # (umask 077 first and mkdir -m 700: the copy's folder must be root's with mode 0700, which uninstall then requires,
 # whatever umask sudo gives the shell.)
-RUN_FROM_COPY="sudo /bin/sh -c 'umask 077; d=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir -m 700 \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/uninstall\"; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
+RUN_FROM_COPY="/usr/bin/sudo /bin/sh -c 'umask 077; d=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir -m 700 \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/uninstall\"; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
 
 # Which commit this folder came from and whether it has uncommitted changes (a dry run only; read-only, no hooks).
 GIT_NOTE=""; GIT_WARN=""; GIT_DIRTY=""
@@ -255,6 +255,7 @@ if [ "$DRY" = 1 ]; then
   echo "would run, not that it is the published version. To compare the digest with the published files, use the README's"
   echo "\"verify the digest\" line (it reads a fresh clone from GitHub, outside this folder)."
   echo
+  echo "(Safer than the command below: use the README's command, with the digest from the README's GitHub clone line and not from this output.)"
   echo "To remove exactly this, run this ONE command. As root it copies check.sb, run, setup and"
   echo "uninstall into a fresh mode-0700 folder under /private/var/root, checks their digest (above) on the copy, only then runs the"
   echo "copy's uninstall, and removes the copy:"
