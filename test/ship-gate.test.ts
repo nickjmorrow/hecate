@@ -3,13 +3,13 @@
 // a recipe runs (auto-ship refuses, the Ship button warns), and the allow-listed step environment.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RUNNER, startHub } from "./helpers.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
-import { emailAllowed, gitLsRemote, recipeFiles, riskyChanges, runShip, scanLine, scanOutgoing, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
+import { META_TRUNCATED, emailAllowed, gitLsRemote, gitMetaChanged, gitMetaSnapshot, recipeFiles, riskyChanges, runShip, scanLine, scanOutgoing, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
 import { decide, trustedState, type GuardState } from "../src/runner/ship-guard.ts";
 import type { Ship, ShipRun } from "../src/shared/types.ts";
 
@@ -542,4 +542,47 @@ test("a recipe can't pass Hecate's, git's or Claude's variables to steps; the gu
   mkdirSync(join(forged, ".."), { recursive: true, mode: 0o700 });
   writeFileSync(forged, "{}", { mode: 0o600 });
   assert.equal(trustedState(forged), null, "not in a ship-guard folder");
+});
+
+test("git's settings and hooks are read through links, included files and submodules, and a .git too big to read always warns", () => {
+  const hook = (path: string, body = "#!/bin/sh\n") => {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, body);
+    chmodSync(path, 0o755);
+  };
+  // A hooks folder that is a link: an edit where it points is a change.
+  const linked = repo();
+  hook(join(linked.dir, "real-hooks/post-commit"));
+  rmSync(join(linked.dir, ".git/hooks"), { recursive: true });
+  symlinkSync(join(linked.dir, "real-hooks"), join(linked.dir, ".git/hooks"));
+  let before = gitMetaSnapshot(linked.dir);
+  hook(join(linked.dir, "real-hooks/post-commit"), "#!/bin/sh\necho planted\n");
+  hook(join(linked.dir, "real-hooks/pre-push"));
+  assert.deepEqual(gitMetaChanged(before, gitMetaSnapshot(linked.dir)), [".git/hooks/post-commit", ".git/hooks/pre-push"]);
+
+  // A file the config includes, outside .git: named before it exists, and read once it does.
+  const inc = repo();
+  writeFileSync(join(inc.dir, ".git/config"), readFileSync(join(inc.dir, ".git/config"), "utf8") + "[include]\n\tpath = ../extra.cfg\n");
+  before = gitMetaSnapshot(inc.dir);
+  writeFileSync(join(inc.dir, "extra.cfg"), "[core]\n\thooksPath = elsewhere\n");
+  assert.deepEqual(gitMetaChanged(before, gitMetaSnapshot(inc.dir)), ["core.hooksPath", "extra.cfg"]);
+
+  // A submodule's own config and hooks.
+  const sub = repo();
+  mkdirSync(join(sub.dir, ".git/modules/lib/hooks"), { recursive: true });
+  before = gitMetaSnapshot(sub.dir);
+  hook(join(sub.dir, ".git/modules/lib/hooks/post-checkout"));
+  writeFileSync(join(sub.dir, ".git/modules/lib/config"), "[alias]\n\tx = !sh\n");
+  assert.deepEqual(gitMetaChanged(before, gitMetaSnapshot(sub.dir)), [".git/modules/lib/config", ".git/modules/lib/hooks/post-checkout"]);
+
+  // Filling .git/info past what is read: the hooks are still read first, and the snapshot never matches itself.
+  const flood = repo();
+  mkdirSync(join(flood.dir, ".git/info/z"), { recursive: true });
+  for (let i = 0; i < 2100; i++) writeFileSync(join(flood.dir, ".git/info/z", `f${i}`), "x");
+  before = gitMetaSnapshot(flood.dir);
+  assert.ok(before!.some(([k]) => k === META_TRUNCATED));
+  hook(join(flood.dir, ".git/hooks/post-commit"));
+  const changed = gitMetaChanged(before, gitMetaSnapshot(flood.dir));
+  assert.ok(changed.includes(".git/hooks/post-commit") && changed.includes(META_TRUNCATED), changed.join(", "));
+  assert.deepEqual(gitMetaChanged(gitMetaSnapshot(flood.dir), gitMetaSnapshot(flood.dir)), [META_TRUNCATED], "never approved as read");
 });
