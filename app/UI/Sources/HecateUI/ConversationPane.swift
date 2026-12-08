@@ -38,12 +38,13 @@
             .background(LookA.window)
             .sheet(item: $openChat) { ChatSheetA(projectID: projectID, chat: $0).environment(store) }
             .sheet(isPresented: $shipRecipe) { ShipRecipeSheetA(projectId: projectID, projectName: store.project(projectID)?.name ?? projectID).environment(store) }
-            .task(id: "\(projectID)-\(store.board?.seq ?? 0)") {
+            .task(id: "\(projectID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
                 guard let client = store.client else { return }
                 let seq = store.board?.seq ?? 0
-                let plan = feed.plan(project: projectID, boardSeq: seq)
+                let epoch = store.board?.epoch
+                let plan = feed.plan(project: projectID, boardSeq: seq, epoch: epoch)
                 guard let (done, e) = await ConversationFeed.fetch(plan, client: client, project: projectID) else { return }
-                if feed.apply(done, project: projectID, boardSeq: seq, events: e) { putBackUnsent() }
+                if feed.apply(done, project: projectID, boardSeq: seq, epoch: epoch, events: e) { putBackUnsent() }
             }
         }
 
@@ -64,7 +65,7 @@
                             Text("Ship recipe")
                         }
                     }
-                    .buttonStyle(ActionButtonA(kind: .stop))
+                    .buttonStyle(SchedButtonStyle(kind: .secondary))
                     .help("The commands that ship this project's finished tasks")
                     if let task = p.taskId, !taskOpen(p), p.state.canRetry {
                         Button {
@@ -78,7 +79,7 @@
                                 Text("Retry")
                             }
                         }
-                        .buttonStyle(ActionButtonA(kind: .stop))
+                        .buttonStyle(SchedButtonStyle(kind: .secondary))
                         .disabled(store.sending.contains("retry-\(task)"))
                         .help("Queue the last brief again, on \(ModelName.display(retryModel(p)))")
                     }

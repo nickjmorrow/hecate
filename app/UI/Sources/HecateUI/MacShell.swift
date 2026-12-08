@@ -170,20 +170,17 @@
         }
     }
 
-    /// The board: goals and projects as a centred column; picking a project opens its conversation.
+    /// The board: goals, then project cards in two columns (design/juice/work-board-costs.html, 02); picking a project opens its conversation.
     private struct MacBoard: View {
         @Environment(HubStore.self) private var store
         @Binding var pick: MacPick
 
         var body: some View {
             VStack(spacing: 0) {
-                HeaderA(title: "Board") {
-                    if let n = store.board?.projects.count { Text(n == 1 ? "1 project" : "\(n) projects") }
-                }
+                PageHeaderA(title: "Board", subtitle: "Goals and live status across your projects") { Text("Pick a project to open its chat") }
                 ScrollView {
                     if let board = store.board {
-                        BoardSections(board: board, selection: Binding(get: { nil }, set: { if let id = $0 { pick = .project(id) } }))
-                            .lookScreen(maxWidth: LookA.column).padding(.vertical, Space.l)
+                        BoardSections(board: board, selection: Binding(get: { nil }, set: { if let id = $0 { pick = .project(id) } }), compact: false)
                     }
                 }
                 .overlay {
@@ -198,8 +195,11 @@
     }
 
     /// Inbox as one centred column of cards, with "Use all suggestions" in the toolbar line.
-    private struct MacInbox: View {
+    struct MacInbox: View {
         @Environment(HubStore.self) private var store
+        /// False where a scroll view cannot be drawn (the render test).
+        var scrolls = true
+        var now: Date = .now
 
         /// "2 notices · 1 question", when there are notes about new versions.
         private var subtitle: String? {
@@ -215,6 +215,14 @@
             InboxCursor.marked(store.inbox.filter { $0.status == .open }.map(\.id), InboxCursor.shared.current)
         }
 
+        private var feed: some View {
+            VStack(spacing: 14) {
+                UpdateNoticesA()
+                InboxList(marked: marked, compact: false, now: now)
+            }
+            .lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l)
+        }
+
         var body: some View {
             VStack(spacing: 0) {
                 HeaderA(title: "Inbox", subtitle: subtitle) {
@@ -224,12 +232,8 @@
                     }
                 }
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(spacing: 14) {
-                            UpdateNoticesA()
-                            InboxList(marked: marked)
-                        }
-                        .lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l)
+                    Group {
+                        if scrolls { ScrollView { feed } } else { feed.frame(maxHeight: .infinity, alignment: .top) }
                     }
                         .onChange(of: marked) { if let marked { withAnimation { proxy.scrollTo(marked, anchor: .center) } } }
                         // The mark stays on its item: one that arrives at the top doesn't take it over.
@@ -244,39 +248,51 @@
         }
     }
 
-    /// The graph of work, as a centred column.
+    /// The graph of work (design/juice/work-board-costs.html, 01): the request and its tasks with each one's place in the loop.
     private struct MacGraph: View {
         @Environment(HubStore.self) private var store
 
+        /// "2 running · 1 finished · 1 failed", from every task.
+        private var summary: String? {
+            guard let tasks = store.graph?.allTasks, !tasks.isEmpty else { return nil }
+            return [(tasks.filter { !$0.ended }.count, "running"), (tasks.filter(\.passed).count, "finished"), (tasks.filter(\.failedOrStopped).count, "failed")]
+                .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
+        }
+
         var body: some View {
             VStack(spacing: 0) {
-                HeaderA(title: "Work") { Text("What you asked for, and where each task is") }
-                ScrollView { GraphContent().lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l) }
+                PageHeaderA(title: "Work", subtitle: "What you asked for, and the tasks the orchestrator started") { if let summary { Text(summary) } }
+                ScrollView { GraphContent(compact: false) }
             }
         }
     }
 
-    /// The loop and the harness, as a centred column.
+    /// The loop, the models and the harness rules (design/juice/work-board-costs.html, 04).
     private struct MacHowItWorks: View {
         var body: some View {
             VStack(spacing: 0) {
-                HeaderA(title: "How it works") { EmptyView() }
-                ScrollView { HowItWorksContent().lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l) }
+                PageHeaderA(title: "How it works", subtitle: "The loop every task goes round, your current settings, models, and harness rules") { EmptyView() }
+                ScrollView { HowItWorksContent(compact: false) }
             }
         }
     }
 
-    /// Costs in the same shell: Juice drew no Mac Costs, so this is the iPhone B1 Costs as a centred column.
+    /// Costs (design/juice/work-board-costs.html, 03): this month and who pays, then by project, goal and model.
     private struct MacCosts: View {
         @Environment(HubStore.self) private var store
 
         var body: some View {
             VStack(spacing: 0) {
-                HeaderA(title: "Costs") {
-                    if let spend = store.board?.spend { Text("\(Money.usd(spend.monthUsd)) this month").monospacedDigit() }
+                PageHeaderA(title: "Costs", subtitle: "Monthly spend, cap, and breakdown") {
+                    if let spend = store.board?.spend {
+                        HStack(spacing: 4) {
+                            Text("All time")
+                            Text(Money.usd(spend.totalUsd)).font(LookA.mono(12)).fontWeight(.semibold).foregroundStyle(LookA.ink)
+                        }
+                    }
                 }
                 ScrollView {
-                    if let board = store.board { CostsContent(board: board).lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l) }
+                    if let board = store.board { CostsContent(board: board, compact: false) }
                 }
                 .overlay { if store.board == nil { LoadingOrError() } }
             }

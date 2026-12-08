@@ -1,17 +1,22 @@
 import SharedUI
 import SwiftUI
 
-/// Every project with its state and last change, worked out by the hub from events. Design A (see Look.swift).
+/// Every project with its state and last change, worked out by the hub from events. Look A on iPhone
+/// (design/juice/work-board-costs.html, 08); the Mac draws the same cards in its window (MacShell's MacBoard).
 public struct BoardView: View {
     @Environment(HubStore.self) private var store
+    /// When set (the iPhone's More tab), picking a project calls this with its id: it opens the project's chat.
+    private let open: ((String) -> Void)?
 
-    public init() {}
+    public init(open: ((String) -> Void)? = nil) { self.open = open }
 
     public var body: some View {
         ScrollView {
-            if let board = store.board { BoardSections(board: board).lookScreen() }
+            if let board = store.board {
+                BoardSections(board: board, selection: open.map { open in Binding(get: { nil }, set: { if let id = $0 { open(id) } }) }, compact: true)
+            }
         }
-        .screenSurface()
+        .scrollContentBackground(.hidden)
         .overlay {
             if store.board?.projects.isEmpty ?? false {
                 EmptyState("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
@@ -19,149 +24,234 @@ public struct BoardView: View {
                 LoadingOrError()
             }
         }
-        .navigationTitle("Board")
+        .pageChromeA(title: "Board", fact: fact)
         .navigationDestination(for: String.self) { ProjectDetailView(projectID: $0) }
-        .toolbar { ToolbarItem { LiveBadge() } }
         .refreshable { await store.refresh() }
+    }
+
+    /// The drawing's "5 projects"; a board that has gone stale says so, where B1 had its Live pill.
+    private var fact: String? {
+        guard let n = store.board?.projects.count else { return nil }
+        let count = n == 1 ? "1 project" : "\(n) projects"
+        return store.live ? count : "\(count) · reconnecting"
     }
 }
 
-/// Goals and projects. On iPhone a card pushes its page; on the Mac (`selection` set) it opens the page beside the list.
+/// Goals, then projects as cards. On iPhone a card pushes its page; on the Mac (`selection` set) it opens the
+/// project's chat beside the sidebar.
 struct BoardSections: View {
     let board: Board
     var selection: Binding<String?>?
+    var compact = PagePlatform.compact
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Look.sectionGap) {
+        PageBodyA(compact: compact) {
             if !board.runner.online {
-                Notice("The runner is not running", message: "Live sessions show as stuck until it is back.", tone: .warning, systemImage: "bolt.horizontal.circle")
+                NoteA(title: "The runner is not running", message: "Live sessions show as stuck until it is back.")
             }
             if !board.goals.isEmpty {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    SectionLabel("Goals")
-                    ForEach(board.goals) { GoalRowView(goal: $0) }
+                VStack(alignment: .leading, spacing: 10) {
+                    if compact { SectionHeadA(title: "Goals") } else { SectionHeadA(title: "Goals", sub: board.goals.count == 1 ? "1 goal" : "\(board.goals.count) goals") }
+                    VStack(spacing: compact ? 8 : 12) { ForEach(board.goals) { GoalCardA(goal: $0, compact: compact) } }
                 }
             }
-            VStack(alignment: .leading, spacing: Space.s) {
-                SectionLabel("Projects")
-                VStack(spacing: Look.cardGap) {
-                    ForEach(board.projects) { p in
-                        if let selection {
-                            let picked = selection.wrappedValue == p.id
-                            Button { selection.wrappedValue = p.id } label: { ProjectRowView(project: p, isSelected: picked, canRetry: true) }
-                                .buttonStyle(.pressable)
-                                .accessibilityAddTraits(picked ? .isSelected : [])
-                        } else {
-                            NavigationLink(value: p.id) { ProjectRowView(project: p) }
-                                .buttonStyle(.pressable)
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeadA(title: "Projects", sub: compact ? nil : (board.projects.count == 1 ? "1 project" : "\(board.projects.count) projects"))
+                if compact {
+                    VStack(spacing: 10) { ForEach(board.projects) { card($0) } }
+                } else {
+                    // Two columns, as the drawing's grid; an odd last card leaves its neighbour empty.
+                    VStack(spacing: 12) {
+                        ForEach(Array(stride(from: 0, to: board.projects.count, by: 2)), id: \.self) { i in
+                            WeightedRow(weights: [1, 1], spacing: 12) {
+                                ForEach(board.projects[i..<min(i + 2, board.projects.count)]) { card($0) }
+                            }
                         }
                     }
                 }
             }
         }
     }
+
+    private func card(_ p: ProjectRow) -> some View {
+        ProjectCardA(project: p, compact: compact, picked: selection?.wrappedValue == p.id) { selection?.wrappedValue = p.id }
+    }
 }
 
-/// A project card as in B1: dot, name and state word on top; what it is doing now (or last did) and when; then the
-/// verdict, what it needs from you, or "Running" on the left and its cost on the right. State is a tinted pill.
-struct ProjectRowView: View {
+/// A project card: dot, name and state pill on top; what it is doing now (or last did); a rule; then "Open chat →" (or
+/// what it needs from you, or Retry) and its cost. A waiting card has an amber left edge, a failed one a red edge.
+/// iPhone (`compact`): the cost sits at the top right, the pill only for a quiet state, and no foot.
+struct ProjectCardA: View {
     let project: ProjectRow
-    /// The Mac's picked card: outlined in the accent.
-    var isSelected = false
-    /// The Mac's cards offer Retry on a task that ended without finishing.
-    var canRetry = false
+    var compact: Bool
+    var picked: Bool
+    /// Opens the project's chat (the Mac's pick, the iPhone's open hook).
+    var open: (() -> Void)?
     @Environment(HubStore.self) private var store
 
+    private var tone: PageTone { PageTone.of(project.state) }
     private var showsNow: Bool { project.doing != nil && (project.state.isLive || project.state == .queued) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.xs + Space.xxs) {
-            HStack(spacing: Space.s) {
-                StateDot(state: project.state)
-                Text(project.name).textRole(.headline, weight: .semibold).foregroundStyle(ThemeColor.text).lineLimit(1)
-                Spacer(minLength: Space.s)
-                Chip(project.state.label, tone: project.state.tone)
-            }
-            if project.state.canRetry, let reason = project.endReason {
-                ActivityLine(prefix: project.state == .failed ? "Error:" : "\(project.state.label):", text: reason, when: project.stateAt.map { DisplayFormat.ago($0) })
-            } else if showsNow, let doing = project.doing {
-                ActivityLine(prefix: "Now:", text: doing, when: project.stateAt.map { "since \(DisplayFormat.ago($0))" })
-            } else if let last = project.lastDone {
-                ActivityLine(prefix: "Last:", text: last, when: (project.lastDoneAt ?? project.stateAt).map { DisplayFormat.ago($0) })
-            }
-            HStack(spacing: Space.s) {
-                footer
-                Spacer(minLength: Space.s)
-                Text(Money.usd(project.costUsd)).textRole(.fine, weight: .medium).monospacedDigit().foregroundStyle(ThemeColor.dim)
-                    .accessibilityLabel("Cost \(Money.usd(project.costUsd))")
-            }
-            .padding(.top, Space.xxs)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface(.compact)
-        .overlay {
-            if isSelected { RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(ThemeColor.accent) }
-        }
-        .accessibilityElement(children: .combine)
+    private var edge: Color? {
+        project.state == .failed ? LookA.Fixed.failed : project.needsYou || project.state == .waiting ? LookA.Fixed.waiting : nil
     }
 
-    @ViewBuilder private var footer: some View {
-        if canRetry, project.state.canRetry, let task = project.taskId {
-            Button { Task { await store.retry(task: task) } } label: { Chip("Retry", systemImage: "arrow.clockwise", tone: .danger) }
-                .buttonStyle(.pressable)
-                .disabled(store.sending.contains("retry-\(task)"))
-                .accessibilityLabel("Retry \(project.name)'s last task")
-        } else if project.needsYou {
-            Label(project.openItems == 1 ? "1 item for you" : "\(project.openItems) items for you", systemImage: "exclamationmark.circle")
-                .textRole(.fine).foregroundStyle(ThemeColor.warning)
-        } else if project.state.isLive {
-            Label(project.state == .checking ? "Checking" : "Running", systemImage: "clock").textRole(.fine).foregroundStyle(project.state.tint)
-        } else if let v = project.verdict {
-            Label(v.passed ? "check passed" : "check failed", systemImage: v.passed ? "checkmark.circle" : "xmark.circle")
-                .textRole(.fine).foregroundStyle(v.passed ? ThemeColor.done : ThemeColor.danger)
+    /// "Now" or "Last", and the words after it.
+    private var line: (label: String, text: String)? {
+        if project.state.canRetry, let reason = project.endReason { return (project.state == .failed ? "Last:" : "\(project.state.label):", reason) }
+        if showsNow, let doing = project.doing { return ("Now:", doing) }
+        if let last = project.lastDone {
+            return ("Last:", project.verdict.map { "\(last) · check \($0.passed ? "passed" : "failed")" } ?? last)
         }
+        return nil
+    }
+
+    private var retry: String? { project.state.canRetry ? project.taskId : nil }
+
+    /// "Working", "Waiting on you"...: the state word, which the pill or the dot carries on screen.
+    private var stateWord: String { project.state.label.lowercased() }
+
+    /// What a live card says it is doing, in its state's colour (the old card's "Running" / "Checking").
+    private var liveWord: Text? {
+        guard project.state == .working || project.state == .checking, !project.needsYou else { return nil }
+        return Text(project.state == .checking ? "Checking" : "Running").foregroundStyle(LookA.working)
+    }
+
+    /// The whole card as one VoiceOver element: name, state, what it is doing, what it needs, cost.
+    private var spoken: String {
+        var parts = [project.name, stateWord]
+        if let line { parts.append("\(line.label.replacingOccurrences(of: ":", with: "")) \(line.text)") }
+        if project.needsYou { parts.append(project.openItems == 1 ? "1 item for you" : "\(project.openItems) items for you") }
+        parts.append("Cost \(Money.usd(project.costUsd))")
+        return parts.joined(separator: ", ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            top
+            if let line { bodyLine(line, extra: compact ? (project.needsYou ? attention : liveWord) : nil) }
+            if compact {
+                if let task = retry { retryButton(task).padding(.top, 4) }
+            } else {
+                Rectangle().fill(PageA.rowRule).frame(height: 1).padding(.top, 1)
+                foot
+            }
+        }
+        .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
+        .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity, alignment: .topLeading)
+        .pageCard(border: picked ? LookA.Fixed.denyBorder : LookA.Fixed.cardBorder)
+        .pageEdge(edge)
+        // The whole card opens the chat. A tap gesture, not a Button: Retry is a Button of its own inside, and takes
+        // its own tap first.
+        .contentShape(.rect)
+        .onTapGesture { open?() }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(picked ? .isSelected : [])
+        .accessibilityAction { open?() }
+        .accessibilityAction(named: "Retry") { if let task = retry, !store.sending.contains("retry-\(task)") { Task { await store.retry(task: task) } } }
+    }
+
+    private var top: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                DotA(color: LookA.color(project.state), live: project.state == .working || project.state == .checking)
+                Text(project.name).font(LookA.text(compact ? 13.5 : 14, .semibold)).foregroundStyle(LookA.ink).lineLimit(2).layoutPriority(1)
+            }
+            Spacer(minLength: 10)
+            if compact {
+                if tone == .neutral { PillA(text: stateWord) }
+                cost.font(LookA.mono(11.5))
+            } else {
+                PillA(text: stateWord, tone: tone)
+            }
+        }
+    }
+
+    private func bodyLine(_ line: (label: String, text: String), extra: Text? = nil) -> some View {
+        (Text(line.label).foregroundStyle(LookA.muted) + Text(" ") + Text(line.text).foregroundStyle(LookA.row)
+            + (extra.map { Text(" · ").foregroundStyle(LookA.row) + $0 } ?? Text("")))
+            .font(LookA.text(compact ? 12.5 : 13)).lineSpacing(compact ? 3 : 4).lineLimit(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var attention: Text {
+        Text(project.openItems == 1 ? "1 item for you" : "\(project.openItems) items for you").foregroundStyle(LookA.waiting)
+    }
+
+    private var cost: some View {
+        Text(Money.usd(project.costUsd)).monospacedDigit().foregroundStyle(LookA.secondary)
+    }
+
+    private var foot: some View {
+        HStack(spacing: 10) {
+            if let task = retry {
+                retryButton(task)
+            } else if project.needsYou {
+                attention.font(LookA.text(12))
+            } else {
+                HStack(spacing: 6) {
+                    if let liveWord { liveWord.font(LookA.text(12)); Text("·").font(LookA.text(12)).foregroundStyle(PageA.metaSep) }
+                    Text("Open chat →").font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                }
+            }
+            Spacer(minLength: 10)
+            cost.font(LookA.mono(12))
+        }
+    }
+
+    private func retryButton(_ task: String) -> some View {
+        Button("Retry") { Task { await store.retry(task: task) } }
+            .buttonStyle(SmallButtonA(kind: .secondary))
+            .disabled(store.sending.contains("retry-\(task)"))
+            .accessibilityLabel("Retry \(project.name)'s last task")
     }
 }
 
-/// "Now: Running the tests · since 4 min": the prefix and time muted, the activity in the text colour.
-struct ActivityLine: View {
-    let prefix: String
-    let text: String
-    var when: String?
-
-    var body: some View {
-        (Text(prefix + " ").foregroundStyle(ThemeColor.dim)
-            + Text(text).foregroundStyle(ThemeColor.text)
-            + Text(when.map { " · \($0)" } ?? "").foregroundStyle(ThemeColor.dim))
-            .textRole(.secondary)
-            .lineLimit(3)
-    }
-}
-
-struct GoalRowView: View {
+/// A goal: its name, how many of its projects are done, its spend against the budget and its progress, with the one
+/// progress bar the board allows (a goal that spans projects).
+struct GoalCardA: View {
     let goal: GoalRow
+    var compact: Bool
+
+    private var done: Int { goal.projects.filter(\.done).count }
 
     var body: some View {
-        HStack(spacing: Space.m) {
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(goal.title).textRole(.headline, weight: .semibold).foregroundStyle(ThemeColor.text)
-                Text("\(goal.projects.filter(\.done).count) of \(goal.projects.count) projects done · \(Money.of(goal.costUsd, cap: goal.budgetUsd))")
-                    .textRole(.fine).foregroundStyle(ThemeColor.dim)
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+            if compact {
+                Text(goal.title).font(LookA.text(13.5, .semibold)).foregroundStyle(LookA.ink)
+                stats
+            } else {
+                HStack(spacing: 12) {
+                    Text(goal.title).font(LookA.text(15, .semibold)).foregroundStyle(LookA.ink)
+                    Spacer(minLength: 12)
+                    stats
+                }
             }
-            Spacer(minLength: 0)
-            if let progress = goal.progress { ProgressRing(progress) }
+            if let progress = goal.progress {
+                let p = min(max(progress, 0), 1)
+                Capsule().fill(PageA.track).frame(height: 5)
+                    .overlay(alignment: .leading) {
+                        GeometryReader { g in Capsule().fill(LookA.working).frame(width: g.size.width * p) }
+                    }
+                    .accessibilityHidden(true)
+            }
         }
-        .cardSurface(.compact)
+        .padding(.horizontal, compact ? 13 : 18).padding(.vertical, compact ? 12 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pageCard(border: LookA.Fixed.inputBorder)
         .accessibilityElement(children: .combine)
     }
-}
 
-/// "Live" while the hub's stream is open, so a stale board looks stale.
-struct LiveBadge: View {
-    @Environment(HubStore.self) private var store
-
-    var body: some View {
-        LivePill(live: store.live)
+    /// "1 of 2 projects done · $0.50 of $5.00 · 50%" (the phone writes "1 of 2 done" and "$0.50 / $5.00").
+    private var stats: some View {
+        let sep = Text(" · ").foregroundStyle(PageA.metaSep)
+        let money = goal.budgetUsd.map { "\(Money.usd(goal.costUsd))\(compact ? " / " : " of ")\(Money.usd($0))" } ?? Money.usd(goal.costUsd)
+        let line = Text("\(done) of \(goal.projects.count)\(compact ? "" : " projects") done")
+            + sep + Text(money).font(LookA.mono(compact ? 11.5 : 12.5))
+        return (goal.progress.map { line + sep + Text("\(Int(($0 * 100).rounded()))%").fontWeight(.semibold).foregroundStyle(LookA.ink) } ?? line)
+            .font(LookA.text(compact ? 11.5 : 12.5)).monospacedDigit().foregroundStyle(LookA.secondary)
     }
 }
 

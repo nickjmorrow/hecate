@@ -8,35 +8,42 @@ import SwiftUI
 /// the design's fixed sizes (LookA's type); the iPhone keeps them as text styles so they follow Dynamic Type.
 /// Left out for a later batch: the comment on a screenshot or a diff line.
 enum RL {
-    static let window = RGB(0x0B0E0D).color
-    static let card = RGB(0x111312).color
-    static let border = RGB(0x1E201F).color
-    static let inputBorder = RGB(0x242625).color
-    static let ink = RGB(0xEEEEEE).color
-    static let row = RGB(0xC4C4C4).color
-    static let secondary = RGB(0x999999).color
-    static let label = RGB(0x929292).color
-    static let header = RGB(0x8E8E8E).color
-    static let time = RGB(0x7B7B7B).color
-    static let muted = RGB(0x777777).color
+    static let window = LookA.Fixed.window
+    static let card = LookA.Fixed.card
+    static let border = LookA.Fixed.cardBorder
+    static let inputBorder = LookA.Fixed.inputBorder
+    static let ink = LookA.Fixed.ink
+    static let row = LookA.Fixed.row
+    static let secondary = LookA.Fixed.secondary
+    static let label = LookA.Fixed.label
+    static let header = LookA.Fixed.header
+    static let time = LookA.Fixed.time
+    static let muted = LookA.Fixed.muted
     static let sep = RGB(0x444746).color
-    static let done = RGB(0x00875A).color
-    static let failed = RGB(0xD63039).color
-    static let waiting = RGB(0xD4A72C).color
-    static let working = RGB(0x0098D6).color
+    static let done = LookA.Fixed.done
+    static let failed = LookA.Fixed.failed
+    static let waiting = LookA.Fixed.waiting
+    static let working = LookA.Fixed.working
     static let okInk = RGB(0x4ADE80).color
     static let badInk = RGB(0xF87171).color
     static let addInk = RGB(0x6EE7B7).color
     static let delInk = RGB(0xFCA5A5).color
     static let refusedInk = RGB(0xF4C2C4).color
     static let chip = RGB(0x171918).color
-    static let headRule = RGB(0x161817).color
+    static let headRule = LookA.Fixed.headerRule
     static let rowRule = RGB(0x191B1A).color
     static let fileBar = RGB(0x161817).color
     static let hunk = RGB(0x141817).color
     static let output = RGB(0x090B0A).color
-    static let buttonFill = RGB(0x1C1E1D).color
+    static let buttonFill = LookA.Fixed.input
     static let buttonBorder = RGB(0x353837).color
+    /// The "Sent back" button after sending: dimmer than a secondary one, as the design draws it.
+    static let lockedFill = RGB(0x151716).color
+    static let lockedBorder = RGB(0x262928).color
+    static let sentEdge = RGB(0x4F5452).color
+    static let subtleRule = RGB(0x1E201F).color
+    static let sendBox = RGB(0x141615).color
+    static let linkRule = RGB(0x3F4341).color
     /// Under the file list: Hecate does not tell the owner's edits during a task from the agent's.
     static let editsNote = "Edits you make in this project while a task runs are included here and aren't marked."
     static let r4: CGFloat = 4
@@ -46,34 +53,9 @@ enum RL {
     static let r9: CGFloat = 9
     static let r10: CGFloat = 10
 
-    /// The design's size on the Mac; a text style of about that size on iPhone.
-    static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        #if os(macOS)
-            LookA.text(size, weight)
-        #else
-            Font.system(style(size), weight: weight)
-        #endif
-    }
-
-    static func mono(_ size: CGFloat) -> Font {
-        #if os(macOS)
-            LookA.mono(size)
-        #else
-            Font.system(style(size), design: .monospaced)
-        #endif
-    }
-
-    #if !os(macOS)
-        private static func style(_ size: CGFloat) -> Font.TextStyle {
-            switch size {
-            case 16...: .callout
-            case 14...: .subheadline
-            case 13...: .footnote
-            case 12...: .caption
-            default: .caption2
-            }
-        }
-    #endif
+    /// The design's size on the Mac; a text style of about that size on iPhone (LookA's type, on both platforms).
+    static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { LookA.text(size, weight) }
+    static func mono(_ size: CGFloat) -> Font { LookA.mono(size) }
 
     static func stateColor(_ state: String) -> Color {
         switch state {
@@ -86,6 +68,20 @@ enum RL {
     }
 }
 
+/// Ages on the result page: AgoA's Juice wording ("Just now", "12 min ago", "Yesterday", "3 days ago"), except that hours
+/// read "3 h ago" because that is how design/juice/sent-back.html (the only result design with an hours age) writes
+/// them, on Mac and iPhone; and on iPhone minutes read "12m ago", as result-ship.html's phone header does.
+enum ResultAgo {
+    static func text(_ date: Date, now: Date = .now, compact: Bool = false) -> String {
+        let s = max(0, now.timeIntervalSince(date))
+        switch s {
+        case 60..<3600 where compact: return "\(Int(s / 60))m ago"
+        case 3600..<86400: return "\(Int(s / 3600)) h ago"
+        default: return AgoA.text(date, now: now)
+        }
+    }
+}
+
 /// A flat 8-pt dot, as the design's status dot.
 struct ResultDot: View {
     let color: Color
@@ -94,7 +90,7 @@ struct ResultDot: View {
 
 /// The design's three buttons: primary (light), secondary (dark with a border) and ghost.
 struct ResultButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary, ghost }
+    enum Kind { case primary, secondary, ghost, locked }
     var kind: Kind
     var wide = false
     /// The inline comment form's Add: 12 pt, 5 by 10.
@@ -107,8 +103,14 @@ struct ResultButtonStyle: ButtonStyle {
         case .primary: configuration.isPressed ? .white : RL.ink
         case .secondary: configuration.isPressed ? RGB(0x252827).color : RL.buttonFill
         case .ghost: .clear
+        case .locked: RL.lockedFill
         }
-        let line: Color = kind == .primary ? RL.ink : kind == .secondary ? RL.buttonBorder : RL.inputBorder
+        let line: Color = switch kind {
+        case .primary: RL.ink
+        case .secondary: RL.buttonBorder
+        case .ghost: RL.inputBorder
+        case .locked: RL.lockedBorder
+        }
         configuration.label
             .font(RL.text(small ? 12 : 13, kind == .primary ? .semibold : .medium))
             .foregroundStyle(kind == .primary ? RL.window : kind == .secondary ? RL.ink : RL.secondary)
@@ -116,7 +118,7 @@ struct ResultButtonStyle: ButtonStyle {
             .frame(maxWidth: wide ? .infinity : nil)
             .background(fill, in: shape)
             .overlay(shape.strokeBorder(line))
-            .opacity(isEnabled ? 1 : 0.4)
+            .opacity(isEnabled ? 1 : 0.52)
             .contentShape(shape)
     }
 }
@@ -125,7 +127,21 @@ struct ResultButtonStyle: ButtonStyle {
 struct ResultSection<Content: View>: View {
     let title: String
     var sub: String?
+    /// A right-hand label that is a view (one that ticks), used when `sub` as text is not enough.
+    var subView: AnyView?
     @ViewBuilder var content: Content
+
+    init(title: String, sub: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.sub = sub
+        self.content = content()
+    }
+
+    init(title: String, subView: (some View)?, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.subView = subView.map { AnyView($0) }
+        self.content = content()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -133,6 +149,7 @@ struct ResultSection<Content: View>: View {
                 Text(title).font(RL.text(12, .medium)).foregroundStyle(RL.label).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if let sub { Text(sub).font(RL.text(12)).monospacedDigit().foregroundStyle(RL.muted) }
+                if let subView { subView.font(RL.text(12)).monospacedDigit().foregroundStyle(RL.muted) }
             }
             content
         }
@@ -335,7 +352,7 @@ struct TaskResultPage: View {
 
     private var finished: String? {
         guard let info else { return nil }
-        if let at = info.finishedAt { return compact ? DisplayFormat.ago(at) : "Finished \(DisplayFormat.ago(at))" }
+        if let at = info.finishedAt { return compact ? ResultAgo.text(at, compact: true) : "Finished \(ResultAgo.text(at))" }
         return compact ? nil : "Not finished yet"
     }
 
@@ -344,13 +361,13 @@ struct TaskResultPage: View {
     private var project: ProjectRow? { info.flatMap { store.project($0.projectId) } }
 
     /// Send back needs a loaded result and nothing sent yet from this page.
-    private var canSendBack: Bool { model.result != nil && model.sent == nil && !model.sending }
+    private var canSendBack: Bool { model.result != nil && !model.wasSentBack && !model.sending }
 
     private var shipBlocked: String? { ShipText.blocked(state: info?.state ?? "idle", active: model.active || model.starting) }
 
     @ViewBuilder private var buttons: some View {
-        Button(model.sent == nil ? "Send back" : "Sent back") { sendBackOpen = true }
-            .buttonStyle(ResultButtonStyle(kind: .secondary, wide: compact))
+        Button(model.wasSentBack ? "Sent back" : "Send back") { sendBackOpen = true }
+            .buttonStyle(ResultButtonStyle(kind: model.wasSentBack ? .locked : .secondary, wide: compact))
             .disabled(!canSendBack)
             .help(model.drafts.isEmpty ? "Send this task back with a note" : "Send this task back with your \(model.drafts.count) \(model.drafts.count == 1 ? "comment" : "comments")")
             .popover(isPresented: $sendBackOpen, arrowEdge: .bottom) { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "") }
@@ -367,25 +384,32 @@ struct TaskResultPage: View {
 
     /// Why Ship is off, or what the hub said when it refused (plain words, near the button); after Send back, where it went.
     @ViewBuilder private var notes: some View {
-        if let error = model.shipError ?? model.sendError {
-            Text(error).font(RL.text(12)).foregroundStyle(RL.badInk).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
-        } else if let sent = model.sent {
-            HStack(spacing: 8) {
-                Text("Sent back as a new task").foregroundStyle(RL.okInk)
-                ResultLink(taskId: sent.taskId, title: "Open it").buttonStyle(.plain).foregroundStyle(RL.ink)
+        if let error = model.shipError {
+            SendErrorNote(text: error, centered: compact)
+        } else if let error = model.sendError {
+            SendErrorNote(text: error, centered: compact)
+        } else if model.wasSentBack {
+            HStack(spacing: 6) {
+                Text("Sent back as a new task")
+                if let again = model.sentTaskId {
+                    Text("·").foregroundStyle(RL.sep)
+                    ResultLink(taskId: again, title: "Open it").buttonStyle(.plain).foregroundStyle(RL.ink)
+                        .overlay(alignment: .bottom) { Rectangle().fill(RL.linkRule).frame(height: 1).offset(y: 1) }
+                }
             }
-            .font(RL.text(12))
+            .font(RL.text(compact ? 11.5 : 12)).foregroundStyle(RL.secondary)
         } else if let why = shipBlocked, model.result != nil {
-            Text(why).font(RL.text(12)).foregroundStyle(RL.muted).multilineTextAlignment(.trailing)
+            Text(why).font(RL.text(12)).foregroundStyle(RL.muted).multilineTextAlignment(compact ? .center : .trailing)
         }
     }
 
     private var bottomBar: some View {
-        VStack(alignment: .trailing, spacing: 8) {
+        VStack(spacing: 8) {
             notes
             HStack(spacing: 8) { buttons }
         }
-        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 18)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 18)
         .background(RL.window.opacity(0.94))
         .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1) }
     }
@@ -394,22 +418,13 @@ struct TaskResultPage: View {
 
     private func content(_ r: TaskResult) -> some View {
         VStack(alignment: .leading, spacing: compact ? 16 : 24) {
+            if !r.comments.isEmpty { SentBackSection(comments: r.comments, compact: compact) }
             verdict(r.verdict)
             if !r.checks.isEmpty { checks(r.checks) }
             if !r.screenshots.isEmpty { screenshots(r.screenshots, note: r.screenshotNote) }
             if !r.files.isEmpty { files(r) }
             if r.diff.map({ !$0.text.isEmpty }) ?? false { diff(r.diff) }
-            let overall = r.comments.filter { $0.on == "task" }
-            if !overall.isEmpty { sentNotes(overall) }
             ShipSection(ships: model.ships, project: r.task.projectName, compact: compact)
-        }
-    }
-
-    private func sentNotes(_ list: [SentComment]) -> some View {
-        ResultSection(title: "Sent back") {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(list) { c in CommentCard(author: "You", detail: "Sent" + (c.createdAt.map { " · \(DisplayFormat.ago($0))" } ?? ""), text: c.text) }
-            }
         }
     }
 
@@ -527,11 +542,10 @@ private struct VerdictCard: View {
         VStack(alignment: .leading, spacing: compact ? 10 : 14) {
             if let verdict {
                 badge(pass)
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(verdict.reasons.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(RL.text(compact ? 13 : 14)).lineSpacing(compact ? 6 : 8).foregroundStyle(RL.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                // One paragraph, as the design sets it.
+                if !verdict.reasons.isEmpty {
+                    Text(verdict.reasons.joined(separator: " ")).font(RL.text(compact ? 13 : 14)).lineSpacing(compact ? 6 : 8).foregroundStyle(RL.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if !verdict.checked.isEmpty { checked(verdict.checked) }
             } else {

@@ -1,0 +1,32 @@
+# Juice manifest
+
+Which Juice generation each design file in `design/` came from. Checked by downloading each generation's `design.html` and comparing it with the repo file.
+
+- **identical**: the sha256 of the repo file equals the generation's HTML.
+- **edited**: the repo file differs from the generation only in names. Project names in the generation were replaced with made-up ones. The method was the smallest `diff` line count against each candidate, then a check after applying the renames.
+- **no match**: no generation is close enough. The file may have been hand-made or edited. No file in this set has this result.
+
+| File | Generation | Prompt summary (first sentence) | Match |
+|---|---|---|---|
+| `design/juice/result-ship.html` | gen_zj85DxryCMvIcpDj2iOGsU5X | Screens for Hecate, a Mac and iPhone app where AI agents do coding tasks and a person reviews the results. | identical |
+| `design/juice/updates.html` | gen_L9RmA8KJuHC3aFnQOo8RD8p2 | Hecate Mac app, same look as the reference (dark, look A). | identical |
+| `design/juice/status.html` | gen_b6gfA54iCsAuAwue9bBjE1dP | Same Hecate Mac window and look as the reference. | identical |
+| `design/juice/sent-back.html` | gen_TVsqziN42uMYbsS7U1XkJKLU | Hecate's task result page (the result-ship design), Mac and iPhone: what it looks like after a task is sent back. | identical |
+| `design/juice/work-board-costs.html` | gen_aaGZvG6BHCb5019n-X6SKQsi | Hecate, the same look as the referenced designs (look A), for the screens that don't have it yet, on the Mac and on iPhone. | identical |
+| `design/a.html` | gen__IcKrrwKLs1xC9QWyofEFbl- | Hecate: an iPhone app (with a matching Mac app) for watching and steering AI coding agents. | edited (16 changed lines, all names) |
+| `design/b.html` | gen_X-6x4v8EapWEzuYfbjMvP8qC | Hecate: an iPhone app (with a matching Mac app) for watching and steering AI coding agents. | edited (14 changed lines, all names) |
+| `design/c.html` | gen_0ykLcEU5S4chpG_scx3e5pGk | Hecate: an iPhone app (with a matching Mac app) for watching and steering AI coding agents. | edited (14 changed lines, all names) |
+| `design/juice/b1.html` | gen_MiJ3OV-iexh2Mi0ARc7WD8wH | Hecate: an iPhone app (with a matching Mac app) for watching and steering AI coding agents. | edited (16 changed lines, all names) |
+| `design/juice/b2.html` | gen_dTxdEMhlHnWOyLxBzUBMaeT0 | Hecate: an iPhone app (with a matching Mac app) for watching and steering AI coding agents. | edited (16 changed lines, all names) |
+| `design/juice/b1-mac.html` | gen_uMVkaZPsthcox3qFlMY5p-6D | Hecate: the Mac app for watching and steering AI coding agents. | edited (26 changed lines, all names) |
+| `design/juice/b1-mac-talk.html` | gen_xhCEO3yacsS199Y6oznHk2ui | Hecate for Mac, same look as the referenced design (B1 Mac). | edited (30 changed lines; name swaps, with a few other changes not checked line by line) |
+| `design/juice/orch-a.html` | gen_WEf5PbjNXlKLi2LIVJMU3pnK | A Mac app window for Hecate, a personal app for running several coding agents at once. | edited (68 changed lines; name swaps, with a few other changes not checked line by line) |
+| `design/juice/orch-b.html` | gen_jUy8mUuVEYLu3kbHdi2wj0ha | A Mac app window for Hecate, a personal app for running several coding agents at once. | edited (56 changed lines; name swaps, with a few other changes not checked line by line) |
+| `design/juice/orch-c.html` | gen_Be6p6tRLIhHDIwkYPLsqqaGC | A Mac app window for Hecate, a personal app for running several coding agents at once. | edited (52 changed lines; name swaps, with a few other changes not checked line by line) |
+| `design/juice/setup-schedules-phone.html` | gen_Rqo6BqquR0aq_OnjbjGHPaJc | More screens for Hecate (Mac and iPhone app where AI agents do coding tasks), in the same look as the references (look A). | edited (8 changed lines, all names) |
+
+Files a, b and c and the b1/b2 pair share a prompt with other generations, so the match is by text, not by prompt. The text match picks the closest generation only, and the match for a file with a few changed lines is not proof of origin.
+
+## Differences from the design
+
+How it works: see below once lane H lands

@@ -4,6 +4,8 @@ import Foundation
 public struct Board: Codable, Equatable, Sendable {
     public var at: Date
     public var seq: Int
+    /// The hub's id, kept with its database: a different one means the hub started over, whatever its seq says now.
+    public var epoch: String?
     public var runner: Runner
     public var spend: Spend
     public var projects: [ProjectRow]

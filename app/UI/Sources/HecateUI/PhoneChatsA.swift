@@ -1,4 +1,6 @@
 import Foundation
+import SharedUI
+import SwiftUI
 
 /// The words on the iPhone's chat list (design/juice/setup-schedules-phone.html, "iPhone — Project chats"): one line
 /// of last activity per project, a short time, and the header's spend. Plain logic, so the tests can reach it.
@@ -65,36 +67,34 @@ enum PhoneChatLine {
 }
 
 #if !os(macOS)
-    import SharedUI
-    import SwiftUI
 
     // MARK: Look
 
     /// The iPhone's look for chats: the Mac's look A grounds, lines and status colors (the .hecate theme's extras),
     /// at the sizes of the drawing's phone frames, with text as Dynamic Type styles.
     enum PhoneLook {
-        static let window = ThemeExtra("aWindow")
-        static let bubble = ThemeExtra("aBubble")
-        static let input = ThemeExtra("aInput")
-        static let tool = ThemeExtra("aSidebar")
-        static let card = ThemeExtra("aTaskCard")
-        static let pinned = ThemeExtra("aNewButton")
-        static let cardBorder = ThemeExtra("aTaskCardBorder")
-        static let pinnedBorder = ThemeExtra("aRule")
-        static let headerRule = ThemeExtra("aHeaderRule")
-        static let inputBorder = ThemeExtra("aInputBorder")
-        static let ink = ThemeExtra("aInk")
-        static let row = ThemeExtra("aRowText")
-        static let secondary = ThemeExtra("aSecondary")
-        static let header = ThemeExtra("aHeader")
-        static let label = ThemeExtra("aLabel")
-        static let placeholder = ThemeExtra("aPlaceholder")
-        static let time = ThemeExtra("aTime")
-        static let muted = ThemeExtra("aMuted")
-        static let working = ThemeExtra("aWorking")
-        static let waiting = ThemeExtra("aWaiting")
-        static let done = ThemeExtra("aDone")
-        static let failed = ThemeExtra("aFailed")
+        static let window = LookA.window
+        static let bubble = LookA.bubble
+        static let input = LookA.input
+        static let tool = LookA.tool
+        static let card = LookA.card
+        static let pinned = LookA.newButton
+        static let cardBorder = LookA.cardBorder
+        static let pinnedBorder = LookA.rule
+        static let headerRule = LookA.headerRule
+        static let inputBorder = LookA.inputBorder
+        static let ink = LookA.ink
+        static let row = LookA.row
+        static let secondary = LookA.secondary
+        static let header = LookA.header
+        static let label = LookA.label
+        static let placeholder = LookA.placeholder
+        static let time = LookA.time
+        static let muted = LookA.muted
+        static let working = LookA.working
+        static let waiting = LookA.waiting
+        static let done = LookA.done
+        static let failed = LookA.failed
 
         /// A project's dot: working blue, waiting amber, done green, failed red, else grey.
         static func color(_ state: ProjectState) -> ThemeExtra {
@@ -126,24 +126,6 @@ enum PhoneChatLine {
         }
     }
 
-    // MARK: Tabs
-
-    /// The iPhone's tabs, as the drawing's tab bar: Chats, Schedules, Inbox; and More for the screens the drawing's bar
-    /// has no room for (Work, Board, Costs, How it works).
-    enum PhoneTab: Hashable {
-        case chats, schedules, inbox, more
-
-        /// The tab a `hecate://open?tab=` link opens, and the screen inside More it pushes, if any.
-        static func opening(_ tab: AppTab) -> (PhoneTab, AppTab?) {
-            switch tab {
-            case .orchestrator: (.chats, nil)
-            case .inbox: (.inbox, nil)
-            case .schedules: (.schedules, nil)
-            case .graph, .board, .costs, .how: (.more, tab)
-            }
-        }
-    }
-
     /// Where a push in the Chats tab goes.
     enum PhoneChatRoute: Hashable {
         case orchestrator
@@ -155,7 +137,8 @@ enum PhoneChatLine {
     /// 04b: the list of conversations: the orchestrator pinned, then every project with its status.
     struct PhoneChatsTab: View {
         @Environment(HubStore.self) private var store
-        @State private var path: [PhoneChatRoute] = []
+        /// The pushed chats, kept by the root so picking the Chats tab again can pop them.
+        @Binding var path: [PhoneChatRoute]
         @State private var archivedOpen = false
 
         var body: some View {
@@ -206,7 +189,7 @@ enum PhoneChatLine {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
-                        Image(systemName: "h.square")
+                        BrandMarkA()
                         Text("Hecate").textRole(.secondary, weight: .semibold)
                     }
                     .foregroundStyle(PhoneLook.ink)
@@ -258,34 +241,44 @@ enum PhoneChatLine {
 
     // MARK: More
 
-    /// The screens the three-tab bar has no room for.
+    /// The screens the four-tab bar's first three have no room for. The list is `PhoneMoreScreen`; this wires it to the
+    /// hub's numbers, the push switch and the pushed pages.
     struct PhoneMoreTab: View {
-        @Binding var path: [AppTab]
+        @Environment(HubStore.self) private var store
+        @Binding var path: NavigationPath
+        private var push = Push.shared
+
+        init(path: Binding<NavigationPath>) { _path = path }
 
         var body: some View {
             NavigationStack(path: $path) {
-                List {
-                    link(.graph, "Work", "flowchart")
-                    link(.board, "Board", "square.grid.2x2")
-                    link(.costs, "Costs", "dollarsign.circle")
-                    link(.how, "How it works", "point.3.connected.trianglepath.dotted")
-                    Section("Notifications") { PhoneNotificationsRow() }
-                }
-                .navigationTitle("More")
-                .navigationDestination(for: AppTab.self) { tab in
-                    switch tab {
-                    case .graph: GraphView()
-                    case .board: BoardView()
-                    case .costs: CostsView()
-                    case .how: HowItWorksView()
-                    case .orchestrator, .inbox, .schedules: EmptyView()
+                PhoneMoreScreen(summary: PhoneMoreSummary(store: store),
+                                notifications: Binding(get: { push.enabled }, set: { on in Task { await push.set(on) } }),
+                                note: push.note)
+                    .toolbar(.hidden, for: .navigationBar)
+                    .task {
+                        store.graphWatchers += 1
+                        await store.loadGraph()
                     }
-                }
+                    .onDisappear { store.graphWatchers -= 1 }
+                    .navigationDestination(for: AppTab.self) { tab in
+                        switch tab {
+                        case .graph: GraphView()
+                        case .board: BoardView(open: { id in open(project: id) })
+                        case .costs: CostsView()
+                        case .how: HowItWorksView()
+                        case .orchestrator, .inbox, .schedules: EmptyView()
+                        }
+                    }
+                    .navigationDestination(for: PhoneChatRoute.self) { route in
+                        if case let .project(id) = route { PhoneProjectChat(projectID: id) }
+                    }
             }
         }
 
-        private func link(_ tab: AppTab, _ title: String, _ symbol: String) -> some View {
-            NavigationLink(value: tab) { Label(title, systemImage: symbol) }
+        /// A project picked on Board opens its chat, the same one the Chats tab opens, not a second project page.
+        private func open(project id: String) {
+            path.append(PhoneChatRoute.project(id))
         }
     }
 
@@ -296,7 +289,7 @@ enum PhoneChatLine {
     struct PhoneOrchestratorChat: View {
         @Environment(HubStore.self) private var store
         let open: (String) -> Void
-        @State private var draft = ""
+        private var draft: Binding<String> { Binding(get: { store.drafts[HubStore.orchestratorDraftKey] ?? "" }, set: { store.drafts[HubStore.orchestratorDraftKey] = $0.isEmpty ? nil : $0 }) }
 
         private var thinking: Bool { store.chat.awaitsReply }
 
@@ -324,7 +317,7 @@ enum PhoneChatLine {
                         .textRole(.caption).foregroundStyle(PhoneLook.muted)
                 }
             } composer: {
-                PhoneComposer(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
+                PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
                               busy: store.sending.contains("chat"), stop: nil, send: send)
             }
             .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy,
@@ -397,11 +390,12 @@ enum PhoneChatLine {
         }
 
         private func send() {
-            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
-            draft = ""
-            // Refused (the hub is down, or the text is too long): give the text back so nothing is lost.
-            Task { if await !store.say(text) { draft = text } }
+            draft.wrappedValue = ""
+            // Refused (the hub is down, or the text is too long): give the text back so nothing is lost. It goes to the
+            // store's draft, so it arrives even if the chat was closed meanwhile.
+            Task { if await !store.say(text) { store.putBack(text, chat: HubStore.orchestratorDraftKey) } }
         }
     }
 
@@ -413,9 +407,15 @@ enum PhoneChatLine {
         @Environment(HubStore.self) private var store
         let projectID: String
         @State private var feed = ConversationFeed()
-        @State private var draft = ""
+        private var draft: Binding<String> {
+            Binding(get: { store.drafts[projectID] ?? "" }, set: { text in
+                store.drafts[projectID] = text.isEmpty ? nil : text
+                // The "not sent" warning is about the text it returned: with the box emptied by hand it no longer applies.
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { store.returnedWarnings.remove(projectID) }
+            })
+        }
         /// Set when the draft holds a message the agent never read (the task stopped first).
-        @State private var returned = false
+        private var returned: Bool { store.returnedWarnings.contains(projectID) }
 
         var body: some View {
             Group {
@@ -426,12 +426,13 @@ enum PhoneChatLine {
                 }
             }
             .background(PhoneLook.window)
-            .task(id: "\(projectID)-\(store.board?.seq ?? 0)") {
+            .task(id: "\(projectID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
                 guard let client = store.client else { return }
                 let seq = store.board?.seq ?? 0
-                let plan = feed.plan(project: projectID, boardSeq: seq)
+                let epoch = store.board?.epoch
+                let plan = feed.plan(project: projectID, boardSeq: seq, epoch: epoch)
                 guard let (done, e) = await ConversationFeed.fetch(plan, client: client, project: projectID) else { return }
-                if feed.apply(done, project: projectID, boardSeq: seq, events: e) { putBackUnsent() }
+                if feed.apply(done, project: projectID, boardSeq: seq, epoch: epoch, events: e) { putBackUnsent() }
             }
         }
 
@@ -459,7 +460,7 @@ enum PhoneChatLine {
                     .textRole(.caption).foregroundStyle(PhoneLook.muted)
                 }
             } composer: {
-                PhoneComposer(draft: $draft, placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
+                PhoneComposer(draft: draft, placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
                               fieldName: open ? "Message to \(p.name)" : "New task for \(p.name)",
                               busy: store.sending.contains("message-\(projectID)"), stop: stop, send: send,
                               warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
@@ -532,16 +533,17 @@ enum PhoneChatLine {
             let fresh = unsent.seqs.filter { !store.returnedUnsent.contains($0) }
             guard !fresh.isEmpty else { return }
             store.returnedUnsent.formUnion(fresh)
-            draft = draft.isEmpty ? unsent.text : unsent.text + "\n\n" + draft
-            returned = true
+            store.putBack(unsent.text, chat: projectID)
+            store.returnedWarnings.insert(projectID)
         }
 
         private func send() {
-            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
-            draft = ""
-            returned = false
-            Task { if await !store.message(project: projectID, text: text) { draft = text } }
+            draft.wrappedValue = ""
+            store.returnedWarnings.remove(projectID)
+            let id = projectID
+            Task { if await !store.message(project: id, text: text) { store.putBack(text, chat: id) } }
         }
     }
 

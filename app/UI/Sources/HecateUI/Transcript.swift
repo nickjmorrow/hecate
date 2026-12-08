@@ -100,26 +100,31 @@ public struct ConversationFeed: Equatable, Sendable {
     public private(set) var styled: [Int: AttributedString] = [:]
     /// The board's seq when the events were last read: a smaller one later means the hub started over.
     private var hubSeq = 0
+    /// The hub's id when the events were last read: a different one means the hub started over, and its seq may by
+    /// now be above the one held, so nothing held can be trusted.
+    private var hubEpoch: String?
 
     public init() {}
 
-    public func plan(project: String, boardSeq: Int) -> Plan {
-        guard self.project == project, let last = events.last?.seq, boardSeq >= hubSeq else { return .full }
+    public func plan(project: String, boardSeq: Int, epoch: String? = nil) -> Plan {
+        guard self.project == project, let last = events.last?.seq, boardSeq >= hubSeq, epoch == hubEpoch else { return .full }
         return .after(last)
     }
 
     /// Replaces everything with a fresh read of the latest events.
-    public mutating func load(project: String, boardSeq: Int, events fresh: [HubEvent]) {
+    public mutating func load(project: String, boardSeq: Int, epoch: String? = nil, events fresh: [HubEvent]) {
         self.project = project
         hubSeq = boardSeq
+        hubEpoch = epoch
         events = Array(fresh.suffix(Self.cap))
         rebuild()
     }
 
     /// Adds events newer than the last one held; returns whether anything changed.
     @discardableResult
-    public mutating func append(boardSeq: Int, events new: [HubEvent]) -> Bool {
+    public mutating func append(boardSeq: Int, epoch: String? = nil, events new: [HubEvent]) -> Bool {
         hubSeq = boardSeq
+        hubEpoch = epoch
         let last = events.last?.seq ?? 0
         let fresh = new.filter { $0.seq > last }
         guard !fresh.isEmpty else { return false }
@@ -141,24 +146,65 @@ public struct ConversationFeed: Equatable, Sendable {
     /// (nothing changes then). A gap of a window or more (the hub pages `after` reads) is read as the latest instead,
     /// so the newest events always show.
     public static func fetch(_ plan: Plan, client: HubClient, project: String) async -> (Plan, [HubEvent])? {
-        if case let .after(seq) = plan {
-            guard let new = try? await client.events(project: project, after: seq) else { return nil }
-            if new.count < cap { return (plan, new) }
+        await retrying { await fetchOnce(plan, client: client, project: project) }
+    }
+
+    /// One try of a read: done, worth trying again, or not worth it.
+    enum Attempt<T: Sendable>: Sendable {
+        case done(T)
+        case retry
+        case giveUp
+    }
+
+    /// A network error or a 5xx may pass; a refusal (401, 403, 404, any other 4xx) or an unreadable answer will not.
+    static func shouldRetry(_ error: Error) -> Bool {
+        if error is URLError { return true }
+        if case let HubClient.Failure.http(code, _) = error { return code >= 500 }
+        return false
+    }
+
+    /// How long to wait before the next try after `failures` failed ones: 1 s, 2 s, 4 s ... never more than 30 s.
+    static func backoff(after failures: Int) -> Duration { .seconds(min(30, 1 << min(failures, 5))) }
+
+    /// Tries until `attempt` is done, waiting with backoff between tries; nil if it says give up, or the task is
+    /// cancelled (the view left, or the board changed and a new read began).
+    static func retrying<T: Sendable>(sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+                                      _ attempt: () async -> Attempt<T>) async -> T? {
+        var failures = 0
+        while !Task.isCancelled {
+            switch await attempt() {
+            case let .done(value): return value
+            case .giveUp: return nil
+            case .retry:
+                await sleep(backoff(after: failures))
+                failures += 1
+            }
         }
-        guard let all = try? await client.latestEvents(project: project, count: cap) else { return nil }
-        return (.full, all)
+        return nil
+    }
+
+    static func fetchOnce(_ plan: Plan, client: HubClient, project: String) async -> Attempt<(Plan, [HubEvent])> {
+        do {
+            if case let .after(seq) = plan {
+                let new = try await client.events(project: project, after: seq)
+                if new.count < cap { return .done((plan, new)) }
+            }
+            return .done((.full, try await client.latestEvents(project: project, count: cap)))
+        } catch {
+            return shouldRetry(error) ? .retry : .giveUp
+        }
     }
 
     /// Applies what `fetch` returned for `plan`; true if the events changed.
-    public mutating func apply(_ plan: Plan, project: String, boardSeq: Int, events fetched: [HubEvent]) -> Bool {
+    public mutating func apply(_ plan: Plan, project: String, boardSeq: Int, epoch: String? = nil, events fetched: [HubEvent]) -> Bool {
         switch plan {
         case .full:
-            load(project: project, boardSeq: boardSeq, events: fetched)
+            load(project: project, boardSeq: boardSeq, epoch: epoch, events: fetched)
             return true
         case .after:
             // A late read for a project this feed has since left is dropped.
             guard self.project == project else { return false }
-            return append(boardSeq: boardSeq, events: fetched)
+            return append(boardSeq: boardSeq, epoch: epoch, events: fetched)
         }
     }
 }
