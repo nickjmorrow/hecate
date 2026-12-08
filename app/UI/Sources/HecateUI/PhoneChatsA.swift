@@ -280,12 +280,14 @@ extension HubStore {
                                 notifications: Binding(get: { push.enabled }, set: { on in Task { await push.set(on) } }),
                                 note: push.note,
                                 rules: Binding(get: { store.ownerSetupOn }, set: { on in Task { await store.setOwnerSetup(on) } }),
-                                rulesHelp: PhoneToolsText.rulesHelp(store.ownerSetupPreview))
+                                rulesHelp: PhoneToolsText.rulesHelp(store.ownerSetupPreview),
+                                riskyAuto: Binding(get: { store.riskyLandAuto }, set: { on in Task { await store.setRiskyLanding(auto: on) } }))
                     .toolbar(.hidden, for: .navigationBar)
                     .task(id: tabIsVisible) {
                         guard tabIsVisible else { return }
                         await store.loadGraph()
                         await store.loadOwnerSetup()
+                        await store.loadRiskyLanding()
                     }
                     .watchesGraph()
                     .navigationDestination(for: AppTab.self) { tab in

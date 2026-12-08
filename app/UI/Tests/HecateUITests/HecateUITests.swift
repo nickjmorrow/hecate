@@ -488,6 +488,12 @@ let inboxJSON = """
     }
 #endif
 
+@Test func theLandingSettingSaysTheVerifierIsTheOnlyGateAndWhatStillWaits() {
+    #expect(RiskyLandingText.help.contains("verifier is the only gate"))
+    #expect(RiskyLandingText.help.contains("Swift project file"))
+    #expect(RiskyLandingText.off.hasPrefix("Off"))
+}
+
 @Test func decodesWhatWorkersWouldGetAndSaysTheFilterIsAHeuristic() throws {
     let json = #"{"files":["CLAUDE.md","skills/atlas/SKILL.md"],"skipped":[{"path":"rules/old.md","reason":"looks like it holds a secret"}],"skills":["atlas"],"rules":0,"claudeMd":true}"#
     let p = try HubJSON.decoder.decode(OwnerSetupPreview.self, from: Data(json.utf8))

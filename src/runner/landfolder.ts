@@ -209,6 +209,19 @@ function blockedParent(path: string, touched: string[], tracked: Set<string>): s
   return null;
 }
 
+/** Why a file is on Ship's risky list, in words that say when it runs: "runs on every push (CI workflow)". Other reasons stand as they are. */
+export function riskyWhy(why: string): string {
+  const known: Record<string, string> = {
+    CI: "runs on every push (CI workflow)",
+    "npm scripts and dependencies": "runs on npm install and npm scripts (package.json)",
+    "build settings": "changes what a build runs (build settings)",
+    executable: "can be run as a program (executable file)",
+    "a symlink": "points somewhere else when read (a symlink)",
+    "the recipe runs it": "runs when the project ships (a file its ship recipe runs)",
+  };
+  return known[why] ?? why;
+}
+
 type Report = {
   outcome: "begin" | "landed" | "waiting" | "catch_up" | "held" | "stopped" | "nothing";
   note?: string;
@@ -221,6 +234,8 @@ type Report = {
   digests?: string[];
   /** A hold for a commit whose check couldn't fully run: the hub names it from its own record. */
   unrun?: boolean;
+  /** Risky files that land on his setting, not his OK, each with why it is on the list (begin and landed). */
+  autoLanded?: { file: string; why: string }[];
 };
 
 /** Why his folder holds a landing that would write `touched` on top of `head`, or null: his uncommitted work and anything in the way. */
@@ -345,7 +360,13 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
   }
   const risky =riskyChanges(path, job.recipe.steps, job.recipe.privacyCheck, touched, (f) => byFile.get(f)?.mode ?? null, treeView(path, tree)).filter((w) => !w.warnOnly);
   const digests = risky.map((w) => `${w.file}:${byFile.get(w.file)?.mode}:${byFile.get(w.file)?.blob ?? "gone"}`);
-  if (risky.length && !digests.every((d) => job.landOk.includes(d))) {
+  // His setting "land automatically" (8 Dec 2026): when the check ran in full and passed (a commit with `unrun` set never
+  // gets here without his OK, and then still waits for these files: the check didn't run on them) and the verifier passed
+  // (only such commits are here), the files land without his OK, and the landing names each with why it is on the list.
+  // The Swift markers above are never covered by it.
+  const waiting = risky.filter((w, i) => !job.landOk.includes(digests[i]));
+  const auto = job.riskyAuto && job.unrun === null && waiting.length ? waiting.map((w) => ({ file: w.file, why: riskyWhy(w.why) })) : [];
+  if (waiting.length && !auto.length) {
     const named = risky.slice(0, 6).map((w) => `${w.file} (${w.why})`).join(", ") + (risky.length > 6 ? ` and ${risky.length - 6} more` : "");
     return report({ outcome: "held", note: named, files: risky.map((w) => w.file), digests });
   }
@@ -368,7 +389,7 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
   if (again) return report({ outcome: "waiting", note: `Ready to land · waiting for your folder (${again})` });
 
   // Journal first. Then his branch moves only if it is still where it was; then the files.
-  await report({ outcome: "begin", before: head, merge, touched, branch });
+  await report({ outcome: "begin", before: head, merge, touched, branch, autoLanded: auto });
   const journal = { before: head, merge, branch, touched };
   const moved = his(path, ["update-ref", "-m", `Hecate: ${job.subject}`, ref, merge, head]);
   // Refused (his branch moved on a moment ago): nothing moved and no file was written.
@@ -394,13 +415,13 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
     const back = settle(path, journal, "put back");
     if (back.outcome === "stopped") return report({ outcome: "stopped", note: back.note });
     if (back.outcome === "landed") {
-      const r = await report({ outcome: "landed", mergeCommit: merge, before: head, touched, branch });
+      const r = await report({ outcome: "landed", mergeCommit: merge, before: head, touched, branch, autoLanded: auto });
       await retire();
       return r;
     }
     return report({ outcome: "waiting", note: `Ready to land · git wouldn't write its files into your folder (${firstLine(wrote.out)})` });
   }
-  const r = await report({ outcome: "landed", mergeCommit: merge, before: head, touched, branch });
+  const r = await report({ outcome: "landed", mergeCommit: merge, before: head, touched, branch, autoLanded: auto });
   await retire();
   return r;
 }

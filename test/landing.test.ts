@@ -79,7 +79,11 @@ function snapshot(dir: string): Map<string, string> {
   return out;
 }
 
-async function setup(name: string, opts: { check?: boolean; ownRepo?: boolean } = {}) {
+/**
+ * `risky` is his setting for files that run on their own: these tests hold them for his OK ("wait") unless a test asks
+ * for "auto", or for "default" (the setting as a fresh hub has it, which is "auto").
+ */
+async function setup(name: string, opts: { check?: boolean; ownRepo?: boolean; risky?: "auto" | "wait" | "default" } = {}) {
   const clonesDir = join(scratch, `clones-${name}`);
   let busy: string | null = null;
   const h = await startHub({ clonesDir }, { landing: { retryMs: 300, folderBusy: async () => busy } });
@@ -104,6 +108,7 @@ async function setup(name: string, opts: { check?: boolean; ownRepo?: boolean } 
     });
   let runner: ReturnType<typeof launch> | null = launch();
   await h.app("PUT", `/v1/projects/${name}`, { name: `Demo ${name}`, path: p.dir, ...(opts.check ? { checkCommand: "sh scripts/check.sh" } : {}) });
+  if (opts.risky !== "default") assert.equal((await h.app("PUT", "/v1/landing/settings", { riskyLanding: opts.risky ?? "wait" })).status, 200);
   const events = async () => (await h.app("GET", `/v1/projects/${name}/events`)).body as any[];
   const chat = async (title: string, extra: Record<string, unknown> = {}) => {
     const r = await h.app("POST", `/v1/projects/${name}/chats`, { kind: "build", title, ...extra });
@@ -1579,7 +1584,7 @@ const SWIFT_WHY = "builds Swift, which can't run inside the check's sandbox yet"
 const NONE = `none of this project's check ran (swift test): it ${SWIFT_WHY}. Nothing of the check ran`;
 
 /** A project with a made-up Package.swift and the given check command (nothing here ever builds it). */
-async function swiftProject(name: string, checkCommand: string, opts: { check?: boolean } = {}) {
+async function swiftProject(name: string, checkCommand: string, opts: { check?: boolean; risky?: "auto" | "wait" | "default" } = {}) {
   const t = await setup(name, opts);
   writeFileSync(join(t.dir, "Package.swift"), "// stand-in manifest: never built\n");
   t.git("add", "-A");
@@ -2331,5 +2336,122 @@ test("a failed turn after a hold leaves an open chat with no question, and a hol
     assert.equal((await h.runner("POST", `/v1/chats/${chat.id}/landing`, { outcome: "held", claim: "k", files: [], digests: ["unrun:" + commit + ":" + first.task] })).status, 400, "a hold with no files and no unrun flag is refused");
   } finally {
     await h.stop();
+  }
+});
+
+// His choice of 8 Dec 2026, "land them like anything else": files that run on their own (Ship's risky list) land
+// without his OK when the check ran and passed and the verifier passed, and the landing names each file and why.
+
+test("land automatically (the default): a chat that changes a CI workflow and a build setting lands with no OK once check and verifier pass; the landing row names each file and why; Undo reverts it in one action", { timeout: 900_000 }, async () => {
+  const t = await setup("riskyauto", { check: true, risky: "auto" });
+  try {
+    const start = t.git("rev-parse", "HEAD");
+    const a = await t.chat("Add a pipeline");
+    const task = await t.build(a.id, "name: lanternci", ".github/workflows/ci.yml", "", `echo "* -text" > .gitattributes`);
+    await t.waitState(a.id, ["landed"], 400_000);
+    const ev = await t.events();
+    assert.equal(ev.some((e) => e.kind === "land_stopped"), false, "never held for his OK");
+    assert.ok(ev.some((e) => e.taskId === task && e.kind === "task_result" && e.data.checks.every((c: any) => c.ok) && e.data.checks.length), "its check ran and passed");
+    assert.ok(ev.some((e) => e.taskId === task && e.kind === "session_result" && e.data.role === "verifier"), "the verifier ran");
+    assert.equal(readFileSync(join(t.dir, ".github/workflows/ci.yml"), "utf8"), "Hello from Hecate\nname: lanternci\n");
+    assert.equal(existsSync(join(t.dir, ".gitattributes")), true);
+    // The landing row names each file and why it is on the list.
+    const row = (await t.landings()).landings[0];
+    assert.deepEqual(
+      row.autoLanded.map((f: any) => [f.file, f.why]).sort(),
+      [
+        [".gitattributes", "changes what a build runs (build settings)"],
+        [".github/workflows/ci.yml", "runs on every push (CI workflow)"],
+      ],
+    );
+    assert.match(row.note, /^Landed without waiting for your OK, as your setting says\. /);
+    assert.match(row.note, /\.github\/workflows\/ci\.yml: runs on every push \(CI workflow\)/);
+    assert.match(row.note, /\.gitattributes: changes what a build runs/);
+    const landedEvent = ev.find((e) => e.kind === "landed" && e.data.chatId === a.id);
+    assert.deepEqual(landedEvent.data.autoLanded.map((f: any) => f.file).sort(), [".gitattributes", ".github/workflows/ci.yml"]);
+    assert.equal((await t.h.app("GET", `/v1/landings/${row.id}`)).body.note, row.note);
+    t.assertNothingPushed();
+
+    // Undo is one action, as for any landing: a revert, landed through the same queue; the files are gone again.
+    const undo = await t.h.app("POST", `/v1/landings/${row.id}/undo`, {});
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    await t.waitState(undo.body.chat.id, ["landed"], 400_000);
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), false, "the revert took the workflow out again");
+    assert.equal(existsSync(join(t.dir, ".gitattributes")), false);
+    assert.equal(t.git("log", "-1", "--format=%s"), "Land: Undo: Add a pipeline");
+    assert.equal(t.git("diff", "--stat", start, "HEAD"), "", "his tree is as it was before the landing");
+    const after = (await t.landings()).landings;
+    assert.equal(after.find((l: any) => l.id === row.id).undoneBy, after[0].id);
+    assert.equal(after[0].autoLanded.length, 2, "the undo's own landing names the files it took out");
+    assert.equal((await t.h.app("POST", `/v1/landings/${row.id}/undo`, {})).status, 409);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("the setting: auto on a fresh hub; 'wait' holds the same files for his OK as before (and its land-ok path lands them); only his devices set it, and only auto or wait", { timeout: 900_000 }, async () => {
+  const t = await setup("riskywait", { risky: "default" });
+  try {
+    assert.deepEqual((await t.h.app("GET", "/v1/landing/settings")).body, { riskyLanding: "auto" });
+    assert.equal((await t.h.runner("PUT", "/v1/landing/settings", { riskyLanding: "wait" })).status, 403);
+    assert.equal((await t.h.app("PUT", "/v1/landing/settings", { riskyLanding: "sometimes" })).status, 400);
+    assert.deepEqual((await t.h.app("PUT", "/v1/landing/settings", { riskyLanding: "wait" })).body, { riskyLanding: "wait" });
+    assert.deepEqual((await t.h.app("GET", "/v1/landing/settings")).body, { riskyLanding: "wait" });
+    const start = t.git("rev-parse", "HEAD");
+    const a = await t.chat("Add a pipeline");
+    await t.build(a.id, "name: lanternci", ".github/workflows/ci.yml");
+    const held = await t.waitChat(a.id, (c: any) => c.state === "open" && /^Ready to land, waiting for your OK: /.test(c.landNote ?? ""), 300_000);
+    assert.match(held.landNote, /\.github\/workflows\/ci\.yml \(CI\)/);
+    assert.equal(t.git("rev-parse", "HEAD"), start, "nothing landed");
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), false);
+    assert.equal((await t.h.app("POST", `/v1/chats/${a.id}/land-ok`, {})).status, 200);
+    await t.waitState(a.id, ["landed"], 300_000);
+    const row = (await t.landings()).landings[0];
+    assert.deepEqual([row.autoLanded, row.note], [[], null], "landed on his OK, not on the setting: nothing says automatic");
+    // Back to auto: the next chat lands with no OK.
+    assert.equal((await t.h.app("PUT", "/v1/landing/settings", { riskyLanding: "auto" })).status, 200);
+    const b = await t.chat("Another pipeline");
+    await t.build(b.id, "name: second", ".github/workflows/second.yml");
+    await t.waitState(b.id, ["landed"], 400_000);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("with the setting on, a chat whose check couldn't run still waits (and its risky file still waits for its own OK after that); a Swift marker is still held", { timeout: 900_000 }, async () => {
+  const t = await swiftProject("riskyunrun", "swift test", { risky: "auto" });
+  try {
+    const start = t.git("rev-parse", "HEAD");
+    const a = await t.chat("A pipeline, unchecked");
+    await t.build(a.id, "name: lanternci", ".github/workflows/ci.yml");
+    await t.waitChat(a.id, t.isHeld, 300_000);
+    assert.equal(t.git("rev-parse", "HEAD"), start);
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), false);
+    // His OK of the unrun commit doesn't cover the file: the check never ran on it, so it still waits for its own OK.
+    assert.equal((await t.ok(a.id, t.readyOf(a.id))).status, 200);
+    const held = await t.waitChat(a.id, (c: any) => c.state === "open" && /^Ready to land, waiting for your OK: /.test(c.landNote ?? ""), 300_000);
+    assert.match(held.landNote, /\.github\/workflows\/ci\.yml/);
+    assert.equal(t.git("rev-parse", "HEAD"), start);
+    assert.equal((await t.h.app("POST", `/v1/chats/${a.id}/land-ok`, {})).status, 200);
+    await t.waitState(a.id, ["landed"], 300_000);
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), true);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("with the setting on, a chat that adds a Swift marker is still held for his OK, whatever else lands", { timeout: 600_000 }, async () => {
+  const t = await setup("riskymarker", { check: true, risky: "auto" });
+  try {
+    const start = t.git("rev-parse", "HEAD");
+    const a = await t.chat("Adds a manifest and a pipeline");
+    await t.build(a.id, "// stand-in manifest: never built", "Package.swift", "", `mkdir -p .github/workflows && echo "name: x" > .github/workflows/ci.yml`);
+    const held = await t.waitChat(a.id, (c: any) => c.state === "open" && MARKER_HOLD.test(c.landNote ?? ""), 300_000);
+    assert.match(held.landNote, /Package\.swift \(added\)/);
+    assert.equal(t.git("rev-parse", "HEAD"), start, "nothing landed on its own");
+    assert.equal(existsSync(join(t.dir, "Package.swift")), false);
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), false);
+  } finally {
+    await t.stop();
   }
 });

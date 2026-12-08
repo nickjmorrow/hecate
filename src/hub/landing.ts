@@ -74,6 +74,37 @@ export interface LandJob {
   unrun: string | null;
   /** Whether he has OK'd exactly this commit as the turn that judged it left it (always false when `unrun` is null). Kept apart from landOk. */
   unrunOk: boolean;
+  /** His setting "land automatically": risky files land without his OK when the check ran and passed (never with `unrun`, never the Swift markers). */
+  riskyAuto: boolean;
+}
+
+/** How files on Ship's risky list land: "auto" (his choice of 8 Dec 2026, the default) or "wait" for his OK. */
+export type RiskyLanding = "auto" | "wait";
+
+/** The setting: "auto" when nothing is stored or "auto" is; anything else stored holds the files for his OK. */
+export function riskyLanding(store: Store): RiskyLanding {
+  const v = store.setting("riskyLanding");
+  return v === null || v === "auto" ? "auto" : "wait";
+}
+
+export function setRiskyLanding(store: Store, v: RiskyLanding): void {
+  store.setSetting("riskyLanding", v);
+}
+
+/** Each file that landed on his setting, with why it is on the list, as the landing's note says it. */
+export function autoLandedNote(list: { file: string; why: string }[]): string | null {
+  if (!list.length) return null;
+  const shown = list.slice(0, 8).map((f) => `${f.file}: ${f.why}`).join("; ");
+  return `Landed without waiting for your OK, as your setting says. ${shown}${list.length > 8 ? `; and ${list.length - 8} more` : ""}`;
+}
+
+/** What a runner reports as landed automatically: a list of {file, why}, anything else dropped. */
+function autoList(v: unknown): { file: string; why: string }[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((x): x is { file: string; why: string } => typeof x?.file === "string" && typeof x?.why === "string" && x.file.length <= 4096)
+    .slice(0, 5000)
+    .map((x) => ({ file: x.file, why: x.why.slice(0, 200) }));
 }
 
 const fail = (status: number, message: string): never => {
@@ -84,6 +115,12 @@ const SHA = /^[0-9a-f]{40,64}$/;
 const now = () => new Date().toISOString();
 
 function toLanding(r: Row): Landing {
+  let auto: { file: string; why: string }[] = [];
+  try {
+    auto = r.auto_landed == null ? [] : autoList(JSON.parse(String(r.auto_landed)));
+  } catch {
+    auto = [];
+  }
   return {
     id: String(r.id),
     projectId: String(r.project_id),
@@ -99,6 +136,8 @@ function toLanding(r: Row): Landing {
     undoChatId: r.undo_chat_id == null ? null : String(r.undo_chat_id),
     undoneBy: r.undone_by == null ? null : String(r.undone_by),
     undoes: r.undoes == null ? null : String(r.undoes),
+    autoLanded: auto,
+    note: autoLandedNote(auto),
   };
 }
 
@@ -505,6 +544,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       landOk: landOk(r).ok,
       unrun: unrunInfo(store, chat.id, r.ready_commit)?.reason ?? null,
       unrunOk: unrunInfo(store, chat.id, r.ready_commit)?.digest === landOk(r).unrunOk,
+      riskyAuto: riskyLanding(store) === "auto",
     };
   }
   return null;
@@ -551,7 +591,7 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         if (typeof b.branch !== "string" || !b.branch) fail(400, "branch must be named");
         store.db
           .prepare("UPDATE chats SET state = 'landing', land_before = ? WHERE id = ?")
-          .run(JSON.stringify({ before: b.before, merge: b.merge, branch: String(b.branch).slice(0, 200), touched: files(b.touched) }), chatId);
+          .run(JSON.stringify({ before: b.before, merge: b.merge, branch: String(b.branch).slice(0, 200), touched: files(b.touched), autoLanded: autoList(b.autoLanded) }), chatId);
         return { ok: true };
       }
       case "held": {
@@ -571,9 +611,18 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         if (typeof b.mergeCommit !== "string" || !SHA.test(b.mergeCommit) || typeof b.before !== "string" || !SHA.test(b.before)) fail(400, "mergeCommit and before must be commits");
         const id = randomUUID();
         const branch = typeof b.branch === "string" ? b.branch.slice(0, 200) : (chat.baseBranch ?? "");
+        // Files that landed on his setting, not his OK: as the runner says now, else as the journal of this landing says.
+        let auto = autoList(b.autoLanded);
+        if (!auto.length && row.land_before != null) {
+          try {
+            auto = autoList(JSON.parse(String(row.land_before)).autoLanded);
+          } catch {
+            auto = [];
+          }
+        }
         store.db
-          .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, undoes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-          .run(id, chat.projectId, chatId, taskId, chat.title, b.mergeCommit, b.before, String(row.ready_commit), branch, JSON.stringify(files(b.touched)), chat.undoOf);
+          .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, undoes, auto_landed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+          .run(id, chat.projectId, chatId, taskId, chat.title, b.mergeCommit, b.before, String(row.ready_commit), branch, JSON.stringify(files(b.touched)), chat.undoOf, auto.length ? JSON.stringify(auto) : null);
         if (chat.undoOf) store.db.prepare("UPDATE landings SET undone_by = ? WHERE id = ? AND undone_by IS NULL").run(id, chat.undoOf);
         store.db.prepare("UPDATE chats SET state = 'landed', land_before = NULL, land_note = NULL WHERE id = ?").run(chatId);
         store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
@@ -582,7 +631,7 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
           projectId: chat.projectId,
           taskId,
           kind: "landed",
-          data: { chatId, title: chat.title, landingId: id, mergeCommit: made.mergeCommit, branch, files: made.files.length, ...(chat.undoOf ? { undoes: chat.undoOf } : {}) },
+          data: { chatId, title: chat.title, landingId: id, mergeCommit: made.mergeCommit, branch, files: made.files.length, ...(made.autoLanded.length ? { autoLanded: made.autoLanded, note: made.note } : {}), ...(chat.undoOf ? { undoes: chat.undoOf } : {}) },
         });
         return { ok: true, landing: made };
       }
@@ -780,6 +829,13 @@ export function landingRoutes(route: RouteFn, store: Store, config: Config, opts
   route("GET", "/v1/projects/:id/landings", ["app"], (_r, _b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
     return { landings: landings(store, p.id), queue: landingQueue(store, p.id) };
+  });
+  /** How files on Ship's risky list land: "auto" (the default) or "wait" for his OK. His devices only. */
+  route("GET", "/v1/landing/settings", ["app"], () => ({ riskyLanding: riskyLanding(store) }));
+  route("PUT", "/v1/landing/settings", ["app"], (_r, b) => {
+    if (b?.riskyLanding !== "auto" && b?.riskyLanding !== "wait") fail(400, 'riskyLanding must be "auto" or "wait"');
+    setRiskyLanding(store, b.riskyLanding);
+    return { riskyLanding: riskyLanding(store) };
   });
   route("GET", "/v1/landings/:id", ["app"], (_r, _b, p) => landing(store, p.id) ?? fail(404, "no such landing"));
   /** Undo, from his devices only: a revert of the landing, landed through the same queue and gates. */

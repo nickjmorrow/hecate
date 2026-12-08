@@ -192,6 +192,10 @@ export interface Landing {
   undoneBy: string | null;
   /** For an Undo's own landing: the landing it undid. */
   undoes: string | null;
+  /** Files on Ship's risky list that landed without waiting for his OK (his setting "land automatically"), each with why it is on the list. */
+  autoLanded: { file: string; why: string }[];
+  /** The landing's note for the row: names each of those files and why, or null when none landed that way. */
+  note: string | null;
 }
 
 /** Who a task's commit is by, and how it is signed: the repo's own settings, read before the agent ran. */

@@ -184,6 +184,27 @@
                     .background(UpdatesLook.card, in: RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous).strokeBorder(UpdatesLook.subtleBorder))
                 }
+                section("Landing") {
+                    HStack(alignment: .top, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(RiskyLandingText.title).font(LookA.text(14, .medium)).foregroundStyle(LookA.ink)
+                            Text(store.riskyLandAuto ? RiskyLandingText.on : RiskyLandingText.off)
+                                .lookAText(12, line: 17).foregroundStyle(LookA.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(RiskyLandingText.help)
+                                .lookAText(12, line: 17).foregroundStyle(LookA.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        SwitchA(on: store.riskyLandAuto, label: RiskyLandingText.label) {
+                            Task { await store.setRiskyLanding(auto: !store.riskyLandAuto) }
+                        }
+                        .padding(.top, 2)
+                    }
+                    .padding(.horizontal, 15).padding(.vertical, 14)
+                    .background(UpdatesLook.card, in: RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous).strokeBorder(UpdatesLook.subtleBorder))
+                }
                 section("Your rules and skills", sub: "~/.claude") { OwnerSetupCardA() }
                 section("Recent updates") {
                     VStack(spacing: 0) {
@@ -208,6 +229,7 @@
             .task {
                 await store.refresh()
                 await store.loadOwnerSetup()
+                await store.loadRiskyLanding()
             }
         }
 
