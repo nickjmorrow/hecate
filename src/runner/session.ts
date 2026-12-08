@@ -21,9 +21,10 @@ import {
 import { DONE_CHECK_TRIES, type GitStep, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { joinReasons } from "../shared/sentences.ts";
 import { commitDiff, taskDiff } from "./diff.ts";
+import { runParts, runViaChecksUser } from "./checksuser.ts";
 import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, ownerHasSwiftMarker, type DependencySetup, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
-import { changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, unknownBaseline, runCheck, notRunReason, notRunText, splitCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
+import { CHECK_TIMEOUT_MS, changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, unknownBaseline, runCheck, notRunReason, notRunText, splitCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
@@ -1314,7 +1315,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       // What of the check couldn't run here (a chat's check that builds Swift): decided from the command, never by running it.
       const notRun: string[] = [];
-      const det = await projectCheck(worker.id, baseline, judged, notRun);
+      const det = await projectCheck(worker.id, baseline, judged, notRun, tree && { tree, commit: frozen?.commit ?? start.commit ?? "" });
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);
         return;
@@ -1343,10 +1344,11 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         }
         if (at === null) return;
         const split = inClone ? splitOwn(task.spec.acceptance) : { run: task.spec.acceptance, left: [] };
-        const why = notRunText("the brief's acceptance command", task.spec.acceptance, split);
+        const parts = await runSplit(split, at, tree && { tree, commit: frozen?.commit ?? start.commit ?? "" });
+        const why = notRunText("the brief's acceptance command", task.spec.acceptance, { run: split.run, left: parts.left });
         if (why) notRun.push(why);
-        const acc = split.run ? await runCheck({ command: split.run, projectPath: at, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone }) : null;
-        if (acc) result.checks.push({ name: "acceptance", command: split.run!, ok: acc.ok, output: acc.text, ...(acc.ms === undefined ? {} : { ms: acc.ms }) });
+        const acc = parts.check;
+        if (acc) result.checks.push({ name: "acceptance", command: acc.ran, ok: acc.ok, output: acc.text, ...(acc.ms === undefined ? {} : { ms: acc.ms }) });
       }
       // What didn't run, in its own field: the checks above hold only what ran (the part left out is never recorded as run).
       if (notRun.length) result.notRun = notRun;
@@ -1532,7 +1534,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
    * The project's own check, in the sandbox. If the worker deleted or cut lines from the files that define it, he
    * decides first whether it still counts; by default it does not, and the work is sent back.
    */
-  async function projectCheck(sessionId: string, baseline: { files: CheckFiles | null }, dir: string, notRun: string[]): Promise<{ ok: boolean; text: string; ms?: number; ran?: string } | null> {
+  async function projectCheck(sessionId: string, baseline: { files: CheckFiles | null }, dir: string, notRun: string[], judgedAs: { tree: JudgedTree; commit: string } | null = null): Promise<{ ok: boolean; text: string; ms?: number; ran?: string } | null> {
     if (!baseline.files) return null;
     const changed = weakenedCheckFiles(baseline.files, dir, checkedBy);
     if (changed.length) {
@@ -1579,10 +1581,23 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     }
     if (!project.checkCommand) return null;
     const split = inClone ? splitOwn(project.checkCommand) : { run: project.checkCommand, left: [] };
-    const why = notRunText("this project's check", project.checkCommand, split);
+    const parts = await runSplit(split, dir, judgedAs);
+    const why = notRunText("this project's check", project.checkCommand, { run: split.run, left: parts.left });
     if (why) notRun.push(why);
-    if (!split.run) return null;
-    return { ...(await runCheck({ command: split.run, projectPath: dir, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone })), ran: split.run };
+    return parts.check;
+  }
+
+  /**
+   * A check command already split (splitcheck.ts) and run in a judged checkout: what the check's own sandbox can run,
+   * as always; what builds Swift, as the checks user when it is installed and passes its preflight (checksuser.ts),
+   * and otherwise left out exactly as before (the caller reports `left` as not run).
+   */
+  function runSplit(split: { run: string | null; left: string[] }, dir: string, judgedAs: { tree: JudgedTree; commit: string } | null) {
+    return runParts(split, {
+      normal: (command) => runCheck({ command, projectPath: dir, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone }),
+      user: inClone && judgedAs ? (command) => runViaChecksUser({ command, dir, tree: judgedAs.tree, commit: judgedAs.commit, hubPort: s.hubPort, timeoutMs: CHECK_TIMEOUT_MS, signal: abort.signal }) : null,
+      unavailable: (why) => s.log(`[${project.id}] a check that builds Swift stays held: the checks user ${why}`),
+    });
   }
 
   /** A message as the session reads it: with the files he attached to it written into the project and named. */
