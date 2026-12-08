@@ -22,7 +22,7 @@ import { removeCopy } from "../src/runner/selfrepo.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { ALWAYS_WAITS, alwaysWaitsText, fileAlwaysWaits, landsAutomatically, plain, type AlwaysWaits } from "../src/runner/landwaits.ts";
 import { autoLandedNote, ensureRiskyLanding, riskyLanding } from "../src/hub/landing.ts";
-import { autoLandedUnseen, autoShip, requestShip, shipWarning, unconfirmed } from "../src/hub/ship.ts";
+import { autoLandedUnseen, autoShip, claimShip, requestShip, shipHooks, shipWarning, unconfirmed } from "../src/hub/ship.ts";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
 import { DEFAULTS } from "../src/hub/config.ts";
@@ -2774,8 +2774,7 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
     const row = (await t.landings()).landings[0];
     assert.deepEqual(row.autoLanded.map((x: any) => x.file).sort(), [".github/workflows/ci.yml", "scripts/release.sh"]);
     assert.match(row.note, /scripts\/release\.sh: /);
-    assert.match(row.note, /No check ran/, "the check can't have run the ship recipe's file: the note says so, though a check ran on the rest");
-    assert.match(row.note, /No check ran on the files the ship recipe runs; only the independent verifier read them\./);
+    assert.match(row.note, /The check doesn't test what the ship recipe does with these files\. Only the independent verifier read them\./);
     const unseen = (await autoLandedUnseen(t.h.store, "riskyrecipe")).map((w) => w.file).sort();
     assert.deepEqual(unseen, [".github/workflows/ci.yml", "scripts/release.sh"]);
     assert.ok((await shipWarning(t.h.store, task)).some((w) => w.file === "scripts/release.sh" && w.autoLanded && /confirm it in Ship/.test(w.why)), "Ship shows them to confirm");
@@ -2805,9 +2804,65 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
     const unknown = await unconfirmed(t.h.store, task, everyFile, undefined, again.map((w) => ({ file: w.file, landing: w.autoLanded!.landing, digest: w.autoLanded!.digest })));
     assert.equal(unknown.why, null);
     assert.deepEqual([...unknown.landings].sort(), [L1, "L2"].sort());
-    requestShip(t.h.store, task, "button", everyFile, {}, [L1]);
-    assert.deepEqual((await autoLandedUnseen(t.h.store, "riskyrecipe")).map((w) => w.autoLanded?.landing), ["L2"], "only the ids he sent are seen");
+    // Queueing is refused in its transaction when a landing is not covered by what he confirmed (L2 was not sent).
+    assert.throws(() => requestShip(t.h.store, task, "button", everyFile, {}, [L1]), /Something new landed/);
+    const queued = requestShip(t.h.store, task, "button", everyFile, {}, [L1, "L2"]);
+    assert.deepEqual(await autoLandedUnseen(t.h.store, "riskyrecipe"), [], "the ids he sent are seen");
+    // Seen is checked again when the ship runs: a landing arrives while it waits in the queue, so it does not run.
+    // (a landing needs a chat of its own)
+    const pool = [(await t.chat("Late 3")).id, (await t.chat("Late 4")).id, (await t.chat("Late 5")).id];
+    const late = (id: string, file = "scripts/release.sh") =>
+      t.h.store.db
+        .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES (?, 'riskyrecipe', ?, ?, 'late', ?, ?, ?, 'main', '[]', ?, 1)")
+        .run(id, pool.shift()!, task, row.mergeCommit, "f".repeat(40), "a".repeat(40), JSON.stringify([{ file, why: "runs when the project ships" }]));
+    late("L3", "Makefile");
+    assert.equal(claimShip(t.h.store), null, "a ship queued before a landing does not run after it");
+    const after = t.h.store.db.prepare("SELECT state, note FROM ships WHERE id = ?").get(queued.id) as { state: string; note: string };
+    assert.equal(after.state, "refused");
+    assert.match(after.note, /Makefile.*landed after this ship was queued/);
+    // A landing mid-merge (only its journal is written) is unseen too: a ship queued over it is not claimed.
+    t.h.store.db.prepare("UPDATE landings SET undone_by = ? WHERE id = 'L3'").run(L1);
+    t.h.store.db.prepare("UPDATE chats SET land_before = ? WHERE id = ?").run(JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["Makefile"], autoLanded: [{ file: "Makefile", why: "runs when the project ships" }] }), other.id);
+    assert.ok((await autoLandedUnseen(t.h.store, "riskyrecipe")).some((w) => w.autoLanded?.landing === `pending:${other.id}`), "a journal counts as unseen");
+    t.h.store.db.prepare("UPDATE ships SET state = 'queued', note = NULL, finished_at = NULL WHERE id = ?").run(queued.id);
+    assert.equal(claimShip(t.h.store), null, "a landing in progress stops a queued ship");
+    // The journal also refuses a button POST, which can't confirm a landing that has no id yet.
+    const sheet = (await shipWarning(t.h.store, task)).filter((w) => w.autoLanded);
+    t.h.store.db.prepare("UPDATE ships SET state = 'failed' WHERE id = ?").run(queued.id);
+    const mid = await unconfirmed(t.h.store, task, sheet.map((w) => w.file), undefined, sheet.map((w) => ({ file: w.file, landing: w.autoLanded!.landing, digest: w.autoLanded!.digest })));
+    assert.match(mid.why ?? "", /still being merged/);
+    t.h.store.db.prepare("UPDATE chats SET land_before = NULL WHERE id = ?").run(other.id);
+    // Races between the read and the transaction. A button POST: everything on the sheet is confirmed, then a landing arrives.
+    t.h.store.db.prepare("UPDATE ships SET state = 'failed' WHERE project_id = 'riskyrecipe'").run();
+    const nowSheet = (await shipWarning(t.h.store, task)).filter((w) => w.autoLanded);
+    assert.equal(nowSheet.length, 0, "everything was seen by the confirmed ship");
+    const before = (t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE project_id = 'riskyrecipe'").get() as { n: number }).n;
+    shipHooks.afterRead = () => {
+      shipHooks.afterRead = undefined;
+      late("L4");
+    };
+    const racedPost = await t.h.app("POST", `/v1/tasks/${task}/ship`, { confirmed: (await shipWarning(t.h.store, task)).map((w) => w.file), seen: [] });
+    assert.equal(racedPost.status, 409, JSON.stringify(racedPost.body));
+    assert.match(racedPost.body.error ?? JSON.stringify(racedPost.body), /Something new landed/);
+    assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE project_id = 'riskyrecipe'").get() as { n: number }).n, before, "the POST that raced a landing queued nothing");
+    // Auto-ship, on another task of the project with nothing risky of its own: a landing between its read and its queueing.
+    const b2 = await t.chat("A plain note");
+    const plainTask = await t.build(b2.id, "a note", "NOTES.md");
+    await t.waitState(b2.id, ["landed"], 400_000);
+    // He has seen everything so far (a ship he confirmed, recorded as failed), so auto-ship's own read finds nothing.
+    t.h.store.db
+      .prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('seen-all', ?, 'riskyrecipe', 'button', 'failed', '[]', ?)")
+      .run(task, JSON.stringify({ files: [], digests: {}, landings: ["L1", L1, "L2", "L3", "L4"] }));
+    assert.deepEqual(await autoLandedUnseen(t.h.store, "riskyrecipe"), []);
+    shipHooks.afterRead = () => {
+      shipHooks.afterRead = undefined;
+      late("L5");
+    };
+    const raced = await autoShip(t.h.store, plainTask);
+    assert.equal(raced?.state, "refused", "a landing between the read and the queueing refuses auto-ship");
+    assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE task_id = ? AND state = 'queued'").get(plainTask) as { n: number }).n, 0);
   } finally {
+    shipHooks.afterRead = undefined;
     await t.stop();
   }
 });

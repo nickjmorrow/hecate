@@ -1037,8 +1037,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       if (checkedBy) {
         // A catch-up: from commits only, the recorded one with his tip it brought in over it (the merge itself may not be
         // committed yet). An Undo's revert has no tip of his: the clone as the step left it, which a new turn had cleared first.
-        const files = task.gitStep.op === "catch_up" && state.start.commit ? await readCheckFilesAt(s, project.path, [state.start.commit, step.base], checkedBy) : null;
-        state.checkFiles = toPairs(files ?? readCheckFiles(project.path, checkedBy));
+        // If git can't show those commits the baseline says so and he is asked; it never falls back to the working tree
+        // there. The working tree is read only with no recorded commit to read (an Undo's revert).
+        const files = task.gitStep.op === "catch_up" && state.start.commit ? await readCheckFilesAt(s, project.path, [state.start.commit, step.base], checkedBy) : readCheckFiles(project.path, checkedBy);
+        state.checkFiles = toPairs(files);
       }
     }
     state.interrupted = false;
@@ -1659,7 +1661,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     const start = await startPoint(s, project.path);
     // In a chat's clone the baseline is Hecate's recorded commit (HEAD was pinned to it), not the working tree: whatever a
     // failed turn left uncommitted there is not part of it. In his folder the working tree is the baseline, his edits included.
-    const files = checkedBy ? ((inClone && start.commit ? await readCheckFilesAt(s, project.path, [start.commit], checkedBy) : null) ?? readCheckFiles(project.path, checkedBy)) : null;
+    // A failed read of the recorded commit is not retried against the working tree (see readCheckFilesAt): he is asked.
+    const files = checkedBy ? (inClone && start.commit ? await readCheckFilesAt(s, project.path, [start.commit], checkedBy) : readCheckFiles(project.path, checkedBy)) : null;
     // The identity is read by git outside the sandbox: in a copy, only from its own .git.
     if (start.commit !== null) copyGitOwn();
     // A chat's clone holds no edits of his: whatever differs from Hecate's last commit there (an earlier turn's work,

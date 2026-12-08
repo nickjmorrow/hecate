@@ -115,7 +115,7 @@ export function autoLandedNote(list: { file: string; why: string }[], checked = 
   const how = !checked
     ? " No check ran on this work; only the independent verifier read it."
     : list.some((f) => /ship recipe runs/.test(f.why))
-      ? " No check ran on the files the ship recipe runs; only the independent verifier read them."
+      ? " The check doesn't test what the ship recipe does with these files. Only the independent verifier read them."
       : "";
   const note = `Landed without waiting for your OK, as your setting says.${how} ${shown}${list.length > NOTE_NAMES ? `; and ${list.length - NOTE_NAMES} more (tap the row to see all of them)` : ""}`;
   return note.length > 1500 ? `${note.slice(0, 1499)}…` : note;

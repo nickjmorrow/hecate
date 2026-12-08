@@ -524,10 +524,10 @@ let inboxJSON = """
 }
 
 @Test func theLandingDetailEscapesTheTitleAndSaysWhenNoCheckRanOnTheRecipesFiles() throws {
-    let json = #"{"id":"l9","title":"Fix\u202Ethe thing","files":[],"undoneBy":null,"undoChatId":null,"note":"Landed without waiting for your OK, as your setting says. No check ran on the files the ship recipe runs; only the independent verifier read them. a.sh: x","autoLanded":[]}"#
+    let json = #"{"id":"l9","title":"Fix\u202Ethe thing","files":[],"undoneBy":null,"undoChatId":null,"note":"Landed without waiting for your OK, as your setting says. The check doesn't test what the ship recipe does with these files. Only the independent verifier read them. a.sh: x","autoLanded":[]}"#
     let m = LandingDetailModel(record: try HubJSON.decoder.decode(LandingRecord.self, from: Data(json.utf8)))
     #expect(m.heading == "Landed: Fix\\u{202e}the thing")
-    #expect(m.noCheckLine == "No check ran on the files the ship recipe runs; only the independent verifier read them.")
+    #expect(m.noCheckLine == "The check doesn't test what the ship recipe does with these files. Only the independent verifier read them.")
 }
 
 @Test func theLandingDetailWritesOutInvisibleLookAlikesAndDoublesABackslash() {

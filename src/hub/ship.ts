@@ -200,6 +200,9 @@ export function requestShip(store: Store, taskId: string, trigger: Ship["trigger
     const why = cannotShip(store, taskId);
     if (why) fail(why === "no such task" ? 404 : 409, why);
     const task = store.task(taskId)!;
+    // The last look, in the transaction that queues it: anything auto-landed (or landing now) that this ship's confirmation
+    // does not cover arrived after the warning was read.
+    if (unseenLandings(store, task.projectId).some((l) => !landings.includes(l.id))) fail(409, "Something new landed since the Ship sheet was opened, so nothing was shipped: look again at what landed.");
     const id = randomUUID();
     store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan, confirmed) VALUES (?, ?, ?, ?, ?, ?)").run(id, taskId, task.projectId, trigger, JSON.stringify(recipe(store, task.projectId).steps), JSON.stringify({ files: confirmed, digests, landings }));
     return ship(store, id)!;
@@ -352,8 +355,25 @@ export function unseenLandings(store: Store, projectId: string): { id: string; m
     const files = (Array.isArray(list) ? list : []).filter((x) => typeof x?.file === "string").map((x) => ({ file: String(x.file), why: String(x.why ?? "") }));
     if (files.length) out.push({ id: r.id, merge: r.merge_commit, files });
   }
+  // A landing under way (its journal is written, the landing is not recorded yet) counts as unseen too: its files are
+  // about to be in his folder, and a ship that ran now could run them. It has no landing id yet, so it can't be confirmed.
+  for (const c of store.db.prepare("SELECT id, land_before FROM chats WHERE project_id = ? AND land_before IS NOT NULL ORDER BY rowid").all(projectId) as { id: string; land_before: string }[]) {
+    try {
+      const j = JSON.parse(c.land_before) as { merge?: unknown; autoLanded?: unknown };
+      const files = (Array.isArray(j.autoLanded) ? j.autoLanded : []).filter((x) => typeof x?.file === "string").map((x) => ({ file: String(x.file), why: String(x.why ?? "") }));
+      if (files.length) out.push({ id: `${PENDING}${c.id}`, merge: typeof j.merge === "string" ? j.merge : "", files });
+    } catch {
+      continue;
+    }
+  }
   return out;
 }
+
+/** The id prefix of a landing still being merged (see unseenLandings). */
+const PENDING = "pending:";
+
+/** Test seam: runs after a ship's warning is read and before the transaction that queues it (the race the checks inside the transaction close). */
+export const shipHooks: { afterRead?: () => void } = {};
 
 /**
  * The unseen auto-landed files as Ship warnings: one entry for each file of each landing, with the landing's id and the
@@ -444,6 +464,9 @@ export async function unconfirmed(store: Store, taskId: string, confirmed: unkno
   if (shown.size !== sent.size || [...shown].some((k) => !sent.has(k))) {
     return { why: "Something new landed since the Ship sheet was opened, so nothing was shipped: look again at what landed.", digests, landings: [], changed: true };
   }
+  if (warning.some((w) => w.autoLanded?.landing.startsWith(PENDING))) {
+    return { why: "A landing is still being merged, so nothing was shipped: try again when it has finished.", digests, landings: [], changed: true };
+  }
   // Only the landings he was shown and confirmed are marked as seen.
   const landings = [...new Set(warning.filter((w) => w.autoLanded && ok.has(w.file)).map((w) => w.autoLanded!.landing))];
   if (!open.length) return { why: null, digests, landings };
@@ -500,6 +523,7 @@ async function autoShipChecked(store: Store, taskId: string, projectId: string):
   // A task a schedule started never ships on its own: nobody was there to ask for it.
   const scheduled = store.db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'task_queued' AND json_extract(data, '$.schedule') IS NOT NULL").get(taskId) !== undefined;
   const warning = scheduled ? [] : (await shipWarning(store, taskId)).filter((w) => !w.warnOnly);
+  shipHooks.afterRead?.();
   // The queueing and the last look at what landed on the setting are one transaction (the git reads above can't be inside
   // it): a landing reported meanwhile refuses this ship too.
   return store.tx(() => {
@@ -527,6 +551,16 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
       .get() as Row | undefined;
     if (!r) return null;
     const s = toShip(r);
+    // Seen is checked when the ship runs, not only when it was queued: a ship that waited behind another may run a file
+    // that landed (or is landing) after he confirmed. unseenLandings leaves out the landings this ship's confirmation
+    // covers; anything else means it must not run, and he looks again (Ship asks him afresh).
+    const stale = unseenLandings(store, s.projectId);
+    if (stale.length) {
+      const note = `Not run: ${warningWords(stale.flatMap((l) => l.files.map((f) => ({ file: f.file, why: "landed without your OK on your setting" }))))} landed after this ship was queued; open Ship to see it and confirm again.`;
+      store.db.prepare("UPDATE ships SET state = 'refused', note = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(note, s.id);
+      store.addEvent({ projectId: s.projectId, taskId: s.taskId, kind: "ship_refused", data: { shipId: s.id, trigger: s.trigger, note } });
+      return null;
+    }
     const project = store.project(s.projectId)!;
     const done = passedDone(store, s.taskId) ?? {};
     const rec = recipe(store, s.projectId);
@@ -639,6 +673,7 @@ export function shipRoutes(route: RouteFn, store: Store): void {
       const now = await gitMetaSnapshot(project(task.projectId).path).catch((e) => fail(409, `The project's .git couldn't be read (${String(e instanceof Error ? e.message : e).slice(0, 100)}), so nothing was shipped.`));
       const { why, digests, landings } = await unconfirmed(store, p.id, b?.confirmed, now, b?.seen);
       if (why) fail(409, why);
+      shipHooks.afterRead?.();
       return store.tx(() => {
         const s = requestShip(store, p.id, "button", Array.isArray(b?.confirmed) ? b.confirmed.filter((f: unknown): f is string => typeof f === "string") : [], digests, landings);
         approveGitMeta(store, task.projectId, now);

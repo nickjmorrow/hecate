@@ -112,22 +112,33 @@ export function readCheckFiles(projectPath: string, command: string): CheckFiles
 /**
  * The check files as the given commits hold them, never the working tree: a later commit's files win over an earlier one's
  * (a chat's recorded commit, then his tip a catch-up brought in). What an earlier failed turn left uncommitted in the
- * folder is then not part of the baseline. Null when git can't say, and the caller falls back to the working tree.
+ * folder is then not part of the baseline.
+ *
+ * It fails closed. When git can't say (a listing or a blob that fails or hits the size limit, a bad commit id), the
+ * baseline says so and the check files are reported as changed, so he is asked; the working tree is never the fallback
+ * here, because that is the very text a worker may have just edited. The working tree is the baseline only where there
+ * is no recorded commit at all (his own folder, an Undo), and the caller reads it then.
  */
-export async function readCheckFilesAt(s: { privatePaths: string[]; hubPort: number }, projectPath: string, commits: string[], command: string): Promise<CheckFiles | null> {
+export const UNREADABLE = "\0hecate: the earlier text of this file could not be read";
+export const BASELINE_UNKNOWN = "(the check files as they were)";
+
+export async function readCheckFilesAt(s: { privatePaths: string[]; hubPort: number }, projectPath: string, commits: string[], command: string): Promise<CheckFiles> {
+  const unknown = (): CheckFiles => ({ run: new Map([[BASELINE_UNKNOWN, UNREADABLE]]), tests: new Map() });
   const git = gitIn(s, projectPath);
   const all = new Map<string, string>();
   const words = command.split(/[\s;&|()<>'"]+/).filter((w) => w && !w.startsWith("-") && !w.startsWith("/") && !w.includes("..")).map((w) => normalize(w));
   for (const commit of commits) {
-    if (!/^[0-9a-f]{7,64}$/.test(commit)) return null;
+    if (!/^[0-9a-f]{7,64}$/.test(commit)) return unknown();
     const listed = await git(["ls-tree", "-r", "-z", "--name-only", commit], 32 << 20);
-    if (!listed.ok) return null;
+    if (!listed.ok) return unknown();
     for (const rel of listed.stdout.split("\0")) {
       if (!rel || rel.split("/").some((seg) => SKIP.includes(seg))) continue;
       const wanted = RUN_FILES.some((g) => matchesGlob(rel, g)) || TEST_FILES.some((g) => matchesGlob(rel, g)) || words.includes(rel);
       if (!wanted) continue;
       const blob = await git(["show", `${commit}:${rel}`], 8 << 20);
-      if (blob.ok) all.set(rel, blob.stdout);
+      // A blob that can't be shown whole is kept as unreadable (never dropped, which would make it a "new file"): the
+      // file counts as changed whatever it holds now.
+      all.set(rel, blob.ok ? blob.stdout : UNREADABLE);
     }
   }
   const run = new Map<string, string>();
@@ -155,6 +166,8 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** package.json fields that change nothing a check runs. Any other change to a package.json counts. */
 const INERT_PACKAGE_FIELDS = new Set(["name", "version", "description", "keywords", "author", "contributors", "license", "homepage", "repository", "bugs", "funding", "private"]);
 
+const WORKSPACE_SELECTOR = /(?:^|\s)(?:-w\b|-ws\b|--workspaces?\b|--filter\b|-F\b|--scope\b|--include-dependencies\b)|\byarn\s+workspaces?\b|\blerna\b|\bnx\b|\bturbo\b/;
+
 /** A JSON value with its keys sorted, so two spellings of one value compare equal. */
 function canonical(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(canonical);
@@ -163,20 +176,23 @@ function canonical(v: unknown): unknown {
 }
 
 /** What a package.json says apart from its inert fields; null when it can't be read as an object. */
-function packageCore(text: string): string | null {
+function packageCore(text: string, inert: Set<string>): string | null {
   try {
     const v = JSON.parse(text) as unknown;
     if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-    return JSON.stringify(canonical(Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !INERT_PACKAGE_FIELDS.has(k)))));
+    return JSON.stringify(canonical(Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !inert.has(k)))));
   } catch {
     return null;
   }
 }
 
 /** Whether a package.json (absent before: `old` is "{}") changed in anything but the inert fields; one that can't be read counts as changed. */
-function packageChanged(old: string, now: string): boolean {
-  const a = packageCore(old);
-  const b = packageCore(now);
+function packageChanged(old: string, now: string, command = ""): boolean {
+  // `name` is what a workspace selector (-w, --workspace, pnpm --filter, yarn workspace, lerna --scope) picks by, so when
+  // the check command selects a workspace a rename changes what runs.
+  const inert = WORKSPACE_SELECTOR.test(command) ? new Set([...INERT_PACKAGE_FIELDS].filter((f) => f !== "name")) : INERT_PACKAGE_FIELDS;
+  const a = packageCore(old, inert);
+  const b = packageCore(now, inert);
   return a === null || b === null || a !== b;
 }
 
@@ -192,7 +208,7 @@ const MANIFESTS: [RegExp, RegExp][] = [
 /** Why a new file that matches RUN_FILES can change what the check runs, or null when it can't. */
 function newRunFileWhy(rel: string, text: string, command: string): string | null {
   const base = rel.split("/").pop()!;
-  if (base === "package.json") return packageChanged("{}", text) ? "it decides what npm runs (scripts, test config, dependencies)" : null;
+  if (base === "package.json") return packageChanged("{}", text, command) ? "it decides what npm runs (scripts, test config, dependencies)" : null;
   if (/^(conftest\.py|pytest\.ini|\.mocharc.*|\.nycrc.*|\.babelrc.*|karma\.conf\..*|vitest\.workspace\..*)$/.test(base) || /^(jest|vitest|vite|babel|playwright|cypress|karma)\.config\./.test(base)) return "it is test-runner config";
   if (/^(pyproject\.toml|setup\.cfg|tox\.ini)$/.test(base) && /pytest/.test(text)) return "it configures pytest";
   if (/^(Makefile|justfile)$/.test(base) && /\b(make|just)\b/.test(command)) return "the check runs it";
@@ -204,6 +220,8 @@ function newRunFileWhy(rel: string, text: string, command: string): string | nul
 /** Check files the worker deleted, changed, or (for tests) cut, reworded or added a skip or early exit to. */
 export function weakenedCheckFiles(before: CheckFiles, projectPath: string, command = ""): string[] {
   const found: string[] = [];
+  // The baseline could not be read from git (see readCheckFilesAt): nothing can be compared, so he is asked.
+  if (before.run.has(BASELINE_UNKNOWN)) return ["the check files as they were before this turn could not be read, so none can be compared"];
   const current = (rel: string) => {
     try {
       return readFileSync(join(projectPath, rel), "utf8");
@@ -215,8 +233,9 @@ export function weakenedCheckFiles(before: CheckFiles, projectPath: string, comm
   for (const [rel, old] of before.run) {
     const now = current(rel);
     if (now === null || now === old) continue;
-    // package.json decides what the check runs only through the scripts the check command uses (test and the like).
-    if (rel.split("/").pop() === "package.json" && !packageChanged(old, now)) continue;
+    // A package.json that changed only in its inert fields (version, description, ...) runs the same; any other change
+    // counts, whichever script the check uses, because the scripts, test config and dependencies all feed it.
+    if (rel.split("/").pop() === "package.json" && !packageChanged(old, now, command)) continue;
     found.push(`${rel} (changed; it decides what the check runs)`);
   }
   // Files that weren't there before. A new file is asked about only when it can change what the project's check command
@@ -315,7 +334,7 @@ export interface Sandboxed {
 export async function sandboxedExec(
   argv: string[],
   x: Sandboxed & { timeoutMs: number; maxBuffer: number; env?: Record<string, string>; collectShots?: (dir: string) => Promise<void>; sweep?: boolean },
-): Promise<{ ok: boolean; code: number | null; out: string; stdout: string }> {
+): Promise<{ ok: boolean; code: number | null; out: string; stdout: string; truncated: boolean }> {
   const tmp = mkdtempSync(join(tmpdir(), "hecate-check-"));
   // Screenshots: an empty folder in the writable temp area, named in HECATE_SHOTS and read before the area is removed.
   const shots = x.collectShots ? join(tmp, "shots") : null;
@@ -337,11 +356,17 @@ export async function sandboxedExec(
   };
   let stdout = "";
   let out = "";
+  // Output past maxBuffer is dropped; `truncated` says so, because what was kept is then not the whole of it.
+  let truncated = false;
   const take = (chunk: Buffer, isOut: boolean) => {
-    if (out.length > x.maxBuffer) return;
+    if (out.length > x.maxBuffer) {
+      truncated = true;
+      return;
+    }
     const s = chunk.toString();
     out += s;
     if (isOut) stdout += s;
+    if (out.length > x.maxBuffer) truncated = true;
   };
   child.stdout.on("data", (c) => take(c, true));
   child.stderr.on("data", (c) => take(c, false));
@@ -357,7 +382,7 @@ export async function sandboxedExec(
       });
     });
     if (shots) await x.collectShots!(shots).catch(() => undefined);
-    return { ok: code === 0, code, out, stdout };
+    return { ok: code === 0, code, out, stdout, truncated };
   } finally {
     clearTimeout(timer);
     x.signal?.removeEventListener("abort", killGroup);
@@ -593,9 +618,12 @@ const hashFile = (path: string) => {
   }
 };
 
+/** Git in the sandbox. Output that hit the buffer limit is a failure, never a short read that looks whole. */
 export function gitIn(s: { privatePaths: string[]; hubPort: number }, path: string, env: Record<string, string> = {}) {
-  return (args: string[], maxBuffer = 8 << 20) =>
-    sandboxedExec(["/usr/bin/git", ...SAFE_GIT, "-c", "core.quotePath=false", ...args], { projectPath: path, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 60_000, maxBuffer, env: { ...GIT_ENV, ...env } });
+  return async (args: string[], maxBuffer = 8 << 20) => {
+    const r = await sandboxedExec(["/usr/bin/git", ...SAFE_GIT, "-c", "core.quotePath=false", ...args], { projectPath: path, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 60_000, maxBuffer, env: { ...GIT_ENV, ...env } });
+    return r.truncated ? { ...r, ok: false } : r;
+  };
 }
 
 /** Files that differ from `since` (committed, staged, unstaged, new or deleted); null if git could not say. Renames count as both paths. */

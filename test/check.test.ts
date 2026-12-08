@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
+import { BASELINE_UNKNOWN, changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
 
 function scratch() {
   const base = mkdtempSync(join(tmpdir(), "hecate-check-test-"));
@@ -316,7 +316,58 @@ test("the baseline of a chat's turn is the recorded commit, not the working tree
     assert.ok(both);
     assert.deepEqual([...both.run.keys()].sort(), ["package.json", "tests/conftest.py"]);
     assert.match(both.run.get("package.json")!, /--x/);
-    assert.equal(await readCheckFilesAt(env, s.project, ["not-a-commit"], "npm test"), null);
+    // A commit git can't read fails closed: the baseline says so and everything is flagged, never the working tree.
+    const bad = await readCheckFilesAt(env, s.project, ["not-a-commit"], "npm test");
+    assert.ok(bad.run.has(BASELINE_UNKNOWN));
+    assert.equal(weakenedCheckFiles(bad, s.project, "npm test").length, 1);
+  } finally {
+    s.done();
+  }
+});
+
+test("a baseline file over the read limit, or one git can't show, is flagged, not dropped or cut short", async () => {
+  const s = scratch();
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: s.project, encoding: "utf8" });
+  try {
+    git("init", "-q");
+    mkdirSync(join(s.project, "tests"), { recursive: true });
+    // Assertions at the top, padded with comments past the 8 MB read limit; the next turn guts what is below the cut.
+    const padded = "assert.ok(1);\n" + "// pad pad pad pad pad pad pad pad pad pad pad pad pad pad\n".repeat(160_000) + "assert.equal(2, 2);\n";
+    assert.ok(padded.length > 8 << 20);
+    writeFileSync(join(s.project, "tests/big.test.ts"), padded);
+    writeFileSync(join(s.project, "tests/b.test.ts"), "assert.ok(1);\n");
+    git("add", "-A");
+    git("commit", "-qm", "recorded");
+    const recorded = git("rev-parse", "HEAD").trim();
+    const env = { privatePaths: [s.priv], hubPort: 1 };
+    const before = await readCheckFilesAt(env, s.project, [recorded], "npm test");
+    writeFileSync(join(s.project, "tests/big.test.ts"), "assert.ok(1);\n");
+    assert.deepEqual(weakenedCheckFiles(before, s.project, "npm test"), ["tests/big.test.ts (existing lines changed or removed)"], "the over-limit file is flagged, not read as a short prefix");
+    // The same file with its text restored is flagged too: an unreadable earlier text can't be vouched for.
+    writeFileSync(join(s.project, "tests/big.test.ts"), padded);
+    assert.deepEqual(weakenedCheckFiles(before, s.project, "npm test"), ["tests/big.test.ts (existing lines changed or removed)"]);
+    // A blob git can't show: kept as unreadable, so the file is flagged and not taken for a new one.
+    const blob = git("rev-parse", `${recorded}:tests/b.test.ts`).trim();
+    rmSync(join(s.project, ".git/objects", blob.slice(0, 2), blob.slice(2)));
+    const missing = await readCheckFilesAt(env, s.project, [recorded], "npm test");
+    assert.ok(missing.tests.has("tests/b.test.ts"), "kept, not dropped");
+    assert.deepEqual(weakenedCheckFiles(missing, s.project, "npm test"), ["tests/b.test.ts (existing lines changed or removed)", "tests/big.test.ts (existing lines changed or removed)"].sort());
+  } finally {
+    s.done();
+  }
+});
+
+test("a package name is inert unless the check command selects a workspace", () => {
+  const s = scratch();
+  try {
+    writeFileSync(join(s.project, "package.json"), JSON.stringify({ name: "app", scripts: { test: "true" } }));
+    const rename = () => writeFileSync(join(s.project, "package.json"), JSON.stringify({ name: "other", scripts: { test: "true" } }));
+    for (const [command, flagged] of [["npm test", false], ["npm test -w app", true], ["npm run test --workspace=app", true], ["pnpm --filter app test", true], ["yarn workspace app test", true], ["lerna run test --scope app", true]] as const) {
+      writeFileSync(join(s.project, "package.json"), JSON.stringify({ name: "app", scripts: { test: "true" } }));
+      const before = readCheckFiles(s.project, command);
+      rename();
+      assert.equal(weakenedCheckFiles(before, s.project, command).length, flagged ? 1 : 0, command);
+    }
   } finally {
     s.done();
   }

@@ -38,7 +38,7 @@ struct LandingDetailModel: Equatable {
     /// Said plainly when only the verifier read the work (the hub's note carries it).
     var noCheckLine: String? {
         if record.note?.contains("No check ran on this work") == true { return "No check ran on this work; only the independent verifier read it." }
-        if record.note?.contains("No check ran on the files the ship recipe runs") == true { return "No check ran on the files the ship recipe runs; only the independent verifier read them." }
+        if record.note?.contains("The check doesn't test what the ship recipe does with these files.") == true { return "The check doesn't test what the ship recipe does with these files. Only the independent verifier read them." }
         return nil
     }
 
