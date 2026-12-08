@@ -16,3 +16,13 @@ test("blank reasons are dropped, trailing space trimmed, and a lone reason is un
 test("a reason ending in a closing quote after a stop counts as ended", () => {
   assert.equal(joinReasons(['It said "done."', "Next"]), 'It said "done." Next');
 });
+
+// The same cases are in the app's LiveFixesTests (verdictReasonsReadAsSentences); keep the two lists identical.
+test("no stop after a colon, comma, semicolon or backtick; multi-line reasons get it at the end of the last line", () => {
+  assert.equal(joinReasons(["It ran:", "ok"]), "It ran: ok");
+  assert.equal(joinReasons(["One,", "two"]), "One, two");
+  assert.equal(joinReasons(["One;", "two"]), "One; two");
+  assert.equal(joinReasons(["Ran `npm test`", "next"]), "Ran `npm test` next");
+  assert.equal(joinReasons(["It failed\nwith exit 1", "Next"]), "It failed\nwith exit 1. Next");
+  assert.equal(joinReasons(["Output:\nline", "Next"]), "Output:\nline. Next");
+});

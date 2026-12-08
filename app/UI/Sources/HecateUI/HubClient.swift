@@ -254,33 +254,28 @@ public enum Credentials {
 
     public static func save(_ p: Pairing) -> Result<Void, CredentialsError> {
         #if os(macOS)
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".hecate")
-        let file = dir.appending(path: "mac-app-token")
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        } catch { return .failure(.file(error.localizedDescription)) }
-        guard FileManager.default.createFile(atPath: file.path, contents: Data(p.token.utf8), attributes: [.posixPermissions: 0o600])
-        else { return .failure(.file("could not write ~/.hecate/mac-app-token")) }
-        UserDefaults.standard.set(p.hub.absoluteString, forKey: hubKey)
-        return .success(())
+        let result = PrivateTokenFile(url: FileManager.default.homeDirectoryForCurrentUser.appending(path: ".hecate/mac-app-token")).save(p.token)
         #else
         var result = storeToken(p.token, in: .system)
         #if DEBUG && targetEnvironment(simulator)
         // An unsigned simulator build has no keychain-access-groups entitlement, so the Keychain refuses it
         // (errSecMissingEntitlement). For that case only, debug simulator builds keep the token in a file in the app's
         // own sandbox. This block is compiled out of device and Release builds, which only ever use the Keychain.
-        if case .failure(.keychain(errSecMissingEntitlement)) = result { result = SimulatorTokenFile.save(p.token) }
+        if case .failure(.keychain(errSecMissingEntitlement)) = result { result = simulatorFile.save(p.token) }
+        #endif
         #endif
         if case .success = result { UserDefaults.standard.set(p.hub.absoluteString, forKey: hubKey) }
         return result
-        #endif
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static var simulatorFile: PrivateTokenFile { PrivateTokenFile(url: URL.applicationSupportDirectory.appending(path: "hecate-simulator-token")) }
+    #endif
 
     public static func load() -> (URL, String)? {
         guard let s = UserDefaults.standard.string(forKey: hubKey), let url = URL(string: s) else { return nil }
         #if os(macOS)
-        let file = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".hecate/mac-app-token")
-        guard let data = FileManager.default.contents(atPath: file.path), let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else { return nil }
+        guard let token = PrivateTokenFile(url: FileManager.default.homeDirectoryForCurrentUser.appending(path: ".hecate/mac-app-token")).load() else { return nil }
         return (url, token)
         #else
         var query = tokenQuery
@@ -288,32 +283,41 @@ public enum Credentials {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         if case let (status, data?) = KeychainAPI.system.copy(query), status == errSecSuccess, let token = String(data: data, encoding: .utf8) { return (url, token) }
         #if DEBUG && targetEnvironment(simulator)
-        if let token = SimulatorTokenFile.load() { return (url, token) }
+        if let token = simulatorFile.load() { return (url, token) }
         #endif
         return nil
         #endif
     }
 }
 
-#if DEBUG && targetEnvironment(simulator)
-/// Debug simulator builds only (see Credentials.save): the token in a mode-600 file in the app's Application Support folder.
-enum SimulatorTokenFile {
-    static var url: URL { URL.applicationSupportDirectory.appending(path: "hecate-simulator-token") }
+/// A token kept in a file only its owner can read: created with mode 600 from the first byte (never world-readable, even
+/// for an instant), in a folder of mode 700. The Mac app uses it in ~/.hecate; debug simulator builds use it when the
+/// simulator's Keychain refuses an unsigned build.
+struct PrivateTokenFile {
+    var url: URL
 
-    static func save(_ token: String) -> Result<Void, CredentialsError> {
+    func save(_ token: String) -> Result<Void, CredentialsError> {
+        let dir = url.deletingLastPathComponent()
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(token.utf8).write(to: url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            return .success(())
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         } catch { return .failure(.file(error.localizedDescription)) }
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+        guard fd >= 0 else { return .failure(.file(String(cString: strerror(errno)))) }
+        defer { close(fd) }
+        // A file left by an older version may have looser permissions; the mode given to open() only applies on creation.
+        fchmod(fd, 0o600)
+        let bytes = Array(token.utf8)
+        guard write(fd, bytes, bytes.count) == bytes.count else { return .failure(.file(String(cString: strerror(errno)))) }
+        return .success(())
     }
 
-    static func load() -> String? {
-        FileManager.default.contents(atPath: url.path).flatMap { String(data: $0, encoding: .utf8) }
+    /// The token without surrounding whitespace; a missing, unreadable or empty file is no token.
+    func load() -> String? {
+        guard let data = FileManager.default.contents(atPath: url.path), let text = String(data: data, encoding: .utf8) else { return nil }
+        let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? nil : token
     }
 }
-#endif
 
 public struct MessageResult: Decodable, Sendable {
     public var taskId: String

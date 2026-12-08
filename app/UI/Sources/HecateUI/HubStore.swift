@@ -73,6 +73,8 @@ public final class HubStore {
     /// Keeps the token; the tests answer it.
     @ObservationIgnored var saveCredentials: (Pairing) -> Result<Void, CredentialsError> = Credentials.save
 
+    public func dismissPairError() { pairError = nil }
+
     /// Pairs only once the token is kept: a pairing that would be lost at the next launch is not claimed as done.
     public func pair(_ p: Pairing) {
         if case let .failure(error) = saveCredentials(p) {

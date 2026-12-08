@@ -245,6 +245,7 @@ enum PhoneChatLine {
     /// hub's numbers, the push switch and the pushed pages.
     struct PhoneMoreTab: View {
         @Environment(HubStore.self) private var store
+        @Environment(\.tabIsVisible) private var tabIsVisible
         @Binding var path: NavigationPath
         private var push = Push.shared
 
@@ -256,11 +257,11 @@ enum PhoneChatLine {
                                 notifications: Binding(get: { push.enabled }, set: { on in Task { await push.set(on) } }),
                                 note: push.note)
                     .toolbar(.hidden, for: .navigationBar)
-                    .task {
-                        store.graphWatchers += 1
+                    .task(id: tabIsVisible) {
+                        guard tabIsVisible else { return }
                         await store.loadGraph()
                     }
-                    .onDisappear { store.graphWatchers -= 1 }
+                    .watchesGraph()
                     .navigationDestination(for: AppTab.self) { tab in
                         switch tab {
                         case .graph: GraphView()
@@ -288,6 +289,7 @@ enum PhoneChatLine {
     /// as flat text; what it did as tool rows; the tasks it started and their questions under each request; the box.
     struct PhoneOrchestratorChat: View {
         @Environment(HubStore.self) private var store
+        @Environment(\.tabIsVisible) private var tabIsVisible
         let open: (String) -> Void
         private var draft: Binding<String> { Binding(get: { store.drafts[HubStore.orchestratorDraftKey] ?? "" }, set: { store.drafts[HubStore.orchestratorDraftKey] = $0.isEmpty ? nil : $0 }) }
 
@@ -322,13 +324,13 @@ enum PhoneChatLine {
             }
             .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy,
                             trailing: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed))
-            .task {
-                store.graphWatchers += 1
+            .task(id: tabIsVisible) {
+                guard tabIsVisible else { return }
                 await store.loadGraph()
                 await store.loadModels()
             }
-            .onChange(of: store.chat.count) { Task { await store.loadModels() } }
-            .onDisappear { store.graphWatchers -= 1 }
+            .onChange(of: store.chat.count) { if tabIsVisible { Task { await store.loadModels() } } }
+            .watchesGraph()
         }
 
         /// What it did for a request: its steps as tool rows, the tasks it started, and their open questions.
@@ -405,6 +407,7 @@ enum PhoneChatLine {
     /// Typing to a running agent hands it the message; with no task open the text starts a new one.
     struct PhoneProjectChat: View {
         @Environment(HubStore.self) private var store
+        @Environment(\.tabIsVisible) private var tabIsVisible
         let projectID: String
         @State private var feed = ConversationFeed()
         private var draft: Binding<String> {
@@ -426,8 +429,8 @@ enum PhoneChatLine {
                 }
             }
             .background(PhoneLook.window)
-            .task(id: "\(projectID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
-                guard let client = store.client else { return }
+            .task(id: "\(projectID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")-\(tabIsVisible)") {
+                guard tabIsVisible, let client = store.client else { return }
                 let seq = store.board?.seq ?? 0
                 let epoch = store.board?.epoch
                 let plan = feed.plan(project: projectID, boardSeq: seq, epoch: epoch)

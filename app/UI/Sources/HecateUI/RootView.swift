@@ -34,6 +34,10 @@ public struct RootView: View {
             }
         }
         .preferredColorScheme(.dark) // design B is a dark design (Look.swift)
+        .overlay(alignment: .top) {
+            // A pairing link that could not be kept, while already paired: the app goes on with the old pairing, and says so.
+            if store.isPaired, let problem = store.pairError { PairErrorBanner(message: problem) { store.dismissPairError() } }
+        }
         .onOpenURL { url in
             if let p = Pairing(url: url) { store.pair(p) } else if let t = AppTab(url: url) {
                 tab = t
@@ -64,6 +68,8 @@ public struct RootView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            // A deep link can change the tab with a composer focused; its keyboard must not stay up over the new tab.
+            .onChange(of: phoneTab) { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in setKeyboard(true) }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in setKeyboard(false) }
         }
@@ -72,6 +78,7 @@ public struct RootView: View {
         private func keptAlive(_ tab: PhoneTab, @ViewBuilder _ content: () -> some View) -> some View {
             let selected = phoneTab == tab
             return content()
+                .environment(\.tabIsVisible, selected)
                 .opacity(selected ? 1 : 0)
                 .allowsHitTesting(selected)
                 .accessibilityHidden(!selected)
@@ -102,5 +109,23 @@ public enum AppTab: String, Hashable, Sendable {
               let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "tab" })?.value
         else { return nil }
         self.init(rawValue: name)
+    }
+}
+
+/// Says a pairing could not be saved, over the app that is already paired. Tap to dismiss.
+struct PairErrorBanner: View {
+    let message: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        Button(action: dismiss) {
+            Text(message).font(.footnote).multilineTextAlignment(.leading).foregroundStyle(.white)
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(ThemeColor.danger.opacity(0.85), in: .rect(cornerRadius: Radius.control, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12).padding(.top, 4)
+        .accessibilityLabel(message)
+        .accessibilityHint("Dismisses this message")
     }
 }

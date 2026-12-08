@@ -240,6 +240,7 @@ struct FoldRow: View {
 /// One task's result. Mac: a sheet (ResultSheetA). iPhone: pushed (compact).
 struct TaskResultPage: View {
     @Environment(HubStore.self) private var store
+    @Environment(\.tabIsVisible) private var tabIsVisible
     @Environment(\.dismiss) private var dismiss
     let taskId: String
     var compact = false
@@ -279,7 +280,8 @@ struct TaskResultPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RL.window)
         .preferredColorScheme(.dark)
-        .task(id: "\(taskId)#\(model.kick)") {
+        .task(id: "\(taskId)#\(model.kick)#\(tabIsVisible)") {
+            guard tabIsVisible else { return }
             await model.load(store.client, task: taskId)
             await model.watch(store.client, task: taskId)
         }
