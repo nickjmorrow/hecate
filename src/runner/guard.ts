@@ -36,6 +36,137 @@ const PATH_FIELDS = ["file_path", "path", "notebook_path"];
  */
 const GIT = String.raw`\bgit(?:\s+(?:-[cC]\s*\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)\s+\S+|-\S+))*\s+`;
 
+const NO_HARNESS_MERGE = "Shipping or merging his agent-setup changes is his alone to do; no agent may";
+/** The harness's ship and merge tools, on any connected server (`mcp__<server>__ship_it`), or called bare. */
+const MERGE_TOOLS = /(^|__)(ship_it|merge_changes)$/i;
+/**
+ * Anything that names the harness's ship, merge or batch tools: the scripts, their modules, and the MCP tools. Naming one is
+ * enough; the verb isn't matched, so quoting, flags and variants don't matter.
+ */
+const HARNESS_NAMES = /ship\.py|changes\.py|batch\.py|ship_it|merge_changes|ops\.ship|ops\.changes|ops\.tend\.batch/i;
+/**
+ * The programs allowed to read a harness script, and the only options each takes (an explicit list, not a list of bad ones):
+ * single letters, which may be bundled (every letter must be listed; digits too where `digits` is set, for `-5` or `-n20`), and
+ * whole long options. A word starting with `-` that isn't on the list is refused: bundles, abbreviations (`--open=`) and the rest.
+ */
+const READ_OPTIONS: Record<string, { letters: string; long: string[]; digits?: boolean }> = {
+  cat: { letters: "nbs", long: [] },
+  head: { letters: "n", long: [], digits: true },
+  tail: { letters: "n", long: [], digits: true },
+  grep: { letters: "nirRlwvHhFEsocABC", long: ["--line-number", "--ignore-case", "--recursive", "--files-with-matches", "--word-regexp", "--fixed-strings", "--with-filename", "--no-filename", "--count", "--only-matching"], digits: true },
+  rg: { letters: "nilwvFsS", long: ["--line-number", "--ignore-case", "--files-with-matches", "--word-regexp", "--fixed-strings", "--smart-case", "--case-sensitive"] },
+  ls: { letters: "lahR1tr", long: [] },
+  wc: { letters: "lwcm", long: [] },
+  file: { letters: "b", long: [] },
+  stat: { letters: "", long: [] },
+  diff: { letters: "uqrwb", long: ["--brief", "--unified"] },
+};
+/** git: only these subcommands, straight after `git` (no option before them, such as -c or --exec-path), and these options. */
+const GIT_SUBCOMMANDS = new Set(["log", "diff", "show", "blame", "status"]);
+const GIT_OPTIONS = { letters: "pn", long: ["--oneline", "--stat", "--shortstat", "--numstat", "--follow", "--patch", "--no-patch", "--no-color", "--name-only", "--name-status", "--abbrev-commit", "--graph", "--decorate", "--short", "--branch", "--grep"], digits: true };
+/** The names a path part (or a module) may have, and the full paths, that a glob in a word could expand to. */
+const HARNESS_PARTS = ["ops", "tend", "ship.py", "changes.py", "batch.py", "ops.ship", "ops.changes", "ops.tend.batch", "tend.batch"];
+const HARNESS_PATHS = ["ops/ship.py", "ops/changes.py", "ops/tend/batch.py", "tend/batch.py"];
+/** The only characters a word may hold once a harness name is in the command (and, as a file argument, glob characters). */
+const PLAIN_WORD = /^[A-Za-z0-9._/:@^=,+-]+$/;
+const GLOB_WORD = /^[A-Za-z0-9._/:@^=,+*?[\]{}!-]+$/;
+const GLOB_CHARS = /[*?[\]{}]/;
+/** A glob, as a regular expression: `*` and `?` stay inside a path part, `[…]` is a class, `{a,b}` alternatives. */
+function globRegex(glob: string): RegExp {
+  let out = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (c === "*") out += "[^/]*";
+    else if (c === "?") out += "[^/]";
+    else if (c === "{") {
+      const end = glob.indexOf("}", i);
+      if (end < 0) out += "\\{";
+      else {
+        out += `(?:${glob.slice(i + 1, end).split(",").map((a) => a.replace(/[.+^$()|\\[\]{}*?]/g, "\\$&")).join("|")})`;
+        i = end;
+      }
+    } else if (c === "[") {
+      const end = glob.indexOf("]", i + 2);
+      if (end < 0) out += "\\[";
+      else {
+        const body = glob.slice(i + 1, end).replace(/^!/, "^").replace(/[\\[\]]/g, "\\$&");
+        out += `[${body}]`;
+        i = end;
+      }
+    } else out += c.replace(/[.+^$()|\\]/g, "\\$&");
+  }
+  return new RegExp(`^${out}$`, "i");
+}
+/**
+ * Whether a word with a glob in it could expand to a harness script: one of its path parts (with a letter or dot of its own, so
+ * a bare `*` doesn't count) matches a harness name read as a glob, or the whole word matches a harness path. A pattern too odd
+ * to read counts as naming one.
+ */
+function globCouldNameHarness(word: string): boolean {
+  if (!GLOB_CHARS.test(word)) return false;
+  try {
+    for (const part of word.split("/")) {
+      if (!/[A-Za-z.]/.test(part)) continue; // only wildcards: matches anything, so says nothing
+      const re = globRegex(part);
+      if (HARNESS_PARTS.some((n) => re.test(n))) return true;
+    }
+    const whole = globRegex(word);
+    return HARNESS_PATHS.some((p) => whole.test(p));
+  } catch {
+    return true;
+  }
+}
+/** Anything that can run or chain a command: substitution, backticks, process substitution, pipes, lists, redirects, line breaks. */
+const CHAINING = /\$\(|`|<\(|>\(|[|;&<>\n\r]/;
+/** Whether every option among `args` is on the list. Everything after `--` is an operand. */
+function optionsListed(args: string[], allowed: { letters: string; long: string[]; digits?: boolean }): boolean {
+  for (const a of args) {
+    if (a === "--") return true;
+    if (!a.startsWith("-")) continue;
+    if (a.startsWith("--")) {
+      if (!allowed.long.includes(a)) return false;
+    } else if (a.length < 2 || ![...a.slice(1)].every((c) => allowed.letters.includes(c) || (allowed.digits === true && /\d/.test(c)))) {
+      return false;
+    }
+  }
+  return true;
+}
+/**
+ * Whether a command line names a harness ship, merge or batch tool and isn't a plain read of one: default-deny. The one
+ * exception is a single call of a short read-only program (or git log, diff, show, blame or status) with no chaining, no
+ * quotes and only options from that program's explicit list. A harmless read that doesn't fit (`grep -e x ops/ship.py`,
+ * `cat a | head`, `git grep`) is refused too; that is accepted.
+ */
+export function runsHarnessMerge(cmd: string): boolean {
+  // Syntax first, for every command, before any name is looked for: bash joins a backslash-newline (`ops/sh\<newline>ip.py`)
+  // and reads `$'…'` and `$"…"` (ANSI-C escapes and all) as text with no `$`, so a name can hide in either.
+  // (Only where part of a harness name is in the text, joined as bash would: other commands use both everyday.)
+  const joined = cmd.replace(/\\\r?\n|\\\r/g, "");
+  if (/ops|tend|ship|changes|batch/i.test(joined)) {
+    if (/\\[\r\n]/.test(cmd)) return true;
+    if (/\$['"]/.test(cmd)) return true;
+  }
+  // The name is looked for with quotes and backslashes taken out (`sh''ip.py`, `ship\.py` still say ship.py), or in a word whose
+  // glob could expand to one (`[o]ps/[s]hip.py`, `o?s/?hip.py`, `{s,}hip.py`).
+  const line = cmd;
+  const bare = line.replace(/['"\\]/g, "");
+  if (!HARNESS_NAMES.test(bare) && !bare.split(/\s+/).some(globCouldNameHarness)) return false;
+  if (CHAINING.test(line)) return true;
+  // Every word is plain characters only: no quote, backslash, `$`, brace, glob, `~`, backtick, or leading `+`. The one
+  // exception is a file argument of a read program that has a glob in it and starts with a plain character (`batch*`,
+  // `docs/*.md`): not the program word, not an option, and not a leading wildcard, which could match a file named like an option.
+  const words = line.trim().split(/\s+/);
+  const wordOk = (w: string, i: number) =>
+    !w.startsWith("+") && (PLAIN_WORD.test(w) || (i > 0 && GLOB_CHARS.test(w) && GLOB_WORD.test(w) && !GLOB_CHARS.test(w[0]!) && !w.startsWith("-") && !w.startsWith("!")));
+  if (!words.every(wordOk)) return true;
+  const program = words[0] ?? "";
+  if (program === "git") return !(GIT_SUBCOMMANDS.has(words[1] ?? "") && optionsListed(words.slice(2), GIT_OPTIONS));
+  const allowed = Object.hasOwn(READ_OPTIONS, program) ? READ_OPTIONS[program] : undefined;
+  return !(allowed && optionsListed(words.slice(1), allowed));
+}
+// This is defence in depth, best effort: a text match can't see through variables or a script that builds the name. The
+// security boundary is the device-signed decision, checked by Tend's hub and the GitHub check; see the README.
+
 /** The owner's Ask-first list, as command patterns. Each needs a yes in the inbox. */
 const ASK_FIRST: [RegExp, string][] = [
   [/(^|[\s;&|(`])(sudo|doas)\s/, "runs something as administrator"],
@@ -161,6 +292,10 @@ export function classify(tool: string, input: Record<string, unknown>, ctx: Guar
   // His connected tools run outside the sandbox, as him: only a server he set to "allow" runs without his yes. The
   // server is read exactly from the name (server names never hold "__" or start or end with "_", so the split is
   // the only one; a tool part starting with "_" could be a server "a_"'s, and asks).
+  // Nothing an agent runs may ship or merge his harness changes: those two tools are refused on any server, however it is
+  // named and whatever he allowed, as are the commands that do the same (the harness's own hook asks him instead).
+  if (MERGE_TOOLS.test(tool)) return { action: "deny", reason: NO_HARNESS_MERGE };
+
   if (tool.startsWith("mcp__")) {
     const server = tool.slice("mcp__".length).split("__")[0];
     const rest = tool.slice(`mcp__${server}__`.length);
@@ -178,6 +313,7 @@ export function classify(tool: string, input: Record<string, unknown>, ctx: Guar
       .map((seg) => (new RegExp(`^\\s*${GIT}clean\\b`).test(seg) ? seg.replace(/(\s-e\s*|\s--exclude[= ])\/?\.hecate\/?(?=\s|$)/g, " ") : seg))
       .join("");
     if (namesHecate(rest) || /HECATE_SESSION/i.test(cmd) || rest.includes(ctx.hecateHome.toLowerCase()) || portRef.test(cmd)) return { action: "deny", reason: offLimits };
+    if (runsHarnessMerge(cmd)) return { action: "deny", reason: NO_HARNESS_MERGE };
     for (const [re, why] of ASK_FIRST) if (re.test(cmd)) return { action: "approve", reason: `This command ${why}.` };
     return { action: "pass", reason: "" };
   }

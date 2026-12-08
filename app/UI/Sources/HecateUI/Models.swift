@@ -230,7 +230,17 @@ public struct Option: Codable, Equatable, Hashable, Sendable {
 }
 
 public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
-    public enum Kind: String, Codable, Sendable { case question, approval }
+    /// `other` is any kind this build doesn't know (the hub's agent-setup row, say): it decodes, and is left out of lists.
+    public enum Kind: String, Codable, Sendable {
+        case question, approval, other
+
+        public init(from decoder: Decoder) throws {
+            self = try Kind(rawValue: decoder.singleValueContainer().decode(String.self)) ?? .other
+        }
+    }
+
+    /// The items this build can show.
+    public static func shown(_ items: [InboxItem]) -> [InboxItem] { items.filter { $0.kind != .other } }
     public enum Status: String, Codable, Sendable { case open, answered, cancelled }
 
     public var id: String

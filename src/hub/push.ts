@@ -38,6 +38,8 @@ export function makeJwt(key: KeyObject, keyId: string, teamId: string, iatSecond
  * leaves the machine. The app fetches the details from the hub by `inboxId`. No sound key: the alert is silent.
  */
 export function payloadFor(item: InboxItem, projectName: string | null) {
+  // A harness item is a count ("3 agent-setup changes to review"): no project, no card text, nothing to answer from the alert.
+  if (item.kind === "harness") return { aps: { alert: { title: "Hecate", body: item.title }, "thread-id": "harness" }, inboxId: item.id };
   const who = projectName ?? item.projectId;
   return {
     aps: {

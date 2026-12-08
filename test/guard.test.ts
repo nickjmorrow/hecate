@@ -105,3 +105,158 @@ test("a failure is read by the line that says what failed, and the same failure 
   assert.notEqual(failureHash("test 3 failed"), failureHash("test 5 failed"));
   assert.notEqual(failureHash("the build was defaced"), failureHash("the build was effaced"));
 });
+
+test("no agent may ship or merge his harness changes: the two tools on any server, even one he allowed, and the commands that do it", () => {
+  const allowed = { ...ctx, allowedMcp: ["life", "kiln-tools", "a"] };
+  for (const tool of ["mcp__life__ship_it", "mcp__life__merge_changes", "mcp__kiln-tools__ship_it", "mcp__other__merge_changes", "mcp__a__ship_it", "mcp__x__SHIP_IT", "ship_it", "merge_changes"]) {
+    for (const c of [ctx, allowed]) {
+      const r = classify(tool, { title: "x", diff_hash: "abc" }, c);
+      assert.equal(r.action, "deny", tool);
+      assert.match(r.reason, /no agent may/);
+    }
+  }
+  // The other tools on an allowed server still run, and an unallowed server's still ask.
+  assert.equal(classify("mcp__life__change_preview", {}, allowed).action, "pass");
+  assert.equal(classify("mcp__life__merge_preview", {}, allowed).action, "pass");
+  assert.equal(classify("mcp__other__ship_item", {}, ctx).action, "approve");
+  for (const c of [
+    "python3 ops/ship.py ship --title x --hash abc",
+    "python3 ops/ship.py merge --pr 4",
+    "python3 /Users/me/Projects/harness/ops/ship.py ship --hash abc",
+    "cd harness && ./ops/ship.py merge",
+    "python3 'ops/ship.py' ship",
+    "python3 ops/changes.py ship --hash abc",
+    "python3 ops/changes.py merge",
+    "echo hi && python3 ops/changes.py  merge",
+    "python3 -m ops.tend.batch send",
+    "python3 -m ops.tend.batch  send --now",
+    "python3 ops/tend/batch.py send",
+    "./ops/tend/batch.py send",
+    "bash -c 'python3 ops/ship.py ship'",
+    // The ways round the plain form: a module, uv, a quoted or flag-first subcommand, another folder, other flags first.
+    "python3 -m ops.ship merge",
+    // Case, no boundary before the module, an escaped line break before the verb.
+    "python3 OPS/SHIP.PY Merge",
+    "python3 -mops.ship merge",
+    "python3 -mops.tend.batch send",
+    "python3 ops/ship.py \\\n  merge --pr 4",
+    "python3 ops/tend/batch.py --config c \\\n send",
+    "uv run python -m ops.ship merge",
+    "python3 -m ops.changes ship --hash abc",
+    "python3 ops/ship.py 'merge'",
+    "python3 ops/ship.py --verbose merge",
+    "python3 ops/changes.py --repo . \"ship\"",
+    "cd ops/tend && python3 batch.py send",
+    "python3 -m ops.tend.batch --config c send",
+    "python3 ops/tend/batch.py --dry-run=no send",
+  ]) {
+    const r = classify("Bash", { command: c }, ctx);
+    assert.equal(r.action, "deny", c);
+    assert.match(r.reason, /no agent may/, c);
+  }
+  // Default-deny: naming a harness script is enough, even for its harmless subcommands (a false refusal, accepted and documented).
+  for (const c of ["python3 ops/ship.py --help", "python3 ops/changes.py edit --id R1", "python3 -m ops.tend.batch status", "git commit -m 'fix ship.py'"]) {
+    assert.equal(classify("Bash", { command: c }, ctx).action, "deny", c);
+  }
+  // A command that doesn't name one is untouched, and a plain read of one passes.
+  for (const c of ["ls ops/tend", "cat ops/ship.py", "cat ops/changes.py ops/ship.py", "grep -n merge ops/changes.py ops/ship.py", "git log -- ops/changes.py ops/ship.py", "git log ops/ship.py --grep merge", "head ops/ship.py ops/merge.md", "tail -n 20 ops/tend/batch.py ops/tend/send.md", "git diff ops/ship.py", "git show HEAD:ops/ship.py", "git blame ops/ship.py", "git status", "git log --oneline -n5 ops/ship.py", "git log -5 --stat ops/ship.py", "git diff -p --follow -- ops/ship.py", "grep -r props src/*.ts", "grep -rn changes src/*.ts", "grep shipping docs/*.md", "ls batch*", "rg -n changes src/{a,b}.ts", "git add src/*.ts", "ls src/*", "cat test/*.test.ts","ls src/*", "cat test/*.test.ts","grep -rniw merge ops/changes.py ops/ship.py", "grep -A3 merge ops/ship.py"]) {
+    assert.notEqual(classify("Bash", { command: c }, ctx).action, "deny", c);
+  }
+});
+
+test("a command naming the harness scripts is refused unless it is a plain read: options, interpreters, chaining, substitution", () => {
+  const deny = [
+    "git -c alias.x='!python3 ops/ship.py merge' x",
+    "git -c core.pager='python3 ops/ship.py merge' log",
+    "git --config-env=core.pager=P log ops/ship.py merge",
+    "git --exec-path=/tmp/x log ops/ship.py merge",
+    "git log -c ops/ship.py",
+    // The character set: the name is seen through quotes and backslashes, and a word with anything but plain characters is refused.
+    "git log ops/ship.py \\--output=x",
+    "git log ops/ship.py {--output=x,}",
+    "git log ops/ship.py${IFS}--ext-diff",
+    "git log -p ops/ship.py *",
+    "python3 ops/ship\\.py merge",
+    "python3 ops/sh''ip.py merge",
+    `python3 ops/s"h"ip.py merge`,
+    "python3 -m ops.shi\\p merge",
+    "python3 ops/s?ip.py merge",
+    "python3 ops/{ship,x}.py merge",
+    "less ops/ship.py",
+    "cat ops/ship.py ~/x",
+    // Syntax first: a backslash-newline is never joined or replaced, `$'…'` and `$"…"` are refused, and a glob in a part of a
+    // path that could expand to a harness name is refused anywhere but as a plain file argument of a read program.
+    "python3 ops/sh\\\nip.py merge",
+    "python3 ops/ship$''.py merge",
+    `python3 ops/s$"h"ip.py merge`,
+    "python3 -m ops$''.ship merge",
+    "python3 ops/$'\\x73'hip.py merge",
+    "python3 [o]ps/[s]hip.py merge",
+    "python3 o?s/?hip.py merge",
+    "python3 {s,}hip.py merge",
+    "python3 -m ops.{ship,x} merge",
+    "python3 ops/sh*.py merge",
+    "cat [o]ps/[s]hip.py ?hip.py",
+    "git log -p ops/ship.py ?",
+    "git log [o]ps/ship.py -[p]O",
+    "python3 -mops.sh\\\nip merge",
+    "python3 batc\\\nh.py send",
+    // By shape: an option not on the program's list is refused, bundled, abbreviated or alone; git grep is not a read here.
+    "git grep -iOpython3 merge ops/ship.py",
+    "git grep --open=python3 merge ops/ship.py",
+    "git grep merge -- ops/ship.py",
+    "git log --ou=x ops/ship.py",
+    "git log -pO ops/ship.py",
+    "git log -pcn5 ops/ship.py",
+    "git log --pretty=format:x ops/ship.py",
+    "git diff --ext ops/ship.py",
+    "grep -niP merge ops/ship.py",
+    "grep -nf pats ops/ship.py",
+    "grep --exclude-from=x merge ops/ship.py",
+    "rg --pre=sh merge ops/ship.py",
+    "rg -nz merge ops/ship.py",
+    "cat -v ops/ship.py",
+    "head -c5 ops/ship.py",
+    "ls -lO ops/ship.py",
+    "diff --to-file=x ops/ship.py",
+    "stat -f%N ops/ship.py",
+    "git grep --open-files-in-pager=sh merge ops/ship.py",
+    "git grep -Osh merge ops/ship.py",
+    "git log --output=out.txt ops/ship.py",
+    "git diff --ext-diff ops/ship.py",
+    "git diff --textconv ops/ship.py",
+    "git log --exec-path=/tmp/x ops/ship.py",
+    "rg --pre sh merge ops/ship.py",
+    "rg --pre=sh merge ops/ship.py",
+    "rg --pre-glob=x merge ops/ship.py",
+    "rg --hostname-bin=sh merge ops/ship.py",
+    "git log --grep=ops/ship.py",
+    "grep -r --include=ops/ship.py x .",
+    `node -e 'require("child_process").execSync("python3 ops/ship.py merge")'`,
+    "echo ops/ship.py | xargs python3",
+    "cat ops/ship.py; python3 ops/ship.py merge",
+    "xargs -a list python3 ops/ship.py merge",
+    "env python3 ops/ship.py merge",
+    "env X=1 python3 ops/changes.py ship",
+    "bash -c 'python3 ops/ship.py merge'",
+    "python -c 'import runpy; runpy.run_path(\"ops/ship.py\")'",
+    "python3 -c 'import ops.ship'",
+    "python3 ops/ship.py merge-foo",
+    "python3 ops/ship.py --merge",
+    "grep -e x ops/ship.py",
+    `awk 'BEGIN{system("python3 ops/ship.py merge")}'`,
+    "sed 's/x/python3 ops\\/ship.py merge/e' file",
+    "man -P 'python3 ops/ship.py merge' ls",
+    "echo $(python3 ops/ship.py merge)",
+    "echo `python3 ops/ship.py merge`",
+    "cat <(python3 ops/ship.py merge)",
+    "cat x >(python3 ops/tend/batch.py send)",
+    "grep x $(python3 -m ops.changes ship)",
+    "git status $(python3 ops/ship.py merge)",
+  ];
+  for (const c of deny) {
+    const r = classify("Bash", { command: c }, ctx);
+    assert.equal(r.action, "deny", c);
+    assert.match(r.reason, /no agent may/, c);
+  }
+});

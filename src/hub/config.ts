@@ -17,6 +17,41 @@ export interface PushConfig {
 
 export const PUSH_DEFAULTS: PushConfig = { enabled: false, keyFile: "~/.hecate/apns-key.p8", keyId: "", teamId: "", topic: "" };
 
+export interface HarnessConfig {
+  /** Where the owner's agent-setup review service listens (http or https). Empty: the feature is off. Never put a real address in a repo. */
+  tendUrl: string;
+  /** Minutes between the hub's own looks at the review service, which keep the inbox count and its push current. 0 turns the look off. */
+  pollMinutes: number;
+  /** Origin sources (by prefix) that are scheduled jobs rather than chats, so the app can label them. Empty by default. */
+  jobSources: string[];
+}
+
+export const HARNESS_DEFAULTS: HarnessConfig = { tendUrl: "", pollMinutes: 5, jobSources: [] };
+
+/**
+ * Whether the hub may talk to the review service at this address. https anywhere; plain http only where the traffic
+ * stays on the machine or a private network: loopback, the private IPv4 ranges, the shared range tailnets use for their
+ * addresses (100.x with a second number from 64 to 127) and a tailnet's own name suffix. No user name or password in it.
+ */
+const TAILNET_SUFFIX = ["", "ts", "net"].join(".");
+
+export function harnessUrlOk(text: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(text);
+  } catch {
+    return false;
+  }
+  if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username || u.password) return false;
+  if (u.protocol === "https:") return true;
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host === "::1" || host.endsWith(TAILNET_SUFFIX)) return true;
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+
 export interface Config {
   port: number;
   /** Hard cap on the API key's estimated spend per calendar month (UTC), all projects together; plan use is not counted. */
@@ -68,6 +103,8 @@ export interface Config {
   push: PushConfig;
   /** What workers get beyond the default. */
   worker: WorkerConfig;
+  /** The agent-setup review (off until `harness.tendUrl` is set in config.json). */
+  harness: HarnessConfig;
 }
 
 export interface WorkerConfig {
@@ -115,6 +152,7 @@ export const DEFAULTS: Config = {
   ownerSetup: false,
   push: PUSH_DEFAULTS,
   worker: WORKER_DEFAULTS,
+  harness: HARNESS_DEFAULTS,
 };
 
 export function home(): string {
@@ -149,6 +187,18 @@ export function loadConfig(): Config {
   }
   const config = { ...DEFAULTS, ...given, push: { ...PUSH_DEFAULTS, ...(given.push ?? {}) }, worker: { ...WORKER_DEFAULTS, ...(given.worker ?? {}) } };
   config.worker = { configAllow: validateConfigAllow(config.worker.configAllow, `${file}: worker.configAllow`) };
+  if ("harness" in given) {
+    const g = given.harness;
+    if (typeof g !== "object" || g === null || Array.isArray(g)) throw new Error(`${file}: harness must be an object like { "tendUrl": "http://…" }`);
+    const unknown = Object.keys(g).filter((k) => !(k in HARNESS_DEFAULTS));
+    if (unknown.length) throw new Error(`${file}: harness has no setting "${unknown[0]}" (known: ${Object.keys(HARNESS_DEFAULTS).join(", ")})`);
+  }
+  config.harness = { ...HARNESS_DEFAULTS, ...(given.harness ?? {}) };
+  if (typeof config.harness.tendUrl !== "string" || (config.harness.tendUrl !== "" && !harnessUrlOk(config.harness.tendUrl))) {
+    throw new Error(`${file}: harness.tendUrl must be empty or an https address (http only for this Mac, a private network or a tailnet), with no user name or password`);
+  }
+  if (!Array.isArray(config.harness.jobSources) || config.harness.jobSources.some((x: unknown) => typeof x !== "string" || !x)) throw new Error(`${file}: harness.jobSources must be a list of non-empty text`);
+  if (!Number.isInteger(config.harness.pollMinutes) || config.harness.pollMinutes < 0) throw new Error(`${file}: harness.pollMinutes must be a whole number, 0 or more`);
   // A limit of 0, a negative one or a word would stop every task at once or never: refuse to start instead.
   for (const k of ["taskTimeLimitMin", "taskIdleLimitMin", "staleAfterHours", "inactiveAfterDays", "maxRounds", "orchestratorTurnCapUsd"] as const) {
     if (typeof config[k] !== "number" || !(config[k] > 0)) throw new Error(`${file}: ${k} must be a number above 0`);

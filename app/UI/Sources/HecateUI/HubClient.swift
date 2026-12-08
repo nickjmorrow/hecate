@@ -89,7 +89,7 @@ public struct HubClient: Sendable {
         var items = [URLQueryItem(name: "status", value: status)]
         if let limit { items.append(URLQueryItem(name: "limit", value: String(limit))) }
         r.url = r.url?.appending(queryItems: items)
-        return try await send(r, as: [InboxItem].self)
+        return try await InboxItem.shown(send(r, as: [InboxItem].self))
     }
     public func events(project: String) async throws -> [HubEvent] {
         try await send(request("GET", "/v1/projects/\(project)/events"), as: [HubEvent].self)

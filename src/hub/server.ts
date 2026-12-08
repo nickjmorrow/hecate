@@ -26,6 +26,7 @@ import { graphView } from "./graph.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
 import { addAttachments, attachmentBytes, attachmentRoutes, attachments, checkAttachments, copyAttachments } from "./attachments.ts";
 import { ownerSetupView, toolRoutes } from "./tools.ts";
+import { harnessRoutes, type HarnessOptions } from "./harness.ts";
 import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState, type CommitIdentity } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
@@ -46,6 +47,8 @@ export interface HubOptions {
   timeZone?: string;
   /** How often the hub looks for the runner's heartbeat having timed out (default 1000 ms; 0 turns the look off). */
   onlineCheckMs?: number;
+  /** The agent-setup review's connection (tests). */
+  harness?: HarnessOptions;
 }
 
 type Handler = (req: IncomingMessage, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown | Promise<unknown>;
@@ -573,11 +576,12 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 1000)) fail(400, "limit must be a whole number from 1 to 1000");
     // An item open longer than staleAfterHours is marked, so the app can raise it; it never answers itself.
     const before = Date.now() - config.staleAfterHours * 3_600_000;
+    // The agent-setup row goes only to an app that says it knows it (?harness=1): older builds can't read its kind.
     // A snoozed question is left out of his list until its time; the runner still sees it.
     const now = new Date().toISOString();
     const hidden = (i: { status: string; snoozedUntil: string | null }) => role === "app" && i.status === "open" && i.snoozedUntil !== null && i.snoozedUntil > now;
     return store
-      .inbox(status as "open" | "answered" | "all", limit ?? undefined)
+      .inbox(status as "open" | "answered" | "all", limit ?? undefined, role === "app" && url.searchParams.get("harness") === "1")
       .filter((i) => !hidden(i))
       .map((i) => ({ ...i, stale: i.status === "open" && Date.parse(i.createdAt) < before }));
   });
@@ -809,6 +813,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   toolRoutes(route, store, config);
   attachmentRoutes(route, store);
   route("GET", "/v1/graph", ["app"], () => graphView(store));
+  // The agent-setup review (off until harness.tendUrl is set): app role only, nothing of a card kept.
+  const harness = harnessRoutes(route, store, config, opts.harness);
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://hub");
@@ -880,6 +886,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     close: () =>
       new Promise((resolve) => {
         if (onlineCheck) clearInterval(onlineCheck);
+        harness.close();
         for (const r of streams) r.end();
         server.close(() => resolve());
         server.closeAllConnections();

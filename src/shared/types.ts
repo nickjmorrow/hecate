@@ -69,7 +69,7 @@ export interface Option {
   image?: string;
 }
 
-export type InboxKind = "question" | "approval";
+export type InboxKind = "question" | "approval" | "harness";
 
 export interface InboxItem {
   id: string;

@@ -98,11 +98,12 @@ CREATE INDEX IF NOT EXISTS events_project ON events(project_id, seq);
 
 CREATE TABLE IF NOT EXISTS inbox (
   id TEXT PRIMARY KEY,
-  project_id TEXT NOT NULL REFERENCES projects(id),
+  -- No project for a harness item (the agent-setup review): one row with a count, never card text.
+  project_id TEXT REFERENCES projects(id),
   task_id TEXT REFERENCES tasks(id),
   session_id TEXT,
   grp TEXT,
-  kind TEXT NOT NULL CHECK (kind IN ('question','approval')),
+  kind TEXT NOT NULL CHECK (kind IN ('question','approval','harness')),
   title TEXT NOT NULL CHECK (length(title) > 0),
   detail TEXT,
   command TEXT,
@@ -125,7 +126,8 @@ CREATE TABLE IF NOT EXISTS inbox (
   -- Snoozed: his devices don't list the item until this time (ISO); it stays open for the agent.
   snoozed_until TEXT,
   CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
-  CHECK (kind = 'question' OR command IS NOT NULL)
+  CHECK (kind != 'approval' OR command IS NOT NULL),
+  CHECK (kind = 'harness' OR project_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS inbox_open ON inbox(status, created_at);
 
@@ -364,7 +366,7 @@ function toEvent(r: Row): HubEvent {
 function toItem(r: Row): InboxItem {
   return {
     id: String(r.id),
-    projectId: String(r.project_id),
+    projectId: s(r.project_id) ?? "", // empty for a harness item, which belongs to no project
     taskId: s(r.task_id),
     sessionId: s(r.session_id),
     group: s(r.grp),
@@ -542,6 +544,75 @@ export class Store {
     if (costCols.length && !costCols.some((c) => c.name === "paid_by")) {
       this.db.exec("ALTER TABLE costs ADD COLUMN paid_by TEXT NOT NULL DEFAULT 'api' CHECK (paid_by IN ('api','plan'))");
     }
+    this.migrateHarnessInbox();
+  }
+
+  /**
+   * The inbox kind `harness` (the agent-setup review): its row has no project, and its kind must pass the CHECK. An
+   * older inbox table is rebuilt once with the wider CHECKs; one that already allows it is left alone, so this is safe
+   * to run on every start.
+   */
+  private migrateHarnessInbox(): void {
+    const inbox = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'inbox'").get() as Row | undefined;
+    if (!inbox || String(inbox.sql).includes("'harness'")) return;
+    // The rebuild copies rows into a table with foreign keys: a database already breaking them is left as it is, with
+    // a plain line in the log, instead of failing every start. (Harness items then can't be stored; nothing else changes.)
+    const broken = this.db.prepare("PRAGMA foreign_key_check(inbox)").all(); // this table's rows only: another table's trouble isn't this rebuild's
+    if (broken.length) {
+      console.error(`db: the inbox was not widened for agent-setup items, because ${broken.length} row(s) break foreign keys; fix them and restart`);
+      return;
+    }
+    // Every column the table has keeps its place, name, type, default and values, whichever other change added it; the
+    // columns this file knows are redefined with the looser project rule. Indexes and triggers are put back as they were.
+    const known: Record<string, string> = {
+      id: "id TEXT PRIMARY KEY",
+      project_id: "project_id TEXT REFERENCES projects(id)",
+      task_id: "task_id TEXT REFERENCES tasks(id)",
+      session_id: "session_id TEXT",
+      grp: "grp TEXT",
+      kind: "kind TEXT NOT NULL CHECK (kind IN ('question','approval','harness'))",
+      title: "title TEXT NOT NULL CHECK (length(title) > 0)",
+      detail: "detail TEXT",
+      command: "command TEXT",
+      options: "options TEXT NOT NULL CHECK (json_valid(options) AND json_array_length(options) BETWEEN 2 AND 4)",
+      default_label: "default_label TEXT NOT NULL",
+      status: "status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','answered','cancelled'))",
+      answer: "answer TEXT",
+      used_default: "used_default INTEGER NOT NULL DEFAULT 0 CHECK (used_default IN (0,1))",
+      created_at: "created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+      answered_at: "answered_at TEXT",
+      call_tool: "call_tool TEXT",
+      call_hash: "call_hash TEXT",
+      waited_on: "waited_on INTEGER NOT NULL DEFAULT 0 CHECK (waited_on IN (0,1))",
+      asked_by: "asked_by TEXT CHECK (asked_by IS NULL OR asked_by = 'orchestrator')",
+      seen: "seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0,1))",
+      image: "image TEXT",
+    };
+    const columns = (this.db.prepare("PRAGMA table_info(inbox)").all() as Row[]).map((c) => {
+      const name = String(c.name);
+      if (known[name]) return { name, ddl: known[name] };
+      const rest = `${c.type ? " " + c.type : ""}${c.notnull ? " NOT NULL" : ""}${c.dflt_value !== null ? " DEFAULT " + c.dflt_value : ""}`;
+      return { name, ddl: `"${name}"${rest}` };
+    });
+    const extras = (this.db.prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'inbox' AND type IN ('index','trigger') AND sql IS NOT NULL").all() as Row[]).map((r) => ({ type: String(r.type), name: String(r.name), sql: String(r.sql) }));
+    // The table's own CHECKs on the columns the file knows, written for the new kinds; a CHECK on a column it doesn't know is not carried.
+    const names = columns.map((c) => c.name);
+    const checks = [
+      names.includes("status") && names.includes("answer") && names.includes("answered_at") ? "CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL))" : null,
+      "CHECK (kind != 'approval' OR command IS NOT NULL)",
+      "CHECK (kind = 'harness' OR project_id IS NOT NULL)",
+    ].filter((c): c is string => c !== null);
+    const list = columns.map((c) => `"${c.name}"`).join(", ");
+    this.db.exec(`BEGIN IMMEDIATE;
+      ${extras.map((x) => `DROP ${x.type.toUpperCase()} IF EXISTS "${x.name}";`).join("\n      ")}
+      ALTER TABLE inbox RENAME TO inbox_old;
+      CREATE TABLE inbox (
+        ${[...columns.map((c) => c.ddl), ...checks].join(",\n        ")}
+      );
+      INSERT INTO inbox (${list}) SELECT ${list} FROM inbox_old;
+      DROP TABLE inbox_old;
+      ${extras.map((x) => x.sql + ";").join("\n      ")}
+      COMMIT;`);
   }
 
   close(): void {
@@ -1045,7 +1116,7 @@ export class Store {
   // Inbox
 
   addInbox(x: {
-    projectId: string;
+    projectId: string | null; // null only for kind "harness"
     taskId?: string | null;
     sessionId?: string | null;
     group?: string | null;
@@ -1082,7 +1153,7 @@ export class Store {
           x.callHash ?? null,
           x.image ?? null,
         );
-      this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
+      if (x.projectId) this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
       const item = this.item(id)!;
       for (const fn of this.inboxListeners) Promise.resolve().then(() => fn(item)).catch(() => {});
       return item;
@@ -1106,11 +1177,13 @@ export class Store {
     return r ? toItem(r) : null;
   }
 
-  inbox(status: "open" | "answered" | "all" = "open", limit = 200): InboxItem[] {
+  /** Items, newest or oldest first. The agent-setup ("harness") row is left out unless `withHarness`: only the app's own list asks for it. */
+  inbox(status: "open" | "answered" | "all" = "open", limit = 200, withHarness = false): InboxItem[] {
+    const skip = withHarness ? "" : "kind != 'harness'";
     const sql =
       status === "all"
-        ? "SELECT * FROM inbox ORDER BY created_at DESC LIMIT ?"
-        : `SELECT * FROM inbox WHERE status = '${status}' ORDER BY created_at ${status === "open" ? "ASC" : "DESC"} LIMIT ?`;
+        ? `SELECT * FROM inbox ${skip ? "WHERE " + skip : ""} ORDER BY created_at DESC LIMIT ?`
+        : `SELECT * FROM inbox WHERE status = '${status}' ${skip ? "AND " + skip : ""} ORDER BY created_at ${status === "open" ? "ASC" : "DESC"} LIMIT ?`;
     return (this.db.prepare(sql).all(limit) as Row[]).map(toItem);
   }
 
@@ -1140,7 +1213,7 @@ export class Store {
 
   /** Every open item waiting for him, snoozed questions left out. */
   waitingCount(now = new Date().toISOString()): number {
-    const r = this.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE status = 'open' AND (snoozed_until IS NULL OR snoozed_until <= ?)").get(now) as Row;
+    const r = this.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE status = 'open' AND kind != 'harness' AND (snoozed_until IS NULL OR snoozed_until <= ?)").get(now) as Row;
     return Number(r.n);
   }
 
@@ -1150,6 +1223,7 @@ export class Store {
       const item = this.item(id);
       if (!item) throw new HttpError(404, "no such item");
       if (item.status !== "open") throw new HttpError(409, `item is ${item.status}`);
+      if (item.kind === "harness") throw new HttpError(400, "agent-setup changes are decided one by one in the review, not answered here");
       if (!item.options.some((o) => o.label === answer)) throw new HttpError(400, "answer must be one of the options");
       this.db
         .prepare("UPDATE inbox SET status = 'answered', answer = ?, used_default = ?, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
