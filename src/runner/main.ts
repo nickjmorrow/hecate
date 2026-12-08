@@ -17,6 +17,7 @@ import { RULES, type Classifier } from "../shared/models.ts";
 import { Billing } from "./billing.ts";
 import { runShip, type Lookup } from "./ship.ts";
 import { refreshOwnerSetup } from "./setup-sync.ts";
+import { homePrivatePaths, homeSecretMatches, userHome } from "./private-paths.ts";
 import type { Ship, ShipRun } from "../shared/types.ts";
 
 const MODEL_LIST_TRIES = 5;
@@ -110,9 +111,9 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
     settingSources: ["project"],
     hecateHome: home(),
     hubPort: o.hubPort,
-    home: homedir(),
+    home: userHome(),
     allowedDomains: o.allowedDomains ?? ["registry.npmjs.org"],
-    privatePaths: [home(), join(homedir(), ".hecate"), ...(o.privatePaths ?? [])],
+    privatePaths: [home(), join(userHome(), ".hecate"), ...homePrivatePaths(), ...homeSecretMatches(), ...(o.privatePaths ?? [])],
     maxSendBacks: (o.maxRounds ?? 3) - 1,
     agentCommitIdentity: o.agentCommitIdentity ?? null,
     ownRepo: o.ownRepo,
