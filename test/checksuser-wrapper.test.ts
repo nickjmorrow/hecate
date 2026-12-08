@@ -19,7 +19,7 @@ const ran = (r: { root: string }): boolean => {
 };
 
 test("the repo's wrapper holds the real values, reads nothing from the environment and sources nothing", () => {
-  for (const line of ["HC_ROOT=/private/var/hecate-check", "HC_LIBEXEC=/usr/local/libexec/hecate-check", "RUN_UID=460", "RUN_GID=460", "SWEEP_UID=460", "ROOT_UID=0", "CHAIN_FROM=/", "KILL=/bin/kill", "PS=/bin/ps", "MAXPROC=", "FIXED_T=", "FIXED_C="]) {
+  for (const line of ["HC_ROOT=/private/var/hecate-check", "HC_LIBEXEC=/usr/local/libexec/hecate-check", "RUN_UID=460", "RUN_GID=460", "SWEEP_UID=460", "ROOT_UID=0", "CHAIN_FROM=/", "KILL=/bin/kill", "PS=/bin/ps", "MAXPROC=", "OWNULIMIT=", "FIXED_T=", "FIXED_C="]) {
     assert.ok(source.split("\n").includes(line), line);
   }
   const outside = source.slice(0, source.indexOf("# --- BEGIN PATHS")) + source.slice(source.indexOf("# --- END PATHS ---"));
@@ -413,7 +413,7 @@ test("the check runs with a process limit below the per-user limit, keeping a re
     try {
       const id2 = mkJob(r2, { command: "ulimit -u > limit.txt" });
       assert.equal(runWrapper(r2, id2).code, 0);
-      assert.equal(readFileSync(join(r2.root, "home", "work", id2, "src", "limit.txt"), "utf8").trim(), String(sys - 256));
+      assert.equal(readFileSync(join(r2.root, "home", "work", id2, "src", "limit.txt"), "utf8").trim(), String(Math.min(sys, Number(spawnSync("/bin/sh", ["-c", "ulimit -u"], { encoding: "utf8" }).stdout.trim()) || sys) - 256));
     } finally {
       r2.cleanup();
     }
@@ -441,7 +441,57 @@ test("writing the result needs no fork, a result that cannot be written is not a
   assert.match(source, /_ppof "\$\$"; \[ "\$_r" = "\$KEEP_LOCK" \]/);
   assert.doesNotMatch(source, /case " \$KEEP " in/);
   // A date that cannot run ends the run as a timeout, not as "no time has passed".
-  assert.match(source, /case "\$NOW\$START" in ''\|\*\[!0-9\]\*\) REASON=timeout/);
+  // (each of the two on its own: an empty one cannot hide behind a good one)
+  assert.match(source, /case "\$NOW" in ''\|\*\[!0-9\]\*\) REASON=timeout; break;; esac\n\s*case "\$START" in ''\|\*\[!0-9\]\*\) REASON=timeout; break;; esac/);
+  assert.doesNotMatch(source, /case "\$NOW\$START"/);
+  for (const [now, start] of [["", "5"], ["5", ""], ["x", "5"], ["5", "x"]]) {
+    const snippet = [`NOW='${now}'; START='${start}'; REASON=""`, ...source.split("\n").filter((l) => /^\s*case "\$(NOW|START)" in/.test(l)).map((l) => `while :; do ${l.trim()}; break; done`), 'echo "R=$REASON"'].join("\n");
+    assert.match(spawnSync("/bin/sh", ["-c", snippet], { encoding: "utf8" }).stdout, /R=timeout/, `NOW='${now}' START='${start}'`);
+  }
+});
+
+test("the process reserve comes from the lower of the system limit and this shell's own soft limit", () => {
+  for (const [sys, own, want] of [["5000", "1000", "744"], ["1000", "5000", "744"], ["1000", "unlimited", "744"]]) {
+    const r = rig({ values: { MAXPROC: sys, OWNULIMIT: own } });
+    try {
+      const id = mkJob(r, { command: "ulimit -u > limit.txt" });
+      assert.equal(runWrapper(r, id).code, 0);
+      assert.equal(readFileSync(join(r.root, "home", "work", id, "src", "limit.txt"), "utf8").trim(), want, `sys ${sys}, own ${own}`);
+    } finally {
+      r.cleanup();
+    }
+  }
+  // Too low once our own limit is the lower one.
+  const low = rig({ values: { MAXPROC: "5000", OWNULIMIT: "300" } });
+  try {
+    const id = mkJob(low, { command: "echo x > ran.txt" });
+    const res = runWrapper(low, id);
+    assert.equal(res.code, 70);
+    assert.match(res.err, /too low/);
+    assert.ok(!ran(low));
+  } finally {
+    low.cleanup();
+  }
+});
+
+test("a ulimit that fails inside the check's subshell is a 'cannot' result and exit 70, never 'ran 70'", () => {
+  const hard = spawnSync("/bin/sh", ["-c", "ulimit -H -u"], { encoding: "utf8" }).stdout.trim();
+  assert.match(source, /ulimit -u "\$NPROC" \|\| \{ result "cannot [^"]*"/);
+  assert.match(source, /cd "\$W\/src" \|\| \{ result "cannot [^"]*"/);
+  if (!/^\d+$/.test(hard)) return; // an unlimited hard limit cannot be exceeded: the text asserts above are all there is
+  const big = String(Number(hard) + 1000 + 256);
+  const r = rig({ values: { MAXPROC: big, OWNULIMIT: big } });
+  try {
+    const id = mkJob(r, { command: "echo x > ran.txt" });
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 70, res.err);
+    assert.match(res.err, /process limit could not be set/);
+    assert.match(resultOf(r, id) ?? "", /^cannot /);
+    assert.doesNotMatch(resultOf(r, id) ?? "", /^ran /);
+    assert.ok(!ran(r));
+  } finally {
+    r.cleanup();
+  }
 });
 
 test("the sweep kills what is left of an earlier run, then the run goes ahead", async () => {

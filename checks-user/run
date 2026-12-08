@@ -32,6 +32,7 @@ KILL=/bin/kill
 PS=/bin/ps
 LOCK_WAIT=20
 MAXPROC=
+OWNULIMIT=
 FIXED_T=
 FIXED_C=
 # --- END PATHS ---
@@ -384,6 +385,11 @@ PROC_RESERVE=256
 _max=$MAXPROC
 [ -n "$_max" ] || _max=$(/usr/sbin/sysctl -n kern.maxprocperuid 2>/dev/null)
 case "$_max" in ''|*[!0-9]*) cannot "the per-user process limit could not be read";; esac
+# This shell's own soft limit can be lower than the system's per-user limit; the reserve is taken from the lower of the two
+# (a limit above ours would let the check use slots this shell cannot). "unlimited" or nothing readable leaves the system's.
+_own=$OWNULIMIT
+[ -n "$_own" ] || _own=$(ulimit -u 2>/dev/null)
+case "$_own" in ''|*[!0-9]*) ;; *) if [ "$_own" -lt "$_max" ]; then _max=$_own; fi;; esac
 NPROC=$((_max - PROC_RESERVE))
 [ "$NPROC" -ge 64 ] || cannot "the per-user process limit ($_max) is too low to keep a reserve of $PROC_RESERVE for the wrapper"
 
@@ -391,8 +397,9 @@ NPROC=$((_max - PROC_RESERVE))
 _shots=""
 [ "$SHOTS" = true ] && _shots="HECATE_SHOTS=$W/shots"
 (
-  cd "$W/src" || exit 70
-  ulimit -u "$NPROC" || exit 70
+  # A cd or ulimit that fails here is "cannot run" with a result file, never a "ran 70" the owner could read as a failed check.
+  cd "$W/src" || { result "cannot the work folder could not be entered"; echo "hecate-check: cannot run: the work folder could not be entered" >&2; exit 70; }
+  ulimit -u "$NPROC" || { result "cannot the process limit could not be set"; echo "hecate-check: cannot run: the process limit could not be set" >&2; exit 70; }
   # shellcheck disable=SC2086
   exec /usr/bin/env -i "PATH=$RUN_PATH" "HOME=$W/home" "CFFIXED_USER_HOME=$W/home" "TMPDIR=$W/tmp" "USER=_hecatecheck" "LOGNAME=_hecatecheck" "SHELL=/bin/sh" "LANG=en_US.UTF-8" "HECATE_SESSION=1" $_shots \
     /usr/bin/sandbox-exec -f "$PROFILE" -D "WORK=$W" -D "TMP=$T" -D "CACHE=$C" -D "OWNER_HOME=$OWNER_HOME" -D "HCHOME=$HC_ROOT/home" -D "INBOX=$HC_ROOT/inbox" \
@@ -405,7 +412,8 @@ REASON=""
 while kill -0 "$CPID" 2>/dev/null; do
   NOW=$(/bin/date +%s)
   # (a date that could not run is not "no time has passed": it ends the run as a timeout)
-  case "$NOW$START" in ''|*[!0-9]*) REASON=timeout; break;; esac
+  case "$NOW" in ''|*[!0-9]*) REASON=timeout; break;; esac
+  case "$START" in ''|*[!0-9]*) REASON=timeout; break;; esac
   if [ $((NOW - START)) -ge "$TIMEOUT" ]; then REASON=timeout; break; fi
   if [ -e "$J/stop" ]; then REASON=stopped; break; fi
   /bin/sleep 1
@@ -422,6 +430,8 @@ sweep || cannot "a process of the checks user would not die after the run"
 # Readable by mode, not only by the ACL the check could strip from its own files: the owner's Hecate reads the copy
 # to compare it with the frozen commit (a file it still can't read counts as rewritten). The home folder above stays 0700.
 /bin/chmod -R -P go+rX "$W" 2>/dev/null
+# A "cannot" result already written by the check's own subshell (cd or ulimit failed) stands: no "ran" file over it.
+if [ -e "$RES" ]; then exit 70; fi
 # The result is written without a fork; one that could not be written is not a pass (exit 70, no "ran" file).
 case "$REASON" in
   timeout) result "timeout" || exit 70; exit 124 ;;

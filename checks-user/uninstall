@@ -103,12 +103,6 @@ DIGEST=$(cd "$REPO_DIR" && /usr/bin/shasum -a 256 check.sb run setup uninstall 2
 # whatever umask sudo gives the shell.)
 RUN_FROM_COPY="sudo /bin/sh -c 'umask 077; d=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir -m 700 \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/uninstall\"; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
 
-# One line he runs himself: the four files as they are on origin/main, hashed the way the digest is made. It must print
-# the digest above (the commit line and "no uncommitted changes" come from git here and can be faked).
-verify_line() {
-  printf '%s' "/usr/bin/git -C $(q "$REPO_DIR") fetch -q origin && for f in check.sb run setup uninstall; do printf '%s  %s\\n' \"\$(/usr/bin/git -C $(q "$REPO_DIR") show \"origin/main:checks-user/\$f\" | /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1)\" \"\$f\"; done | /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1"
-}
-
 # Which commit this folder came from and whether it has uncommitted changes (a dry run only; read-only, no hooks).
 GIT_NOTE=""; GIT_WARN=""; GIT_DIRTY=""
 rgit() { GIT_OPTIONAL_LOCKS=0 /usr/bin/git -C "$REPO_DIR" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
@@ -183,25 +177,34 @@ else echo "  ok: ${SUDOERS_FILE#"$P"} is already gone"; fi
 if [ -e "$SUDOERS_FILE.new" ] || [ -L "$SUDOERS_FILE.new" ]; then act /bin/rm -f "$SUDOERS_FILE.new"; else echo "  ok: ${SUDOERS_FILE#"$P"}.new is not there"; fi
 
 echo "2. Every process of $USER_NAME"
-left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
+# The list is the one the wrapper takes: ps -ax filtered by real uid (so "nothing matches" is not an error). A ps that cannot
+# start or exits non-zero counts as "processes may remain" (left="?"), never as none.
+list_left() {
+  _lo=$(/bin/ps -ax -o pid=,ppid=,ruid= 2>/dev/null; echo "ps-exit:$?")
+  case "$_lo" in *"ps-exit:0") ;; *) left="?"; return 0;; esac
+  left=$(printf '%s\n' "$_lo" | /usr/bin/awk -v u="$ID" '$3 == u { print $1 }' | /usr/bin/tr '\n' ' ')
+  left=${left% }
+}
+list_left
 if [ "$DRY" = 1 ]; then
-  if [ -n "$left" ]; then echo "  would run: /usr/bin/pkill -STOP -U $ID, then /usr/bin/pkill -9 -U $ID, again until /bin/ps -U $ID shows nothing (at most 20 rounds); if one will not die: stop here, nothing else removed"; else echo "  ok: none running (the real run still sweeps until /bin/ps -U $ID shows nothing)"; fi
+  if [ -n "$left" ]; then echo "  would run: /usr/bin/pkill -STOP -U $ID, then /usr/bin/pkill -9 -U $ID, again until /bin/ps -ax -o pid=,ppid=,ruid= lists none of uid $ID (at most 20 rounds); if one will not die: stop here, nothing else removed"; else echo "  ok: none running (the real run still sweeps until /bin/ps -ax -o pid=,ppid=,ruid= lists none of uid $ID)"; fi
 else
   # BEGIN REAL-ONLY (reached only when DRY is 0)
   # Repeated until nothing of the checks user is left: a process may start another between two sweeps. A process that
   # will not die ends the run here, before any folder is removed.
-  echo "  run: /usr/bin/pkill -STOP -U $ID, then /usr/bin/pkill -9 -U $ID, again until /bin/ps -U $ID shows nothing (at most 20 rounds)"
+  echo "  run: /usr/bin/pkill -STOP -U $ID, then /usr/bin/pkill -9 -U $ID, again until /bin/ps -ax -o pid=,ppid=,ruid= lists none of uid $ID (at most 20 rounds)"
   _n=0
   while [ "$_n" -lt 20 ]; do
-    left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
+    list_left
     [ -n "$left" ] || break
     /usr/bin/pkill -STOP -U "$ID" || true
     /usr/bin/pkill -9 -U "$ID" || true
     _n=$((_n + 1))
     /bin/sleep 0.3
   done
-  left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
+  list_left
   if [ -n "$left" ]; then
+    if [ "$left" = "?" ]; then left="(the process list could not be read, so processes may remain)"; fi
     echo "uninstall: these processes of $USER_NAME would not die: $left" >&2
     echo "uninstall: stopped here. Nothing else was removed (the sudoers rule is already gone, so nothing new can start). Look at them, then run uninstall again." >&2
     exit 1
@@ -248,13 +251,9 @@ if [ "$CHANGES" = 0 ]; then echo "Nothing to do: the checks user is not installe
 if [ "$DRY" = 1 ]; then
   echo "Dry run only: nothing was changed."
   echo
-  echo "THE REAL CHECK, before running the command below. The commit line above comes from git in this folder and can be faked."
-  echo "Run this line yourself: it hashes the four files as they are on origin/main, the way the digest above is made, and must"
-  echo "print the SAME digest (it is: $DIGEST):"
-  echo
-  printf '  %s\n' "$(verify_line)"
-  echo
-  echo "If it prints anything else, do not run the command below."
+  echo "The commit line and the digest above come from the very files being checked (and from git in this folder): they say what"
+  echo "would run, not that it is the published version. To compare the digest with the published files, use the README's"
+  echo "\"verify the digest\" line (it reads a fresh clone from GitHub, outside this folder)."
   echo
   echo "To remove exactly this, run this ONE command. As root it copies check.sb, run, setup and"
   echo "uninstall into a fresh mode-0700 folder under /private/var/root, checks their digest (above) on the copy, only then runs the"

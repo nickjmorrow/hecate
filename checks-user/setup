@@ -379,13 +379,21 @@ done
 
 # What the sudoers rule shows for the owner now; after the install, the only difference may be the rule setup writes.
 SUDOL_BEFORE=""
+# The processes of the checks user as a list of pids in _list; "?" when ps could not be run or did not exit 0 (not clean).
+uid_pids() {
+  _lo=$(/bin/ps -ax -o ruid=,pid= 2>/dev/null; echo "ps-exit:$?")
+  case "$_lo" in *"ps-exit:0") ;; *) _list="?"; return 0;; esac
+  _list=$(printf '%s\n' "$_lo" | /usr/bin/awk -v u="$ID" '$1 == u {printf "%s ", $2}')
+}
 if [ "$DRY" = 0 ]; then
   # BEGIN REAL-ONLY (reached only when DRY is 0)
   SUDOL_BEFORE=$(/usr/bin/sudo -l -U "$OWNER" 2>&1)
   # A re-run or update must not start while Hecate runs a Swift check: it would replace the wrapper under it, and the
   # self-test's cleanup must not touch someone else's run. Refused before anything is changed: any process of the checks
   # user, or any sudo that is starting the wrapper for it.
-  _busy=$(/bin/ps -ax -o ruid=,pid= 2>/dev/null | /usr/bin/awk -v u="$ID" '$1 == u {printf "%s ", $2}')
+  uid_pids
+  _busy=$_list
+  if [ "$_busy" = "?" ]; then _busy="(the process list could not be read) "; fi
   _sudos=$(/usr/bin/pgrep -f "sudo -n -u $USER_NAME" 2>/dev/null | /usr/bin/tr '\n' ' ')
   if [ -n "$_busy$_sudos" ]; then
     problem "a Swift check is running (processes: $_busy$_sudos): stop Hecate's checks first (stop the chats that are running one), then run this again"
@@ -399,13 +407,6 @@ fi
 # requires), and mkdir -m 700 so the mode is the one asked for whatever the umask.
 copy_command() { # $1: what follows the copy's setup on the command line: nothing, or " --update"
   printf '%s' "sudo /bin/sh -c 'umask 077; d=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir -m 700 \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/setup\"$1; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
-}
-# One line he runs himself: the four files as they are on origin/main (fetched first), hashed exactly the way the digest is
-# made (each file's sha256 with its name, then that list's sha256). It must print the digest above. The commit and
-# "no uncommitted changes" lines come from git in this folder and can be faked (git update-index --skip-worktree), and
-# this script vouches for itself, so THIS line is the real check.
-verify_line() {
-  printf '%s' "/usr/bin/git -C $(q "$REPO_DIR") fetch -q origin && for f in check.sb run setup uninstall; do printf '%s  %s\\n' \"\$(/usr/bin/git -C $(q "$REPO_DIR") show \"origin/main:checks-user/\$f\" | /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1)\" \"\$f\"; done | /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1"
 }
 RUN_FROM_COPY=$(copy_command "")
 RUN_UPDATE_FROM_COPY=$(copy_command " --update")
@@ -453,6 +454,38 @@ if [ "$DRY" = 0 ] && [ "$SUDOERS_STATE" = ok ]; then
   # until every check at the end has passed.
   trap '/bin/rm -f "$SUDOERS_FILE"' EXIT
   trap 'exit 1' INT TERM HUP
+  # END REAL-ONLY
+fi
+
+# The wrapper's own lock (home/.lock, the same lockf the wrapper takes) is held from here until the files and the rule are
+# in place, so no check can start between the busy check above and the replacement. Only when the lock file exists (a check
+# has run before: root must not create a root-owned lock file that the checks user could not open). Released before the
+# self-test, which takes it itself. A refusal clears the guard first: it must never remove a rule that was installed.
+if [ "$DRY" = 0 ]; then
+  # BEGIN REAL-ONLY (reached only when DRY is 0)
+  LOCK_DIR=""; LOCK_PID=""
+  hold_lock() {
+    _lk=$HC_ROOT/home/.lock
+    { [ -f "$_lk" ] && [ ! -L "$_lk" ]; } || return 0
+    LOCK_DIR=$(/usr/bin/mktemp -d /private/var/root/hecate-lock.XXXXXX) || return 1
+    /usr/bin/lockf -k -t 20 "$_lk" /bin/sh -c ': > "$1/held"; n=0; while [ ! -e "$1/release" ] && [ "$n" -lt 3000 ] && /bin/kill -0 "$2" 2>/dev/null; do /bin/sleep 0.2; n=$((n + 1)); done; /bin/rm -rf "$1"' sh "$LOCK_DIR" "$$" >/dev/null 2>&1 &
+    LOCK_PID=$!
+    _t=0
+    while [ ! -e "$LOCK_DIR/held" ] && [ "$_t" -lt 120 ] && /bin/kill -0 "$LOCK_PID" 2>/dev/null; do /bin/sleep 0.2; _t=$((_t + 1)); done
+    if [ ! -e "$LOCK_DIR/held" ]; then /bin/rm -rf "$LOCK_DIR"; LOCK_DIR=""; return 1; fi
+    return 0
+  }
+  release_lock() {
+    [ -n "$LOCK_DIR" ] || return 0
+    : > "$LOCK_DIR/release" 2>/dev/null
+    wait "$LOCK_PID" 2>/dev/null
+    /bin/rm -rf "$LOCK_DIR"; LOCK_DIR=""; LOCK_PID=""
+  }
+  if ! hold_lock; then
+    trap - EXIT INT TERM HUP
+    echo "setup: a Swift check holds the lock (the wrapper's lock was not free within 20 seconds); nothing was changed and the sudoers rule was left as it was. Stop Hecate's checks, then run this again." >&2
+    exit 1
+  fi
   # END REAL-ONLY
 fi
 
@@ -559,6 +592,12 @@ else
   fi
 fi
 
+if [ "$DRY" = 0 ]; then
+  # BEGIN REAL-ONLY (reached only when DRY is 0)
+  release_lock
+  # END REAL-ONLY
+fi
+
 echo "5. Checks afterwards"
 if [ "$DRY" = 1 ]; then
   echo "  would check: id $USER_NAME shows uid $ID, gid $ID and no other group"
@@ -619,11 +658,12 @@ else
   /usr/bin/pgrep -U "$ID" -f "sleep 120" >/dev/null 2>&1 || bad "the second self-test job did not start within 20 seconds"
   /bin/kill -TERM "$SPID" 2>/dev/null
   _t=0
-  left=$(/bin/ps -ax -o ruid=,pid= 2>/dev/null | /usr/bin/awk -v u="$ID" '$1 == u {printf "%s ", $2}')
+  uid_pids; left=$_list
   while [ -n "$left" ] && [ "$_t" -lt 150 ]; do
     /bin/sleep 0.2; _t=$((_t + 1))
-    left=$(/bin/ps -ax -o ruid=,pid= 2>/dev/null | /usr/bin/awk -v u="$ID" '$1 == u {printf "%s ", $2}')
+    uid_pids; left=$_list
   done
+  if [ "$left" = "?" ]; then left="(the process list could not be read, so processes may remain)"; fi
   [ -z "$left" ] && ok "SIGTERM to sudo ended the run and left no process of $USER_NAME" || bad "processes of $USER_NAME left after SIGTERM: $left"
   dropjob "$JID2"
   wait "$SPID" 2>/dev/null
@@ -643,13 +683,9 @@ if [ "$CHANGES" = 0 ]; then echo "Nothing to do: everything is already as setup 
 if [ "$DRY" = 1 ]; then
   echo "Dry run only: nothing was changed."
   echo
-  echo "THE REAL CHECK, before running anything below. The commit line above and its 'no uncommitted changes' come from git in this"
-  echo "folder and can be faked, and this script cannot vouch for itself. Run this line yourself: it hashes the four files as they are"
-  echo "on origin/main, exactly the way the digest above is made. It must print the SAME digest (it is: $DIGEST):"
-  echo
-  printf '  %s\n' "$(verify_line)"
-  echo
-  echo "If it prints anything else, do not run the commands below: they would run files that are not origin/main's."
+  echo "The commit line and the digest above come from the very files being checked (and from git in this folder): they say what"
+  echo "would run, not that it is the published version. This script cannot vouch for itself. To compare the digest with the published"
+  echo "files, use the README's \"verify the digest\" line (it reads a fresh clone from GitHub, outside this folder)."
   echo
   if [ "$UPDATE" = 0 ]; then
     echo "To set up exactly this, run this ONE command. As root it copies check.sb, run, setup and uninstall into a fresh"
@@ -658,8 +694,8 @@ if [ "$DRY" = 1 ]; then
     echo
     echo "  $RUN_FROM_COPY"
     echo
-    echo "To UPDATE an install that is already there (its wrapper, profile or config differ from this repo's), read the plan with"
-    echo "'setup --dry-run --update' first; it prints the same command with --update added, which replaces only those files:"
+    echo "To UPDATE an install that is already there (its wrapper, profile, config or sudoers rule differ from this repo's), read the plan"
+    echo "with 'setup --dry-run --update' first; it prints the same command with --update added, which replaces only those files:"
     echo
     echo "  $RUN_UPDATE_FROM_COPY"
   else
