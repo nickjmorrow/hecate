@@ -29,6 +29,7 @@ import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billin
 import { OWN_REPO, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
 import { SECRETISH, refreshOwnerSetup } from "./setup-sync.ts";
+import { configEntriesDenied } from "./private-paths.ts";
 import { mcpFor, type ToolChoice } from "../hub/tools.ts";
 import { attachmentNote, committedHecate, fetchAttachments, isAttachmentPath, writeAttachments } from "./attachments.ts";
 
@@ -681,7 +682,7 @@ async function runSession(
         Stop: [{ hooks: [stop], timeout: 2 * 15 * 60 + 60 }],
       },
       canUseTool: role === "worker" ? canUseTool : undefined,
-      ...confinement(opts.chat ? { ...s, privatePaths: chatPrivatePaths(s.privatePaths, opts.chat.configDir) } : s, setupReadable(setupDir), projectHecate(project.path)),
+      ...confinement({ ...s, privatePaths: [...(opts.chat ? chatPrivatePaths(s.privatePaths, opts.chat.configDir) : s.privatePaths), ...configEntriesDenied(s.home)] }, setupReadable(setupDir), projectHecate(project.path)),
       abortController: opts.abort,
     },
   });

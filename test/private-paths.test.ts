@@ -2,18 +2,19 @@
 // session shell, check, proof and git call. All of it runs against a fake home folder, never the real one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { loadConfig } from "../src/hub/config.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitIn, runCheck, sandboxedExec } from "../src/runner/check.ts";
-import { HOME_SECRETS, homePrivatePaths, homeSecretMatches, userHome } from "../src/runner/private-paths.ts";
+import { HOME_SECRETS, configEntriesDenied, homePrivatePaths, validateConfigAllow, homeSecretMatches, userHome } from "../src/runner/private-paths.ts";
 import { chatPrivatePaths, confinement } from "../src/runner/session.ts";
 
 const EXPECTED = [
   ".claude.json", ".claude", ".ssh", ".aws", ".config/gh", ".netrc", ".gnupg", "Library/Keychains", ".zshrc.local", ".npmrc", ".pypirc", ".docker/config.json",
   ".zshrc", ".zprofile", ".zshenv", ".git-credentials", ".config/git/credentials", ".kube", ".config/gcloud", ".azure", ".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", "Library/Cookies",
   "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox", "Library/Safari", "Library/Application Support/Arc", "Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge",
-  ".bashrc", ".bash_profile", ".profile", ".zlogin", ".envrc", ".config/personal-agent-harness",
+  ".bashrc", ".bash_profile", ".profile", ".zlogin", ".envrc", ".config/personal-agent-harness", ".config",
 ];
 // A file to read inside each private path (a folder gets one inside; a file is the path itself).
 const FILES: Record<string, string> = {
@@ -54,6 +55,8 @@ const FILES: Record<string, string> = {
   ".envrc": ".envrc",
   // A made-up file standing in for the harness's token folder; the real one is never opened.
   ".config/personal-agent-harness": ".config/personal-agent-harness/stand-in-token",
+  // The rest of ~/.config: a made-up tool's folder, never a real one.
+  ".config": ".config/stand-in-tool/settings.json",
 };
 
 function fakeHome() {
@@ -66,6 +69,11 @@ function fakeHome() {
     writeFileSync(join(home, f), "FAKE-SECRET\n");
   }
   writeFileSync(join(home, "notes.txt"), "plain\n");
+  // What git keeps in ~/.config/git besides its credentials file, and a made-up folder a config may allow.
+  writeFileSync(join(home, ".config/git/config"), "[user]\n\tname = Stand In\n");
+  writeFileSync(join(home, ".config/git/ignore"), "*.stand-in\n");
+  mkdirSync(join(home, ".config/stand-in-allowed"), { recursive: true });
+  writeFileSync(join(home, ".config/stand-in-allowed/settings.json"), "ALLOWED\n");
   return { base, home, project, done: () => rmSync(base, { recursive: true, force: true }) };
 }
 
@@ -138,6 +146,105 @@ test("the project check, and the git calls Hecate makes, run under the same refu
     if (was === undefined) delete process.env.HECATE_USER_HOME;
     else process.env.HECATE_USER_HOME = was;
     h.done();
+  }
+});
+
+// ~/.config for workers: closed whole, except git's settings and the folders a config allows.
+const run2 = (h: ReturnType<typeof fakeHome>, command: string, configAllow?: string[]) =>
+  sandboxedExec(["/bin/sh", "-c", command], { projectPath: h.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: h.home, configAllow });
+
+test("git still reads ~/.config/git/config in the check's profile, and not its credentials file", async () => {
+  const h = fakeHome();
+  try {
+    const name = await run2(h, "/usr/bin/git config --global --get user.name");
+    assert.equal(name.ok, true, name.out);
+    assert.equal(name.stdout.trim(), "Stand In");
+    assert.equal((await run2(h, `cat "${join(h.home, ".config/git/ignore")}"`)).stdout, "*.stand-in\n");
+    const creds = await run2(h, `cat "${join(h.home, ".config/git/credentials")}"`);
+    assert.equal(creds.ok, false);
+    assert.doesNotMatch(creds.out, /FAKE-SECRET/);
+    assert.equal((await run2(h, `echo x > "${join(h.home, ".config/git/credentials")}"`)).ok, false);
+    assert.equal((await run2(h, `echo x > "${join(h.home, ".config/git/config")}"`)).ok, false, "git's settings are read, never written");
+    // A credential-named file made in git's folder is closed too.
+    writeFileSync(join(h.home, ".config/git/stand-in-api-key"), "FAKE-SECRET\n");
+    assert.equal((await run2(h, `cat "${join(h.home, ".config/git/stand-in-api-key")}"`)).ok, false);
+    // And through the real path of the home folder.
+    assert.equal((await run2(h, `cat "${join(realpathSync(h.home), ".config/git/credentials")}"`)).ok, false);
+  } finally {
+    h.done();
+  }
+});
+
+test("a folder named in worker.configAllow is readable (never writable), and a credential inside it is not", async () => {
+  const h = fakeHome();
+  try {
+    const file = join(h.home, ".config/stand-in-allowed/settings.json");
+    assert.equal((await run2(h, `cat "${file}"`)).ok, false, "closed by default");
+    const open = await run2(h, `cat "${file}"`, ["stand-in-allowed"]);
+    assert.equal(open.stdout, "ALLOWED\n", open.out);
+    assert.equal((await run2(h, `echo x > "${file}"`, ["stand-in-allowed"])).ok, false);
+    writeFileSync(join(h.home, ".config/stand-in-allowed/api-key"), "FAKE-SECRET\n");
+    assert.equal((await run2(h, `cat "${join(h.home, ".config/stand-in-allowed/api-key")}"`, ["stand-in-allowed"])).ok, false);
+    // The other folders stay closed.
+    assert.equal((await run2(h, `cat "${join(h.home, FILES[".config"])}"`, ["stand-in-allowed"])).ok, false);
+    assert.equal((await run2(h, `cat "${join(h.home, FILES[".config/gh"])}"`, ["stand-in-allowed"])).ok, false);
+  } finally {
+    h.done();
+  }
+});
+
+test("the session sandbox gets every entry of ~/.config but git's and the allowed ones, by name, and never a file's contents", () => {
+  const h = fakeHome();
+  try {
+    const denied = configEntriesDenied(h.home, []);
+    for (const n of ["stand-in-tool", "stand-in-allowed", "gh", "gcloud", "personal-agent-harness"]) assert.ok(denied.includes(join(h.home, ".config", n)), n);
+    assert.ok(!denied.includes(join(h.home, ".config", "git")), "git's settings stay readable");
+    assert.ok(denied.includes(join(h.home, ".config/git/credentials")), "its credentials stay closed");
+    const allowed = configEntriesDenied(h.home, ["stand-in-allowed"]);
+    assert.ok(!allowed.includes(join(h.home, ".config", "stand-in-allowed")));
+    assert.ok(allowed.includes(join(h.home, ".config", "stand-in-tool")));
+    assert.deepEqual(configEntriesDenied(join(h.home, "nowhere"), []), []);
+    // In the sandbox's settings they land in denyRead and denyWrite, and the guard's Read and Edit denies.
+    const c = confinement({ privatePaths: [...homePrivatePaths(h.home).filter((p) => p !== join(h.home, ".config")), ...denied], allowedDomains: [] });
+    const stand = join(h.home, ".config", "stand-in-tool");
+    assert.ok(c.sandbox.filesystem.denyRead.includes(stand));
+    assert.ok(c.sandbox.filesystem.denyWrite.includes(stand));
+    assert.ok(c.disallowedTools.includes(`Read(/${stand}/**)`));
+    assert.ok(c.disallowedTools.includes(`Edit(/${stand}/**)`));
+    assert.ok(!c.sandbox.filesystem.denyRead.includes(join(h.home, ".config", "git")));
+  } finally {
+    h.done();
+  }
+});
+
+test("worker.configAllow takes plain folder names only, and the config refuses the rest", () => {
+  assert.deepEqual(validateConfigAllow([]), []);
+  assert.deepEqual(validateConfigAllow(["stand-in-allowed", "stand-in-allowed", "other-tool"]), ["stand-in-allowed", "other-tool"]);
+  for (const bad of ["a/b", "/etc", "..", "../x", "x/..", ".", "", " x", "x ", "~/x", "a\\b", "x\0", "stand-in/", ".config/x", "git", "gh", "gcloud", "personal-agent-harness", "credentials", "my-api-key", "oauth", "auth-token", "stand-in-secret", 3, null, { a: 1 }]) {
+    assert.throws(() => validateConfigAllow([bad]), /worker\.configAllow/, JSON.stringify(bad));
+  }
+  assert.throws(() => validateConfigAllow("stand-in"), /list of folder names/);
+  const dir = mkdtempSync(join(tmpdir(), "hecate-config-"));
+  const was = process.env.HECATE_HOME;
+  process.env.HECATE_HOME = dir;
+  try {
+    const write = (c: unknown) => writeFileSync(join(dir, "config.json"), JSON.stringify(c));
+    write({});
+    assert.deepEqual(loadConfig().worker, { configAllow: [] });
+    write({ worker: { configAllow: ["stand-in-allowed"] } });
+    assert.deepEqual(loadConfig().worker.configAllow, ["stand-in-allowed"]);
+    for (const bad of [{ configAllow: ["../x"] }, { configAllow: ["/abs"] }, { configAllow: ["."] }, { configAllow: ["a/b"] }, { configAllow: ["my-credentials"] }, { configAllow: "x" }]) {
+      write({ worker: bad });
+      assert.throws(loadConfig, /worker\.configAllow/, JSON.stringify(bad));
+    }
+    write({ worker: { configAllows: [] } });
+    assert.throws(loadConfig, /no setting "configAllows"/);
+    write({ worker: [] });
+    assert.throws(loadConfig, /worker must be an object/);
+  } finally {
+    if (was === undefined) delete process.env.HECATE_HOME;
+    else process.env.HECATE_HOME = was;
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

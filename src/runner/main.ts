@@ -17,7 +17,7 @@ import { RULES, type Classifier } from "../shared/models.ts";
 import { Billing } from "./billing.ts";
 import { runShip, type Lookup } from "./ship.ts";
 import { refreshOwnerSetup } from "./setup-sync.ts";
-import { homePrivatePaths, homeSecretMatches, userHome } from "./private-paths.ts";
+import { homePrivatePaths, homeSecretMatches, setConfigAllow, userHome } from "./private-paths.ts";
 import type { Ship, ShipRun } from "../shared/types.ts";
 
 const MODEL_LIST_TRIES = 5;
@@ -48,6 +48,8 @@ export interface StartRunner {
   allowedDomains?: string[];
   /** Extra paths sessions may not touch, beside Hecate's home (e.g. the API key file). */
   privatePaths?: string[];
+  /** Folder names under ~/.config workers may read besides git's (the config's worker.configAllow). */
+  configAllow?: string[];
   maxParallel?: number;
   pollMs?: number;
   /** Work time a task may take in all, and how long an agent may go silent (defaults: 60 and 20 minutes). */
@@ -94,6 +96,7 @@ export function sessionEnv(x: { apiKey: string | null; baseUrl?: string; configD
 }
 
 export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain: (on: boolean) => Promise<number> } {
+  setConfigAllow(o.configAllow ?? []);
   const log = o.log ?? ((s: string) => console.log(s));
   const hub = new HubClient(o.hubUrl, o.token);
   const billing = new Billing({
@@ -116,7 +119,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
     hubPort: o.hubPort,
     home: userHome(),
     allowedDomains: o.allowedDomains ?? ["registry.npmjs.org"],
-    privatePaths: [home(), join(userHome(), ".hecate"), ...homePrivatePaths(), ...homeSecretMatches(), ...(o.privatePaths ?? [])],
+    privatePaths: [home(), join(userHome(), ".hecate"), ...homePrivatePaths().filter((p) => p !== join(userHome(), ".config")), ...homeSecretMatches(), ...(o.privatePaths ?? [])],
     maxSendBacks: (o.maxRounds ?? 3) - 1,
     agentCommitIdentity: o.agentCommitIdentity ?? null,
     ownRepo: o.ownRepo,
@@ -283,6 +286,7 @@ if (import.meta.main) {
     verifierModel: config.verifierModel,
     hubPort: config.port,
     allowedDomains: config.allowedDomains,
+    configAllow: config.worker.configAllow,
     privatePaths: [expand(config.apiKeyFile), expand(config.planTokenFile)],
     runLimitMs: config.taskTimeLimitMin * 60_000,
     idleLimitMs: config.taskIdleLimitMin * 60_000,
