@@ -7,7 +7,7 @@
     "node": ">=26"
   },
   "scripts": {
-    "test": "node --test --test-concurrency=1 'test/**/*.test.ts'",
+    "test": "node --import ./test/preload.ts --test --test-concurrency=1 'test/**/*.test.ts'",
     "typecheck": "tsc --noEmit",
     "hub": "node src/hub/main.ts",
     "runner": "node src/runner/main.ts",

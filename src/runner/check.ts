@@ -13,7 +13,8 @@ import type { CommitIdentity } from "../shared/types.ts";
 import { createHash } from "node:crypto";
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, matchesGlob, normalize } from "node:path";
+import { basename, dirname, join, matchesGlob, normalize } from "node:path";
+import { homePrivatePaths, homePrivatePrefixes, userHome } from "./private-paths.ts";
 
 /** Files that decide what the check runs: any change to them counts. Matched relative to the project folder. */
 export const RUN_FILES = [
@@ -157,7 +158,7 @@ const real = (p: string) => {
 const quote = (p: string) => JSON.stringify(p);
 
 /** The Seatbelt profile for one check run. Later rules win. */
-export function checkProfile(x: { projectPath: string; tmp: string; privatePaths: string[]; hubPort: number }): string {
+export function checkProfile(x: { projectPath: string; tmp: string; privatePaths: string[]; privatePrefixes?: string[]; hubPort: number }): string {
   const privatePaths = [...new Set(x.privatePaths.flatMap((p) => [p, real(p)]))];
   return [
     "(version 1)",
@@ -172,6 +173,8 @@ export function checkProfile(x: { projectPath: string; tmp: string; privatePaths
     // swap files there.
     ...[...new Set([join(x.projectPath, ".hecate"), join(real(x.projectPath), ".hecate")])].map((p) => `(deny file-write* (subpath ${quote(p)}))`),
     ...privatePaths.map((p) => `(deny file-read* file-write* (subpath ${quote(p)}))`),
+    // Anything whose name starts with one of these (backups of ~/.claude.json), including files made later.
+    ...[...new Set((x.privatePrefixes ?? []).flatMap((p) => [p, real(dirname(p)) + "/" + basename(p)]))].map((p) => `(deny file-read* file-write* (regex #"^${p.replace(/[^A-Za-z0-9_/-]/g, "\\$&")}"))`),
   ].join("\n");
 }
 
@@ -180,6 +183,11 @@ export interface Sandboxed {
   privatePaths: string[];
   hubPort: number;
   signal?: AbortSignal;
+  /**
+   * The home folder the run is confined around and gets as HOME (default: this process's). Its credential files
+   * (~/.claude.json, ~/.ssh, ...) are always denied, whatever `privatePaths` holds. For tests: a fake home.
+   */
+  home?: string;
 }
 
 /**
@@ -195,8 +203,11 @@ export async function sandboxedExec(
   const shots = x.collectShots ? join(tmp, "shots") : null;
   if (shots) mkdirSync(shots);
   const env: Record<string, string> = { TMPDIR: tmp, HECATE_SESSION: "1", ...x.env, ...(shots ? { HECATE_SHOTS: shots } : {}) };
-  for (const k of ENV_KEPT) if (process.env[k]) env[k] = process.env[k]!;
-  const profile = checkProfile({ projectPath: x.projectPath, tmp, privatePaths: x.privatePaths, hubPort: x.hubPort });
+  // A HOME passed in (x.home, or x.env) is kept: only what was not given is taken from this process.
+  if (x.home) env.HOME = x.home;
+  for (const k of ENV_KEPT) if (!env[k] && process.env[k]) env[k] = process.env[k]!;
+  const homes = [...new Set([x.home, env.HOME, userHome()].filter((h): h is string => !!h))];
+  const profile = checkProfile({ projectPath: x.projectPath, tmp, privatePaths: [...x.privatePaths, ...homes.flatMap((h) => homePrivatePaths(h))], privatePrefixes: homes.flatMap((h) => homePrivatePrefixes(h)), hubPort: x.hubPort });
   const child = spawn("/usr/bin/sandbox-exec", ["-p", profile, ...argv], { cwd: x.projectPath, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   const killGroup = () => {
     try {
