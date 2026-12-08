@@ -4,57 +4,98 @@ import SwiftUI
 
 // MARK: Shared parts of the iPhone shell
 
-// MARK: Hit areas
+// MARK: Tap targets
 
-/// How far a control's tap region may grow past what is drawn, per side. A control hemmed in by a neighbour caps the
-/// side that faces it, so two enlarged regions never overlap and a tap lands on the control it was aimed at.
-struct HitRoom: Equatable {
-    var top: CGFloat = .infinity
-    var leading: CGFloat = .infinity
-    var bottom: CGFloat = .infinity
-    var trailing: CGFloat = .infinity
-
-    static let free = HitRoom()
-    static func vertical(_ n: CGFloat) -> HitRoom { HitRoom(top: n, bottom: n) }
-}
-
-enum HitArea {
+/// Tap targets of at least 44 x 44 pt for controls that are drawn smaller, without moving anything that is drawn.
+/// A hit region that sticks out of its view's frame is not hit-tested, so a control that has room around it gets a
+/// real 44 pt frame in the layout (its neighbours' padding or spacing shrunk by the same amount). A control that sits
+/// in a list with no such room (a tool row, the composer's buttons) registers with `.tapTarget` and the screen's
+/// `.tapTargets()` layer lays a clear 44 pt button over it, inside the screen's own frame.
+enum TapTargets {
     /// Apple's minimum for a touch target, in points.
     static let minimum: CGFloat = 44
 
-    /// `rect` grown on each axis to `minimum` (never shrunk): half on each side, each side capped by `room`; what a
-    /// capped side cannot take moves to the other side, up to that side's own cap.
-    static func expanded(_ rect: CGRect, minimum: CGFloat = HitArea.minimum, room: HitRoom = .free) -> CGRect {
-        let (x, w) = grow(rect.minX, rect.width, minimum, room.leading, room.trailing)
-        let (y, h) = grow(rect.minY, rect.height, minimum, room.top, room.bottom)
-        return CGRect(x: x, y: y, width: w, height: h)
+    struct Item {
+        var rect: CGRect
+        /// True where the gap to a neighbour may be shared whole (two rows of one list); false where the gap is split
+        /// at its middle, so a tap in it lands on the nearer control.
+        var shareGap = false
+    }
+
+    /// Each drawn rectangle grown to `minimum` on each axis around its centre, never into another one's drawn
+    /// rectangle. A side that cannot grow passes its share to the opposite side.
+    static func resolve(_ items: [Item], minimum: CGFloat = TapTargets.minimum) -> [CGRect] {
+        let wanted = items.map { $0.rect.insetBy(dx: -max(0, minimum - $0.rect.width) / 2, dy: -max(0, minimum - $0.rect.height) / 2) }
+        return items.indices.map { i in
+            let a = items[i].rect
+            var (left, right, top, bottom) = (CGFloat.infinity, CGFloat.infinity, CGFloat.infinity, CGFloat.infinity)
+            for j in items.indices where j != i && wanted[i].intersects(wanted[j]) {
+                let b = items[j].rect
+                let share = items[i].shareGap && items[j].shareGap
+                func room(_ gap: CGFloat) -> CGFloat { max(0, share ? gap : gap / 2) }
+                if b.minX >= a.maxX { right = min(right, room(b.minX - a.maxX)) }
+                else if b.maxX <= a.minX { left = min(left, room(a.minX - b.maxX)) }
+                else if b.minY >= a.maxY { bottom = min(bottom, room(b.minY - a.maxY)) }
+                else if b.maxY <= a.minY { top = min(top, room(a.minY - b.maxY)) }
+            }
+            let (x, w) = grow(a.minX, a.width, minimum, left, right)
+            let (y, h) = grow(a.minY, a.height, minimum, top, bottom)
+            return CGRect(x: x, y: y, width: w, height: h)
+        }
     }
 
     private static func grow(_ origin: CGFloat, _ length: CGFloat, _ minimum: CGFloat,
                              _ beforeCap: CGFloat, _ afterCap: CGFloat) -> (CGFloat, CGFloat) {
         let half = max(0, minimum - length) / 2
         let before = min(half, beforeCap), after = min(half, afterCap)
-        let moreBefore = min(beforeCap, before + (half - after)) // what the after side could not take
+        let moreBefore = min(beforeCap, before + (half - after)) // what the other side could not take
         let moreAfter = min(afterCap, after + (half - before))
         return (origin - moreBefore, length + moreBefore + moreAfter)
     }
 }
 
-/// The tap region of a view: its drawn frame, grown to `HitArea.minimum` where it is smaller. Layout and drawing do not move.
-struct HitAreaShape: Shape {
-    var minimum: CGFloat = HitArea.minimum
-    var room: HitRoom = .free
+struct TapTargetItem {
+    let bounds: Anchor<CGRect>
+    let shareGap: Bool
+    let enabled: Bool
+    let action: () -> Void
+}
 
-    func path(in rect: CGRect) -> Path {
-        Path(HitArea.expanded(rect, minimum: minimum, room: room))
+struct TapTargetsKey: PreferenceKey {
+    static let defaultValue: [TapTargetItem] = []
+    static func reduce(value: inout [TapTargetItem], nextValue: () -> [TapTargetItem]) { value += nextValue() }
+}
+
+private struct TapTargetLayer: View {
+    let items: [TapTargetItem]
+
+    var body: some View {
+        GeometryReader { proxy in
+            let hit = TapTargets.resolve(items.map { TapTargets.Item(rect: proxy[$0.bounds], shareGap: $0.shareGap) })
+            ForEach(items.indices, id: \.self) { i in
+                Color.clear.frame(width: hit[i].width, height: hit[i].height).contentShape(.rect)
+                    .onTapGesture(perform: items[i].action)
+                    .allowsHitTesting(items[i].enabled)
+                    .position(x: hit[i].midX, y: hit[i].midY)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }
 
 extension View {
-    /// Gives the view at least a 44 x 44 pt tap region without changing its size or look. Use it on a control's label.
-    /// Where a neighbour sits closer than the growth needs, pass a `room` that stops short of it.
-    func hitArea(_ minimum: CGFloat = HitArea.minimum, room: HitRoom = .free) -> some View {
-        contentShape(HitAreaShape(minimum: minimum, room: room))
+    /// Registers this control (a button's frame as drawn) for a 44 pt tap target in the enclosing `.tapTargets()`.
+    /// The control stays as it is for VoiceOver; `action` is what a tap in the enlarged region does.
+    func tapTarget(shareGap: Bool = false, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        anchorPreference(key: TapTargetsKey.self, value: .bounds) {
+            [TapTargetItem(bounds: $0, shareGap: shareGap, enabled: enabled, action: action)]
+        }
+    }
+
+    /// Lays the clear 44 pt buttons of the controls registered below over this view. Apply it outside the padding
+    /// the controls need room in.
+    func tapTargets() -> some View {
+        overlayPreferenceValue(TapTargetsKey.self) { TapTargetLayer(items: $0) }
     }
 }
 
@@ -123,7 +164,8 @@ struct PhoneTabBarA: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .hitArea()
+                    .padding(.top, 8).padding(.bottom, 6) // the bar's own padding, inside the item: 44 pt or more
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.accessibilityName(waiting: inboxCount))
@@ -133,7 +175,7 @@ struct PhoneTabBarA: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
-        .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 6)
+        .padding(.horizontal, 8)
         .background(LookA.window.opacity(0.96))
         .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1) }
     }
@@ -216,16 +258,17 @@ struct PhoneMoreScreen: View {
                         divider
                         row(.how, "How it works", .how, nil)
                     }
-                    .padding(1) // the border is outside the rows, as in the CSS
+                    .padding(.top, 1).padding(.horizontal, 1) // the border is outside the rows, as in the CSS; the last row's point is under it
                     .background(LookA.card, in: .rect(cornerRadius: LookA.inputRadius, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(LookA.cardBorder))
+                    .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(LookA.cardBorder).allowsHitTesting(false))
                     .clipShape(.rect(cornerRadius: LookA.inputRadius, style: .continuous))
             switchCard
         }
         .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
     }
 
-    private var divider: some View { Rectangle().fill(RGB(0x191B1A).color).frame(height: 1) }
+    /// Drawn over the last point of the row above, so the rows can be 44 pt tall and the list the height it was.
+    private var divider: some View { Rectangle().fill(RGB(0x191B1A).color).frame(height: 1).frame(height: 0, alignment: .bottom).allowsHitTesting(false) }
 
     private func row(_ tab: AppTab, _ title: String, _ icon: FeatherIcon.Name, _ detail: String?, mono: Bool = false) -> some View {
         NavigationLink(value: tab) {
@@ -241,30 +284,32 @@ struct PhoneMoreScreen: View {
                 }
             }
             .frame(minHeight: 17)
-            .padding(.horizontal, 14).padding(.vertical, 13)
-            .hitArea()
+            .padding(.horizontal, 14).padding(.top, 13).padding(.bottom, 14) // 44 pt with the divider's point
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
     }
 
     private var switchCard: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 8) { // 12 less the 4 pt the switch's 44 pt frame takes
             VStack(alignment: .leading, spacing: 2) {
                 Text("Notifications").font(LookA.text(14, .medium)).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
                 Text(note ?? "Notify me when an agent asks or finishes").font(LookA.text(12)).foregroundStyle(LookA.secondary)
             }
+            .padding(.top, 12) // the card's top padding the switch's frame takes
             Spacer(minLength: 0)
             PhoneSwitchA(isOn: $notifications, label: "Notify me when an agent asks or finishes")
         }
-        .padding(.horizontal, 15).padding(.vertical, 14)
+        .padding(.leading, 15).padding(.trailing, 11).padding(.top, 2).padding(.bottom, 14) // 15 and 14 less what the switch's frame takes
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(LookA.card, in: .rect(cornerRadius: LookA.inputRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(LookA.cardBorder))
     }
 }
 
-/// The drawing's switch: 36 x 20, grey off, working-blue on, a 14 pt white knob.
+/// The drawing's switch: 36 x 20, grey off, working-blue on, a 14 pt white knob. Its frame is 44 x 44 (the tap target):
+/// where it sits, the parent gives up the same room in its padding and spacing.
 struct PhoneSwitchA: View {
     @Binding var isOn: Bool
     let label: String
@@ -279,7 +324,8 @@ struct PhoneSwitchA: View {
                         .padding(.leading, 3).offset(x: isOn ? 16 : 0)
                 }
                 .frame(width: 36, height: 20)
-                .hitArea()
+                .frame(width: TapTargets.minimum, height: TapTargets.minimum) // the tap target; the drawing stays 36 x 20
+                .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.16), value: isOn)
