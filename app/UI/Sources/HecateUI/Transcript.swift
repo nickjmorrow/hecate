@@ -149,29 +149,50 @@ public struct ConversationFeed: Equatable, Sendable {
         await retrying { await fetchOnce(plan, client: client, project: project) }
     }
 
+    /// One try of a read: done, worth trying again, or not worth it.
+    enum Attempt<T: Sendable>: Sendable {
+        case done(T)
+        case retry
+        case giveUp
+    }
+
+    /// A network error or a 5xx may pass; a refusal (401, 403, 404, any other 4xx) or an unreadable answer will not.
+    static func shouldRetry(_ error: Error) -> Bool {
+        if error is URLError { return true }
+        if case let HubClient.Failure.http(code, _) = error { return code >= 500 }
+        return false
+    }
+
     /// How long to wait before the next try after `failures` failed ones: 1 s, 2 s, 4 s ... never more than 30 s.
     static func backoff(after failures: Int) -> Duration { .seconds(min(30, 1 << min(failures, 5))) }
 
-    /// Tries until `attempt` gives something, waiting with backoff between tries; nil only if the task is cancelled
-    /// (the view left, or the board changed and a new read began).
+    /// Tries until `attempt` is done, waiting with backoff between tries; nil if it says give up, or the task is
+    /// cancelled (the view left, or the board changed and a new read began).
     static func retrying<T: Sendable>(sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-                                      _ attempt: () async -> T?) async -> T? {
+                                      _ attempt: () async -> Attempt<T>) async -> T? {
         var failures = 0
         while !Task.isCancelled {
-            if let done = await attempt() { return done }
-            await sleep(backoff(after: failures))
-            failures += 1
+            switch await attempt() {
+            case let .done(value): return value
+            case .giveUp: return nil
+            case .retry:
+                await sleep(backoff(after: failures))
+                failures += 1
+            }
         }
         return nil
     }
 
-    static func fetchOnce(_ plan: Plan, client: HubClient, project: String) async -> (Plan, [HubEvent])? {
-        if case let .after(seq) = plan {
-            guard let new = try? await client.events(project: project, after: seq) else { return nil }
-            if new.count < cap { return (plan, new) }
+    static func fetchOnce(_ plan: Plan, client: HubClient, project: String) async -> Attempt<(Plan, [HubEvent])> {
+        do {
+            if case let .after(seq) = plan {
+                let new = try await client.events(project: project, after: seq)
+                if new.count < cap { return .done((plan, new)) }
+            }
+            return .done((.full, try await client.latestEvents(project: project, count: cap)))
+        } catch {
+            return shouldRetry(error) ? .retry : .giveUp
         }
-        guard let all = try? await client.latestEvents(project: project, count: cap) else { return nil }
-        return (.full, all)
     }
 
     /// Applies what `fetch` returned for `plan`; true if the events changed.

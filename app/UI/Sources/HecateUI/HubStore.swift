@@ -82,13 +82,15 @@ public final class HubStore {
         }
         streamTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refresh()
                 do {
                     try await client.stream { [weak self] notice in
                         await self?.setLive(true)
                         await self?.streamNotice(notice)
                     }
-                } catch {}
+                } catch {
+                    // No stream to say when something changes: read now, and again after each wait while it is down.
+                    await self?.refresh()
+                }
                 await self?.setLive(false)
                 try? await Task.sleep(for: self?.reconnectDelay ?? .seconds(3))
             }
@@ -105,12 +107,10 @@ public final class HubStore {
 
     private func setLive(_ value: Bool) { live = value }
 
-    /// A line from the stream. The hello on connect repeats what the refresh just before it read, so it asks for another
-    /// read only if the hub's seq or id differs from the board's (something changed in between).
-    func streamNotice(_ notice: HubClient.StreamNotice) {
-        if notice.hello, let board, notice.seq == board.seq, notice.epoch == board.epoch { return }
-        noticeArrived()
-    }
+    /// A line from the stream; the hello on connect counts too. The refresh it asks for starts after the connection
+    /// is up, so nothing that changed before the connection can be missed (a change with no event, such as a row or the
+    /// runner going offline, would not show in the seq), and a read that failed meanwhile is made up for.
+    func streamNotice(_: HubClient.StreamNotice) { noticeArrived() }
 
     /// A notice from the stream. It returns at once, so the stream keeps being read: notices that come while a refresh
     /// runs are folded into one more run when it ends (a burst costs one refresh and one trailing one).
@@ -119,9 +119,13 @@ public final class HubStore {
         guard !refreshing else { return }
         refreshing = true
         Task { [weak self] in
-            while let self, refreshAgain {
+            while let self, refreshAgain, streamTask != nil {
                 refreshAgain = false
-                await refresh()
+                // A read that fails (the hub is reloading) is tried again, so a stale board doesn't stay.
+                if await !refreshOnce() {
+                    refreshAgain = true
+                    try? await Task.sleep(for: reconnectDelay)
+                }
             }
             self?.refreshing = false
         }
@@ -136,8 +140,9 @@ public final class HubStore {
     }
 
     /// `force`: the board goes in even when nothing shown changed (its clock moved, so views redraw).
-    func refreshOnce(force: Bool = false) async {
-        guard let client else { return }
+    @discardableResult
+    func refreshOnce(force: Bool = false) async -> Bool {
+        guard let client else { return false }
         do {
             async let b = client.board()
             async let open = client.inbox(status: "open")
@@ -156,8 +161,10 @@ public final class HubStore {
             await refreshUpdates(client)
             // After the board, so a task's Retry is judged against the same refresh.
             if graphWatchers > 0, let g = try? await client.graph(), g != graph { graph = g }
+            return true
         } catch {
             lastError = error.localizedDescription
+            return false
         }
     }
 

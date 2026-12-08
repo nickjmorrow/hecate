@@ -72,20 +72,39 @@ private func event(_ seq: Int, _ kind: String = "assistant_text", _ data: String
     #expect((0...7).map { ConversationFeed.backoff(after: $0) } == [1, 2, 4, 8, 16, 30, 30, 30].map { .seconds($0) })
     let waits = Mutex<[Duration]>([])
     let tries = Mutex(0)
-    let got = await ConversationFeed.retrying(sleep: { d in waits.withLock { $0.append(d) } }) { () -> String? in
-        tries.withLock { n in n += 1; return n < 4 ? nil : "events" }
+    let got = await ConversationFeed.retrying(sleep: { d in waits.withLock { $0.append(d) } }) { () -> ConversationFeed.Attempt<String> in
+        tries.withLock { n in n += 1; return n < 4 ? .retry : .done("events") }
     }
     #expect(got == "events")
     #expect(tries.withLock { $0 } == 4)
     #expect(waits.withLock { $0 } == [.seconds(1), .seconds(2), .seconds(4)])
 }
 
+@Test func onlyNetworkErrorsAndServerErrorsAreRetried() {
+    #expect(ConversationFeed.shouldRetry(URLError(.notConnectedToInternet)))
+    #expect(ConversationFeed.shouldRetry(URLError(.timedOut)))
+    #expect(ConversationFeed.shouldRetry(HubClient.Failure.http(500, "")))
+    #expect(ConversationFeed.shouldRetry(HubClient.Failure.http(503, "")))
+    for code in [400, 401, 403, 404] { #expect(!ConversationFeed.shouldRetry(HubClient.Failure.http(code, "")), "\(code) won't change by asking again") }
+    #expect(!ConversationFeed.shouldRetry(DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: ""))))
+}
+
+@Test func aRefusedReadIsNotTriedAgain() async {
+    let tries = Mutex(0)
+    let got = await ConversationFeed.retrying(sleep: { _ in }) { () -> ConversationFeed.Attempt<Int> in
+        tries.withLock { $0 += 1 }
+        return .giveUp
+    }
+    #expect(got == nil)
+    #expect(tries.withLock { $0 } == 1)
+}
+
 @Test func aReadThatKeepsFailingStopsWhenTheViewMovesOn() async {
     let tries = Mutex(0)
     let task = Task {
-        await ConversationFeed.retrying(sleep: { _ in try? await Task.sleep(for: .milliseconds(5)) }) { () -> Int? in
+        await ConversationFeed.retrying(sleep: { _ in try? await Task.sleep(for: .milliseconds(5)) }) { () -> ConversationFeed.Attempt<Int> in
             tries.withLock { $0 += 1 }
-            return nil
+            return .retry
         }
     }
     try? await Task.sleep(for: .milliseconds(60))
@@ -94,6 +113,12 @@ private func event(_ seq: Int, _ kind: String = "assistant_text", _ data: String
     let after = tries.withLock { $0 }
     try? await Task.sleep(for: .milliseconds(40))
     #expect(tries.withLock { $0 } == after, "no more tries once cancelled")
+}
+
+@Test func everySentCommentCardCarriesItsTimeSoItsAgeTicks() throws {
+    let c = try HubJSON.decoder.decode(SentComment.self, from: Data(#"{"id":"c1","on":"task","text":"Kiln: keep this","createdAt":"2026-12-06T10:00:00Z"}"#.utf8))
+    #expect(c.createdAt != nil)
+    #expect(CommentCard.sent(author: "You", c).sentAt == c.createdAt)
 }
 
 @Test func aNewHubIdMeansAFullReadEvenWhenItsSeqIsAboveTheSavedOne() throws {

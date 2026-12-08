@@ -56,6 +56,8 @@ private final class StandInHub: URLProtocol, @unchecked Sendable {
         var boardReads = 0
         var connects = 0
         var open: [StandInHub] = []
+        /// How many of the next board reads fail with a 503 (the hub is reloading).
+        var failBoards = 0
     }
     static let state = Mutex(State())
 
@@ -83,7 +85,12 @@ private final class StandInHub: URLProtocol, @unchecked Sendable {
             let s = Self.state.withLock { s in s.connects += 1; s.open.append(self); return s }
             reply(200, "data: {\"seq\":\(s.seq),\"epoch\":\"\(s.epoch)\"}\n\n", stream: true)
         case "/v1/board":
-            let s = Self.state.withLock { s in s.boardReads += 1; return s }
+            let (s, fail) = Self.state.withLock { s in
+                s.boardReads += 1
+                defer { if s.failBoards > 0 { s.failBoards -= 1 } }
+                return (s, s.failBoards > 0)
+            }
+            if fail { return reply(503, #"{"error":"reloading"}"#) }
             let json = boardJSON.replacingOccurrences(of: "\"seq\":21,", with: "\"seq\":\(s.seq),\"epoch\":\"\(s.epoch)\",")
             reply(200, json)
         case "/v1/inbox", "/v1/chat", "/v1/schedules": reply(200, "[]")
@@ -146,14 +153,34 @@ private func until(_ what: String, _ ok: @MainActor () -> Bool) async throws {
     let read = try #require(await ConversationFeed.fetch(plan, client: client, project: "demo"))
     let changed = feed.apply(read.0, project: "demo", boardSeq: board.seq, epoch: board.epoch, events: read.1)
     #expect(changed)
-    #expect(feed.events.last?.seq == newEvents.last, "the conversation caught up")
+    #expect(feed.events.map(\.seq) == newEvents, "the conversation is exactly the new hub's: nothing of the old one is left")
 }
 
+@Suite(.serialized) @MainActor struct StreamReconnectTests {
 /// One test over both cases, so they run one after the other (the stand-in hub's state is shared).
 @MainActor @Test(.serialized, arguments: [
     (newEpoch: String?.none, newSeq: 25, newEvents: [20, 21, 23, 25]), // after sleep and wake: the same hub, further on
-    (newEpoch: "epoch-b", newSeq: 24, newEvents: [22, 24]), // the hub reloaded onto a new version: a new id, and a seq that is lower now
+    (newEpoch: "epoch-b", newSeq: 24, newEvents: [22, 24]), // started over, seq above the old one: only the id says so
+    (newEpoch: "epoch-c", newSeq: 3, newEvents: [1, 3]), // started over, seq below the old one
 ])
 func afterAStreamDropTheStoreRefreshesOnceAndAnOpenConversationCatchesUp(newEpoch: String?, newSeq: Int, newEvents: [Int]) async throws {
     try await reconnectCatchUp(newEpoch: newEpoch, newSeq: newSeq, newEvents: newEvents)
+}
+
+/// The hub reloads: the stream drops, and the first board read after it fails while the hub is still starting. A board
+/// that matches the new hello would be stale; the store must end up with the new hub's board anyway.
+@MainActor @Test func aBoardReadThatFailsWhileTheHubReloadsIsReadAgain() async throws {
+    let (store, _) = standInStore()
+    defer { store.stop() }
+    store.start()
+    try await until("the first board") { StandInHub.state.withLock { $0.connects == 1 } && store.board?.seq == 21 }
+    StandInHub.state.withLock { s in
+        s.seq = 30
+        s.epoch = "epoch-b"
+        s.failBoards = 1
+    }
+    StandInHub.dropStreams()
+    try await until("the new hub's board") { store.board?.seq == 30 && store.board?.epoch == "epoch-b" }
+    #expect(StandInHub.state.withLock { $0.boardReads } >= 3, "the failed read was tried again")
+}
 }

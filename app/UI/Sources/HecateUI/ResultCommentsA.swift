@@ -194,6 +194,11 @@ struct CommentCard: View {
     let text: String
     var remove: (() -> Void)?
 
+    /// A card for a comment already sent, its age ticking.
+    static func sent(author: String, _ c: SentComment) -> CommentCard {
+        CommentCard(author: author, detail: "Sent", sentAt: c.createdAt, text: c.text)
+    }
+
     /// "Sent · 2 min ago", or just "Sent" for a comment with no time.
     static func sentDetail(_ createdAt: Date?, now: Date) -> String {
         "Sent" + (createdAt.map { " · \(DisplayFormat.ago($0, now: now))" } ?? "")
@@ -332,7 +337,7 @@ struct ShotSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     PictureView(id: target.id, maxHeight: 520, radius: 10, label: target.title)
-                    ForEach(sent) { c in CommentCard(author: "You", detail: "Sent" + (c.createdAt.map { " · \(DisplayFormat.ago($0))" } ?? ""), text: c.text) }
+                    ForEach(sent) { c in CommentCard.sent(author: "You", c) }
                     ForEach(mine) { d in CommentCard(author: "You", detail: "Not sent yet", text: d.text) { model.removeDraft(d.id) } }
                     VStack(alignment: .leading, spacing: 8) {
                         TextField("Comment to send it back…", text: $text, axis: .vertical)

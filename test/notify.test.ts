@@ -134,3 +134,24 @@ test("the hello and the board carry an id that stays with the database and is ne
     await h.stop();
   }
 });
+
+test("a flip a request already reported is not reported again by the timer", async () => {
+  const h = await startHub({}, { onlineCheckMs: 50 });
+  try {
+    await h.runner("POST", "/v1/runner/heartbeat");
+    const w = await watch(h);
+    await w.during(async () => {
+      h.store.db.prepare("UPDATE runner SET last_seen = '2000-01-01T00:00:00.000Z'").run();
+      await new Promise((r) => setTimeout(r, 250)); // the timer reports it going offline
+    });
+    // The heartbeat brings it back: one notice from the request, and none from the timer's next looks.
+    const lines = await w.during(async () => {
+      await h.runner("POST", "/v1/runner/heartbeat");
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    assert.equal(lines, 1);
+    w.stop();
+  } finally {
+    await h.stop();
+  }
+});
