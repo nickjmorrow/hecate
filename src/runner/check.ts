@@ -294,6 +294,11 @@ export function killEscapees(dirs: string[]): number {
   return killed;
 }
 
+export { SWIFT_MARKERS, isSwiftMarker, notRunReason, notRunText, splitCheck } from "./splitcheck.ts";
+
+/** What his OK for a chat whose check couldn't fully run is bound to: exactly this commit, as the turn that held it judged it. */
+export const unrunDigest = (commit: string, task: string) => `unrun:${commit}:${task}`;
+
 export interface CheckRun {
   ok: boolean;
   /** The output's tail. */

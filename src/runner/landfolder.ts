@@ -15,7 +15,7 @@ import { existsSync, lstatSync, readlinkSync, rmSync, unlinkSync } from "node:fs
 import { join } from "node:path";
 import type { HubClient } from "./hub-client.ts";
 import type { LandJob } from "../hub/landing.ts";
-import { SAFE_GIT, sandboxedExec } from "./check.ts";
+import { SAFE_GIT, isSwiftMarker, sandboxedExec } from "./check.ts";
 import { chatCopyFor, real, retireClone } from "./chatclone.ts";
 import { assertOwnGit } from "./selfrepo.ts";
 import { riskyChanges, type TreeView } from "./ship.ts";
@@ -219,6 +219,8 @@ type Report = {
   branch?: string;
   files?: string[];
   digests?: string[];
+  /** A hold for a commit whose check couldn't fully run: the hub names it from its own record. */
+  unrun?: boolean;
 };
 
 /** Why his folder holds a landing that would write `touched` on top of `head`, or null: his uncommitted work and anything in the way. */
@@ -285,6 +287,10 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
     return report({ outcome: "waiting", note: "Ready to land · a landing cut short was put back; it is tried again" });
   }
 
+  // A commit whose check couldn't fully run lands only with his OK of exactly this commit: whatever route brought the
+  // chat here (a restart, a retry, a catch-up), nothing of it moves toward his folder without it.
+  if (job.unrun && !job.unrunOk) return report({ outcome: "held", note: job.unrun, unrun: true });
+
   // The chat's copy: still exactly where Hecate keeps it, with a .git of its own.
   try {
     if (chatCopyFor(s.clonesDir, job.projectId, job.chatId) !== job.workDir || real(job.workDir) !== job.workDir) throw new Error("its copy isn't where Hecate keeps it");
@@ -328,7 +334,16 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
   // the merged result's own paths, modes and files (a script there naming a new file holds that file too): they wait
   // for his OK, which covers exactly the content he was shown.
   const byFile = new Map(changed.map((c) => [c.file, c]));
-  const risky = riskyChanges(path, job.recipe.steps, job.recipe.privacyCheck, touched, (f) => byFile.get(f)?.mode ?? null, treeView(path, tree)).filter((w) => !w.warnOnly);
+  // The Swift markers (SWIFT_MARKERS) decide whether a check runs at all, so a chat that adds, removes or renames one
+  // always waits for his OK of exactly those files, whatever else may land without it. (Editing a marker that is
+  // already there changes nothing the classifier reads: only the paths count.)
+  const markers = changed.filter((c) => isSwiftMarker(c.file) && (c.blob === null || blobAt(path, head, c.file) === null));
+  const markerDigests = markers.map((c) => `${c.file}:${c.mode}:${c.blob ?? "gone"}`);
+  if (markers.length && !markerDigests.every((d) => job.landOk.includes(d))) {
+    const named = markers.slice(0, 6).map((c) => `${c.file} (${c.blob ? "added" : "removed"})`).join(", ") + (markers.length > 6 ? ` and ${markers.length - 6} more` : "");
+    return report({ outcome: "held", note: `files that decide whether its check can run here: ${named}`, files: markers.map((c) => c.file), digests: markerDigests });
+  }
+  const risky =riskyChanges(path, job.recipe.steps, job.recipe.privacyCheck, touched, (f) => byFile.get(f)?.mode ?? null, treeView(path, tree)).filter((w) => !w.warnOnly);
   const digests = risky.map((w) => `${w.file}:${byFile.get(w.file)?.mode}:${byFile.get(w.file)?.blob ?? "gone"}`);
   if (risky.length && !digests.every((d) => job.landOk.includes(d))) {
     const named = risky.slice(0, 6).map((w) => `${w.file} (${w.why})`).join(", ") + (risky.length > 6 ? ` and ${risky.length - 6} more` : "");

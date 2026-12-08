@@ -277,6 +277,8 @@ export interface TaskResult {
   /** `ms`: how long the command ran. */
   checks: { name: "project check" | "acceptance"; command: string; ok: boolean; output: string; ms?: number }[];
   verdict: Verdict | null;
+  /** What of the check (or the acceptance command) didn't run here, each in full; `checks` holds only what ran. */
+  notRun?: string[];
   /** Images the project's screenshot command left (ids of stored pictures; the name is the file's, without extension). */
   screenshots?: { picture: string; name: string }[];
   /** Why there are none, when the screenshot command failed or made nothing. It never fails the task. */

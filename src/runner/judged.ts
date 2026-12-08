@@ -10,7 +10,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { SAFE_GIT } from "./check.ts";
+import { SAFE_GIT, isSwiftMarker } from "./check.ts";
 import { entryOf } from "./landing.ts";
 
 /** Hecate's own git in a repository it made: no system or global config, no replace refs. */
@@ -24,7 +24,22 @@ function ownGit(dir: string, args: string[]): string {
   });
 }
 
-/** A commit's files: path → "<mode> <blob>" (submodule entries left out: nothing is checked out for them). */
+/**
+ * Whether his folder's own commit has a Swift marker file anywhere (SWIFT_MARKERS: Package.swift, project.yml, a
+ * *.xcodeproj or *.xcworkspace). Only the paths are read, through git's objects by Hecate's own git, never a file's
+ * contents and never the working tree, a clone or a judged checkout. When it can't be told (no commit, git fails) it
+ * says yes: a check is then held rather than run.
+ */
+export function ownerHasSwiftMarker(folder: string, commit: string | null): boolean {
+  if (!commit || !/^[0-9a-f]{40,64}$/.test(commit)) return true;
+  try {
+    return ownGit(folder, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]).split("\0").some((p) => p && isSwiftMarker(p));
+  } catch {
+    return true;
+  }
+}
+
+/** A commit's files: path → "<mode> <blob>"(submodule entries left out: nothing is checked out for them). */
 export type JudgedTree = Map<string, string>;
 
 /** The frozen commit's tree, read by Hecate's own git in the judged checkout right after making it. */
