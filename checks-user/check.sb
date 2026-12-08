@@ -12,7 +12,7 @@
 (deny file-read* file-write* (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
 (deny file-write* (literal (param "TMP")) (literal (param "CACHE")) (literal (param "WORK")) (literal (string-append (param "WORK") "/src")) (literal (string-append (param "WORK") "/shots")))
 (deny mach-lookup)
-(allow mach-lookup (global-name "com.apple.system.notification_center") (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.logd") (global-name "com.apple.system.logger") (global-name "com.apple.bsd.dirhelper") (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.FSEvents") (global-name-prefix "org.chromium.Chromium.MachPortRendezvousServer."))
+(allow mach-lookup (global-name "com.apple.system.notification_center") (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.logd") (global-name "com.apple.system.logger") (global-name "com.apple.bsd.dirhelper") (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.FSEvents"))
 (deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.coreservices.appleevents") (global-name "com.apple.CoreServices.coreservicesd") (global-name "com.apple.coreservices.quarantine-resolver") (global-name "com.apple.coreservices.sharedfilelistd") (global-name "com.apple.xpc.smd") (global-name "com.apple.backgroundtaskmanagementagent") (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon") (global-name "com.apple.dock.server") (global-name "com.apple.CoreSimulator.CoreSimulatorService") (global-name "com.apple.securityd.xpc") (global-name "com.apple.SecurityServer") (global-name "com.apple.pasteboard.1") (global-name-prefix "com.apple.lsd.") (global-name-prefix "com.apple.coreservices.lsuseractivity") (global-name-prefix "com.apple.shortcuts") (global-name-prefix "com.apple.WorkflowKit") (global-name-prefix "com.apple.automator"))
 (deny appleevent-send)
 (deny lsopen)
@@ -25,3 +25,4 @@
 (deny file-read* file-write* (regex #"/Library/Group Containers/[^/]+\.dev\.orbstack(/|$)"))
 (deny signal process-info* mach-priv-task-port mach-task-read mach-task-inspect mach-task-name)
 (allow signal process-info* mach-priv-task-port mach-task-read mach-task-inspect mach-task-name (target same-sandbox))
+(deny mach-register)

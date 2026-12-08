@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { SOURCE } from "./checksuser-rig.ts";
@@ -107,7 +107,10 @@ test("the setup dry run prints the plan and the two sudoers lines verbatim, and 
       "would run: /usr/bin/dscl . -create /Users/_hecatecheck UserShell /usr/bin/false",
       "would run: /usr/bin/dscl . -create /Users/_hecatecheck IsHidden 1",
       "would run: /usr/bin/dscl . -create /Groups/_hecatecheck PrimaryGroupID 460",
-      `would run: /usr/sbin/chown ${me}:_hecatecheck /private/var/hecate-check/inbox`,
+      `would run: /usr/sbin/chown -h ${me}:_hecatecheck /private/var/hecate-check/inbox`,
+      "would run: /bin/mkdir -m 0700 /private/var/hecate-check/home/results",
+      "would run: /usr/sbin/chown -h _hecatecheck:_hecatecheck /private/var/hecate-check/home/results",
+      "would run: /usr/sbin/chown -h _hecatecheck:_hecatecheck /private/var/hecate-check/home/work",
       "/bin/chmod 2750 /private/var/hecate-check/inbox",
       "would run: /bin/chmod +a 'user:" + me + " allow list,search,read,readattr,readextattr,readsecurity,delete,delete_child,file_inherit,directory_inherit' /private/var/hecate-check/home",
       "OWNER_UID=" + userInfo().uid,
@@ -118,11 +121,25 @@ test("the setup dry run prints the plan and the two sudoers lines verbatim, and 
     assert.ok(r.out.includes(`digest:       ${digest} `), r.out);
     assert.ok(r.out.includes(`= ${digest} ]`), "the one command checks this digest on the copy");
     // One command, on one line, starting with sudo; every program in it is a full path.
+    // Two commands: the setup one, and (to update an install that is there) the same with --update.
     const lines = r.out.split("\n").filter((l) => l.startsWith("  sudo /bin/sh -c '"));
-    assert.equal(lines.length, 1, r.out);
-    assert.ok(lines[0].endsWith(` sh ${SOURCE}`), "the folder to copy from is the last word");
+    assert.equal(lines.length, 2, r.out);
+    assert.ok(lines[0].endsWith(` sh ${SOURCE}`) && lines[1].endsWith(` sh ${SOURCE}`), "the folder to copy from is the last word");
     assert.doesNotMatch(r.out, /--expect/);
-    assert.ok(lines[0].includes("/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX") && lines[0].includes('/bin/sh "$d/c/setup"'));
+    assert.ok(lines[0].includes("/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX") && lines[0].includes('/bin/sh "$d/c/setup"; rc='));
+    assert.ok(lines[1].includes('/bin/sh "$d/c/setup" --update; rc='));
+    assert.equal(lines[1].replace(' --update;', ";"), lines[0], "the update command differs only by --update");
+    // The copy's folder is made with umask 077 and mkdir -m 700.
+    for (const l of lines) assert.ok(l.startsWith("  sudo /bin/sh -c 'umask 077; d=$(") && l.includes('/bin/mkdir -m 700 "$d/c"'), l);
+    // With --update: only the update command, and the plan says so.
+    const up = run(f, SETUP, ["--dry-run", "--update"]);
+    assert.equal(up.code, 0, up.out);
+    const ul = up.out.split("\n").filter((l) => l.startsWith("  sudo /bin/sh -c '"));
+    assert.equal(ul.length, 1, up.out);
+    assert.ok(ul[0].includes('"$d/c/setup" --update; rc='));
+    // Which commit these files came from is printed (the repo's own checkout, which may or may not have changes now).
+    assert.match(r.out, /from commit: {2}(?:[0-9a-f]{40}|not a git checkout)/);
+    assert.match(r.out, /compare the commit above with origin\/main/);
   } finally {
     f.cleanup();
   }
@@ -197,6 +214,31 @@ test("the one command: it copies the four files, checks the digest on the COPY b
   }
 });
 
+test("the one command's copy folder has mode 0700 (what setup and uninstall require) even under sudo's umask 022", () => {
+  const f = fix();
+  try {
+    const fakeRoot = join(f.base, "var-root");
+    mkdirSync(fakeRoot, { mode: 0o700 });
+    for (const which of ["setup", "uninstall"] as const) {
+      const dry = run(f, which === "setup" ? SETUP : UNINSTALL, ["--dry-run"]);
+      const cmd = printedCommand(dry.out, which, fakeRoot);
+      // The copy step with the path substitution above; instead of running the copy's script, report the modes setup requires.
+      const probe = (c: string) => {
+        const swapped = c.replace(`/bin/sh "$d/c/${which}"`, 'echo "MODES $(/usr/bin/stat -f %Lp "$d" "$d/c")"');
+        assert.notEqual(swapped, c, "the probe replaced the start of the copy's script");
+        // sudo's own umask is 022: the shell the command starts in has it.
+        const r = spawnSync("/usr/bin/sandbox-exec", ["-f", copyProfile(f), "/bin/sh", "-c", `umask 022; ${swapped}`], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" }, timeout: 60_000 });
+        return r.stdout.match(/MODES (\d+)\s+(\d+)/)?.slice(1, 3).join(" ") ?? `no modes: ${r.stdout}${r.stderr}`;
+      };
+      assert.equal(probe(cmd), "700 700", `${which}: both folders are mode 0700`);
+      // The control: without the umask line and mkdir -m, the same step under umask 022 leaves the copy folder 0755 (the round-2 failure).
+      assert.equal(probe(cmd.replace("umask 077; ", "").replace("/bin/mkdir -m 700 ", "/bin/mkdir ")), "700 755", `${which}: the control shows the failure the fix prevents`);
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("the digest hashes each file with its name: moving bytes from one file to another changes it", () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hecate-digest-")));
   try {
@@ -217,22 +259,51 @@ test("the digest hashes each file with its name: moving bytes from one file to a
 test("the sudo -l comparison: exactly one new line, the rule setup writes, and nothing lost", () => {
   const f = fix();
   try {
-    const head = ["Matching Defaults entries for me on host:", "    env_reset, mail_badpass", "", "User me may run the following commands on host:", "    (ALL) ALL"];
+    // sudo's real shape for a Defaults!<command> entry: the Defaults section, with its own header and an indented line, comes
+    // between the "Matching Defaults" block and the "User ... may run" section; blank lines between the blocks.
+    const top = ["Matching Defaults entries for me on host:", "    env_reset, mail_badpass", ""];
+    const hdr = `Runas and Command-specific defaults for ${me}:`;
+    const def = "    Defaults!/usr/local/libexec/hecate-check/run env_reset, !env_keep, !setenv, use_pty";
+    const cmds = ["User me may run the following commands on host:", "    (ALL) ALL"];
     const rule = '    (_hecatecheck) NOPASSWD: /usr/local/libexec/hecate-check/run ""';
-    const cases: [string, string[], RegExp][] = [
-      ["the rule only", [...head, rule], /: PASS/],
-      ["the rule without the empty-argument mark", [...head, rule.replace(' ""', "")], /: PASS/],
-      ["no change", head, /FAIL: sudo -l shows 0 new lines/],
-      ["two new lines", [...head, rule, "    (ALL) NOPASSWD: ALL"], /FAIL: sudo -l shows 2 new lines/],
-      ["another rule instead", [...head, "    (root) NOPASSWD: /usr/local/libexec/hecate-check/run"], /FAIL: the one new line is not the rule setup writes/],
-      ["a wider runas", [...head, rule.replace("(_hecatecheck)", "(ALL)")], /FAIL: the one new line is not the rule setup writes/],
-      ["a new default along with the rule", [...head, rule, "    !authenticate"], /FAIL: sudo -l shows 2 new lines/],
-      ["a line lost", [...head.slice(0, 4), rule], /FAIL: sudo -l lost lines/],
+    const before = [...top, ...cmds];
+    const real = [...top, hdr, def, "", ...cmds, rule];
+    const PASS = /: PASS/;
+    const cases: [string, string[], RegExp, ("keep" | "update")?, string[]?][] = [
+      // First install: exactly the header, the Defaults line, the rule and blank lines.
+      ["first install, sudo's real shape", real, PASS],
+      ["the rule without the empty-argument mark", [...top, hdr, def, "", ...cmds, rule.replace(' ""', "")], PASS],
+      ["extra spaces and another order of the options", [...top, hdr, "  Defaults!/usr/local/libexec/hecate-check/run   use_pty,  !setenv ,!env_keep,env_reset", "", ...cmds, rule], PASS],
+      ["no change at all", before, /FAIL: sudo -l shows 0 new rule lines/],
+      ["the rule without its Defaults line", [...before, rule], /FAIL: sudo -l shows 0 new Defaults lines/],
+      ["the Defaults line without the rule", [...top, hdr, def, "", ...cmds], /FAIL: sudo -l shows 0 new rule lines/],
+      ["no header", [...top, def, "", ...cmds, rule], /FAIL: sudo -l shows the Defaults line without its header/],
+      ["an extra option on the Defaults line", [...top, hdr, def + ", !authenticate", "", ...cmds, rule], /FAIL: sudo -l shows a new line that is neither/],
+      ["a missing option", [...top, hdr, def.replace(", use_pty", ""), "", ...cmds, rule], /FAIL: sudo -l shows a new line that is neither/],
+      ["a doubled option", [...top, hdr, def + ", use_pty", "", ...cmds, rule], /FAIL: sudo -l shows a new line that is neither/],
+      ["a Defaults line for another command", [...top, hdr, def, "    Defaults!/usr/bin/other !authenticate", "", ...cmds, rule], /FAIL: sudo -l shows a new line that is neither/],
+      ["a Defaults line for another user's header", [...top, "Runas and Command-specific defaults for root:", def, "", ...cmds, rule], /FAIL: sudo -l shows a new line that is neither/],
+      ["two new rules", [...real, "    (ALL) NOPASSWD: ALL"], /FAIL: sudo -l shows a new line that is neither/],
+      ["another rule instead", [...top, hdr, def, "", ...cmds, "    (root) NOPASSWD: /usr/local/libexec/hecate-check/run"], /FAIL: sudo -l shows a new line that is neither/],
+      ["a wider runas", [...top, hdr, def, "", ...cmds, rule.replace("(_hecatecheck)", "(ALL)")], /FAIL: sudo -l shows a new line that is neither/],
+      ["a new default along with the rule", [...real, "    !authenticate"], /FAIL: sudo -l shows a new line that is neither/],
+      ["a line lost", [...top.slice(0, 2), hdr, def, "", ...cmds.slice(0, 1), rule], /FAIL: sudo -l lost lines/],
+      // The rule was installed already (a second run): nothing may change, and no change must not be a failure.
+      ["re-run: no change", real, PASS, "keep", real],
+      ["re-run: the Defaults line changed", [...top, hdr, def.replace("use_pty", "!use_pty"), "", ...cmds, rule], /FAIL: sudo -l shows a new line that is neither|FAIL: sudo -l lost lines/, "keep", real],
+      ["re-run: a line gone", [...top, ...cmds], /FAIL: sudo -l lost lines/, "keep", real],
+      ["re-run: something new", [...real, "    (ALL) NOPASSWD: ALL"], /FAIL: sudo -l shows a new line that is neither/, "keep", real],
+      // An update: an older version of our own lines is replaced by the new one; nothing else may move.
+      ["update: old Defaults line replaced", real, PASS, "update", [...top, hdr, "    Defaults!/usr/local/libexec/hecate-check/run env_reset, !env_keep, !setenv", "", ...cmds, rule]],
+      ["update: old rule replaced", real, PASS, "update", [...top, hdr, def, "", ...cmds, "    (_hecatecheck : _hecatecheck) NOPASSWD: /usr/local/libexec/hecate-check/run \"\""]],
+      ["update: another line lost", [...top.slice(0, 2), hdr, def, "", ...cmds.slice(0, 1), rule], /FAIL: sudo -l lost lines that are not the wrapper's/, "update", [...top, hdr, def, "", ...cmds, rule]],
+      ["update: a new wider rule", [...real, "    (ALL) NOPASSWD: ALL"], /FAIL: sudo -l shows a new line that is neither/, "update", [...top, hdr, def, "", ...cmds, rule]],
+      ["update: the new rule missing", [...top, hdr, def, "", ...cmds], /FAIL: after the update sudo -l shows 0 rule lines/, "update", [...top, hdr, def, "", ...cmds, rule]],
     ];
-    writeFileSync(join(f.base, "before.txt"), head.join("\n") + "\n");
-    for (const [name, after, want] of cases) {
+    for (const [name, after, want, mode, was] of cases) {
+      writeFileSync(join(f.base, "before.txt"), (was ?? before).join("\n") + "\n");
       writeFileSync(join(f.base, "after.txt"), after.join("\n") + "\n");
-      const r = run(f, SETUP, ["--dry-run"], { HC_TEST_SUDOL_BEFORE: join(f.base, "before.txt"), HC_TEST_SUDOL_AFTER: join(f.base, "after.txt") });
+      const r = run(f, SETUP, ["--dry-run"], { HC_TEST_SUDOL_BEFORE: join(f.base, "before.txt"), HC_TEST_SUDOL_AFTER: join(f.base, "after.txt"), ...(mode ? { HC_TEST_SUDOL_KEEP: mode } : {}) });
       assert.equal(r.code, 0, `${name}: ${r.out}`);
       assert.match(r.out, want, name);
     }
@@ -271,6 +342,33 @@ test("setup's real-only parts: the self-test job is built as the owner, never as
   assert.match(setup, /if \[ "\$FAILED" = 1 \]; then\n[^\n]*\n\s*\/bin\/rm -f "\$SUDOERS_FILE"\n\s*echo "A check failed, so the sudoers rule was REMOVED again/);
   // The before listing is taken before anything is installed.
   assert.ok(setup.indexOf('SUDOL_BEFORE=$(/usr/bin/sudo -l -U "$OWNER"') < setup.indexOf("1. The group and the user"));
+});
+
+test("an interrupted setup removes the sudoers rule once it is installed; passing every check clears the guard", () => {
+  const setup = readFileSync(SETUP, "utf8");
+  // The guard is set before the rule is moved into place (and on a re-run where it is there already), and cleared only after the checks.
+  const guard = `trap '/bin/rm -f "$SUDOERS_FILE" "$SUDOERS_FILE.new"' EXIT`;
+  assert.ok(setup.includes(guard));
+  assert.ok(setup.indexOf(guard) < setup.indexOf('act /bin/mv -f "$SUDOERS_FILE.new" "$SUDOERS_FILE"'));
+  assert.ok(setup.indexOf("trap - EXIT INT TERM HUP") > setup.indexOf('if [ "$FAILED" = 1 ]; then'));
+  assert.equal((setup.match(/trap - EXIT INT TERM HUP/g) ?? []).length, 1);
+  // Behaviour of the guard as written: an exit, TERM, INT and HUP each remove the file; the cleared guard leaves it.
+  const exitTrap = /trap '\/bin\/rm -f "\$SUDOERS_FILE"' EXIT\n\s*trap 'exit 1' INT TERM HUP/.exec(setup)?.[0] ?? "";
+  assert.ok(exitTrap, "the re-run branch sets the same guard");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hecate-trap-")));
+  try {
+    for (const how of ["exit 1", "kill -TERM $$; sleep 1", "kill -INT $$; sleep 1", "kill -HUP $$; sleep 1"]) {
+      const file = join(dir, "hecate-check");
+      writeFileSync(file, "rule\n");
+      spawnSync("/bin/sh", ["-c", `SUDOERS_FILE=${file}\n${exitTrap}\n${how}`]);
+      assert.ok(!existsSync(file), `${how}: removed`);
+    }
+    writeFileSync(join(dir, "kept"), "rule\n");
+    spawnSync("/bin/sh", ["-c", `SUDOERS_FILE=${join(dir, "kept")}\n${exitTrap}\ntrap - EXIT INT TERM HUP\nexit 0`]);
+    assert.ok(existsSync(join(dir, "kept")), "a cleared guard leaves it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a dry run never writes, never launches sudo or visudo, and only reads from dscl", () => {
@@ -313,8 +411,8 @@ test("every command that changes anything is reached only through act() or a blo
   }
   // The real-only blocks sit in the branch where DRY is 0.
   const setup = readFileSync(SETUP, "utf8");
-  assert.equal((setup.match(/# BEGIN REAL-ONLY/g) ?? []).length, 4);
-  assert.equal((setup.match(/# END REAL-ONLY/g) ?? []).length, 4);
+  assert.equal((setup.match(/# BEGIN REAL-ONLY/g) ?? []).length, 5);
+  assert.equal((setup.match(/# END REAL-ONLY/g) ?? []).length, 5);
 });
 
 test("a real run starts only from the root-only copy: from the repo's folder it refuses before doing anything, and the test settings work only in a dry run", () => {
@@ -414,7 +512,7 @@ test("uninstall dry run: the sudoers rule first, then the processes, folders and
   try {
     record(f, "Users", "_hecatecheck", goodUser);
     record(f, "Groups", "_hecatecheck", goodGroup);
-    for (const d of ["private/etc/sudoers.d", "usr/local/libexec/hecate-check", "private/var/hecate-check/home", "private/var/root/hecate-checks-user.AbCdEf", "private/var/root/other"]) mkdirSync(join(f.prefix, d), { recursive: true });
+    for (const d of ["private/etc/sudoers.d", "usr/local/libexec/hecate-check", "private/var/hecate-check/home", "private/var/root/hecate-checks-user.AbCdEf", "private/var/root/other", "private/var/root/hecate-keepme", "private/var/root/hecate-checks-userX"]) mkdirSync(join(f.prefix, d), { recursive: true });
     writeFileSync(join(f.prefix, "private/etc/sudoers.d/hecate-check"), "x\n");
     writeFileSync(join(f.prefix, "private/etc/sudoers.d/hecate-check.new"), "x\n");
     writeFileSync(join(f.prefix, "private/var/root/hecate-sudoers.Zz9Zz9"), "x\n");
@@ -444,10 +542,97 @@ test("uninstall dry run: the sudoers rule first, then the processes, folders and
     ];
     assert.deepEqual([...steps].sort((a, b) => a - b), steps, "in the design's order");
     at("would run: /bin/rm -rf /private/var/root/hecate-sudoers.Zz9Zz9");
-    assert.doesNotMatch(r.out, /root\/other/, "only hecate-* folders of root's are removed");
+    assert.doesNotMatch(r.out, /root\/other/, "only what setup makes in root's folder is removed");
+    assert.doesNotMatch(r.out, /hecate-keepme|hecate-checks-userX/, "only hecate-checks-user.* and hecate-sudoers.*, nothing else named hecate-*");
     assert.ok(r.out.includes(`= ${digestOf(SOURCE)} ]`), "the one command checks the same digest as setup's");
     assert.ok(r.out.split("\n").filter((l) => l.startsWith("  sudo /bin/sh -c '")).length === 1);
     assert.ok(r.out.includes('/bin/sh "$d/c/uninstall"'));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("uninstall's real run: processes are stopped and killed again and again until ps shows none, and a survivor ends it before any folder is removed", () => {
+  const un = readFileSync(UNINSTALL, "utf8");
+  const start = un.indexOf("# BEGIN REAL-ONLY", un.indexOf("2. Every process"));
+  const end = un.indexOf("# END REAL-ONLY", start);
+  const block = un.slice(start, end);
+  // Step 2 comes before anything is removed in step 3.
+  assert.ok(end < un.indexOf('echo "3. The wrapper folder"'));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hecate-unloop-")));
+  try {
+    const bin = (name: string, text: string) => { const p = join(dir, name); writeFileSync(p, text, { mode: 0o755 }); return p; };
+    const log = join(dir, "log");
+    const pkill = bin("pkill", `#!/bin/sh\necho "$@" >> ${log}\n`);
+    const sleep = bin("sleep", "#!/bin/sh\nexit 0\n");
+    const attempt = (psText: string) => {
+      // ps lists a process for the first N calls (counted in a file), then nothing; N = 99 means it never dies.
+      const ps = bin("ps", `#!/bin/sh\nn=$(cat ${dir}/n 2>/dev/null || echo 0); n=$((n+1)); echo $n > ${dir}/n\n${psText}\n`);
+      writeFileSync(join(dir, "n"), "0");
+      writeFileSync(log, "");
+      const script = block.replaceAll("/usr/bin/pkill", pkill).replaceAll("/bin/ps", ps).replaceAll("/bin/sleep", sleep);
+      const r = spawnSync("/bin/sh", ["-c", `ID=460; USER_NAME=_hecatecheck; DRY=0\n${script}\necho REACHED_STEP_3`], { encoding: "utf8" });
+      return { r, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+    };
+    // It takes four looks before the process is gone: three rounds of STOP then KILL, and the run goes on.
+    const slow = attempt('[ "$n" -le 4 ] && echo "  4242"');
+    assert.match(slow.r.stdout, /REACHED_STEP_3/, slow.r.stderr);
+    assert.deepEqual(slow.calls, ["-STOP -U 460", "-9 -U 460", "-STOP -U 460", "-9 -U 460", "-STOP -U 460", "-9 -U 460", "-STOP -U 460", "-9 -U 460"]);
+    // It never dies: capped at 20 rounds, then it stops with the message, and nothing after the block runs.
+    const stuck = attempt('echo "  4242"');
+    assert.equal(stuck.r.status, 1);
+    assert.doesNotMatch(stuck.r.stdout, /REACHED_STEP_3/);
+    assert.match(stuck.r.stderr, /would not die: 4242/);
+    assert.match(stuck.r.stderr, /Nothing else was removed/);
+    assert.equal(stuck.calls.length, 40);
+    // Nothing running: no signal sent at all.
+    assert.deepEqual(attempt("true").calls, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A repository with one commit holding the four files, for the dry run's "from commit" line. */
+function gitRepo(f: Fix) {
+  const repo = join(f.base, "gitrepo");
+  mkdirSync(repo);
+  for (const n of ["check.sb", "run", "setup", "uninstall"]) writeFileSync(join(repo, n), readFileSync(join(SOURCE, n)));
+  const git = (...a: string[]) => spawnSync("/usr/bin/git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "x");
+  return { repo, head: git("rev-parse", "HEAD").stdout.trim() };
+}
+
+test("the dry run says which commit the files came from, and warns when checks-user/ has uncommitted changes or is not a checkout", () => {
+  const f = fix();
+  try {
+    const { repo, head } = gitRepo(f);
+    for (const which of ["setup", "uninstall"] as const) {
+      const clean = run(f, join(repo, which), ["--dry-run"]);
+      assert.equal(clean.code, 0, clean.out);
+      assert.ok(clean.out.includes(`from commit:  ${head} (checks-user/ has no uncommitted changes)`), clean.out);
+      assert.doesNotMatch(clean.out, /WARNING/);
+      assert.match(clean.out, /origin\/main/);
+    }
+    writeFileSync(join(repo, "run"), readFileSync(join(repo, "run"), "utf8") + "# edited\n");
+    writeFileSync(join(repo, "new-file"), "x");
+    for (const which of ["setup", "uninstall"] as const) {
+      const dirty = run(f, join(repo, which), ["--dry-run"]);
+      assert.equal(dirty.code, 0, dirty.out);
+      assert.ok(dirty.out.includes(`from commit:  ${head}, WITH UNCOMMITTED CHANGES`), dirty.out);
+      assert.match(dirty.out, /WARNING: checks-user\/ has uncommitted changes/);
+      assert.match(dirty.out, /^ {5}M run$/m);
+      assert.match(dirty.out, /^ {4}\?\? new-file$/m);
+    }
+    // The warning does not change what runs: the printed command still names this folder and the digest of what is on disk.
+    // Not a checkout at all.
+    const plain = join(f.base, "plain");
+    mkdirSync(plain);
+    for (const n of ["check.sb", "run", "setup", "uninstall"]) writeFileSync(join(plain, n), readFileSync(join(SOURCE, n)));
+    const none = run(f, join(plain, "setup"), ["--dry-run"]);
+    assert.match(none.out, /from commit: {2}not a git checkout/);
+    assert.match(none.out, /WARNING: .* is not a git checkout/);
   } finally {
     f.cleanup();
   }

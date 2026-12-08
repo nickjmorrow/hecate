@@ -99,7 +99,27 @@ if [ "$DRY" = 0 ]; then
 fi
 # The same digest setup prints: each of the four files hashed with its name, then that list hashed.
 DIGEST=$(cd "$REPO_DIR" && /usr/bin/shasum -a 256 check.sb run setup uninstall 2>/dev/null | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
-RUN_FROM_COPY="sudo /bin/sh -c 'd=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/uninstall\"; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
+# (umask 077 first and mkdir -m 700: the copy's folder must be root's with mode 0700, which uninstall then requires,
+# whatever umask sudo gives the shell.)
+RUN_FROM_COPY="sudo /bin/sh -c 'umask 077; d=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir -m 700 \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/uninstall\"; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
+
+# Which commit this folder came from and whether it has uncommitted changes (a dry run only; read-only, no hooks).
+GIT_NOTE=""; GIT_WARN=""; GIT_DIRTY=""
+rgit() { GIT_OPTIONAL_LOCKS=0 /usr/bin/git -C "$REPO_DIR" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+if [ "$DRY" = 1 ]; then
+  if _head=$(rgit rev-parse HEAD 2>/dev/null); then
+    GIT_DIRTY=$(rgit status --porcelain --untracked-files=all -- "$REPO_DIR" 2>/dev/null)
+    if [ -n "$GIT_DIRTY" ]; then
+      GIT_NOTE="$_head, WITH UNCOMMITTED CHANGES in checks-user/"
+      GIT_WARN="WARNING: checks-user/ has uncommitted changes (listed below). What would run as root is what is on disk, NOT commit $_head. Commit or discard the changes and run this dry run again before running the command below."
+    else
+      GIT_NOTE="$_head (checks-user/ has no uncommitted changes)"
+    fi
+  else
+    GIT_NOTE="not a git checkout git can read: nothing says which commit these files are"
+    GIT_WARN="WARNING: $REPO_DIR is not a git checkout git can read, so its commit cannot be compared with origin/main."
+  fi
+fi
 
 dattr() { "$DSCL" . -read "$1" "$2" 2>/dev/null | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/^[^:]*: *//; s/ *$//'; }
 dnames() { "$DSCL" . -read "$1" 2>/dev/null | /usr/bin/sed -n 's/^\([A-Za-z0-9:_.-]*\):.*/\1/p'; }
@@ -129,7 +149,12 @@ for d in "$HC_ROOT" "$LIBEXEC"; do
 done
 
 echo "Hecate checks user: uninstall$([ "$DRY" = 1 ] && echo ' (dry run: nothing is changed)')"
+[ "$DRY" = 0 ] || echo "  from commit:  $GIT_NOTE"
 echo "  digest:       $DIGEST (of check.sb, run, setup and uninstall: each hashed with its name, then the list)"
+if [ -n "$GIT_WARN" ]; then
+  echo "$GIT_WARN"
+  [ -z "$GIT_DIRTY" ] || printf '%s\n' "$GIT_DIRTY" | /usr/bin/sed 's/^/    /'
+fi
 if [ -n "$PROBLEMS" ]; then
   echo "REFUSED. Nothing was changed. Look at these first:$PROBLEMS"
   exit 1
@@ -152,17 +177,30 @@ else echo "  ok: ${SUDOERS_FILE#"$P"} is already gone"; fi
 if [ -e "$SUDOERS_FILE.new" ] || [ -L "$SUDOERS_FILE.new" ]; then act /bin/rm -f "$SUDOERS_FILE.new"; else echo "  ok: ${SUDOERS_FILE#"$P"}.new is not there"; fi
 
 echo "2. Every process of $USER_NAME"
-if [ "$USER_EXISTS" = 1 ] || [ "$DRY" = 1 ]; then
-  left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
-  if [ "$DRY" = 1 ]; then
-    if [ -n "$left" ]; then echo "  would run: /usr/bin/pkill -9 -U $ID"; else echo "  ok: none running (the real run still sweeps once)"; fi
-  else
-    # BEGIN REAL-ONLY (reached only when DRY is 0)
-    echo "  run: /usr/bin/pkill -STOP -U $ID, then /usr/bin/pkill -9 -U $ID"
+left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
+if [ "$DRY" = 1 ]; then
+  if [ -n "$left" ]; then echo "  would run: /usr/bin/pkill -STOP -U $ID, then /usr/bin/pkill -9 -U $ID, again until /bin/ps -U $ID shows nothing (at most 20 rounds); if one will not die: stop here, nothing else removed"; else echo "  ok: none running (the real run still sweeps until /bin/ps -U $ID shows nothing)"; fi
+else
+  # BEGIN REAL-ONLY (reached only when DRY is 0)
+  # Repeated until nothing of the checks user is left: a process may start another between two sweeps. A process that
+  # will not die ends the run here, before any folder is removed.
+  echo "  run: /usr/bin/pkill -STOP -U $ID, then /usr/bin/pkill -9 -U $ID, again until /bin/ps -U $ID shows nothing (at most 20 rounds)"
+  _n=0
+  while [ "$_n" -lt 20 ]; do
+    left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
+    [ -n "$left" ] || break
     /usr/bin/pkill -STOP -U "$ID" || true
     /usr/bin/pkill -9 -U "$ID" || true
-    # END REAL-ONLY
+    _n=$((_n + 1))
+    /bin/sleep 0.3
+  done
+  left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
+  if [ -n "$left" ]; then
+    echo "uninstall: these processes of $USER_NAME would not die: $left" >&2
+    echo "uninstall: stopped here. Nothing else was removed (the sudoers rule is already gone, so nothing new can start). Look at them, then run uninstall again." >&2
+    exit 1
   fi
+  # END REAL-ONLY
 fi
 
 echo "3. The wrapper folder"
@@ -188,10 +226,11 @@ if [ "$GROUP_EXISTS" = 1 ]; then act "$DSCL" . -delete "$GROUP_REC"; else echo "
 
 echo "7. Leftovers of setup in root's own folder (staged sudoers files, copies of the scripts from a run that was killed)"
 left=""
-if [ -d "$P/private/var/root" ]; then left=$(/usr/bin/find "$P/private/var/root" -mindepth 1 -maxdepth 1 -name 'hecate-*' 2>/dev/null); fi
+# Only the two names setup makes: hecate-checks-user.XXXXXX (the copy) and hecate-sudoers.XXXXXX (the staged rule).
+if [ -d "$P/private/var/root" ]; then left=$(/usr/bin/find "$P/private/var/root" -mindepth 1 -maxdepth 1 \( -name 'hecate-checks-user.*' -o -name 'hecate-sudoers.*' \) 2>/dev/null); fi
 found=0
 for d in $left; do
-  # (This run's own copy goes last, with the command that made it.)
+  # (This run's own copy is never removed here: it goes with the command that made it.)
   [ -z "$OWN_COPY" ] || [ "$d" != "$OWN_COPY" ] || continue
   found=1
   act /bin/rm -rf "$d"
@@ -201,7 +240,8 @@ done
 echo
 if [ "$CHANGES" = 0 ]; then echo "Nothing to do: the checks user is not installed."; fi
 if [ "$DRY" = 1 ]; then
-  echo "Dry run only: nothing was changed. To remove exactly this, run this ONE command. As root it copies check.sb, run, setup and"
+  echo "Dry run only: nothing was changed. Compare the commit above with origin/main first (git -C $(q "$REPO_DIR") fetch origin && git -C $(q "$REPO_DIR") rev-parse origin/main)."
+  echo "To remove exactly this, run this ONE command. As root it copies check.sb, run, setup and"
   echo "uninstall into a fresh mode-0700 folder under /private/var/root, checks their digest (above) on the copy, only then runs the"
   echo "copy's uninstall, and removes the copy:"
   echo

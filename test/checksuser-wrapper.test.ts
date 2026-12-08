@@ -415,13 +415,15 @@ test("a SIGTERM to the wrapper (what sudo relays) ends the run and everything it
   try {
     const id = mkJob(r, { files: { [`loop-${mark}.sh`]: "while :; do sleep 1; done\n" }, command: `/bin/sh loop-${mark}.sh` });
     const w = startWrapper(r, id);
-    await new Promise((res) => setTimeout(res, 3000));
+    // Wait (with a deadline, not a fixed sleep: a loaded machine starts it late) until the loop is really running.
+    for (let i = 0; i < 300 && spawnSync("/usr/bin/pgrep", ["-f", `loop-${mark}.sh`]).status !== 0; i++) await new Promise((res) => setTimeout(res, 100));
+    assert.equal(spawnSync("/usr/bin/pgrep", ["-f", `loop-${mark}.sh`]).status, 0, "the loop started");
     w.child.kill("SIGTERM");
-    const code = await Promise.race([w.done, new Promise<number | null>((res) => setTimeout(() => res(-1), 20_000))]);
+    const code = await Promise.race([w.done, new Promise<number | null>((res) => setTimeout(() => res(-1), 60_000))]);
     assert.notEqual(code, -1, "the wrapper ended");
     assert.notEqual(code, 0);
     // (The killed shell is a zombie until the second stage, which the stand-in sweep does not reach, reaps it.)
-    for (let i = 0; i < 50 && spawnSync("/usr/bin/pgrep", ["-f", mark]).status === 0; i++) await new Promise((res) => setTimeout(res, 100));
+    for (let i = 0; i < 300 && spawnSync("/usr/bin/pgrep", ["-f", mark]).status === 0; i++) await new Promise((res) => setTimeout(res, 100));
     assert.equal(spawnSync("/usr/bin/pgrep", ["-f", mark]).status, 1, "the loop is gone");
     assert.doesNotMatch(resultOf(r, id) ?? "", /^ran 0/);
   } finally {
@@ -551,6 +553,52 @@ test("the sweep stops every process first (SIGSTOP), then kills them (SIGKILL), 
     assert.ok(first >= 0 && kill > first, `STOP before KILL: ${calls.join(" | ")}`);
   } finally {
     stray.kill("SIGKILL");
+    r.cleanup();
+  }
+});
+
+test("purge goes on until the folder is empty: ten nested levels, each with a flag, mode 000 and an ACL denying list and search", () => {
+  const r = rig();
+  try {
+    const T = r.temp;
+    const levels = Array.from({ length: 10 }, (_, i) => `d${i}`);
+    const paths = levels.map((_, i) => `${T}/${levels.slice(0, i + 1).join("/")}`);
+    const trick = mkJob(r, {
+      command: [
+        `mkdir -p ${paths[9]}`,
+        ...paths.map((p) => `echo x > ${p}/f`),
+        // From the deepest up, so each level is still reachable when it is locked.
+        ...[...paths].reverse().map((p) => `/usr/bin/chflags uchg ${p}/f; /bin/chmod +a "everyone deny list,search" ${p}; /bin/chmod 000 ${p}; /usr/bin/chflags uchg ${p}`),
+      ].join("\n"),
+    });
+    assert.equal(runWrapper(r, trick).code, 0);
+    assert.ok(existsSync(join(T, "d0")), "the tricks took");
+    spawnSync("/bin/rm", ["-rf", join(T, "d0")]);
+    assert.ok(existsSync(join(T, "d0")), "a plain removal does not manage it");
+    const next = mkJob(r, { command: "echo x > ran.txt" });
+    const res = runWrapper(r, next);
+    assert.equal(res.code, 0, res.err);
+    assert.deepEqual(readdirSync(T), []);
+    assert.ok(ran(r));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("a link among the old work folders is removed itself, never followed", () => {
+  const r = rig();
+  try {
+    const outside = join(r.base, "outside");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "keep"), "x");
+    const link = join(r.root, "home", "work", "old-link");
+    symlinkSync(outside, link);
+    spawnSync("/usr/bin/touch", ["-h", "-t", "202001010000", link]);
+    const id = mkJob(r, { command: "echo x > ran.txt" });
+    assert.equal(runWrapper(r, id).code, 0);
+    assert.equal(lstatSync(link, { throwIfNoEntry: false }), undefined, "the link is gone");
+    assert.ok(existsSync(join(outside, "keep")), "what it pointed at is untouched");
+  } finally {
     r.cleanup();
   }
 });

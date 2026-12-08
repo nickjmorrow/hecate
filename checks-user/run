@@ -148,20 +148,27 @@ sweep() {
 }
 
 # Everything a check could have left in a folder that only its own user can write: flags (uchg), ACLs (an "everyone deny
-# delete"), modes that stop a removal, then the removal of what is inside (never the folder itself). A few passes,
-# because a folder with a flag and mode 000 hides what is inside it until both are cleared.
+# delete"), modes that stop a removal, then the removal of what is inside (never the folder itself). A folder with a
+# flag and mode 000 hides what is inside it until both are cleared, and a nested one needs a pass for each level, so
+# the pass is repeated until the folder is empty, or until a pass changed nothing (the listing with modes, flags and
+# ACLs is the same as after the pass before), or 64 passes. Returns 0 when it is empty, 1 when it is not.
 purge() {
-  _i=0
-  while [ "$_i" -lt 3 ]; do
+  _i=0; _prev=""
+  while [ "$_i" -lt 64 ]; do
     # (-R never follows a link; a link's own flags and ACL are cleared separately below, since -R and -h don't go together.)
     /usr/bin/chflags -R 0 "$1" 2>/dev/null
     /bin/chmod -R u+rwX "$1" 2>/dev/null
     /bin/chmod -R -N "$1" 2>/dev/null
+    /usr/bin/find "$1" -type l -exec /usr/bin/chflags -h 0 {} + 2>/dev/null
+    /usr/bin/find "$1" -type l -exec /bin/chmod -h -N {} + 2>/dev/null
+    /usr/bin/find "$1" -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} + 2>/dev/null
+    _seen=$(/bin/ls -A "$1" 2>/dev/null) && [ -z "$_seen" ] && return 0
+    _sig=$(/usr/bin/find "$1" -mindepth 1 -exec /bin/ls -ldOe {} + 2>/dev/null | /usr/bin/cksum)
+    [ "$_sig" = "$_prev" ] && return 1
+    _prev=$_sig
     _i=$((_i + 1))
   done
-  /usr/bin/find "$1" -type l -exec /usr/bin/chflags -h 0 {} + 2>/dev/null
-  /usr/bin/find "$1" -type l -exec /bin/chmod -h -N {} + 2>/dev/null
-  /usr/bin/find "$1" -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} + 2>/dev/null
+  return 1
 }
 
 # 5. The config (root-owned): plain KEY=VALUE lines, parsed here, never sourced.
@@ -260,6 +267,14 @@ sweep || cannot "a process of the checks user would not die"
 
 # Old work folders (older than two hours) of runs nobody collected: cleared of flags, ACLs and modes first, then removed.
 for _d in $(/usr/bin/find "$HC_ROOT/home/work" -mindepth 1 -maxdepth 1 -mmin +120 2>/dev/null); do
+  # A link there is removed itself (flags and ACL of the link first), never followed or purged through.
+  if [ -L "$_d" ]; then
+    /usr/bin/chflags -h 0 "$_d" 2>/dev/null
+    /bin/chmod -h -N "$_d" 2>/dev/null
+    /bin/rm -f "$_d" 2>/dev/null
+    continue
+  fi
+  [ -d "$_d" ] || { /bin/rm -f "$_d" 2>/dev/null; continue; }
   purge "$_d"
   /bin/rmdir "$_d" 2>/dev/null
 done

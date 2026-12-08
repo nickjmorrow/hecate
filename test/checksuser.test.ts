@@ -6,11 +6,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REAL_CHECKS_USER, checksProfile, checksUserReady, inboxEntries, parseConfig, runParts, runViaChecksUser, type ChecksUserResult } from "../src/runner/checksuser.ts";
-import { judgedTree } from "../src/runner/judged.ts";
+import { judgedChanged, judgedTree } from "../src/runner/judged.ts";
+import { serviceRules } from "../src/runner/sandboxrules.ts";
 import { SOURCE, psStub, reinstall, rig } from "./checksuser-rig.ts";
 
 const git = (dir: string, ...args: string[]) => execFileSync("/usr/bin/git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
@@ -316,4 +317,55 @@ test("the runner reaches the checks user only for a judged checkout of a chat's 
   const mod = readFileSync(join(SOURCE, "..", "src", "runner", "checksuser.ts"), "utf8");
   assert.equal((mod.match(/spawn\(env\.sudo,/g) ?? []).length, 1);
   assert.match(mod, /\["-n", "-u", env\.user, "--", join\(env\.libexec, "run"\)\]/);
+});
+
+test("judgedChanged: a link anywhere on a tracked file's path counts as a rewrite", () => {
+  const j = judged({ "a.txt": "one\n", "dir/sub/b.txt": "two\n" });
+  try {
+    assert.equal(judgedChanged(j.dir, j.tree, j.commit), null);
+    // An intermediate folder swapped for a link to a pristine copy: every file under it still hashes right.
+    const pristine = `${j.dir}-pristine`;
+    renameSync(join(j.dir, "dir"), pristine);
+    symlinkSync(pristine, join(j.dir, "dir"));
+    assert.equal(judgedChanged(j.dir, j.tree, j.commit), "dir/sub/b.txt");
+    rmSync(join(j.dir, "dir"));
+    renameSync(pristine, join(j.dir, "dir"));
+    assert.equal(judgedChanged(j.dir, j.tree, j.commit), null);
+    // A deeper link, and the checkout itself reached through a link.
+    renameSync(join(j.dir, "dir", "sub"), pristine);
+    symlinkSync(pristine, join(j.dir, "dir", "sub"));
+    assert.equal(judgedChanged(j.dir, j.tree, j.commit), "dir/sub/b.txt");
+    rmSync(join(j.dir, "dir", "sub"));
+    renameSync(pristine, join(j.dir, "dir", "sub"));
+    const alias = `${j.dir}-alias`;
+    symlinkSync(j.dir, alias);
+    assert.notEqual(judgedChanged(alias, j.tree, j.commit), null);
+    rmSync(alias);
+  } finally {
+    j.cleanup();
+  }
+});
+
+const hasCc = existsSync("/usr/bin/cc");
+test("the profile denies mach-register (a check registers no service), and the checks profile has no Chromium rendezvous lookup while the normal one keeps it", { skip: !hasCc && "no C compiler" }, () => {
+  const r = rig();
+  try {
+    const src = join(r.base, "reg.c");
+    writeFileSync(src, '#include <mach/mach.h>\n#include <servers/bootstrap.h>\n#include <stdio.h>\nint main(void){mach_port_t p;if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&p))return 2;mach_port_insert_right(mach_task_self(),p,p,MACH_MSG_TYPE_MAKE_SEND);printf("register %d\\n",bootstrap_register(bootstrap_port,"org.hecate.test.register",p));return 0;}\n');
+    const bin = join(r.base, "reg");
+    assert.equal(spawnSync("/usr/bin/cc", ["-Wno-deprecated-declarations", "-o", bin, src]).status, 0);
+    const w = join(r.base, "w");
+    mkdirSync(w);
+    const sb = (profile: string) =>
+      spawnSync("/usr/bin/sandbox-exec", ["-f", profile, "-D", `WORK=${w}`, "-D", `TMP=${r.temp}`, "-D", `CACHE=${r.cache}`, "-D", `OWNER_HOME=${r.ownerHome}`, "-D", `HCHOME=${join(r.root, "home")}`, "-D", `INBOX=${join(r.root, "inbox")}`, bin], { encoding: "utf8" }).stdout.trim();
+    const without = join(r.base, "without.sb");
+    writeFileSync(without, checksProfile().replace("(deny mach-register)\n", ""));
+    assert.equal(sb(without), "register 0", "control: without the rule a registration succeeds");
+    assert.notEqual(sb(join(r.libexec, "check.sb")), "register 0", "with it, it is refused");
+    assert.ok(checksProfile().includes("(deny mach-register)"));
+    assert.ok(!checksProfile().includes("MachPortRendezvousServer"), "the checks user's profile has no Chromium lookup prefix");
+    assert.ok(serviceRules().includes("MachPortRendezvousServer"), "the normal check sandbox keeps it");
+  } finally {
+    r.cleanup();
+  }
 });

@@ -82,11 +82,12 @@ export function rig(over: { values?: Record<string, string>; config?: Record<str
   const env: ChecksUserEnv = { root, libexec, sudo, user: "_hecatecheck", rootUid: uid, ownerUid: uid, chainFrom: base, expectedRun };
   // A test may leave flags, ACLs and modes behind (the wrapper's own job is to clear them): clear them before removing.
   const cleanup = () => {
-    for (let i = 0; i < 3; i++) {
+    // (Nested levels each need a pass: a locked folder hides what is under it until its own lock is cleared.)
+    for (let i = 0; i < 25; i++) {
       spawnSync("/usr/bin/chflags", ["-R", "0", base]);
       spawnSync("/bin/chmod", ["-R", "u+rwX", base]);
+      spawnSync("/bin/chmod", ["-R", "-N", base]);
     }
-    spawnSync("/bin/chmod", ["-R", "-N", base]);
     rmSync(base, { recursive: true, force: true });
   };
   return { base, root, libexec, ownerHome, temp, cache, runPath, values, env, cleanup };

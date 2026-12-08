@@ -38,8 +38,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 # Test hooks: honoured only in a dry run (which changes nothing), so a real install can never use them.
-P=""; DSCL=/usr/bin/dscl; XCODE_SELECT=/usr/bin/xcode-select; DEFAULTS=/usr/bin/defaults; DRY_USER=; ROOT_UID_WANT=0; TEST_SUDOL_BEFORE=; TEST_SUDOL_AFTER=
-for _v in HC_TEST_PREFIX HC_TEST_DSCL HC_TEST_XCODE_SELECT HC_TEST_DEFAULTS HC_TEST_USER HC_TEST_ROOT_UID HC_TEST_SUDOL_BEFORE HC_TEST_SUDOL_AFTER; do
+P=""; DSCL=/usr/bin/dscl; XCODE_SELECT=/usr/bin/xcode-select; DEFAULTS=/usr/bin/defaults; DRY_USER=; ROOT_UID_WANT=0; TEST_SUDOL_BEFORE=; TEST_SUDOL_AFTER=; TEST_SUDOL_KEEP=
+for _v in HC_TEST_PREFIX HC_TEST_DSCL HC_TEST_XCODE_SELECT HC_TEST_DEFAULTS HC_TEST_USER HC_TEST_ROOT_UID HC_TEST_SUDOL_BEFORE HC_TEST_SUDOL_AFTER HC_TEST_SUDOL_KEEP; do
   eval "_set=\${$_v:-}"
   if [ -n "$_set" ]; then
     [ "$DRY" = 1 ] || { echo "setup: $_v is a test setting and works only with --dry-run" >&2; exit 2; }
@@ -54,6 +54,7 @@ if [ "$DRY" = 1 ]; then
   ROOT_UID_WANT=${HC_TEST_ROOT_UID:-0}
   TEST_SUDOL_BEFORE=${HC_TEST_SUDOL_BEFORE:-}
   TEST_SUDOL_AFTER=${HC_TEST_SUDOL_AFTER:-}
+  TEST_SUDOL_KEEP=${HC_TEST_SUDOL_KEEP:-}
 fi
 
 # A real run starts only from the root-only copy the printed command makes (see above).
@@ -151,30 +152,77 @@ MAX_FILES=500000"
 SUDOERS_TEXT="Defaults!$WRAPPER_PATH env_reset, !env_keep, !setenv, use_pty
 $OWNER ALL = ($USER_NAME) NOPASSWD: $WRAPPER_PATH \"\""
 
-# Two "sudo -l -U <owner>" listings (before setup, after): the only difference may be one new line, the rule above.
-sudo_diff() { # before after; prints why on failure
-  _added=""; _n=0; _removed=""
+# Two "sudo -l -U <owner>" listings (before setup, after). A "Defaults!<command>" entry makes sudo print, besides the rule,
+# a "Runas and Command-specific defaults for <owner>:" header and an indented "Defaults!<command> <options>" line. The
+# only new lines that are accepted are these three (the header is not needed when it was there before), plus blank
+# lines; nothing may be lost. sudo's real output could not be seen without running it, so the comparison is tolerant
+# only of whitespace (runs of blanks, indentation, blank lines) and of the order of the four options on the Defaults
+# line; any other new line, a missing Defaults line, an extra or missing option, or a wider rule is a FAIL.
+sudo_norm() { printf '%s\n' "$1" | /usr/bin/sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//' | /usr/bin/grep -v '^$'; }
+# Exactly: Defaults!<wrapper>, then env_reset, !env_keep, !setenv and use_pty, each once, in any order, nothing else.
+defaults_line_ok() {
+  case "$1" in "Defaults!$WRAPPER_PATH "*) ;; *) return 1 ;; esac
+  printf '%s\n' "${1#"Defaults!$WRAPPER_PATH "}" | /usr/bin/awk -F, '{ n = NF; for (i = 1; i <= NF; i++) { o = $i; gsub(/^ +| +$/, "", o); if (o == "env_reset") a++; else if (o == "!env_keep") b++; else if (o == "!setenv") c++; else if (o == "use_pty") d++; else bad = 1 } } END { exit !(NR == 1 && n == 4 && !bad && a == 1 && b == 1 && c == 1 && d == 1) }'
+}
+sudo_diff() { # before after want(1 = the rule is new, 0 = it was installed already and nothing may change); prints why on failure
+  _b=$(sudo_norm "$1"); _a=$(sudo_norm "$2")
+  _hdr="Runas and Command-specific defaults for $OWNER:"
+  _removed=""; _new=""; _odd=""; _nh=0; _nd=0; _nr=0
   _oldifs=$IFS
   IFS='
 '
   set -f
-  for _l in $2; do
-    printf '%s\n' "$1" | /usr/bin/grep -Fxq -- "$_l" && continue
-    _added="$_l"; _n=$((_n + 1))
+  for _l in $_b; do
+    printf '%s\n' "$_a" | /usr/bin/grep -Fxq -- "$_l" || _removed="$_removed [$_l]"
   done
-  for _l in $1; do
-    printf '%s\n' "$2" | /usr/bin/grep -Fxq -- "$_l" || _removed="$_removed [$_l]"
+  for _l in $_a; do
+    printf '%s\n' "$_b" | /usr/bin/grep -Fxq -- "$_l" && continue
+    _new="$_new [$_l]"
+    if [ "$_l" = "$_hdr" ]; then _nh=$((_nh + 1))
+    elif defaults_line_ok "$_l"; then _nd=$((_nd + 1))
+    else
+      case "$_l" in
+        "($USER_NAME) NOPASSWD: $WRAPPER_PATH"|"($USER_NAME) NOPASSWD: $WRAPPER_PATH \"\"") _nr=$((_nr + 1)) ;;
+        *) _odd="$_odd [$_l]" ;;
+      esac
+    fi
   done
   set +f
   IFS=$_oldifs
+  if [ "${3:-1}" = 2 ]; then
+    # An update: the old version of our own lines may go (a lost line must name the wrapper); the new ones must be there.
+    _lost_other=""
+    set -f; IFS='
+'
+    for _l in $_b; do
+      printf '%s\n' "$_a" | /usr/bin/grep -Fxq -- "$_l" && continue
+      case "$_l" in *"$WRAPPER_PATH"*) ;; *) _lost_other="$_lost_other [$_l]" ;; esac
+    done
+    set +f; IFS=$_oldifs
+    [ -z "$_lost_other" ] || { echo "sudo -l lost lines that are not the wrapper's:$_lost_other"; return 1; }
+    [ -z "$_odd" ] || { echo "sudo -l shows a new line that is neither the wrapper's rule nor its Defaults line:$_odd"; return 1; }
+    _nr=0; _nd=0; IFS='
+'; set -f
+    for _l in $_a; do
+      if defaults_line_ok "$_l"; then _nd=$((_nd + 1))
+      else case "$_l" in "($USER_NAME) NOPASSWD: $WRAPPER_PATH"|"($USER_NAME) NOPASSWD: $WRAPPER_PATH \"\"") _nr=$((_nr + 1)) ;; esac; fi
+    done
+    set +f; IFS=$_oldifs
+    [ "$_nr" = 1 ] && [ "$_nd" = 1 ] || { echo "after the update sudo -l shows $_nr rule lines and $_nd Defaults lines for the wrapper, exactly one of each is expected"; return 1; }
+    printf '%s\n' "$_a" | /usr/bin/grep -Fxq -- "$_hdr" || { echo "sudo -l shows the Defaults line without its header '$_hdr'"; return 1; }
+    return 0
+  fi
   [ -z "$_removed" ] || { echo "sudo -l lost lines:$_removed"; return 1; }
-  [ "$_n" = 1 ] || { echo "sudo -l shows $_n new lines, exactly one is expected: $_added"; return 1; }
-  _t=$(printf '%s' "$_added" | /usr/bin/sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-  case "$_t" in
-    "($USER_NAME) NOPASSWD: $WRAPPER_PATH"|"($USER_NAME) NOPASSWD: $WRAPPER_PATH \"\"") return 0 ;;
-  esac
-  echo "the one new line is not the rule setup writes: $_added"
-  return 1
+  [ -z "$_odd" ] || { echo "sudo -l shows a new line that is neither the wrapper's rule nor its Defaults line:$_odd"; return 1; }
+  if [ "${3:-1}" = 0 ]; then
+    [ -z "$_new" ] || { echo "sudo -l changed although the rule was installed already:$_new"; return 1; }
+    return 0
+  fi
+  [ "$_nr" = 1 ] || { echo "sudo -l shows $_nr new rule lines for the wrapper, exactly one is expected:${_new:- none}"; return 1; }
+  [ "$_nd" = 1 ] || { echo "sudo -l shows $_nd new Defaults lines for the wrapper (env_reset, !env_keep, !setenv, use_pty), exactly one is expected:${_new:- none}"; return 1; }
+  [ "$_nh" -le 1 ] || { echo "sudo -l shows the Defaults header $_nh times"; return 1; }
+  printf '%s\n' "$_a" | /usr/bin/grep -Fxq -- "$_hdr" || { echo "sudo -l shows the Defaults line without its header '$_hdr'"; return 1; }
+  return 0
 }
 
 # ------------------------------------------------------------------ preflight (reads only)
@@ -277,8 +325,14 @@ differs() { # label state source installed
 }
 differs "wrapper" "$RUN_STATE" "$SRC_RUN" "$LIBEXEC/run"
 differs "sandbox profile" "$PROFILE_STATE" "$SRC_PROFILE" "$LIBEXEC/check.sb"
+# SUDOERS_SAME: 0 = not installed (the listing must gain exactly the rule), 1 = installed and identical (the listing must
+# not change at all), 2 = installed but different (an update, only with --update: the listing may lose and gain only
+# lines that name the wrapper, and must show the new rule and Defaults line).
+SUDOERS_SAME=0
 if [ "$SUDOERS_STATE" = ok ]; then
-  [ "$(/bin/cat "$SUDOERS_FILE" 2>/dev/null)" = "$SUDOERS_TEXT" ] || [ "$UPDATE" = 1 ] || problem "the installed sudoers file is not what setup writes (run again with --update to replace it)"
+  if [ "$(/bin/cat "$SUDOERS_FILE" 2>/dev/null)" = "$SUDOERS_TEXT" ]; then SUDOERS_SAME=1
+  elif [ "$UPDATE" = 1 ]; then SUDOERS_SAME=2
+  else problem "the installed sudoers file is not what setup writes (run again with --update to replace it)"; fi
 fi
 
 # sudoers: includedir present, and no other file there mentions the user or the wrapper (root-only reads).
@@ -329,13 +383,43 @@ fi
 
 # The one command that does the real run (printed by the dry run). It is a single line he can read; every program is a
 # full path. "$1" is the folder to copy from; the copy's files are checked against the digest BEFORE any of them runs.
-RUN_FROM_COPY="sudo /bin/sh -c 'd=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/setup\"; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
+# umask 077 first (sudo's own umask is 022, and the copy's folder must be root's with mode 0700, which setup then
+# requires), and mkdir -m 700 so the mode is the one asked for whatever the umask.
+copy_command() { # $1: what follows the copy's setup on the command line: nothing, or " --update"
+  printf '%s' "sudo /bin/sh -c 'umask 077; d=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir -m 700 \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/setup\"$1; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
+}
+RUN_FROM_COPY=$(copy_command "")
+RUN_UPDATE_FROM_COPY=$(copy_command " --update")
+
+# Which commit this folder came from and whether it has uncommitted changes (a dry run only: the root-only copy has no
+# git). The files are read, never changed, by git with no hooks and no fsmonitor.
+GIT_NOTE=""; GIT_WARN=""; GIT_DIRTY=""
+rgit() { GIT_OPTIONAL_LOCKS=0 /usr/bin/git -C "$REPO_DIR" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+if [ "$DRY" = 1 ]; then
+  if _head=$(rgit rev-parse HEAD 2>/dev/null); then
+    GIT_DIRTY=$(rgit status --porcelain --untracked-files=all -- "$REPO_DIR" 2>/dev/null)
+    if [ -n "$GIT_DIRTY" ]; then
+      GIT_NOTE="$_head, WITH UNCOMMITTED CHANGES in checks-user/"
+      GIT_WARN="WARNING: checks-user/ has uncommitted changes (listed below). What would run as root is what is on disk, NOT commit $_head. Commit or discard the changes and run this dry run again before running any command below."
+    else
+      GIT_NOTE="$_head (checks-user/ has no uncommitted changes)"
+    fi
+  else
+    GIT_NOTE="not a git checkout git can read: nothing says which commit these files are"
+    GIT_WARN="WARNING: $REPO_DIR is not a git checkout git can read, so its commit cannot be compared with origin/main."
+  fi
+fi
 
 echo "Hecate checks user: setup$([ "$DRY" = 1 ] && echo ' (dry run: nothing is changed)')"
 echo "  owner:        $OWNER (uid $OWNER_UID), home $OWNER_HOME"
 echo "  checks user:  $USER_NAME, uid and gid $ID, hidden, no password, shell /usr/bin/false"
 echo "  files from:   $REPO_DIR"
+[ "$DRY" = 0 ] || echo "  from commit:  $GIT_NOTE"
 echo "  digest:       $DIGEST (of check.sb, run, setup and uninstall: each hashed with its name, then the list)"
+if [ -n "$GIT_WARN" ]; then
+  echo "$GIT_WARN"
+  [ -z "$GIT_DIRTY" ] || printf '%s\n' "$GIT_DIRTY" | /usr/bin/sed 's/^/    /'
+fi
 if [ -n "$NOTES" ]; then echo "Notes:$NOTES"; fi
 if [ -n "$PROBLEMS" ]; then
   echo "REFUSED. Nothing was changed. Fix these first:$PROBLEMS"
@@ -385,13 +469,13 @@ done
 echo "2. The checks user's folders"
 if [ "$ROOT_STATE" = missing ]; then act /usr/bin/install -d -o root -g wheel -m 0755 "$HC_ROOT"; else echo "  ok: ${HC_ROOT#"$P"}"; fi
 if [ "$INBOX_STATE" = missing ]; then
-  act /bin/mkdir "$HC_ROOT/inbox"
-  act /usr/sbin/chown "$OWNER:$USER_NAME" "$HC_ROOT/inbox"
+  act /bin/mkdir -m 0700 "$HC_ROOT/inbox"
+  act /usr/sbin/chown -h "$OWNER:$USER_NAME" "$HC_ROOT/inbox"
   act /bin/chmod 2750 "$HC_ROOT/inbox"
 else echo "  ok: ${HC_ROOT#"$P"}/inbox"; fi
 if [ "$HOME_STATE" = missing ]; then
-  act /bin/mkdir "$HC_ROOT/home"
-  act /usr/sbin/chown "$USER_NAME:$USER_NAME" "$HC_ROOT/home"
+  act /bin/mkdir -m 0700 "$HC_ROOT/home"
+  act /usr/sbin/chown -h "$USER_NAME:$USER_NAME" "$HC_ROOT/home"
   act /bin/chmod 0700 "$HC_ROOT/home"
 else echo "  ok: ${HC_ROOT#"$P"}/home"; fi
 if [ "$HOME_ACL" = 0 ]; then
@@ -400,8 +484,9 @@ else echo "  ok: the ACL on home"; fi
 for d in results work; do
   eval "_st=\$$(printf %s "$d" | /usr/bin/tr a-z A-Z)_STATE"
   if [ "$_st" = missing ]; then
-    act /bin/mkdir "$HC_ROOT/home/$d"
-    act /usr/sbin/chown "$USER_NAME:$USER_NAME" "$HC_ROOT/home/$d"
+    # (made 0700 at creation; chown -h changes a link itself, never what it points at, should one appear in between)
+    act /bin/mkdir -m 0700 "$HC_ROOT/home/$d"
+    act /usr/sbin/chown -h "$USER_NAME:$USER_NAME" "$HC_ROOT/home/$d"
     act /bin/chmod 0700 "$HC_ROOT/home/$d"
   else echo "  ok: ${HC_ROOT#"$P"}/home/$d"; fi
 done
@@ -426,6 +511,11 @@ if [ "$DRY" = 1 ]; then
 else
   if [ "$SUDOERS_STATE" = ok ] && [ "$(/bin/cat "$SUDOERS_FILE")" = "$SUDOERS_TEXT" ]; then
     echo "  ok: ${SUDOERS_FILE#"$P"}"
+    # BEGIN REAL-ONLY (reached only when DRY is 0)
+    # Installed already, so it stays only if every check below passes (an interrupt or a failure removes it).
+    trap '/bin/rm -f "$SUDOERS_FILE"' EXIT
+    trap 'exit 1' INT TERM HUP
+    # END REAL-ONLY
   else
     # BEGIN REAL-ONLY (reached only when DRY is 0)
     STAGE=$(/usr/bin/mktemp /private/var/root/hecate-sudoers.XXXXXX) || exit 1
@@ -433,6 +523,10 @@ else
     act /usr/sbin/chown root:wheel "$STAGE"
     act /bin/chmod 0440 "$STAGE"
     /usr/sbin/visudo -cf "$STAGE" >/dev/null || { /bin/rm -f "$STAGE"; echo "setup: visudo refused the staged sudoers file; nothing was installed" >&2; exit 1; }
+    # From here until every check below has passed, an interrupt, a failed step or a failed check removes the rule again
+    # (set before the rename, so no gap is left between installing and guarding it).
+    trap '/bin/rm -f "$SUDOERS_FILE" "$SUDOERS_FILE.new"' EXIT
+    trap 'exit 1' INT TERM HUP
     # A name with a dot is skipped by #includedir, so the file is inert until the final rename.
     act /bin/cp "$STAGE" "$SUDOERS_FILE.new"
     act /bin/mv -f "$SUDOERS_FILE.new" "$SUDOERS_FILE"
@@ -446,13 +540,15 @@ echo "5. Checks afterwards"
 if [ "$DRY" = 1 ]; then
   echo "  would check: id $USER_NAME shows uid $ID, gid $ID and no other group"
   echo "  would check: dsmemberutil checkmembership says $USER_NAME is not a member of staff, admin or _developer"
-  echo "  would check: sudo -l -U $OWNER, taken before the install and after it, differs by exactly one new line, the rule above (and loses none)"
+  echo "  would check: sudo -l -U $OWNER, taken before the install and after it, differs by exactly the rule above, its Defaults line and the header sudo prints for it (and blank lines); loses none; any other new line is a FAIL (unchanged when the rule was installed already)"
+  echo "  (until every check below has passed, an interrupt (Ctrl-C, TERM, HUP) or a failed step also removes $SUDOERS_FILE again)"
   echo "  would run a self-test job through the real path (sudo -u $OWNER sudo -n -u $USER_NAME $WRAPPER_PATH): swift --version, a write in the checks user's own temp folder (getconf DARWIN_USER_TEMP_DIR), a read of $OWNER_HOME that must fail"
   echo "  (the self-test job's folders and files are made as $OWNER with sudo -u $OWNER, never as root)"
   echo "  would run a second job and send SIGTERM to its sudo, then check no process of $USER_NAME is left"
   echo "  if ANY check or self-test fails: would remove $SUDOERS_FILE again (nothing can then run the wrapper) and say so"
   if [ -n "$TEST_SUDOL_BEFORE" ] && [ -n "$TEST_SUDOL_AFTER" ]; then
-    if _why=$(sudo_diff "$(/bin/cat "$TEST_SUDOL_BEFORE")" "$(/bin/cat "$TEST_SUDOL_AFTER")"); then echo "  sudo -l comparison on the supplied listings: PASS"; else echo "  sudo -l comparison on the supplied listings: FAIL: $_why"; fi
+    _want=1; case "$TEST_SUDOL_KEEP" in keep) _want=0 ;; update) _want=2 ;; esac
+    if _why=$(sudo_diff "$(/bin/cat "$TEST_SUDOL_BEFORE")" "$(/bin/cat "$TEST_SUDOL_AFTER")" "$_want"); then echo "  sudo -l comparison on the supplied listings: PASS"; else echo "  sudo -l comparison on the supplied listings: FAIL: $_why"; fi
   fi
 else
   # BEGIN REAL-ONLY (reached only when DRY is 0)
@@ -465,7 +561,14 @@ else
     /usr/sbin/dsmemberutil checkmembership -U "$USER_NAME" -G "$g" 2>&1 | /usr/bin/grep -q "not a member" && ok "not a member of $g" || bad "$USER_NAME is (or may be) a member of $g"
   done
   SUDOL_AFTER=$(/usr/bin/sudo -l -U "$OWNER" 2>&1)
-  if _why=$(sudo_diff "$SUDOL_BEFORE" "$SUDOL_AFTER"); then ok "sudo -l -U $OWNER differs from before by exactly one new line, the wrapper's rule, and loses none"; else bad "sudo -l -U $OWNER: $_why"; fi
+  case "$SUDOERS_SAME" in 0) _want=1 ;; 1) _want=0 ;; *) _want=2 ;; esac
+  if _why=$(sudo_diff "$SUDOL_BEFORE" "$SUDOL_AFTER" "$_want"); then
+    case "$_want" in
+      1) ok "sudo -l -U $OWNER differs from before by exactly the wrapper's rule and its Defaults line (and the header sudo prints for it), and loses none" ;;
+      0) ok "sudo -l -U $OWNER is the same as before (the rule was installed already)" ;;
+      *) ok "sudo -l -U $OWNER after the update: one rule and one Defaults line for the wrapper, nothing lost but old lines naming it" ;;
+    esac
+  else bad "sudo -l -U $OWNER: $_why"; fi
   JID=$(/usr/bin/uuidgen | /usr/bin/tr 'A-Z' 'a-z')
   # The self-test jobs are built AS THE OWNER (never as root): the inbox is his, and root writing into a folder he can
   # rename would follow whatever link he swaps in.
@@ -497,17 +600,34 @@ else
     echo "A check failed, so the sudoers rule was REMOVED again ($SUDOERS_FILE): nothing can run the wrapper now. The rest stays installed; Hecate says 'check cannot run here yet'. Fix the cause and run the same command again, or uninstall."
     exit 1
   fi
+  # Every check passed: the rule stays.
+  trap - EXIT INT TERM HUP
   # END REAL-ONLY
 fi
 
 echo
 if [ "$CHANGES" = 0 ]; then echo "Nothing to do: everything is already as setup makes it."; fi
 if [ "$DRY" = 1 ]; then
-  echo "Dry run only: nothing was changed. To set up exactly this, run this ONE command. As root it copies check.sb, run, setup and"
-  echo "uninstall into a fresh mode-0700 folder under /private/var/root, checks their digest (above) on the copy, only then runs the"
-  echo "copy's setup, and removes the copy:"
+  echo "Dry run only: nothing was changed. Before running anything below, compare the commit above with origin/main"
+  echo "(git -C $(q "$REPO_DIR") fetch origin && git -C $(q "$REPO_DIR") rev-parse origin/main) and make sure checks-user/ has no uncommitted changes."
   echo
-  echo "  $RUN_FROM_COPY"
+  if [ "$UPDATE" = 0 ]; then
+    echo "To set up exactly this, run this ONE command. As root it copies check.sb, run, setup and uninstall into a fresh"
+    echo "mode-0700 folder under /private/var/root, checks their digest (above) on the copy, only then runs the copy's setup,"
+    echo "and removes the copy:"
+    echo
+    echo "  $RUN_FROM_COPY"
+    echo
+    echo "To UPDATE an install that is already there (its wrapper, profile or config differ from this repo's), read the plan with"
+    echo "'setup --dry-run --update' first; it prints the same command with --update added, which replaces only those files:"
+    echo
+    echo "  $RUN_UPDATE_FROM_COPY"
+  else
+    echo "To UPDATE the install as planned above (replaces the installed files that differ; the sudoers rule is never replaced in"
+    echo "place: if it differs, uninstall first), run this ONE command (the same as the setup command, with --update added):"
+    echo
+    echo "  $RUN_UPDATE_FROM_COPY"
+  fi
 else
   echo "Done."
 fi
