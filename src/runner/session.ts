@@ -19,6 +19,7 @@ import {
   type StopHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
 import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
+import { joinReasons } from "../shared/sentences.ts";
 import { taskDiff } from "./diff.ts";
 import { runProof } from "./proof.ts";
 import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
@@ -1148,7 +1149,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       result.verdict = verdict;
       result.status = verdict.pass ? "passed" : "failed";
       await hub.event({ ...base, kind: "task_result", data: result as unknown as Record<string, unknown> });
-      const verdictText = verdict.reasons.join(" ");
+      const verdictText = joinReasons(verdict.reasons);
       await hub.event({ ...base, kind: "verdict", data: { result: verdict.pass ? "pass" : "fail", text: verdictText } });
 
       if (verdict.pass) {
