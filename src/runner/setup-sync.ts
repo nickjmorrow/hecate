@@ -123,6 +123,33 @@ const SECRET_TEXT = new RegExp(
  * with a digit in it, 8+ characters; never `$VAR`, `${VAR}` or `<placeholder>`, and not code (`tokenCount = count(x)`).
  */
 const SECRET_ASSIGNMENT = /(^|[^A-Za-z0-9_])(export\s+)?[A-Za-z0-9_]*(key|token|secret|pass(word)?)[A-Za-z0-9_]*\s*[=:]\s*(?![$<{])(['"](?![$<{])[^\s'"]{8,}['"]|(?=[^\s'"]*\d)[\w\-./+=:]{8,}(?=[\s;,]|$))/im;
+/** A password in a URL (`scheme://user:pass@host`, `redis://:pass@host`); not `<placeholder>` or `$VAR`. */
+const URL_CREDENTIALS = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@<>{}$'"]*:[^\s/@<>{}$'"]+@[^\s/]/i;
+/** A Bearer line with a token's length, letters only or not; `Bearer $TOKEN`, `Bearer <token>` and prose are kept. */
+const BEARER = /\bBearer\s+(?![$<{])[A-Za-z0-9._~+/=-]{20,}/;
+/**
+ * `pass=`, `password=`, `PGPASSWORD=`, `db_pass =` set to a word of 3+ characters (any word, no digit needed): not a
+ * `$VAR`, `<placeholder>`, a call (`input()`), a boolean or `ask`.
+ */
+const PASSWORD_ASSIGNMENT = /(^|[^A-Za-z0-9])(export\s+)?(?:[A-Za-z0-9_]*(?:password|passwd|pwd)|(?:[A-Za-z0-9]+_)?pass)\s*=\s*(?![$<{(\s])(?!(?:true|false|null|none|nil|yes|no|ask|prompt|input|getpass|required|env)\b)['"]?[^\s'"$<{()]{3,}['"]?(?=[\s;,)]|$)/im;
+/** An api key, secret or token set to a long value, letters only or not (20+ characters, not a call). */
+const LONG_KEY_ASSIGNMENT = /(^|[^A-Za-z0-9])(export\s+)?[A-Za-z0-9_]*(?:api[_-]?key|secret|token)[A-Za-z0-9_]*\s*=\s*['"]?(?![$<{])[A-Za-z0-9+/_=.-]{20,}(?=[\s;,'"]|$)/im;
+/** A base64 blob: 80+ base64 characters in a row holding capitals, lower case and digits. Checked run by run. */
+function hasBase64Blob(text: string): boolean {
+  for (const m of text.matchAll(/[A-Za-z0-9+/]{80,}={0,2}/g)) if (/[A-Z]/.test(m[0]) && /[a-z]/.test(m[0]) && /\d/.test(m[0])) return true;
+  return false;
+}
+
+/** Whether bytes are not text: a NUL byte, or not valid UTF-8. A heuristic on content, whatever the file is called. */
+export function looksBinary(data: Buffer): boolean {
+  if (data.includes(0)) return true;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(data);
+    return false;
+  } catch {
+    return true;
+  }
+}
 /** YAML and TOML: any password set to something. */
 const CONFIG_PASSWORD = /(^|\s)['"]?password['"]?\s*[:=]\s*\S/im;
 /** JSON keys that hold a login whatever their value: cookies and browser storage, refresh and id tokens, seeds. */
@@ -167,8 +194,10 @@ function parseJsonish(text: string): unknown {
 export function holdsSecret(name: string, data: Buffer | string): boolean {
   const ext = extname(name).toLowerCase();
   if (PICTURES.has(ext)) return false;
+  if (typeof data !== "string" && looksBinary(data)) return true;
   const text = typeof data === "string" ? data : data.toString("utf8");
   if (SECRET_TEXT.test(text) || SECRET_ASSIGNMENT.test(text)) return true;
+  if (URL_CREDENTIALS.test(text) || BEARER.test(text) || PASSWORD_ASSIGNMENT.test(text) || LONG_KEY_ASSIGNMENT.test(text) || hasBase64Blob(text)) return true;
   if ([".yaml", ".yml", ".toml"].includes(ext) && CONFIG_PASSWORD.test(text)) return true;
   if (ext === ".json") {
     const parsed = parseJsonish(text);
@@ -178,6 +207,7 @@ export function holdsSecret(name: string, data: Buffer | string): boolean {
   return false;
 }
 const SECRET_INSIDE = "looks like it holds a secret";
+const NOT_TEXT = "not text (binary content)";
 
 /** Left out without a mention: tooling clutter, not anything of his. */
 const quietSkip = (name: string) => name === ".DS_Store" || name === ".git" || name.toLowerCase() === "node_modules";
@@ -231,6 +261,22 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
   };
   writeFileSync(join(x.dest, MANIFEST), JSON.stringify({ files }, null, 2), { mode: 0o600 });
   return summary;
+}
+
+/**
+ * What would be copied, and what left out and why, from `source`: the same check the copy makes, writing nothing.
+ * Paths and reasons only, never contents. For the app to show before the switch is turned on.
+ */
+export function previewOwnerSetup(source: string): Pick<SetupSummary, "skipped" | "skills" | "rules" | "claudeMd"> & { files: string[] } {
+  const skipped: Skipped[] = [];
+  const files = [...new Set(plan(source, skipped).map((p) => p.dest))].sort();
+  return {
+    files,
+    skipped: skipped.slice(0, 200),
+    skills: [...new Set(files.filter((f) => /^skills\/[^/]+\/SKILL\.md$/i.test(f)).map((f) => f.split("/")[1]))].sort(),
+    rules: files.filter((f) => f.startsWith("rules/") && f.toLowerCase().endsWith(".md")).length,
+    claudeMd: files.includes("CLAUDE.md"),
+  };
 }
 
 /** Asks the hub whether his setup is on, syncs it into `configDir`, and tells the hub what is there. */
@@ -333,7 +379,8 @@ function considerFile(real: string, name: string, size: number, dest: string, ad
   } catch {
     return;
   }
-  if (holdsSecret(name, data)) skipped.push({ path: dest, reason: SECRET_INSIDE });
+  if (!PICTURES.has(extname(name).toLowerCase()) && looksBinary(data)) skipped.push({ path: dest, reason: NOT_TEXT });
+  else if (holdsSecret(name, data)) skipped.push({ path: dest, reason: SECRET_INSIDE });
   else add({ dest, src: real }, size);
 }
 
@@ -382,8 +429,8 @@ function readSmall(p: string): { text: string; real: string } | null {
   const real = realOrNull(p);
   const st = real ? statOrNull(real) : null;
   if (!real || !st?.isFile() || st.size > MAX_FILE_BYTES) return null;
-  const text = readFileSync(real, "utf8");
-  return text.includes("\0") ? null : { text, real };
+  const data = readFileSync(real);
+  return looksBinary(data) ? null : { text: data.toString("utf8"), real };
 }
 
 /**

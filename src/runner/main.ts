@@ -86,9 +86,6 @@ export function sessionEnv(x: { apiKey: string | null; baseUrl?: string; configD
   env.CLAUDE_CONFIG_DIR = x.configDir;
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
   env.DISABLE_AUTOUPDATER = "1";
-  // The engine keeps its credential; the shell commands it starts do not get it (Claude Code strips its own and
-  // cloud credentials from every subprocess's environment).
-  env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB = "1";
   env.HECATE_SESSION = "1"; // tells Hecate's own CLI it is inside an agent session
   if (x.baseUrl) env.ANTHROPIC_BASE_URL = x.baseUrl;
   return env;

@@ -487,3 +487,15 @@ let inboxJSON = """
         #expect(note.isWarning && note.shortTo == "4f2a91c")
     }
 #endif
+
+@Test func decodesWhatWorkersWouldGetAndSaysTheFilterIsAHeuristic() throws {
+    let json = #"{"files":["CLAUDE.md","skills/atlas/SKILL.md"],"skipped":[{"path":"rules/old.md","reason":"looks like it holds a secret"}],"skills":["atlas"],"rules":0,"claudeMd":true}"#
+    let p = try HubJSON.decoder.decode(OwnerSetupPreview.self, from: Data(json.utf8))
+    #expect(p.files.count == 2 && p.claudeMd && p.skills == ["atlas"])
+    #expect(p.skipped.first?.path == "rules/old.md")
+    #expect(OwnerSetupText.copiedHeading(p, on: false) == "2 files would be copied")
+    #expect(OwnerSetupText.copiedHeading(p, on: true) == "2 files are copied")
+    #expect(OwnerSetupText.leftOutHeading(p) == "1 left out")
+    #expect(OwnerSetupText.filter.contains("heuristic"), "the switch's card says plainly that the filter is a heuristic")
+    #expect(OwnerSetupText.what.hasPrefix("Off by default"))
+}

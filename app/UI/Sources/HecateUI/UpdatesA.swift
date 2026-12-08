@@ -184,6 +184,7 @@
                     .background(UpdatesLook.card, in: RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous).strokeBorder(UpdatesLook.subtleBorder))
                 }
+                section(OwnerSetupText.title) { OwnerSetupCardA() }
                 section("Recent updates") {
                     VStack(spacing: 0) {
                         if store.updates.isEmpty {
@@ -204,7 +205,10 @@
             .frame(width: 440, alignment: .topLeading)
             .background(LookA.window)
             .preferredColorScheme(.dark)
-            .task { await store.refresh() }
+            .task {
+                await store.refresh()
+                await store.loadOwnerSetup()
+            }
         }
 
         private func section(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
