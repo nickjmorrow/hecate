@@ -44,6 +44,10 @@ export const HOME_SECRETS = [
   ".profile",
   ".zlogin",
   ".envrc",
+  // Local Linux machine managers: their ssh keys and configs reach a machine that runs outside the sandbox.
+  ".orbstack",
+  ".colima",
+  ".lima",
   // The agent-setup harness keeps the tokens its ship and merge use in this folder: no worker may read them.
   ".config/personal-agent-harness",
   // The rest of ~/.config: tools keep tokens and logins there under names no list can foresee, so a worker gets none of
@@ -189,6 +193,13 @@ export function homePrivatePaths(home: string = userHome()): string[] {
  * .claude.json~ and the like hold the same MCP tokens as the file itself.
  */
 export const HOME_SECRET_PREFIXES = [".claude.json"];
+
+/**
+ * Folders closed to the check, acceptance, proof and git runs wherever they lie, as Seatbelt regexes (a folder name
+ * that changes per install). OrbStack's group container, "<team id>.dev.orbstack", holds the Linux machine's disk
+ * image with every container's data.
+ */
+export const SECRET_FOLDER_PATTERNS = ["/Library/Group Containers/[^/]+\\.dev\\.orbstack(/|$)"];
 
 /** The prefix rules for `home`, as absolute path prefixes (for a Seatbelt regex). */
 export function homePrivatePrefixes(home: string = userHome()): string[] {

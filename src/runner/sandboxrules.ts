@@ -15,6 +15,8 @@
 // Inferred by review and never exercised: that these routes would have worked without the rules. Nothing here, and
 // nothing in its tests, ever submits a job, opens anything or sends a real Apple Event.
 
+import { SECRET_FOLDER_PATTERNS } from "./private-paths.ts";
+
 /** Mach services a check may look up; each was asked for by a workload run under a deny-all profile. */
 export const MACH_ALLOW = [
   "com.apple.system.notification_center", // notifyd: libc notify_* (ls, id, node, git, tsc)
@@ -22,12 +24,22 @@ export const MACH_ALLOW = [
   "com.apple.system.opendirectoryd.membership", // group membership (git, python3, xcrun)
   "com.apple.logd", // os_log (node, git, curl, the Claude CLI)
   "com.apple.system.logger", // asl, the older log path (same callers on older systems)
-  "com.apple.diagnosticd", // os_log streaming when a log stream is attached
   "com.apple.bsd.dirhelper", // DARWIN_USER_CACHE_DIR; without it /usr/bin/git's xcrun shim falls back to xcodebuild (1.5 s a call)
   "com.apple.SystemConfiguration.configd", // proxy settings (curl, git over https)
   "com.apple.SystemConfiguration.DNSConfiguration", // resolver settings (node, curl)
   "com.apple.FSEvents", // file watchers, read only
 ];
+
+/**
+ * Chromium's per-browser rendezvous server, which its child processes look up by "<bundle id>
+ * .MachPortRendezvousServer.<browser pid>" (refused, headless Chromium hangs). Only Chromium's own builds
+ * (org.chromium.Chromium: chrome-headless-shell, which Playwright runs headless, and Puppeteer's Chromium), found in
+ * the denial log. Not Chrome for Testing: it stops at LaunchServices before any child starts (and the file rules
+ * stopped it before these rules), so no lookup of its server was ever seen. Not everyday Chrome (com.google.Chrome).
+ * Such a browser running outside the sandbox could be looked up too; inferred from Chromium's design, not tested:
+ * its server hands ports only to the child processes it started, by their audit token.
+ */
+export const MACH_ALLOW_PREFIXES = ["org.chromium.Chromium.MachPortRendezvousServer."];
 
 /**
  * Services that run or open things outside the sandbox, or change what runs later: denied by name after the
@@ -57,21 +69,37 @@ export const EXEC_DENY = ["/bin/launchctl", "/usr/bin/open", "/usr/bin/osascript
 
 const q = (s: string) => JSON.stringify(s);
 
+/** What one process may do to another: allowed only within the run's own sandbox. */
+const TASK_OPS = "signal process-info* mach-priv-task-port mach-task-read mach-task-inspect mach-task-name";
+
 /** The rules, as the last lines of the check profile (later rules win). */
 export function serviceRules(): string {
   return [
     // The boundary: no service outside the allow-list can be reached.
     "(deny mach-lookup)",
-    `(allow mach-lookup ${MACH_ALLOW.map((n) => `(global-name ${q(n)})`).join(" ")})`,
+    `(allow mach-lookup ${MACH_ALLOW.map((n) => `(global-name ${q(n)})`).join(" ")} ${MACH_ALLOW_PREFIXES.map((n) => `(global-name-prefix ${q(n)})`).join(" ")})`,
     `(deny mach-lookup ${MACH_DENY.map((n) => `(global-name ${q(n)})`).join(" ")} ${MACH_DENY_PREFIXES.map((n) => `(global-name-prefix ${q(n)})`).join(" ")})`,
     "(deny appleevent-send)",
     "(deny lsopen)",
     "(deny job-creation)",
     // Other processes' arguments and environment (sysctl KERN_PROCARGS2, what `ps -E` reads); a process's own stay readable.
-    // Both denies are needed: either alone leaves the read open (checked by probe). The allow keeps what shares the sandbox.
+    // Both denies are needed together on this macOS version: either alone leaves the read open (checked by probe). The
+    // allow keeps what shares the sandbox. The process-info* pair below covers process-info-pidinfo as well; these two
+    // lines stay so the procargs rule reads whole on its own.
     '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     "(deny process-info-pidinfo)",
     "(allow process-info-pidinfo (target same-sandbox))",
+    // The process list: KERN_PROC_ALL (and the per-pid entry of a process outside the sandbox) refused; a process's
+    // own entry and its children's stay readable (the kernel lets KERN_PROC_PID through for those). proc_listallpids
+    // is refused by the process-info* deny below. Together they hide the hub, the runner and everything else running.
+    '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
     `(deny process-exec ${EXEC_DENY.map((p) => `(literal ${q(p)})`).join(" ")})`,
+    // Private folders known by a pattern, not a path (private-paths.ts).
+    ...SECRET_FOLDER_PATTERNS.map((r) => `(deny file-read* file-write* (regex #"${r}"))`),
+    // Other processes: no signal (the hub and runner cannot be killed), no reading their state, no task port (with
+    // Developer Mode on, that would be control of the runner's node). The run's own processes keep all three.
+    // mach-task-read, -inspect and -name are a second layer: mach-priv-task-port already refuses them here.
+    `(deny ${TASK_OPS})`,
+    `(allow ${TASK_OPS} (target same-sandbox))`,
   ].join("\n");
 }

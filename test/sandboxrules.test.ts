@@ -5,11 +5,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { checkProfile, sandboxedExec } from "../src/runner/check.ts";
-import { EXEC_DENY, MACH_ALLOW, MACH_DENY, serviceRules } from "../src/runner/sandboxrules.ts";
+import { EXEC_DENY, MACH_ALLOW, MACH_ALLOW_PREFIXES, MACH_DENY, serviceRules } from "../src/runner/sandboxrules.ts";
 
 const PROBE_C = `
 #include <stdio.h>
@@ -19,6 +19,7 @@ const PROBE_C = `
 #include <errno.h>
 #include <sys/types.h>
 #include <sys/sysctl.h>
+#include <libproc.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
 extern int sandbox_check(pid_t pid, const char *operation, int type, ...);
@@ -46,6 +47,29 @@ int main(int argc, char **argv) {
     printf("ok %zu\\n", size);
     fwrite(buf, 1, size, stdout);
     printf("\\n");
+    return 0;
+  }
+  if (argc >= 3 && strcmp(argv[1], "plist") == 0) {
+    // Whether a pid shows in the process list (KERN_PROC_ALL, proc_listallpids) and whether its entry reads (KERN_PROC_PID).
+    pid_t want = atoi(argv[2]);
+    int all[3] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL };
+    size_t len = 0;
+    int listed = 0;
+    if (sysctl(all, 3, NULL, &len, NULL, 0) == 0) {
+      len += 64 * sizeof(struct kinfo_proc);
+      struct kinfo_proc *kp = malloc(len);
+      if (sysctl(all, 3, kp, &len, NULL, 0) == 0)
+        for (size_t i = 0; i < len / sizeof(struct kinfo_proc); i++) if (kp[i].kp_proc.p_pid == want) listed = 1;
+    }
+    pid_t pids[16384];
+    int n = proc_listallpids(pids, sizeof pids);
+    for (int i = 0; i < n; i++) if (pids[i] == want) listed = 1;
+    int one[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, want };
+    struct kinfo_proc kp1;
+    size_t l1 = sizeof kp1;
+    memset(&kp1, 0, sizeof kp1);
+    int entry = sysctl(one, 4, &kp1, &l1, NULL, 0) == 0 && kp1.kp_proc.p_pid == want;
+    printf("listed %d\\nentry %d\\n", listed, entry);
     return 0;
   }
   return 2;
@@ -94,7 +118,11 @@ test("the check profile ends with the service rules: lookups default-denied, the
   assert.ok(at("(deny mach-lookup)") > at("(allow default)"));
   assert.ok(at("(allow mach-lookup") > at("(deny mach-lookup)"));
   assert.ok(at("(deny mach-lookup (global-name") > at("(allow mach-lookup"));
-  for (const rule of ["(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)"]) assert.ok(lines.includes(rule), rule);
+  for (const rule of ["(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)", "(deny signal process-info* mach-priv-task-port mach-task-read mach-task-inspect mach-task-name)", "(allow signal process-info* mach-priv-task-port mach-task-read mach-task-inspect mach-task-name (target same-sandbox))"]) assert.ok(lines.includes(rule), rule);
+  // Chromium's rendezvous servers by prefix, and never everyday Chrome's.
+  assert.deepEqual(MACH_ALLOW_PREFIXES, ["org.chromium.Chromium.MachPortRendezvousServer."]);
+  assert.ok(!p.includes("com.google.Chrome"));
+  assert.ok(!MACH_ALLOW.includes("com.apple.diagnosticd"), "diagnosticd streams other processes' logs");
   assert.ok(lines.some((l) => l.startsWith("(deny process-exec") && l.includes('"/bin/launchctl"') && l.includes('"/usr/bin/open"') && l.includes('"/usr/bin/osascript"')));
   // Nothing that launches or opens is on the allow-list.
   for (const n of MACH_ALLOW) assert.ok(!MACH_DENY.includes(n) && !/launchservices|appleevents|coreservicesd|lsd\.|smd|cfprefsd|CoreSimulator/i.test(n), n);
@@ -143,9 +171,47 @@ test("Apple Events and LaunchServices opens are denied as operations: the sandbo
       assert.equal(ask(without, [...args])[op], 0, `without the rules: ${args.join(" ")}`);
       assert.equal(ask(full, [...args])[op], 1, `with the rules: ${args.join(" ")}`);
     }
-    // launchd asks the sandbox about job-creation on a submission; with the rules it is denied.
-    assert.equal(ask(full, ["job-creation"])["job-creation"], 1);
+    // job-creation is no proof of the rule: the sandbox answers "denied" for it under a plain `(allow default)` too,
+    // so with and without the rules look the same here. That the rule is in the profile is checked in the first test.
+    assert.equal(ask(full, ["job-creation"])["job-creation"], ask(without, ["job-creation"])["job-creation"]);
   } finally {
+    s.done();
+  }
+});
+
+test("other processes cannot be signalled, inspected or given a task port; the run's own processes can", { skip: !hasCc && "no C compiler" }, async () => {
+  const s = scratch();
+  // A process started outside the sandbox: a stand-in for the hub and the runner. kill -0 only asks whether a
+  // signal would be allowed; nothing is sent.
+  const outside = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+  try {
+    const bin = probe(s.project);
+    const tmp = mkdtempSync(join(s.base, "t-"));
+    const { full, without } = profiles(s.project, tmp);
+    const ask = (profile: string | null, op: string) => parse(profile ? under(profile, [bin, "check", op], s.project).out : execFileSync(bin, ["check", op], { encoding: "utf8" }))[op];
+    for (const op of ["signal", "process-info-pidinfo", "mach-priv-task-port", "mach-task-read", "mach-task-inspect", "mach-task-name"]) {
+      assert.equal(ask(null, op), 0, `outside: ${op}`);
+      assert.equal(ask(without, op), 0, `without the rules: ${op}`);
+      assert.equal(ask(full, op), 1, `with the rules: ${op}`);
+    }
+    // The real call, against the outside process: refused only with the rules.
+    const probeKill = `kill -0 ${outside.pid} && echo reachable`;
+    assert.match(under(without, ["/bin/sh", "-c", probeKill], s.project).out, /reachable/);
+    const r = await sandboxedExec(["/bin/sh", "-c", probeKill], { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: s.home });
+    assert.equal(r.ok, false, r.out);
+    assert.match(r.out, /Operation not permitted/);
+    assert.equal(outside.exitCode, null, "still running");
+    // Its own children: a shell's background job and node's child_process are signalled as before.
+    const own = await sandboxedExec(
+      ["/bin/sh", "-c", `sleep 30 & kill $! ; wait $! ; echo "sh $?" ; node -e "const c = require('node:child_process').spawn('sleep', ['30']); c.on('exit', (code, sig) => console.log('node', sig)); setTimeout(() => console.log('kill', c.kill('SIGTERM')), 50)"`],
+      { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: s.home },
+    );
+    assert.ok(own.ok, own.out);
+    assert.match(own.stdout, /sh 143/);
+    assert.match(own.stdout, /kill true/);
+    assert.match(own.stdout, /node SIGTERM/);
+  } finally {
+    outside.kill();
     s.done();
   }
 });
@@ -199,6 +265,37 @@ test("the work a check does still runs under the rules: node, npm pack and an of
   }
 });
 
+/** A headless Chromium already on this Mac (Playwright's chrome-headless-shell); null if there is none. */
+function headlessChromium(): string | null {
+  // The account's own home (preload points HOME at a stand-in); only the browser cache is looked at.
+  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(userInfo().homedir, "Library/Caches/ms-playwright");
+  try {
+    for (const d of readdirSync(cache).filter((n) => n.startsWith("chromium_headless_shell-")).sort().reverse()) {
+      for (const arch of ["chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64"]) {
+        const bin = join(cache, d, arch, "chrome-headless-shell");
+        if (existsSync(bin)) return bin;
+      }
+    }
+  } catch {
+    // no cache
+  }
+  return null;
+}
+const chromium = headlessChromium();
+
+test("a headless Chromium screenshot of a page still works under the rules (its children reach its rendezvous server)", { skip: !chromium && "no headless Chromium installed" }, async () => {
+  const s = scratch();
+  try {
+    const r = await sandboxedExec(
+      ["/bin/sh", "-c", `"$0" --headless --no-sandbox --no-first-run --user-data-dir="$TMPDIR/profile" --screenshot="$TMPDIR/page.png" --window-size=200,100 'data:text/html,<h1>Kiln</h1>' >/dev/null 2>&1; test -s "$TMPDIR/page.png" && echo shot`, chromium!],
+      { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 60_000, maxBuffer: 1 << 20, home: s.home },
+    );
+    assert.equal(r.stdout.trim(), "shot", r.out);
+  } finally {
+    s.done();
+  }
+});
+
 test("a check cannot read another process's arguments or environment (KERN_PROCARGS2, ps -E), only its own", { skip: !hasCc && "no C compiler" }, async () => {
   const s = scratch();
   const marker = "made-up-value-123";
@@ -219,19 +316,24 @@ test("a check cannot read another process's arguments or environment (KERN_PROCA
     assert.ok(outProbe.includes(marker));
     assert.ok(spawnSync(ps[0]!, ps.slice(1), { encoding: "utf8" }).stdout.includes(marker));
     assert.ok(spawnSync(psE[0]!, psE.slice(1), { encoding: "utf8" }).stdout.includes(marker));
-    // Without the new rule, inside the profile, they read it too.
-    const noRule = without + "\n" + serviceRules().split("\n").filter((l) => !l.includes("kern.procargs") && !l.includes("process-info-pidinfo")).join("\n");
-    assert.ok(!noRule.includes("kern.procargs"));
+    // The rules in two halves. The sysctl half: both prefix lines ("kern.procargs" and the wider process-list
+    // "kern.proc"). The pidinfo half: the procargs rule's own pidinfo lines and the process-info* in the
+    // other-processes pair, which covers pidinfo too (so it is taken out here, the rest of that pair kept).
+    const lines = serviceRules().split("\n");
+    const isPrefix = (l: string) => l.includes('"kern.proc');
+    const noPidinfo = (ls: string[]) => ls.filter((l) => !l.includes("process-info-pidinfo")).map((l) => l.replace("process-info* ", ""));
+    const withLines = (ls: string[]) => without + "\n" + ls.join("\n");
+    // Without either half, inside the profile, they read it too.
+    const noRule = withLines(noPidinfo(lines.filter((l) => !isPrefix(l))));
+    assert.ok(!noRule.includes("kern.proc") && !noRule.includes("process-info"));
     assert.ok(under(noRule, [bin, "procargs", String(pid)], s.project).out.includes(marker));
     // (/bin/ps itself is already refused exec by the base profile, so the probe is the real check; ps is asserted below as well.)
     assert.match(under(noRule, ps, s.project).out, /Operation not permitted/);
-    // Each line alone leaves the read open: both are needed.
-    const lines = serviceRules().split("\n");
-    const without1 = (drop: (l: string) => boolean) => without + "\n" + lines.filter((l) => !drop(l)).join("\n");
-    const onlyPidinfo = without1((l) => l.includes("kern.procargs"));
-    const onlyPrefix = without1((l) => l.includes("process-info-pidinfo"));
-    assert.ok(onlyPidinfo.includes("(deny process-info-pidinfo)") && !onlyPidinfo.includes("kern.procargs"));
-    assert.ok(onlyPrefix.includes("kern.procargs") && !onlyPrefix.includes("process-info-pidinfo"));
+    // Each half alone leaves the read open: both are needed.
+    const onlyPidinfo = withLines(lines.filter((l) => !isPrefix(l)));
+    const onlyPrefix = withLines(noPidinfo(lines));
+    assert.ok(onlyPidinfo.includes("(deny process-info-pidinfo)") && onlyPidinfo.includes("(deny signal process-info* ") && !onlyPidinfo.includes("kern.proc"));
+    assert.ok(onlyPrefix.includes("kern.procargs") && onlyPrefix.includes('"kern.proc"') && !onlyPrefix.includes("process-info"));
     assert.ok(under(onlyPidinfo, [bin, "procargs", String(pid)], s.project).out.includes(marker), "pidinfo deny alone");
     assert.ok(under(onlyPrefix, [bin, "procargs", String(pid)], s.project).out.includes(marker), "prefix deny alone");
     // Inside, through the runner's own sandboxedExec: refused (EPERM = 1), and no marker anywhere.
@@ -252,6 +354,51 @@ test("a check cannot read another process's arguments or environment (KERN_PROCA
     assert.ok(kids.stdout.includes("sibling-arg"));
   } finally {
     sleeper.kill("SIGKILL");
+    s.done();
+  }
+});
+
+test("the process list is hidden: a process outside is neither listed nor readable, the check's own children still are readable", { skip: !hasCc && "no C compiler" }, async () => {
+  const s = scratch();
+  const outside = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+  try {
+    const bin = probe(s.project);
+    const tmp = mkdtempSync(join(s.base, "t-"));
+    const { without } = profiles(s.project, tmp);
+    const pid = String(outside.pid);
+    // Outside, and inside without the rules: listed and readable.
+    assert.deepEqual(parse(execFileSync(bin, ["plist", pid], { encoding: "utf8" })), { listed: 1, entry: 1 });
+    assert.deepEqual(parse(under(without, [bin, "plist", pid], s.project).out), { listed: 1, entry: 1 });
+    // Inside, through the runner's own sandboxedExec: neither.
+    const run = (command: string) => sandboxedExec(["/bin/sh", "-c", command], { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: s.home });
+    const r = await run(`${JSON.stringify(bin)} plist ${pid}`);
+    assert.deepEqual(parse(r.stdout), { listed: 0, entry: 0 }, r.out);
+    // Its own child: the entry reads. (The whole list is refused, so even its own children are not listed.)
+    const own = await run(`sleep 5 & k=$!; ${JSON.stringify(bin)} plist $k; kill $k`);
+    assert.deepEqual(parse(own.stdout), { listed: 0, entry: 1 }, own.out);
+  } finally {
+    outside.kill();
+    s.done();
+  }
+});
+
+test("OrbStack's group container is closed to a check, whatever its team id", async () => {
+  const s = scratch();
+  try {
+    const box = join(s.home, "Library/Group Containers/AB12CD34EF.dev.orbstack/data");
+    const other = join(s.home, "Library/Group Containers/AB12CD34EF.example.notes");
+    for (const d of [box, other]) {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "file"), "STAND-IN\n");
+    }
+    const run = (command: string) => sandboxedExec(["/bin/sh", "-c", command], { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: s.home });
+    const read = await run(`cat "${join(box, "file")}"`);
+    assert.equal(read.ok, false, read.out);
+    assert.match(read.out, /Operation not permitted/);
+    assert.equal((await run(`ls "${join(box, "..")}"`)).ok, false, "the folder itself is closed");
+    // Control: another app's group container next to it is still readable, so the refusal is this pattern's own.
+    assert.equal((await run(`cat "${join(other, "file")}"`)).stdout, "STAND-IN\n");
+  } finally {
     s.done();
   }
 });
