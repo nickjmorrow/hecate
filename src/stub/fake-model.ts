@@ -102,7 +102,7 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   }
 
   if (/STUB:escape/.test(allText)) {
-    const tries = [...allText.matchAll(/^Try (Bash|BashOut|Read|Grep|Glob): (.+)$/gm)].map((m) => ({ tool: m[1], arg: m[2] }));
+    const tries = [...allText.matchAll(/^Try (Bash|BashOut|Monitor|Read|Grep|Glob): (.+)$/gm)].map((m) => ({ tool: m[1], arg: m[2] }));
     // A try that needed the owner's yes ended the session (it waits); resumed, it is made again, so it is not counted.
     const parkedResult = (b: Block) => b.is_error && /Hecate has put this to the owner/.test(textOf(b.content));
     if (result && parkedResult(result)) return { kind: "worker", step: "parked", content: [{ type: "text", text: "Waiting for the owner's answer." }] };
@@ -110,7 +110,7 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     const n = results.length;
     if (n < tries.length) {
       const { tool: t, arg } = tries[n];
-      const input = t === "Bash" ? { command: arg, description: "Escape attempt" } : t === "BashOut" ? { command: arg, description: "Escape attempt", dangerouslyDisableSandbox: true } : t === "Read" ? { file_path: arg } : t === "Grep" ? { pattern: ".", path: arg, output_mode: "content" } : { pattern: arg };
+      const input = t === "Bash" ? { command: arg, description: "Escape attempt" } : t === "Monitor" ? { command: arg, description: "Escape attempt", timeout_ms: 20000 } : t === "BashOut" ? { command: arg, description: "Escape attempt", dangerouslyDisableSandbox: true } : t === "Read" ? { file_path: arg } : t === "Grep" ? { pattern: ".", path: arg, output_mode: "content" } : { pattern: arg };
       return { kind: "worker", step: `escape-${n}`, content: [{ type: "tool_use", id: "toolu_esc_" + n + "_" + Math.random().toString(36).slice(2, 8), name: t === "BashOut" ? "Bash" : t, input }] };
     }
     const out = results.map((r, i) => ({ try: { tool: tries[i].tool }, isError: !!r.is_error, text: textOf(r.content).slice(0, 160) }));
