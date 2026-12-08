@@ -94,10 +94,11 @@ export function serviceRules(): string {
     // is refused by the process-info* deny below. Together they hide the hub, the runner and everything else running.
     '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
     `(deny process-exec ${EXEC_DENY.map((p) => `(literal ${q(p)})`).join(" ")})`,
-    // Other processes: no signal (the hub and runner cannot be killed), no reading their state, no task port (with
-    // Developer Mode on, that would be control of the runner's node). The run's own processes keep all three.
     // Private folders known by a pattern, not a path (private-paths.ts).
     ...SECRET_FOLDER_PATTERNS.map((r) => `(deny file-read* file-write* (regex #"${r}"))`),
+    // Other processes: no signal (the hub and runner cannot be killed), no reading their state, no task port (with
+    // Developer Mode on, that would be control of the runner's node). The run's own processes keep all three.
+    // mach-task-read, -inspect and -name are a second layer: mach-priv-task-port already refuses them here.
     `(deny ${TASK_OPS})`,
     `(allow ${TASK_OPS} (target same-sandbox))`,
   ].join("\n");
