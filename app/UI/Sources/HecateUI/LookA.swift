@@ -277,22 +277,33 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
     var inset = EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16)
     var radius = LookA.buttonRadius
     var marked = false
+    /// A short command is set in the title as a mono chip (the phone drawing), not in a box under it.
+    var inlineCommand = false
     /// Pictures under the title (a question's picture, its answers' pictures).
     @ViewBuilder var media: Media
     @ViewBuilder var actions: Actions
+
+    /// The title, with an inline command after it as a mono chip (11.5 on a dark fill).
+    private var titleText: Text {
+        guard inlineCommand, let command else { return Text(title) }
+        var chip = AttributedString(" \(command) ")
+        chip.font = LookA.mono(11.5)
+        chip.backgroundColor = RGB(0x171918).color
+        return Text(title + " ") + Text(chip)
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         VStack(alignment: .leading, spacing: 10) {
             if let header { header }
             HStack(spacing: 8) {
-                Text(title).font(titleFont ?? LookA.text(14, .medium)).lineSpacing(titleLineSpacing).foregroundStyle(LookA.ink)
+                titleText.font(titleFont ?? LookA.text(14, .medium)).lineSpacing(titleLineSpacing).foregroundStyle(LookA.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 if header == nil, let source { Text(source).font(LookA.text(12)).foregroundStyle(LookA.waiting) }
             }
             media
-            if let command {
+            if let command, !inlineCommand {
                 Text(command).font(LookA.mono(13)).foregroundStyle(LookA.ink).textSelection(.enabled)
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)

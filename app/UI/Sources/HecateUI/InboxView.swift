@@ -188,6 +188,12 @@ struct InboxCard: View {
         static let phone = true
     #endif
 
+    /// A command of 40 characters or fewer on one line reads inside the title; a longer or multi-line one stays in a box.
+    private var inlineCommand: Bool {
+        guard let command = item.command else { return false }
+        return command.count <= 40 && !command.contains(where: \.isNewline)
+    }
+
     private var busy: Bool { store.sending.contains(item.id) }
     private var name: String { store.project(item.projectId)?.name ?? item.projectId }
     private var ordered: [Option] {
@@ -201,7 +207,7 @@ struct InboxCard: View {
                       titleFont: LookA.text(compact ? 13.5 : 15, compact ? .regular : .medium), titleLineSpacing: compact ? 3 : 4,
                       inset: compact ? EdgeInsets(top: 12, leading: 13, bottom: 12, trailing: 13)
                           : EdgeInsets(top: 15, leading: 16, bottom: 15, trailing: 16),
-                      radius: LookA.inputRadius, marked: isMarked) {
+                      radius: LookA.inputRadius, marked: isMarked, inlineCommand: inlineCommand) {
             InboxMediaA(item: item, detailSize: compact ? 12 : 13)
         } actions: {
             if !buttons.isEmpty {

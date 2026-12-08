@@ -46,8 +46,11 @@
                      detail: "Found both tree-sitter and the existing hand-rolled lexer in packages/importer.",
                      options: [("Keep hand-rolled", "Stay on the lexer."), ("Use tree-sitter", "Switch to tree-sitter.")], suggested: "Use tree-sitter",
                      created: "2026-12-07T11:58:00.000Z"),
-            try item("a1", "orchard", "approval", "Orchard asks to run a command", command: "npm run migrate",
+            try item("a1", "orchard", "approval", "Orchard asks to run", command: "npm run migrate",
                      options: [("Allow", "Let this one call run."), ("Deny", "Refuse it.")], suggested: "Deny", created: "2026-12-07T11:52:00.000Z"),
+            // A long command stays in a box under the title.
+            try item("a2", "demo", "approval", "Demo asks to run", command: "npm run build && npm run deploy -- --env=production --force",
+                     options: [("Allow", "Let this one call run."), ("Deny", "Refuse it.")], suggested: "Deny", created: "2026-12-07T11:40:00.000Z"),
         ]
         let answered = [
             try item("q0", "kiln", "question", "Use the system setting as default?", options: [("Yes", ""), ("No", "")], suggested: "Yes",
@@ -60,8 +63,8 @@
         let store = HubStore(board: board, inbox: open, answered: answered)
         let phoneStore = HubStore(board: board, inbox: phoneOpen, answered: answered)
         let views: [(String, AnyView, CGSize)] = [
-            ("inbox-iphone", AnyView(InboxScreen(compact: true, now: now, scrolls: false).environment(phoneStore)), CGSize(width: 358, height: 700)),
-            ("inbox-mac", AnyView(MacInbox(scrolls: false, now: now).environment(store).background(LookA.window)), CGSize(width: 880, height: 760)),
+            ("inbox-iphone", AnyView(InboxScreen(compact: true, now: now, scrolls: false).environment(phoneStore)), CGSize(width: 358, height: 860)),
+            ("inbox-mac", AnyView(MacInbox(scrolls: false, now: now).environment(store).background(LookA.window)), CGSize(width: 880, height: 900)),
         ]
         for (name, view, size) in views {
             let r = ImageRenderer(content: view.frame(width: size.width, height: size.height).environment(\.colorScheme, .dark))
