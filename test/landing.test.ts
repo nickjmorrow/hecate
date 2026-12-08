@@ -22,7 +22,7 @@ import { removeCopy } from "../src/runner/selfrepo.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { ALWAYS_WAITS, alwaysWaitsText, fileAlwaysWaits, landsAutomatically, plain, type AlwaysWaits } from "../src/runner/landwaits.ts";
 import { autoLandedNote, ensureRiskyLanding, riskyLanding } from "../src/hub/landing.ts";
-import { autoLandedUnseen, requestShip, shipWarning, unconfirmed } from "../src/hub/ship.ts";
+import { autoLandedUnseen, autoShip, requestShip, shipWarning, unconfirmed } from "../src/hub/ship.ts";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
 import { DEFAULTS } from "../src/hub/config.ts";
@@ -2774,23 +2774,39 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
     const row = (await t.landings()).landings[0];
     assert.deepEqual(row.autoLanded.map((x: any) => x.file).sort(), [".github/workflows/ci.yml", "scripts/release.sh"]);
     assert.match(row.note, /scripts\/release\.sh: /);
-    assert.doesNotMatch(row.note, /No check ran/, "the check ran: a new script the check doesn't name asks nothing");
-    const unseen = autoLandedUnseen(t.h.store, "riskyrecipe").map((w) => w.file).sort();
+    assert.match(row.note, /No check ran/, "the check can't have run the ship recipe's file: the note says so, though a check ran on the rest");
+    assert.match(row.note, /No check ran on the files the ship recipe runs; only the independent verifier read them\./);
+    const unseen = (await autoLandedUnseen(t.h.store, "riskyrecipe")).map((w) => w.file).sort();
     assert.deepEqual(unseen, [".github/workflows/ci.yml", "scripts/release.sh"]);
-    assert.ok((await shipWarning(t.h.store, task)).some((w) => w.file === "scripts/release.sh" && /ship by hand once/.test(w.why)), "Ship shows them to confirm");
-    // He presses Ship and confirms what the warning listed. A second landing is reported between that warning and the
-    // ship's insert: it was not in what he confirmed, so it stays unseen (the mark is the landing ids, not the time).
-    const confirmedFiles = (await shipWarning(t.h.store, task)).map((w) => w.file);
-    const { why, landings } = await unconfirmed(t.h.store, task, confirmedFiles);
-    assert.equal(why, null, "everything listed was confirmed");
-    assert.equal(landings.length, 1, "the one landing he was shown");
-    const other = await t.chat("Lands during the confirmation");
+    assert.ok((await shipWarning(t.h.store, task)).some((w) => w.file === "scripts/release.sh" && w.autoLanded && /confirm it in Ship/.test(w.why)), "Ship shows them to confirm");
+    // The GET hands out, for each auto-landed entry, its landing id and digest.
+    const shown = (await t.h.app("GET", `/v1/tasks/${task}/ships`)).body.warning.filter((w: any) => w.autoLanded);
+    assert.deepEqual(shown.map((w: any) => w.file).sort(), [".github/workflows/ci.yml", "scripts/release.sh"]);
+    assert.ok(shown.every((w: any) => typeof w.autoLanded.landing === "string" && /^file:[0-9a-f]{40,64}$/.test(w.autoLanded.digest)));
+    // He confirms exactly what was shown; a second landing arrives on the same path after the sheet was opened.
+    const L1 = shown[0].autoLanded.landing as string;
+    const other = await t.chat("Lands after the sheet was opened");
     t.h.store.db
-      .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES ('late', 'riskyrecipe', ?, ?, 'late', ?, ?, ?, 'main', '[]', ?, 1)")
-      .run(other.id, task, "e".repeat(40), "f".repeat(40), "a".repeat(40), JSON.stringify([{ file: "late.yml", why: "runs on every push (CI workflow)" }]));
-    requestShip(t.h.store, task, "button", confirmedFiles, {}, landings);
-    assert.deepEqual(autoLandedUnseen(t.h.store, "riskyrecipe").map((w) => w.file), ["late.yml"], "only the landing reported after the warning is still unseen");
-    assert.ok((await shipWarning(t.h.store, task)).some((w) => w.file === "late.yml"), "so auto-ship still refuses and Ship still shows it");
+      .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES ('L2', 'riskyrecipe', ?, ?, 'late', ?, ?, ?, 'main', '[]', ?, 1)")
+      .run(other.id, task, row.mergeCommit, "f".repeat(40), "a".repeat(40), JSON.stringify([{ file: "scripts/release.sh", why: "runs when the project ships" }]));
+    const everyFile = (await shipWarning(t.h.store, task)).map((w) => w.file);
+    const refused = await t.h.app("POST", `/v1/tasks/${task}/ship`, { confirmed: everyFile, seen: shown.map((w: any) => ({ file: w.file, landing: w.autoLanded.landing, digest: w.autoLanded.digest })) });
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error ?? JSON.stringify(refused.body), /Something new landed/);
+    assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE project_id = 'riskyrecipe'").get() as { n: number }).n, 0, "nothing was queued");
+    assert.ok((await autoLandedUnseen(t.h.store, "riskyrecipe")).some((w) => w.autoLanded?.landing === "L2"), "L2 stays unseen");
+    // Auto-ship's last look is in the transaction that queues it: unseen landings refuse it.
+    assert.equal((await t.h.app("PUT", "/v1/projects/riskyrecipe/ship", { steps: ["sh scripts/release.sh"], autoShip: true, privacyCheck: null })).status, 200);
+    const refusedAuto = await autoShip(t.h.store, task);
+    assert.equal(refusedAuto?.state, "refused");
+    // Looking again shows both; confirming that set marks only those ids as seen, and auto-ship wants the same.
+    const again = (await shipWarning(t.h.store, task)).filter((w) => w.autoLanded);
+    assert.equal(again.length, 3);
+    const unknown = await unconfirmed(t.h.store, task, everyFile, undefined, again.map((w) => ({ file: w.file, landing: w.autoLanded!.landing, digest: w.autoLanded!.digest })));
+    assert.equal(unknown.why, null);
+    assert.deepEqual([...unknown.landings].sort(), [L1, "L2"].sort());
+    requestShip(t.h.store, task, "button", everyFile, {}, [L1]);
+    assert.deepEqual((await autoLandedUnseen(t.h.store, "riskyrecipe")).map((w) => w.autoLanded?.landing), ["L2"], "only the ids he sent are seen");
   } finally {
     await t.stop();
   }

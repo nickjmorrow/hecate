@@ -322,14 +322,12 @@ export function approveGitMeta(store: Store, projectId: string, meta: GitMeta, o
 }
 
 /**
- * Files that landed in the project on his setting "land automatically" (no OK of his) that no ship he pressed by hand has
- * confirmed. There is no "seen" in the app, so a hand ship that lists them is the mark: until he presses Ship once with them
- * confirmed, auto-ship refuses (a worker could otherwise write what the ship runs and have it run unseen), and Ship shows
- * them to confirm. What a ship marks as seen is the landings it listed when he confirmed (their ids, kept with the ship),
- * never "everything before the ship's time", so a landing reported while he was confirming stays unseen. A landing he
- * undid no longer counts.
+ * The landings in the project with files that landed on his setting "land automatically" (no OK of his) that no ship he
+ * pressed by hand has confirmed, oldest first (database only, so it can be read inside a transaction). A landing he undid no
+ * longer counts. What a ship marks as seen is the landings he confirmed (their ids, kept with the ship), never "everything
+ * before the ship's time".
  */
-export function autoLandedUnseen(store: Store, projectId: string): RiskyFile[] {
+export function unseenLandings(store: Store, projectId: string): { id: string; merge: string; files: { file: string; why: string }[] }[] {
   const seenIds = new Set<string>();
   for (const r of store.db.prepare("SELECT confirmed FROM ships WHERE project_id = ? AND via = 'button'").all(projectId) as { confirmed: string }[]) {
     try {
@@ -340,9 +338,9 @@ export function autoLandedUnseen(store: Store, projectId: string): RiskyFile[] {
     }
   }
   const rows = store.db
-    .prepare("SELECT id, auto_landed FROM landings WHERE project_id = ? AND auto_landed IS NOT NULL AND undone_by IS NULL ORDER BY landed_at, rowid")
-    .all(projectId) as { id: string; auto_landed: string }[];
-  const byFile = new Map<string, RiskyFile>();
+    .prepare("SELECT id, merge_commit, auto_landed FROM landings WHERE project_id = ? AND auto_landed IS NOT NULL AND undone_by IS NULL ORDER BY landed_at, rowid")
+    .all(projectId) as { id: string; merge_commit: string; auto_landed: string }[];
+  const out: { id: string; merge: string; files: { file: string; why: string }[] }[] = [];
   for (const r of rows) {
     if (seenIds.has(r.id)) continue;
     let list: unknown;
@@ -351,14 +349,32 @@ export function autoLandedUnseen(store: Store, projectId: string): RiskyFile[] {
     } catch {
       continue;
     }
-    for (const x of Array.isArray(list) ? list : []) {
-      if (typeof x?.file !== "string") continue;
-      const was = byFile.get(x.file);
-      if (was) was.landings = [...(was.landings ?? []), r.id];
-      else byFile.set(x.file, { file: x.file, why: `landed without your OK on your setting (${plain(String(x.why ?? ""), 80)}); ship by hand once to see it`, landings: [r.id] });
+    const files = (Array.isArray(list) ? list : []).filter((x) => typeof x?.file === "string").map((x) => ({ file: String(x.file), why: String(x.why ?? "") }));
+    if (files.length) out.push({ id: r.id, merge: r.merge_commit, files });
+  }
+  return out;
+}
+
+/**
+ * The unseen auto-landed files as Ship warnings: one entry for each file of each landing, with the landing's id and the
+ * file's blob in that landing's merge commit. Auto-ship refuses on any (a worker could otherwise write what the ship runs
+ * and have it run unseen); Ship lists them, and what he confirms is exactly this set (see `unconfirmed`).
+ */
+export async function autoLandedUnseen(store: Store, projectId: string): Promise<RiskyFile[]> {
+  const path = store.project(projectId)?.path ?? "";
+  const out: RiskyFile[] = [];
+  for (const l of unseenLandings(store, projectId)) {
+    const tree = await modes(path, l.merge, l.files.map((f) => f.file));
+    for (const f of l.files) {
+      const blob = tree.blob(f.file);
+      out.push({
+        file: f.file,
+        why: `landed without your OK on your setting (${plain(f.why, 80)}); confirm it in Ship to see it`,
+        autoLanded: { landing: l.id, digest: blob === null ? "file:unverified" : `file:${blob}` },
+      });
     }
   }
-  return [...byFile.values()];
+  return out;
 }
 
 /**
@@ -387,7 +403,7 @@ export async function shipWarning(store: Store, taskId: string, now?: GitMeta): 
       })
     : [];
   out.push(...(await outgoingWarning(project.path, commit, r.allowEmails, blocked !== null)));
-  out.push(...autoLandedUnseen(store, project.id));
+  out.push(...(await autoLandedUnseen(store, project.id)));
   // git's own settings and hooks never show in a diff, and a hook planted by one task would run in a later task's
   // ship: compared with the project's baseline, the state he last approved, not with the task's start. Read fresh
   // each time, off the hub's thread, and never kept: a list he confirmed must match what the POST reads.
@@ -411,15 +427,25 @@ export async function shipWarning(store: Store, taskId: string, now?: GitMeta): 
  * Why a button ship can't go yet: warnings he hasn't confirmed (each file must be in `confirmed`), or null. With it,
  * what each confirmed file held right now (hashed), kept with the ship so the runner can tell a file changed since.
  */
-export async function unconfirmed(store: Store, taskId: string, confirmed: unknown, now?: GitMeta): Promise<{ why: string | null; digests: Record<string, string[]>; landings: string[] }> {
+export async function unconfirmed(store: Store, taskId: string, confirmed: unknown, now?: GitMeta, seen?: unknown): Promise<{ why: string | null; digests: Record<string, string[]>; landings: string[]; changed?: true }> {
   const warning = await shipWarning(store, taskId, now);
   const ok = new Set(Array.isArray(confirmed) ? confirmed.filter((f): f is string => typeof f === "string") : []);
   const open = warning.filter((w) => !ok.has(w.file));
   const digests: Record<string, string[]> = {};
   // A file can be listed twice (it changes what runs, and a scan warned about it): what he confirmed is both.
   for (const w of warning) if (ok.has(w.file) && w.digests) digests[w.file] = [...new Set([...(digests[w.file] ?? []), ...w.digests])];
-  // The landings whose auto-landed files he confirmed in this very warning: what this ship marks as seen.
-  const landings = [...new Set(warning.filter((w) => ok.has(w.file)).flatMap((w) => w.landings ?? []))];
+  // The auto-landed files he was shown, as (path, landing, digest): what he sends back must be exactly what the hub lists now,
+  // or a landing that arrived since (another on the same path too) was never shown to him, and nothing is shipped.
+  const key = (file: unknown, landing: unknown, digest: unknown) => JSON.stringify([file, landing, digest]);
+  const shown = new Set(warning.filter((w) => w.autoLanded).map((w) => key(w.file, w.autoLanded!.landing, w.autoLanded!.digest)));
+  const sent = new Set(
+    (Array.isArray(seen) ? seen : []).filter((x) => x && typeof x === "object").map((x: { file?: unknown; landing?: unknown; digest?: unknown }) => key(x.file, x.landing, x.digest)),
+  );
+  if (shown.size !== sent.size || [...shown].some((k) => !sent.has(k))) {
+    return { why: "Something new landed since the Ship sheet was opened, so nothing was shipped: look again at what landed.", digests, landings: [], changed: true };
+  }
+  // Only the landings he was shown and confirmed are marked as seen.
+  const landings = [...new Set(warning.filter((w) => w.autoLanded && ok.has(w.file)).map((w) => w.autoLanded!.landing))];
   if (!open.length) return { why: null, digests, landings };
   return { why: `This task changed files that can change what the ship runs as you: ${warningWords(open)}. Read them in the diff, then confirm to ship.`, digests, landings };
 }
@@ -474,11 +500,17 @@ async function autoShipChecked(store: Store, taskId: string, projectId: string):
   // A task a schedule started never ships on its own: nobody was there to ask for it.
   const scheduled = store.db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'task_queued' AND json_extract(data, '$.schedule') IS NOT NULL").get(taskId) !== undefined;
   const warning = scheduled ? [] : (await shipWarning(store, taskId)).filter((w) => !w.warnOnly);
-  if (!scheduled && !warning.length) return requestShip(store, taskId, "auto");
-  const note = scheduled
-    ? "Auto-ship skipped: started by a schedule; press Ship after reading the diff."
-    : `Auto-ship skipped: the task changed ${warningWords(warning)}, which can change what the recipe runs; press Ship after reading the diff.`;
-  return refusedShip(store, taskId, projectId, steps, note);
+  // The queueing and the last look at what landed on the setting are one transaction (the git reads above can't be inside
+  // it): a landing reported meanwhile refuses this ship too.
+  return store.tx(() => {
+    const landed = scheduled ? [] : unseenLandings(store, projectId).flatMap((l) => l.files.map((f) => ({ file: f.file, why: "landed without your OK on your setting" })));
+    if (!scheduled && !warning.length && !landed.length) return requestShip(store, taskId, "auto");
+    const all = warning.length ? warning : landed;
+    const note = scheduled
+      ? "Auto-ship skipped: started by a schedule; press Ship after reading the diff."
+      : `Auto-ship skipped: the task changed ${warningWords(all)}, which can change what the recipe runs; press Ship after reading the diff.`;
+    return refusedShip(store, taskId, projectId, steps, note);
+  });
 }
 
 const KINDS: Record<"passed" | "failed" | "refused", "ship_done" | "ship_failed" | "ship_refused"> = { passed: "ship_done", failed: "ship_failed", refused: "ship_refused" };
@@ -605,7 +637,7 @@ export function shipRoutes(route: RouteFn, store: Store): void {
       // One fresh snapshot (never the one shown) both checked against what he confirmed and recorded as approved;
       // one that can't be read refuses.
       const now = await gitMetaSnapshot(project(task.projectId).path).catch((e) => fail(409, `The project's .git couldn't be read (${String(e instanceof Error ? e.message : e).slice(0, 100)}), so nothing was shipped.`));
-      const { why, digests, landings } = await unconfirmed(store, p.id, b?.confirmed, now);
+      const { why, digests, landings } = await unconfirmed(store, p.id, b?.confirmed, now, b?.seen);
       if (why) fail(409, why);
       return store.tx(() => {
         const s = requestShip(store, p.id, "button", Array.isArray(b?.confirmed) ? b.confirmed.filter((f: unknown): f is string => typeof f === "string") : [], digests, landings);
@@ -619,7 +651,7 @@ export function shipRoutes(route: RouteFn, store: Store): void {
     if (!store.task(p.id)) fail(404, "no such task");
     // What the Ship button shows before he runs it: changed files that can change what the recipe runs.
     // (The content hashes stay in the hub.)
-    return { ships: ships(store, { taskId: p.id }, 50), warning: (await shipWarning(store, p.id)).map(({ digests: _d, landings: _l, ...w }) => w) };
+    return { ships: ships(store, { taskId: p.id }, 50), warning: (await shipWarning(store, p.id)).map(({ digests: _d, ...w }) => w) };
   });
 
   // The runner's side: take the next ship, report each step, end it.

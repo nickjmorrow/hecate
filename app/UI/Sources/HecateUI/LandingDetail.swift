@@ -22,7 +22,7 @@ struct LandingRecord: Decodable, Equatable, Sendable {
 struct LandingDetailModel: Equatable {
     let record: LandingRecord
 
-    var heading: String { "Landed: \(record.title)" }
+    var heading: String { "Landed: \(Self.plain(record.title))" }
 
     /// The files that landed without his OK: each named (made safe to read) with why it is on the list.
     var lines: [(file: String, why: String)] {
@@ -37,7 +37,9 @@ struct LandingDetailModel: Equatable {
 
     /// Said plainly when only the verifier read the work (the hub's note carries it).
     var noCheckLine: String? {
-        record.note?.contains("No check ran on this work") == true ? "No check ran on this work; only the independent verifier read it." : nil
+        if record.note?.contains("No check ran on this work") == true { return "No check ran on this work; only the independent verifier read it." }
+        if record.note?.contains("No check ran on the files the ship recipe runs") == true { return "No check ran on the files the ship recipe runs; only the independent verifier read them." }
+        return nil
     }
 
     /// One Undo per landing: not when it has been undone, or an undo is already under way.
@@ -85,19 +87,19 @@ extension HubClient {
     }
 }
 
-/// "See every file, and Undo" under a Landed row in the conversation, on the Mac and the iPhone: opens the landing's detail.
+/// "See every file, and Undo" under a Landed row in the conversation, on the Mac and the iPhone: it sets the landing the
+/// conversation shows. The sheet itself belongs to the conversation (a row in a lazy list can scroll away and take a
+/// sheet of its own with it).
 struct LandingLink: View {
     let landingId: String
-    @Environment(HubStore.self) private var store
-    @State private var open: LandingRef?
+    @Binding var selected: LandingRef?
 
     var body: some View {
-        Button("See every file, and Undo") { open = LandingRef(id: landingId) }
+        Button("See every file, and Undo") { selected = LandingRef(id: landingId) }
             .buttonStyle(.plain)
             .lookARole(.caption, .medium)
             .foregroundStyle(ThemeColor.accent)
             .accessibilityIdentifier("landing-link")
-            .sheet(item: $open) { LandingDetailSheetA(landingId: $0.id).environment(store) }
     }
 }
 

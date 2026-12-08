@@ -111,7 +111,12 @@ export function autoLandedNote(list: { file: string; why: string }[], checked = 
   // The first few names fit a row of the Activity list; the full list is the landing's own `autoLanded` (GET /v1/landings/:id), which the apps show when the row is tapped.
   const shown = list.slice(0, NOTE_NAMES).map((f) => `${plain(f.file, 200)}: ${plain(f.why, 120)}`).join("; ");
   // Said plainly when nothing but the verifier read them: no check ran on this work (a project with none, or its check files were changed).
-  const how = checked ? "" : " No check ran on this work; only the independent verifier read it.";
+  // A file the ship recipe runs is never exercised by the project's check, so it is said of those files even when a check ran.
+  const how = !checked
+    ? " No check ran on this work; only the independent verifier read it."
+    : list.some((f) => /ship recipe runs/.test(f.why))
+      ? " No check ran on the files the ship recipe runs; only the independent verifier read them."
+      : "";
   const note = `Landed without waiting for your OK, as your setting says.${how} ${shown}${list.length > NOTE_NAMES ? `; and ${list.length - NOTE_NAMES} more (tap the row to see all of them)` : ""}`;
   return note.length > 1500 ? `${note.slice(0, 1499)}…` : note;
 }

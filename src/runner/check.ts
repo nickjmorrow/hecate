@@ -19,10 +19,13 @@ import { serviceRules } from "./sandboxrules.ts";
 
 /** Files that decide what the check runs: any change to them counts. Matched relative to the project folder. */
 export const RUN_FILES = [
-  "package.json",
+  "**/package.json",
   ".npmrc",
   "tsconfig*.json",
-  "{jest,vitest,playwright,cypress,karma}.config.*",
+  "**/{vite,vitest,babel,jest,karma,playwright,cypress}.config.*",
+  "**/vitest.workspace.*",
+  "**/.babelrc*",
+  "**/karma.conf.*",
   ".mocharc*",
   ".nycrc*",
   "Makefile",
@@ -56,7 +59,7 @@ export const TEST_FILES = [
 ];
 /** Added test lines that would make the tests pass without testing: an early exit (however spelled), a skip, a dead branch. Not every form can be caught. */
 const NEUTRALISES =
-  /\b(process\.exit|process\.abort|sys\.exit|os\._exit|os\.abort|os\.Exit)\b|^\s*exit\b|\.(skip|only|todo)\b|\b(xit|xdescribe|xtest)\s*\(|pytest\.mark\.(skip|xfail)|unittest\.skip|@(Skip|Disabled|Ignore)\b|\bif\s*\(?\s*(false|0|False)\s*\)?\s*[:{]|process\s*\[\s*["'`]exit["'`]\s*\]|\{[^}]*\bexit\b[^}]*\}\s*=\s*process\b|\bexit\s*\(|\bquit\s*\(|\braise\s+SystemExit\b|process::exit|\bSkip(?:f|Now)?\s*\(|\{\s*skip\s*:|\bskip\s*:\s*(?:true|["'`])/;
+  /\b(process\.exit|process\.abort|sys\.exit|os\._exit|os\.abort|os\.Exit)\b|^\s*exit\b|\.(skip|only|todo)\b|\b(xit|xdescribe|xtest)\s*\(|pytest\.mark\.(skip|xfail)|unittest\.skip|@(Skip|Disabled|Ignore)\b|\bif\s*\(?\s*(false|0|False)\s*\)?\s*[:{]|process\s*\[\s*["'`]exit["'`]\s*\]|\{[^}]*\bexit\b[^}]*\}\s*=\s*process\b|\bexit\s*\(|\bquit\s*\(|\braise\s+SystemExit\b|process::exit|\bflag\.Set\s*\(\s*["'`]test\.|\bSkip(?:f|Now)?\s*\(|\{\s*skip\s*:|\bskip\s*:\s*(?:true|["'`])/;
 const SKIP = ["node_modules", ".git", ".build", ".venv", "DerivedData"];
 const CHECK_TIMEOUT_MS = 15 * 60_000;
 const ENV_KEPT = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG"];
@@ -106,6 +109,34 @@ export function readCheckFiles(projectPath: string, command: string): CheckFiles
   return { run, tests };
 }
 
+/**
+ * The check files as the given commits hold them, never the working tree: a later commit's files win over an earlier one's
+ * (a chat's recorded commit, then his tip a catch-up brought in). What an earlier failed turn left uncommitted in the
+ * folder is then not part of the baseline. Null when git can't say, and the caller falls back to the working tree.
+ */
+export async function readCheckFilesAt(s: { privatePaths: string[]; hubPort: number }, projectPath: string, commits: string[], command: string): Promise<CheckFiles | null> {
+  const git = gitIn(s, projectPath);
+  const all = new Map<string, string>();
+  const words = command.split(/[\s;&|()<>'"]+/).filter((w) => w && !w.startsWith("-") && !w.startsWith("/") && !w.includes("..")).map((w) => normalize(w));
+  for (const commit of commits) {
+    if (!/^[0-9a-f]{7,64}$/.test(commit)) return null;
+    const listed = await git(["ls-tree", "-r", "-z", "--name-only", commit], 32 << 20);
+    if (!listed.ok) return null;
+    for (const rel of listed.stdout.split("\0")) {
+      if (!rel || rel.split("/").some((seg) => SKIP.includes(seg))) continue;
+      const wanted = RUN_FILES.some((g) => matchesGlob(rel, g)) || TEST_FILES.some((g) => matchesGlob(rel, g)) || words.includes(rel);
+      if (!wanted) continue;
+      const blob = await git(["show", `${commit}:${rel}`], 8 << 20);
+      if (blob.ok) all.set(rel, blob.stdout);
+    }
+  }
+  const run = new Map<string, string>();
+  for (const [rel, text] of all) if (RUN_FILES.some((g) => matchesGlob(rel, g)) || words.includes(rel)) run.set(rel, text);
+  const tests = new Map<string, string>();
+  for (const [rel, text] of all) if (!run.has(rel) && TEST_FILES.some((g) => matchesGlob(rel, g))) tests.set(rel, text);
+  return { run, tests };
+}
+
 /** Lines of `now` that are not part of `old`, if `old` survives in it whole and in order; null if it does not. */
 function insertedLines(old: string, now: string): string[] | null {
   const was = old.split("\n");
@@ -121,28 +152,32 @@ function insertedLines(old: string, now: string): string[] | null {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/** The package.json scripts a check command runs: test and its hooks, and any `npm run x`, `yarn x`, `pnpm x`. */
-function scriptNames(command: string): string[] {
-  const names = new Set(["test", "pretest", "posttest"]);
-  for (const m of command.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:run(?:-script)?\s+)?([\w:.-]+)/g)) names.add(m[1]);
-  return [...names];
+/** package.json fields that change nothing a check runs. Any other change to a package.json counts. */
+const INERT_PACKAGE_FIELDS = new Set(["name", "version", "description", "keywords", "author", "contributors", "license", "homepage", "repository", "bugs", "funding", "private"]);
+
+/** A JSON value with its keys sorted, so two spellings of one value compare equal. */
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)).map(([k, x]) => [k, canonical(x)]));
+  return v;
 }
 
-function scriptsOf(text: string, names: string[]): Record<string, unknown> | null {
+/** What a package.json says apart from its inert fields; null when it can't be read as an object. */
+function packageCore(text: string): string | null {
   try {
-    const scripts = (JSON.parse(text) as { scripts?: Record<string, unknown> })?.scripts ?? {};
-    return Object.fromEntries(names.map((n) => [n, scripts?.[n] ?? null]));
+    const v = JSON.parse(text) as unknown;
+    if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+    return JSON.stringify(canonical(Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !INERT_PACKAGE_FIELDS.has(k)))));
   } catch {
     return null;
   }
 }
 
-/** Whether a package.json changed in a script the check runs; one that can't be read counts as changed. */
-function packageScriptsChanged(old: string, now: string, command: string): boolean {
-  const names = scriptNames(command);
-  const a = scriptsOf(old, names);
-  const b = scriptsOf(now, names);
-  return a === null || b === null || JSON.stringify(a) !== JSON.stringify(b);
+/** Whether a package.json (absent before: `old` is "{}") changed in anything but the inert fields; one that can't be read counts as changed. */
+function packageChanged(old: string, now: string): boolean {
+  const a = packageCore(old);
+  const b = packageCore(now);
+  return a === null || b === null || a !== b;
 }
 
 /** The build manifest each tool's check reads. */
@@ -157,8 +192,8 @@ const MANIFESTS: [RegExp, RegExp][] = [
 /** Why a new file that matches RUN_FILES can change what the check runs, or null when it can't. */
 function newRunFileWhy(rel: string, text: string, command: string): string | null {
   const base = rel.split("/").pop()!;
-  if (rel === "package.json") return scriptNames(command).some((n) => scriptsOf(text, [n])?.[n] != null) ? "it defines a script the check runs" : null;
-  if (/^(conftest\.py|pytest\.ini|\.mocharc.*|\.nycrc.*)$/.test(base) || /^(jest|vitest|playwright|cypress|karma)\.config\./.test(base)) return "it is test-runner config";
+  if (base === "package.json") return packageChanged("{}", text) ? "it decides what npm runs (scripts, test config, dependencies)" : null;
+  if (/^(conftest\.py|pytest\.ini|\.mocharc.*|\.nycrc.*|\.babelrc.*|karma\.conf\..*|vitest\.workspace\..*)$/.test(base) || /^(jest|vitest|vite|babel|playwright|cypress|karma)\.config\./.test(base)) return "it is test-runner config";
   if (/^(pyproject\.toml|setup\.cfg|tox\.ini)$/.test(base) && /pytest/.test(text)) return "it configures pytest";
   if (/^(Makefile|justfile)$/.test(base) && /\b(make|just)\b/.test(command)) return "the check runs it";
   if (/^\.npmrc$/.test(base)) return "it decides how npm runs";
@@ -181,7 +216,7 @@ export function weakenedCheckFiles(before: CheckFiles, projectPath: string, comm
     const now = current(rel);
     if (now === null || now === old) continue;
     // package.json decides what the check runs only through the scripts the check command uses (test and the like).
-    if (rel === "package.json" && !packageScriptsChanged(old, now, command)) continue;
+    if (rel.split("/").pop() === "package.json" && !packageChanged(old, now)) continue;
     found.push(`${rel} (changed; it decides what the check runs)`);
   }
   // Files that weren't there before. A new file is asked about only when it can change what the project's check command

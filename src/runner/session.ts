@@ -23,7 +23,7 @@ import { joinReasons } from "../shared/sentences.ts";
 import { commitDiff, taskDiff } from "./diff.ts";
 import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, ownerHasSwiftMarker, type DependencySetup, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
-import { changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, notRunReason, notRunText, splitCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
+import { changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, notRunReason, notRunText, splitCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
@@ -1034,7 +1034,12 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       if (step.conflicts.length) prompt = gitStepPrompt(task.gitStep, step.base, step.conflicts, prompt);
       // The merge (or revert) brought his own folder's files in: the check files as they now stand are the baseline, so a
       // file that came from his folder is never taken for the agent's change (only what the agent does after this counts).
-      if (checkedBy) state.checkFiles = toPairs(readCheckFiles(project.path, checkedBy));
+      if (checkedBy) {
+        // A catch-up: from commits only, the recorded one with his tip it brought in over it (the merge itself may not be
+        // committed yet). An Undo's revert has no tip of his: the clone as the step left it, which a new turn had cleared first.
+        const files = task.gitStep.op === "catch_up" && state.start.commit ? await readCheckFilesAt(s, project.path, [state.start.commit, step.base], checkedBy) : null;
+        state.checkFiles = toPairs(files ?? readCheckFiles(project.path, checkedBy));
+      }
     }
     state.interrupted = false;
     await hub.setState(task.id, state);
@@ -1651,8 +1656,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
 
   /** The task's first run: where it starts and the check files as they are, read before the worker can touch them. */
   async function firstState(): Promise<TaskState> {
-    const files = checkedBy ? readCheckFiles(project.path, checkedBy) : null;
     const start = await startPoint(s, project.path);
+    // In a chat's clone the baseline is Hecate's recorded commit (HEAD was pinned to it), not the working tree: whatever a
+    // failed turn left uncommitted there is not part of it. In his folder the working tree is the baseline, his edits included.
+    const files = checkedBy ? ((inClone && start.commit ? await readCheckFilesAt(s, project.path, [start.commit], checkedBy) : null) ?? readCheckFiles(project.path, checkedBy)) : null;
     // The identity is read by git outside the sandbox: in a copy, only from its own .git.
     if (start.commit !== null) copyGitOwn();
     // A chat's clone holds no edits of his: whatever differs from Hecate's last commit there (an earlier turn's work,

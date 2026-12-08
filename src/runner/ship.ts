@@ -965,8 +965,8 @@ export interface RiskyFile {
    * checks it again before running): "file:<sha-256>" for a changed file, or a hash for each warned match.
    */
   digests?: string[];
-  /** For files that landed on his setting: the landings that brought them (the hub marks these as seen when he confirms them). */
-  landings?: string[];
+  /** For a file that landed on his setting: the landing that brought it and the file's blob there, which Ship sends back as what he was shown. */
+  autoLanded?: { landing: string; digest: string };
 }
 
 /**

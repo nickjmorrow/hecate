@@ -443,6 +443,8 @@ extension HubStore {
         @Environment(\.tabIsVisible) private var tabIsVisible
         let projectID: String
         @State private var feed: ConversationFeed
+        /// The landing whose detail (every file, and Undo) is open, from a Landed row: the sheet is the conversation's own.
+        @State private var openLanding: LandingRef?
         private var draft: Binding<String> {
             Binding(get: { store.drafts[projectID] ?? "" }, set: { text in
                 store.drafts[projectID] = text.isEmpty ? nil : text
@@ -472,6 +474,7 @@ extension HubStore {
                 }
             }
             .background(PhoneLook.window)
+            .sheet(item: $openLanding) { LandingDetailSheetA(landingId: $0.id).environment(store) }
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")-\(tabIsVisible)") {
                 guard tabIsVisible, let client = store.client else { return }
                 let seq = store.board?.seq ?? 0
@@ -559,7 +562,7 @@ extension HubStore {
                 VStack(alignment: .leading, spacing: 4) {
                     PhoneToolRow(symbol: Self.noteSymbol(kind), title: title, detail: detail)
                     if kind == "task_done" || kind == "task_failed", let task = feed.event(id)?.taskId { openResult(task) }
-                    if let landing = feed.event(id).flatMap(Transcript.landingId) { LandingLink(landingId: landing).padding(.leading, 10) }
+                    if let landing = feed.event(id).flatMap(Transcript.landingId) { LandingLink(landingId: landing, selected: $openLanding).padding(.leading, 10) }
                 }
             }
         }

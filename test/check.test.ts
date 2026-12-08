@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
+import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
 
 function scratch() {
   const base = mkdtempSync(join(tmpdir(), "hecate-check-test-"));
@@ -196,7 +196,7 @@ test("a new test file with an early exit or a skip, however it is spelled, is fl
   }
 });
 
-test("ordinary new files ask nothing: a helper script the check doesn't name, a test helper with a return, a tsconfig, a package.json edit that leaves the test script alone; what can change what the check runs still asks", () => {
+test("ordinary new files ask nothing: a helper script the check doesn't name, a test helper with a return, a tsconfig, a package.json version bump; what can change what the check runs still asks", () => {
   const s = scratch();
   const p = (f: string) => join(s.project, f);
   const write = (f: string, text: string) => writeFileSync(p(f), text);
@@ -211,8 +211,8 @@ test("ordinary new files ask nothing: a helper script the check doesn't name, a 
     write("tsconfig.json", "{}\n");
     write("tsconfig.build.json", "{}\n");
     write("tests/helpers.ts", "export function pick(x: number) {\n  if (x) {\n    return x;\n  }\n  return 0;\n}\n");
-    write("package.json", '{"scripts":{"test":"node --test","lint":"eslint src"},"dependencies":{"left":"1.0.0"}}\n');
-    assert.deepEqual(weakenedCheckFiles(before, s.project, command), []);
+    write("package.json", '{"version":"2.0.0","description":"x","scripts":{"test":"node --test","lint":"eslint ."},"dependencies":{}}\n');
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), [], "only inert package.json fields changed");
     // These do.
     write("tests/conftest.py", "import pytest\n");
     assert.deepEqual(weakenedCheckFiles(before, s.project, command), ["tests/conftest.py (new; it is test-runner config)"]);
@@ -220,19 +220,103 @@ test("ordinary new files ask nothing: a helper script the check doesn't name, a 
     write("package.json", '{"scripts":{"test":"true","lint":"eslint src"}}\n');
     assert.deepEqual(weakenedCheckFiles(before, s.project, command), ["package.json (changed; it decides what the check runs)"]);
     write("package.json", '{"scripts":{"test":"node --test"}}\n');
-    // A new file the check command itself names, and a new package.json that defines the script it runs.
+    // A new file the check command itself names.
+    write("package.json", '{"scripts":{"test":"node --test","lint":"eslint ."},"dependencies":{}}\n');
     write("scripts/gate.sh", "true\n");
     assert.deepEqual(weakenedCheckFiles(before, s.project, "sh scripts/gate.sh && npm test"), ["scripts/gate.sh (new; the check command runs it)"]);
-    const bare = scratch();
-    try {
-      const none = readCheckFiles(bare.project, command);
-      writeFileSync(join(bare.project, "package.json"), '{"scripts":{"test":"true"}}\n');
-      assert.deepEqual(weakenedCheckFiles(none, bare.project, command), ["package.json (new; it defines a script the check runs)"]);
-      writeFileSync(join(bare.project, "package.json"), '{"scripts":{"lint":"x"}}\n');
-      assert.deepEqual(weakenedCheckFiles(none, bare.project, command), []);
-    } finally {
-      bare.done();
+  } finally {
+    s.done();
+  }
+});
+
+test("a package.json counts as a check file in everything but its inert fields: test config, an indirect script, a dependency source; new or in a workspace too", () => {
+  const s = scratch();
+  const p = (f: string) => join(s.project, f);
+  const write = (f: string, text: string) => writeFileSync(p(f), text);
+  const command = "npm test";
+  const base = { scripts: { test: "npm run unit", unit: "jest" }, devDependencies: { jest: "^29.0.0" } };
+  const flagged = ["package.json (changed; it decides what the check runs)"];
+  try {
+    write("package.json", JSON.stringify(base));
+    const before = readCheckFiles(s.project, command);
+    const edit = (v: unknown) => write("package.json", JSON.stringify(v));
+    edit({ ...base, jest: { testPathIgnorePatterns: ["/"], passWithNoTests: true } });
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), flagged, "a jest key");
+    edit({ ...base, scripts: { ...base.scripts, unit: "true" } });
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), flagged, "an indirect script");
+    edit({ ...base, devDependencies: { jest: "file:./vendor/jest" } });
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), flagged, "a dependency source");
+    edit({ ...base, version: "9.9.9", name: "x", description: "y", keywords: ["z"], license: "MIT", private: true });
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), [], "inert fields only");
+    write("package.json", "{ not json");
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), flagged, "unreadable");
+    edit(base);
+    // New package.json files: a workspace's with scripts asks, one with inert fields only does not; keys in another order are the same.
+    mkdirSync(p("packages/a"), { recursive: true });
+    write("packages/a/package.json", JSON.stringify({ name: "a", version: "1.0.0" }));
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), []);
+    write("packages/a/package.json", JSON.stringify({ name: "a", scripts: { test: "true" } }));
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), ["packages/a/package.json (new; it decides what npm runs (scripts, test config, dependencies))"]);
+    edit({ devDependencies: base.devDependencies, scripts: { unit: "jest", test: "npm run unit" } });
+    rmSync(p("packages"), { recursive: true });
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), [], "same content, other key order");
+  } finally {
+    s.done();
+  }
+});
+
+test("more runner config names and a Go test flag are check files", () => {
+  const s = scratch();
+  const p = (f: string) => join(s.project, f);
+  try {
+    mkdirSync(p("pkg"), { recursive: true });
+    const before = readCheckFiles(s.project, "npm test");
+    for (const f of ["vite.config.ts", "vitest.workspace.ts", "vitest.config.mts", "babel.config.js", ".babelrc.json", "jest.config.cjs", "karma.conf.js", "playwright.config.ts", "cypress.config.ts", "pkg/vitest.config.ts"]) {
+      writeFileSync(p(f), "export default {};\n");
+      assert.deepEqual(weakenedCheckFiles(before, s.project, "npm test"), [`${f} (new; it is test-runner config)`], f);
+      rmSync(p(f));
     }
+    writeFileSync(p("pkg/x_test.go"), 'package pkg\nfunc init() {\n\tflag.Set("test.run", "^$")\n}\n');
+    assert.deepEqual(weakenedCheckFiles(before, s.project, "go test ./..."), ["pkg/x_test.go (new; 1 line that could skip or end the tests early)"]);
+  } finally {
+    s.done();
+  }
+});
+
+test("the baseline of a chat's turn is the recorded commit, not the working tree: a leftover conftest.py from a failed turn is still flagged; his merged tip's files over the recorded ones", async () => {
+  const s = scratch();
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: s.project, encoding: "utf8" });
+  try {
+    git("init", "-q");
+    mkdirSync(join(s.project, "tests"), { recursive: true });
+    writeFileSync(join(s.project, "package.json"), '{"scripts":{"test":"node --test"}}\n');
+    writeFileSync(join(s.project, "tests/a.test.ts"), "assert.ok(1);\n");
+    git("add", "-A");
+    git("commit", "-qm", "recorded");
+    const recorded = git("rev-parse", "HEAD").trim();
+    // A failed turn left a file behind, uncommitted.
+    writeFileSync(join(s.project, "tests/conftest.py"), "import pytest\n");
+    const env = { privatePaths: [s.priv], hubPort: 1 };
+    const fromTree = readCheckFiles(s.project, "npm test");
+    assert.deepEqual(weakenedCheckFiles(fromTree, s.project, "npm test"), [], "the working tree's baseline swallows the leftover");
+    const fromCommit = await readCheckFilesAt(env, s.project, [recorded], "npm test");
+    assert.ok(fromCommit);
+    assert.deepEqual([...fromCommit.run.keys()], ["package.json"]);
+    assert.deepEqual([...fromCommit.tests.keys()], ["tests/a.test.ts"]);
+    assert.deepEqual(weakenedCheckFiles(fromCommit, s.project, "npm test"), ["tests/conftest.py (new; it is test-runner config)"], "the recorded commit's baseline flags it");
+    // His tip, brought in by a catch-up, wins over the recorded commit's files and adds his own.
+    rmSync(join(s.project, "tests/conftest.py"));
+    git("checkout", "-q", "-b", "his");
+    writeFileSync(join(s.project, "tests/conftest.py"), "import pytest\n");
+    writeFileSync(join(s.project, "package.json"), '{"scripts":{"test":"node --test --x"}}\n');
+    git("add", "-A");
+    git("commit", "-qm", "his tip");
+    const tip = git("rev-parse", "HEAD").trim();
+    const both = await readCheckFilesAt(env, s.project, [recorded, tip], "npm test");
+    assert.ok(both);
+    assert.deepEqual([...both.run.keys()].sort(), ["package.json", "tests/conftest.py"]);
+    assert.match(both.run.get("package.json")!, /--x/);
+    assert.equal(await readCheckFilesAt(env, s.project, ["not-a-commit"], "npm test"), null);
   } finally {
     s.done();
   }
