@@ -134,3 +134,26 @@ Smaller: `GET /v1/workspace` takes 49 ms and the chat endpoints about 10 ms each
 | app KB/s | 1071 | 643 |
 | body per refresh (items + styling) | 2.72 ms | 0.28 ms |
 | Transcript.items + styled per refresh | 4.2 ms | 0.00 ms |
+
+## After the speed pass (all five fixes, main at 25da21a)
+
+Same dataset, machine and command (`bench/run`, port 8816). Before is the baseline above.
+
+| Measure | before | after |
+|---|---:|---:|
+| idle runner: app requests/s | 12.5 | 0 |
+| idle runner: app KB/s | 228 | 0 |
+| idle runner: refreshes in 10 s | 21 | 0 |
+| decode, one whole refresh | 124.29 ms | 1.64 ms |
+| decode Kiln events (300) | 77.88 ms | 2.59 ms |
+| launch: one HubStore.refresh over HTTP | 114.6 ms | 10.0 ms |
+| open a conversation (latest 300 events) over HTTP | 80.3 ms | 4.4 ms |
+| result page first layout, 200 files / 3000 lines | 1189.76 ms | 90.59 ms |
+| result page: open and close a comment box | 694.22 ms | 7.39 ms |
+| result page: add a draft comment | 313.57 ms | 5.28 ms |
+| agent busy in another project: conversation bytes in 10 s | 4,393,974 | 78 |
+| conversation: one refresh that re-runs its body | 2.72 ms | 0.26 ms |
+
+Still as before: with an agent busy in another project the board does change, so the app refreshes once per event (39 in 10 s, 425 KB/s, down from 1071); each conversation read in that case is an empty `?after` (a per-project `lastSeq` on the board would drop those).
+
+New since the baseline, from the Ship gate, not the speed pass: `GET /v1/tasks/:id/ships` reads the project's `.git` settings and hooks to show the Ship warning, 14 ms at p50 (0.27 before), synchronously on the hub, every 2 s while a result page is open. Caching that read was tried and dropped: he could then confirm a list that no longer matches and get a 409. The fix left for later is reading `.git` off the hub's thread.
