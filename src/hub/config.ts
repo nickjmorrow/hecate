@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { validateConfigAllow } from "../runner/private-paths.ts";
 
 export interface PushConfig {
   enabled: boolean;
@@ -65,7 +66,19 @@ export interface Config {
   ownerSetup: boolean;
   /** Phone push (off by default): see README. */
   push: PushConfig;
+  /** What workers get beyond the default. */
+  worker: WorkerConfig;
 }
+
+export interface WorkerConfig {
+  /**
+   * Folder names (plain names, no path) under ~/.config that worker sessions, checks and git calls may read besides
+   * git's settings. Everything else in ~/.config is closed. Names that read as credentials are refused.
+   */
+  configAllow: string[];
+}
+
+export const WORKER_DEFAULTS: WorkerConfig = { configAllow: [] };
 
 export const DEFAULTS: Config = {
   port: 8803,
@@ -101,6 +114,7 @@ export const DEFAULTS: Config = {
   // Off until he turns it on: what is copied is readable by every worker.
   ownerSetup: false,
   push: PUSH_DEFAULTS,
+  worker: WORKER_DEFAULTS,
 };
 
 export function home(): string {
@@ -127,7 +141,14 @@ export function loadConfig(): Config {
     const unknown = Object.keys(g).filter((k) => !(k in PUSH_DEFAULTS));
     if (unknown.length) throw new Error(`${file}: push has no setting "${unknown[0]}" (known: ${Object.keys(PUSH_DEFAULTS).join(", ")})`);
   }
-  const config = { ...DEFAULTS, ...given, push: { ...PUSH_DEFAULTS, ...(given.push ?? {}) } };
+  if ("worker" in given) {
+    const g = given.worker;
+    if (typeof g !== "object" || g === null || Array.isArray(g)) throw new Error(`${file}: worker must be an object like { "configAllow": ["folder-name"] }`);
+    const unknown = Object.keys(g).filter((k) => !(k in WORKER_DEFAULTS));
+    if (unknown.length) throw new Error(`${file}: worker has no setting "${unknown[0]}" (known: ${Object.keys(WORKER_DEFAULTS).join(", ")})`);
+  }
+  const config = { ...DEFAULTS, ...given, push: { ...PUSH_DEFAULTS, ...(given.push ?? {}) }, worker: { ...WORKER_DEFAULTS, ...(given.worker ?? {}) } };
+  config.worker = { configAllow: validateConfigAllow(config.worker.configAllow, `${file}: worker.configAllow`) };
   // A limit of 0, a negative one or a word would stop every task at once or never: refuse to start instead.
   for (const k of ["taskTimeLimitMin", "taskIdleLimitMin", "staleAfterHours", "inactiveAfterDays", "maxRounds", "orchestratorTurnCapUsd"] as const) {
     if (typeof config[k] !== "number" || !(config[k] > 0)) throw new Error(`${file}: ${k} must be a number above 0`);
