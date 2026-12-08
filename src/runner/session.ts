@@ -305,6 +305,9 @@ export function projectHecate(projectPath: string): string[] {
   return [...new Set([join(projectPath, ".hecate"), join(real, ".hecate")])];
 }
 
+/** Credentials the engine holds in its own environment: dropped from every command it runs (Bash, Monitor), flag or no flag. */
+export const SESSION_SECRETS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+
 export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDomains">, readable: string[] = [], noWrite: string[] = []) {
   const paths = [...new Set(s.privatePaths)];
   // The project's .hecate: his attachments stay readable, but nothing in a session writes there (Bash can spell the
@@ -322,6 +325,7 @@ export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDom
       // allowRead re-opens the readable folders inside denyRead; writes stay denied everywhere in them.
       filesystem: { denyRead: paths, denyWrite: writeDeny, ...(readable.length ? { allowRead: readable } : {}) },
       network: { allowedDomains: s.allowedDomains, strictAllowlist: true },
+      credentials: { envVars: SESSION_SECRETS.map((name) => ({ name, mode: "deny" as const })) },
     },
     settings: {
       permissions: {
