@@ -41,7 +41,8 @@
                 HStack {
                     Spacer()
                     HStack(spacing: 6) {
-                        Image(systemName: "h.square").font(LookA.icon(12)).foregroundStyle(LookA.secondary)
+                        BrandHA().stroke(LookA.secondary, style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                            .frame(width: 14, height: 16)
                         Text("Hecate").font(LookA.text(12, .medium)).tracking(-0.2).foregroundStyle(LookA.muted)
                     }
                     .accessibilityHidden(true)
@@ -153,7 +154,7 @@
                 "Orchestrator"
             } meta: {
                 if let last = store.chat.last {
-                    Text(DisplayFormat.ago(last.at)).font(LookA.text(12)).foregroundStyle(LookA.time)
+                    Text(AgoA.text(last.at)).font(LookA.text(12)).foregroundStyle(LookA.time)
                 }
             }
         }
