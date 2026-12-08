@@ -25,7 +25,8 @@ struct DiffFileCard: View {
             .padding(.horizontal, compact ? 10 : 14).padding(.vertical, compact ? 6 : 8)
             .background(RL.fileBar)
             .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if scrolls, $0 != width { width = $0 } }
+            // Measured always: comments under a line stay within the visible card even when the lines scroll sideways.
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if $0 != width { width = $0 } }
             // Fits: full width. Wider than the card: the lines scroll sideways, each row as wide as the longest.
             if scrolls {
                 // One set of rows: at least the card's width, as wide as the longest line when that is more.
@@ -54,7 +55,7 @@ struct DiffFileCard: View {
                     // Plain values, so a change to one line's comments leaves the other lines' bodies alone.
                     DiffLineView(path: file.path, line: line, compact: compact,
                                  sent: key.flatMap { model.sentByLine[$0] } ?? [], drafts: key.flatMap { model.draftsByLine[$0] } ?? [],
-                                 composing: key != nil && model.composing == key, model: model)
+                                 composing: key != nil && model.composing == key, visibleWidth: width, model: model)
                         .equatable()
                 }
             }
@@ -70,11 +71,14 @@ private struct DiffLineView: View, Equatable {
     let sent: [SentComment]
     let drafts: [CommentDraft]
     let composing: Bool
+    /// The card's visible width (0 before it is measured).
+    let visibleWidth: CGFloat
     let model: ResultModel
     @State private var hover = false
 
     static func == (a: Self, b: Self) -> Bool {
         a.path == b.path && a.line == b.line && a.compact == b.compact && a.sent == b.sent && a.drafts == b.drafts && a.composing == b.composing
+            && a.visibleWidth == b.visibleWidth
     }
 
     var body: some View {
@@ -114,6 +118,8 @@ private struct DiffLineView: View, Equatable {
                         }
                         if composing { LineComposer(model: model) }
                     }
+                    // No wider than the visible card, so a long line can't push the comment box off screen.
+                    .frame(maxWidth: visibleWidth > 0 ? max(visibleWidth - number * 2 - 26, 120) : .infinity, alignment: .leading)
                     .padding(.leading, number * 2 + 12).padding(.trailing, 14).padding(.top, 8).padding(.bottom, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RGB(0x0D100F).color)
