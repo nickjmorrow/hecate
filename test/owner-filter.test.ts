@@ -105,3 +105,39 @@ test("the preview lists what would be copied and what is left out, writes nothin
     s.done();
   }
 });
+
+test("the content filter takes linear time on adversarial text: 1 MB of a_a_, a.a. and plain runs each under 200 ms", () => {
+  const mb = 1 << 20;
+  const texts: Record<string, string> = {
+    "a_a_": "a_".repeat(mb / 2),
+    "a.a.": "a.".repeat(mb / 2),
+    "a-a-": "a-".repeat(mb / 2),
+    alnum: "aB3".repeat(mb / 3),
+    "key_key_": "key_".repeat(mb / 4),
+    "pass pass": "pass ".repeat(mb / 5),
+    "token=token=": "token=".repeat(mb / 6),
+    "url": "http://a:".repeat(mb / 9),
+    "bearer": "Bearer ".repeat(mb / 7),
+    "export export": "export ".repeat(mb / 7),
+  };
+  for (const [name, text] of Object.entries(texts)) {
+    for (const file of ["x.md", "x.json", "x.yaml"]) {
+      const t0 = performance.now();
+      holdsSecret(file, text);
+      const ms = performance.now() - t0;
+      assert.ok(ms < 200, `${name} in ${file} took ${ms.toFixed(0)} ms`);
+    }
+  }
+});
+
+test("the preview stops reading files at its time limit and says so", () => {
+  const s = standIn();
+  try {
+    const r = previewOwnerSetup(s.src, -1);
+    assert.deepEqual(r.files, ["CLAUDE.md"], "only CLAUDE.md, read before the limit applies, is in");
+    assert.ok(r.skipped.length > 0 && r.skipped.every((x) => x.reason === "not checked (time limit)"), JSON.stringify(r.skipped));
+    assert.ok(previewOwnerSetup(s.src).files.length > 0, "the default limit reads everything here");
+  } finally {
+    s.done();
+  }
+});

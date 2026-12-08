@@ -9,7 +9,11 @@ import { gitIn, runCheck, sandboxedExec } from "../src/runner/check.ts";
 import { HOME_SECRETS, homePrivatePaths, userHome } from "../src/runner/private-paths.ts";
 import { confinement } from "../src/runner/session.ts";
 
-const EXPECTED = [".claude.json", ".claude", ".ssh", ".aws", ".config/gh", ".netrc", ".gnupg", "Library/Keychains", ".zshrc.local", ".npmrc", ".pypirc", ".docker/config.json"];
+const EXPECTED = [
+  ".claude.json", ".claude", ".ssh", ".aws", ".config/gh", ".netrc", ".gnupg", "Library/Keychains", ".zshrc.local", ".npmrc", ".pypirc", ".docker/config.json",
+  ".zshrc", ".zprofile", ".zshenv", ".git-credentials", ".config/git/credentials", ".kube", ".config/gcloud", ".azure", ".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", "Library/Cookies",
+  "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox", "Library/Safari", "Library/Application Support/Arc", "Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge",
+];
 // A file to read inside each private path (a folder gets one inside; a file is the path itself).
 const FILES: Record<string, string> = {
   ".claude.json": ".claude.json",
@@ -24,6 +28,24 @@ const FILES: Record<string, string> = {
   ".npmrc": ".npmrc",
   ".pypirc": ".pypirc",
   ".docker/config.json": ".docker/config.json",
+  ".zshrc": ".zshrc",
+  ".zprofile": ".zprofile",
+  ".zshenv": ".zshenv",
+  ".git-credentials": ".git-credentials",
+  ".config/git/credentials": ".config/git/credentials",
+  ".kube": ".kube/config",
+  ".config/gcloud": ".config/gcloud/credentials.db",
+  ".azure": ".azure/accessTokens.json",
+  ".cargo/credentials": ".cargo/credentials",
+  ".cargo/credentials.toml": ".cargo/credentials.toml",
+  ".gem/credentials": ".gem/credentials",
+  "Library/Cookies": "Library/Cookies/Cookies.binarycookies",
+  "Library/Application Support/Google/Chrome": "Library/Application Support/Google/Chrome/Default/Login Data",
+  "Library/Application Support/Firefox": "Library/Application Support/Firefox/Profiles/x.default/logins.json",
+  "Library/Safari": "Library/Safari/History.db",
+  "Library/Application Support/Arc": "Library/Application Support/Arc/User Data/Default/Cookies",
+  "Library/Application Support/BraveSoftware": "Library/Application Support/BraveSoftware/Brave-Browser/Default/Login Data",
+  "Library/Application Support/Microsoft Edge": "Library/Application Support/Microsoft Edge/Default/Cookies",
 };
 
 function fakeHome() {

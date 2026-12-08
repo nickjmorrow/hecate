@@ -17,6 +17,25 @@ export const HOME_SECRETS = [
   ".npmrc",
   ".pypirc",
   ".docker/config.json",
+  // Shell startup files (they export tokens), git, cloud and package credentials, cookies and browser profiles.
+  ".zshrc",
+  ".zprofile",
+  ".zshenv",
+  ".git-credentials",
+  ".config/git/credentials",
+  ".kube",
+  ".config/gcloud",
+  ".azure",
+  ".cargo/credentials",
+  ".cargo/credentials.toml",
+  ".gem/credentials",
+  "Library/Cookies",
+  "Library/Application Support/Google/Chrome",
+  "Library/Application Support/Firefox",
+  "Library/Safari",
+  "Library/Application Support/Arc",
+  "Library/Application Support/BraveSoftware",
+  "Library/Application Support/Microsoft Edge",
 ];
 
 /**
