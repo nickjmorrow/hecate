@@ -114,18 +114,26 @@ private struct TapTargetLayer: View {
                 let hit = TapTargets.resolve(items.map { TapTargets.Item(rect: proxy[$0.bounds], shareGap: $0.shareGap, growth: $0.growth) }, minimum: minimum)
                 ForEach(items.indices, id: \.self) { i in
                     let id = items[i].id
+                    // A real Button (or NavigationLink): it cancels its press when a scroll starts, so a drag from it scrolls.
                     items[i].wrap(AnyView(Color.clear.frame(width: hit[i].width, height: hit[i].height).contentShape(.rect)))
-                        .simultaneousGesture(DragGesture(minimumDistance: 0)
-                            .onChanged { drag in
-                                // Pressed until the touch moves off (a scroll), so a scroll does not leave it lit.
-                                if hypot(drag.translation.width, drag.translation.height) < 10 { pressed.insert(id) } else { pressed.remove(id) }
-                            }
-                            .onEnded { _ in pressed.remove(id) })
+                        .buttonStyle(TapTargetPressStyle(id: id, pressed: $pressed))
                         .allowsHitTesting(items[i].enabled)
                         .position(x: hit[i].midX, y: hit[i].midY)
                         .accessibilityHidden(true)
                 }
             }
+        }
+    }
+}
+
+/// Draws nothing of its own; reports whether the layer's button is pressed, so the control under it can light up.
+private struct TapTargetPressStyle: ButtonStyle {
+    let id: UUID
+    @Binding var pressed: Set<UUID>
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.onChange(of: configuration.isPressed) { _, now in
+            if now { pressed.insert(id) } else { pressed.remove(id) }
         }
     }
 }
@@ -163,7 +171,7 @@ extension View {
     /// The control stays as it is for VoiceOver; `action` is what a tap in the enlarged region does. `grow` limits how
     /// far the region may reach on each side (beside a text field or other taps the layer does not know of).
     func tapTarget(shareGap: Bool = false, grow: TapTargets.Growth = .free, enabled: Bool = true, action: @escaping () -> Void) -> some View {
-        tapTarget(shareGap: shareGap, grow: grow, enabled: enabled) { region in AnyView(region.onTapGesture(perform: action)) }
+        tapTarget(shareGap: shareGap, grow: grow, enabled: enabled) { region in AnyView(Button(action: action) { region }) }
     }
 
     /// The same for a control that is not a plain action (a NavigationLink): `wrap` makes the clear region do its job.
