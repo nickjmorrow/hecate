@@ -1,0 +1,68 @@
+import CoreText
+import Foundation
+
+/// Look A's two typefaces, bundled in HecateUI's resources (SIL Open Font License; the licences sit beside the files):
+/// Inter Regular, Medium and SemiBold, and JetBrains Mono Regular and Medium, the only weights the Juice drawings use.
+/// Registered for this process the first time a font is asked for, so the Mac app, the iPhone app and the test
+/// host all get them without an Info.plist entry. If a file is missing or registration fails, `resolves` is false
+/// for that face and look A draws SF instead. A missing resource bundle is the same: SF, not a crash.
+enum LookAFonts {
+    struct Face: Hashable {
+        let postScriptName: String
+        let file: String
+    }
+
+    static let interRegular = Face(postScriptName: "Inter-Regular", file: "Inter-Regular")
+    static let interMedium = Face(postScriptName: "Inter-Medium", file: "Inter-Medium")
+    static let interSemiBold = Face(postScriptName: "Inter-SemiBold", file: "Inter-SemiBold")
+    static let mono = Face(postScriptName: "JetBrainsMono-Regular", file: "JetBrainsMono-Regular")
+    static let monoMedium = Face(postScriptName: "JetBrainsMono-Medium", file: "JetBrainsMono-Medium")
+    static let all = [interRegular, interMedium, interSemiBold, mono, monoMedium]
+
+    private final class Anchor {}
+
+    /// HecateUI's resource bundle, found without `Bundle.module`, whose generated accessor traps when the bundle is
+    /// missing: a broken or hand-copied build then draws SF instead of crashing at launch.
+    private static let bundle: Bundle? = {
+        let name = "HecateUI_HecateUI.bundle"
+        let hosts = [Bundle.main, Bundle(for: Anchor.self)]
+        let roots = hosts.flatMap { [$0.resourceURL, $0.bundleURL, $0.executableURL?.deletingLastPathComponent()] }.compactMap { $0 }
+        for root in roots {
+            if let bundle = Bundle(url: root.appendingPathComponent(name)) { return bundle }
+        }
+        return nil
+    }()
+
+    private static func url(_ face: Face) -> URL? {
+        guard let bundle else { return nil }
+        return bundle.url(forResource: face.file, withExtension: "ttf", subdirectory: "Resources/Fonts")
+            ?? bundle.url(forResource: face.file, withExtension: "ttf", subdirectory: "Fonts")
+            ?? bundle.url(forResource: face.file, withExtension: "ttf")
+    }
+
+    /// The faces that registered, filled once.
+    private static let registered: Set<String> = {
+        var names = Set<String>()
+        for face in all {
+            guard let url = url(face) else { continue }
+            var error: Unmanaged<CFError>?
+            let ok = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
+            // Already registered (the app asked twice, or a host did) counts as registered.
+            let already = error.map { CFErrorGetCode($0.takeRetainedValue()) == CTFontManagerError.alreadyRegistered.rawValue } ?? false
+            if ok || already { names.insert(face.postScriptName) }
+        }
+        return names
+    }()
+
+    /// Registers every bundled face (safe to call again).
+    static func register() { _ = registered }
+
+    /// Whether the face is registered and CoreText finds it by its PostScript name.
+    static func resolves(_ face: Face) -> Bool { resolved.contains(face.postScriptName) }
+
+    /// The registered faces CoreText finds by PostScript name, checked once.
+    private static let resolved: Set<String> = Set(all.map(\.postScriptName).filter { name in
+        guard registered.contains(name) else { return false }
+        return CTFontCopyPostScriptName(CTFontCreateWithName(name as CFString, 12, nil)) as String == name
+    })
+}

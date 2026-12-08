@@ -201,7 +201,7 @@ extension View {
         #if os(macOS)
             font(LookA.text(size, weight))
         #else
-            textRole(size >= 14 ? .secondary : size >= 13 ? .footnote : .caption, weight: weight)
+            lookAText(size, weight, line: LookA.line(size))
         #endif
     }
 }
@@ -282,7 +282,7 @@ struct ScheduleCard: View {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(ScheduleText.name(schedule.brief)).schedText(14, .medium).foregroundStyle(SchedLook.ink).lineLimit(1)
-                    meta.schedText(12).lineSpacing(2)
+                    meta.lookAText(12, line: 17)
                 }
                 Spacer(minLength: 0)
                 SchedSwitch(on: schedule.enabled, label: "Toggle \(ScheduleText.name(schedule.brief))", toggle: toggle)
