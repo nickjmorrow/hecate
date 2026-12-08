@@ -5,7 +5,8 @@
 // merge's tree comes from `git merge-tree` and its commit from `git commit-tree`. Every gate is tried again right
 // before anything moves. Then, journaled in the hub first: his branch moves with a compare-and-swap (`update-ref <new>
 // <old>`, so a commit of his made meanwhile wins) and `git read-tree -m -u` writes only the files the landing changes,
-// refusing any he has changed or any untracked file in the way. A crash or a failure in between is settled from the
+// refusing any he has changed or any plain untracked file in the way; it writes over an ignored file without a word,
+// so untracked and ignored files and links in the way are looked for once more right before it (inTheWay). A crash or a failure in between is settled from the
 // journal: finished when every file is the landing's or his branch's, else put back, his own edits always left byte for
 // byte. Nothing here pushes, fetches from or touches a remote, runs the ship recipe or moves another branch.
 import { execFileSync } from "node:child_process";
@@ -363,8 +364,9 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
     if (!back.ok) return report({ outcome: "stopped", note: `you switched branch while it was landing, and ${branch} couldn't be moved back (${firstLine(back.out)}); look at your folder` });
     return report({ outcome: "waiting", note: "Ready to land · you switched branch while it was landing; it is tried again" });
   }
-  // Right before the files: read-tree -m -u writes over an ignored file and follows nothing it is told not to, so
-  // what is in the way is looked at once more; found, his branch goes back (no file has been written).
+  // Right before the files: read-tree -m -u refuses a plain untracked file in the way but writes over an ignored one
+  // without a word, so what is in the way (an untracked or ignored file, a link or file where a folder goes) is looked
+  // at once more; found, his branch goes back (no file has been written).
   const blocked = inTheWay(path, head, touched);
   if (blocked) {
     const back = his(path, ["update-ref", "-m", "Hecate: a landing put back", ref, head, merge]);

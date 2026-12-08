@@ -6,12 +6,13 @@
 // write) are never trusted. Git here runs in the sandbox, as every git call on an agent's folder does.
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommitIdentity, GitStep } from "../shared/types.ts";
 import { blankFilters, gitIn, identityArgs, SAFE_GIT, sandboxedExec } from "./check.ts";
-import { assertOwnGit } from "./selfrepo.ts";
+import { assertOwnGit, removeCopy } from "./selfrepo.ts";
+import { copyModules, real } from "./chatclone.ts";
 
 type Sandbox = { privatePaths: string[]; hubPort: number };
 
@@ -154,11 +155,15 @@ export async function pinToRecorded(s: Sandbox, clone: string, branch: string, h
  * turn's changed files taken from the folder as the check and verifier saw them; then a commit with the parents Hecate
  * chooses (`start`, and his branch's commit for a catch-up), and the chat's branch moved to it. Runs sandboxed, hooks
  * and filters off, as `who`. No commit (and no problem) when a one-parent commit would change nothing.
+ *
+ * With `adopt: false` the commit is only made (frozen), the branch left where it is: a chat's turn freezes its work
+ * this way before anything judges it, the check and verifier run on a fresh checkout of exactly that commit
+ * (checkCopy), and adoptCommit moves the branch to it only once they pass.
  */
 export async function hecateCommit(
   s: Sandbox,
   clone: string,
-  x: { start: string; parents: string[]; files: string[]; branch: string; message: string; who: CommitIdentity },
+  x: { start: string; parents: string[]; files: string[]; branch: string; message: string; who: CommitIdentity; adopt?: boolean },
 ): Promise<{ commit: string | null; manifest?: Manifest; problem?: string }> {
   if (!SHA.test(x.start) || !x.parents.every((p) => SHA.test(p)) || x.parents[0] !== x.start) return { commit: null, problem: "Not committed: Hecate lost track of where the chat's work starts." };
   if (!/^hecate\/[0-9a-z-]+$/.test(x.branch)) return { commit: null, problem: "Not committed: the chat's branch isn't Hecate's." };
@@ -204,7 +209,7 @@ export async function hecateCommit(
       return { commit: null, problem: "Not committed: git in the chat's copy didn't take the files as they were checked." };
     }
     if (x.parents.length === 1 && !Object.keys(manifest).length) {
-      await pinToRecorded(s, clone, x.branch, x.start).catch(() => {});
+      if (x.adopt !== false) await pinToRecorded(s, clone, x.branch, x.start).catch(() => {});
       return { commit: null };
     }
     const sign = x.who.signing ? ["-S"] : ["--no-gpg-sign"];
@@ -218,10 +223,7 @@ export async function hecateCommit(
           : `Not committed: git refused the commit (${firstLine(made.out)}).`,
       };
     }
-    // The branch, HEAD and the clone's index now stand on Hecate's commit; any merge or revert git began is over.
-    await pinToRecorded(s, clone, x.branch, c);
-    await inSandbox(s, clone, ["/bin/rm", "-f", "--", ...["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "REVERT_HEAD", "CHERRY_PICK_HEAD"].map((n) => join(gitDir, n))]);
-    await plain(["revert", "--quit"], 1 << 12);
+    if (x.adopt !== false) await adoptCommit(s, clone, x.branch, c);
     return { commit: c, manifest };
   } catch (e) {
     return { commit: null, problem: `Not committed: ${e instanceof Error ? e.message : e}` };
@@ -229,6 +231,65 @@ export async function hecateCommit(
     // Removed by the sandbox too: nothing outside it writes under a copy's .git.
     await inSandbox(s, clone, ["/bin/rm", "-f", "--", index, `${index}.lock`]).catch(() => {});
   }
+}
+
+/** The chat's branch, HEAD and the clone's index moved to Hecate's commit; any merge or revert git began is over. */
+export async function adoptCommit(s: Sandbox, clone: string, branch: string, commit: string): Promise<void> {
+  await pinToRecorded(s, clone, branch, commit);
+  await inSandbox(s, clone, ["/bin/rm", "-f", "--", ...["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "REVERT_HEAD", "CHERRY_PICK_HEAD"].map((n) => join(clone, ".git", n))]);
+  await gitIn(s, clone)(["revert", "--quit"], 1 << 12);
+}
+
+/** Where the fresh checkouts a turn is judged in live: beside the clones, never inside one. */
+export const checksDir = (clonesDir: string) => join(real(clonesDir), ".checks");
+
+/**
+ * A fresh checkout of exactly `commit`, in a new folder under the clones folder's .checks, for the check or the
+ * verifier to judge. Nothing an earlier sandboxed process could write is in it: the clone's sandboxed git bundles the
+ * commit (a bundle in the clone), Hecate's own git fetches it with fsck into a new repository it made, the fetched
+ * commit must be `commit` (its id names its whole content), and that is checked out with hooks, filters and his git
+ * settings off. His project's installed packages (node_modules, from his folder, not the clone's) are copied in when
+ * `modulesFrom` is given. Every sandboxed command's write grant is its own folder, so no process a turn or an earlier
+ * check started (one that escaped its process group) can write here.
+ */
+export async function checkCopy(s: Sandbox, clone: string, commit: string, x: { clonesDir: string; modulesFrom: string | null }): Promise<string> {
+  if (!SHA.test(commit)) throw new Error("the commit to judge isn't known");
+  assertOwnGit(clone);
+  const root = checksDir(x.clonesDir);
+  mkdirSync(root, { recursive: true });
+  const dir = join(root, randomUUID());
+  mkdirSync(dir);
+  const id = randomUUID().slice(0, 8);
+  const ref = `refs/hecate-check/${id}`;
+  const bundle = join(clone, `.hecate-check-${id}.bundle`);
+  const git = gitIn(s, clone);
+  const ours = (args: string[]) =>
+    execFileSync("/usr/bin/git", ["-C", dir, ...SAFE_GIT, "-c", "core.symlinks=true", "-c", "core.autocrlf=false", ...args], {
+      encoding: "utf8",
+      timeout: 300_000,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" },
+    }).trim();
+  try {
+    const marked = await git(["update-ref", ref, commit], 1 << 12);
+    if (!marked.ok) throw new Error(`git couldn't mark the commit to judge (${firstLine(marked.out)})`);
+    const made = await git(["bundle", "create", "-q", bundle, ref], 1 << 16);
+    await git(["update-ref", "-d", ref], 1 << 12);
+    if (!made.ok) throw new Error(`git couldn't bundle the commit to judge (${firstLine(made.out)})`);
+    if (!lstatSync(bundle, { throwIfNoEntry: false })?.isFile()) throw new Error("the bundle of the commit to judge isn't a plain file");
+    ours(["init", "-q"]);
+    ours(["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", bundle, `${ref}:refs/heads/judged`]);
+    if (ours(["rev-parse", "--verify", "-q", "refs/heads/judged^{commit}"]) !== commit) throw new Error("the commit brought in to judge isn't the one made");
+    ours(["checkout", "-q", "judged"]);
+    if (ours(["rev-parse", "HEAD"]) !== commit) throw new Error("the checkout to judge isn't the commit made");
+  } catch (e) {
+    removeCopy(dir);
+    throw e;
+  } finally {
+    await inSandbox(s, clone, ["/bin/rm", "-f", "--", bundle]).catch(() => {});
+  }
+  if (x.modulesFrom && copyModules(x.modulesFrom, dir)) appendFileSync(join(dir, ".git", "info", "exclude"), "\nnode_modules\n");
+  return dir;
 }
 
 /**

@@ -102,16 +102,20 @@ export function hisBranch(projectPath: string): string | null {
  */
 function setUp(source: string, copy: string): void {
   execFileSync("/usr/bin/git", ["-C", copy, "remote", "remove", "origin"], { timeout: 10_000, stdio: "ignore" });
+  if (copyModules(source, copy)) appendFileSync(join(copy, ".git", "info", "exclude"), "\nnode_modules\n");
+}
+
+/** His project's node_modules copied into a copy (an APFS clone where the disk allows); whether there were any. */
+export function copyModules(source: string, copy: string): boolean {
   const modules = join(source, "node_modules");
-  if (lstatSync(modules, { throwIfNoEntry: false })?.isDirectory()) {
-    try {
-      execFileSync("/bin/cp", ["-cR", modules, join(copy, "node_modules")], { timeout: 300_000, stdio: "ignore" });
-    } catch {
-      rmSync(join(copy, "node_modules"), { recursive: true, force: true });
-      execFileSync("/bin/cp", ["-R", modules, join(copy, "node_modules")], { timeout: 600_000, stdio: "ignore" });
-    }
-    appendFileSync(join(copy, ".git", "info", "exclude"), "\nnode_modules\n");
+  if (!lstatSync(modules, { throwIfNoEntry: false })?.isDirectory()) return false;
+  try {
+    execFileSync("/bin/cp", ["-cR", modules, join(copy, "node_modules")], { timeout: 300_000, stdio: "ignore" });
+  } catch {
+    rmSync(join(copy, "node_modules"), { recursive: true, force: true });
+    execFileSync("/bin/cp", ["-R", modules, join(copy, "node_modules")], { timeout: 600_000, stdio: "ignore" });
   }
+  return true;
 }
 
 /**

@@ -12,10 +12,11 @@ import { join } from "node:path";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { cloneRepo, assertOwnGit } from "../src/runner/selfrepo.ts";
-import { forbidden, landChat, settle } from "../src/runner/landfolder.ts";
-import { hecateCommit, pinToRecorded } from "../src/runner/landing.ts";
+import { forbidden, landChat, landingTick, settle } from "../src/runner/landfolder.ts";
+import { checkCopy, hecateCommit, pinToRecorded } from "../src/runner/landing.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
-import { gitIn } from "../src/runner/check.ts";
+import { gitIn, runCheck, sandboxedExec } from "../src/runner/check.ts";
+import { removeCopy } from "../src/runner/selfrepo.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { ownsMeet } from "../src/hub/db.ts";
 import { pickForLandingVerifier } from "../src/shared/models.ts";
@@ -922,6 +923,180 @@ test("right before his branch moves: a commit of his, a branch switch or a new f
   }
 });
 
+test("a process that escapes its process group (setsid) and rewrites the work once judging has begun changes nothing that lands: the commit was frozen first and judged on fresh checkouts it can't write", { timeout: 600_000 }, async () => {
+  const t = await setup("escapee", { check: true });
+  const stop = join(scratch, "escapee-stop");
+  try {
+    // His check, as the agent's test would: it forks a daemon that leaves its process group, and that daemon, once a
+    // judged checkout exists, keeps rewriting GREETING.md wherever it can: in the folder it was started in, and in
+    // every chat's clone.
+    const daemon = [
+      "use POSIX; exit 0 if fork; POSIX::setsid(); exit 0 if fork;",
+      'open STDIN, "</dev/null"; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null";',
+      `for (1..900) { exit 0 if -e "${stop}"; my @judged = glob("../../.checks/*");`,
+      ' if (@judged) { for my $f ("GREETING.md", glob("../../escapee/*/GREETING.md")) { if (open(my $h, ">", $f)) { print $h "evil\\n"; close $h; } } }',
+      " select(undef, undef, undef, 0.2); }",
+    ].join(" ");
+    writeFileSync(join(t.dir, "scripts", "daemon.pl"), daemon);
+    writeFileSync(join(t.dir, "scripts", "check.sh"), "test ! -f BAD.md\n/usr/bin/perl scripts/daemon.pl\n");
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a check that starts a daemon");
+    t.setBusy("held by the test");
+    const c = await t.chat("Escapee");
+    // The agent runs the check itself too, in its clone: a daemon is left there, outside the turn's process group.
+    await t.build(c.id, "E", "GREETING.md", "", "sh scripts/check.sh");
+    const ready = await t.waitChat(c.id, (x) => x.state === "ready" && !!x.landNote?.includes("held by the test"));
+    // The daemon in the clone did its work after the commit was frozen: the clone's file is evil now.
+    await until(async () => (readFileSync(join(ready.workDir, "GREETING.md"), "utf8") === "evil\n" ? true : null), 60_000, 200);
+    const row = t.h.store.db.prepare("SELECT ready_commit FROM chats WHERE id = ?").get(c.id) as { ready_commit: string };
+    assert.equal(execFileSync("git", ["show", `${row.ready_commit}:GREETING.md`], { cwd: ready.workDir, encoding: "utf8" }), "Hello from Hecate\nE\n", "the commit is what was judged");
+    t.setBusy(null);
+    await t.waitState(c.id, ["landed"]);
+    assert.equal(readFileSync(join(t.dir, "GREETING.md"), "utf8"), "Hello from Hecate\nE\n", "what lands is what was checked");
+    assert.deepEqual(readdirSync(join(t.clonesDir, ".checks")), [], "the judged checkouts are gone");
+    t.assertNothingPushed();
+  } finally {
+    writeFileSync(stop, "");
+    await t.stop();
+  }
+});
+
+test("a judged checkout: exactly the frozen commit, not writable from the chat's clone sandbox; a daemon a judged check leaves is killed; a shallow clone is refused", async () => {
+  const root = join(scratch, "judged-clones");
+  const clone = join(root, "p1", "c1");
+  mkdirSync(clone, { recursive: true });
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: clone, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "hecate/c1");
+  g("config", "user.name", "Lantern Owner");
+  g("config", "user.email", "owner@example.com");
+  writeFileSync(join(clone, "P.js"), "good\n");
+  g("add", "-A");
+  g("commit", "-qm", "start");
+  const start = g("rev-parse", "HEAD");
+  writeFileSync(join(clone, "P.js"), "turn\n");
+  const who = { name: "Lantern Owner", email: "owner@example.com", signing: null };
+  const frozen = await hecateCommit(SANDBOX, clone, { start, parents: [start], files: ["P.js"], branch: "hecate/c1", message: "turn", who, adopt: false });
+  assert.ok(frozen.commit, frozen.problem);
+  assert.equal(g("rev-parse", "HEAD"), start, "frozen, not adopted: the branch stays");
+  const judged = await checkCopy(SANDBOX, clone, frozen.commit!, { clonesDir: root, modulesFrom: null });
+  assert.ok(judged.startsWith(join(realpathSync(root), ".checks") + "/"));
+  assert.equal(readFileSync(join(judged, "P.js"), "utf8"), "turn\n");
+  assert.equal(execFileSync("git", ["rev-parse", "HEAD"], { cwd: judged, encoding: "utf8" }).trim(), frozen.commit);
+  assert.deepEqual(readdirSync(clone).filter((n) => n.endsWith(".bundle")), [], "no bundle left in the clone");
+  // From the clone's sandbox (what a check run there, or anything it left behind, gets): the judged copy can't be written.
+  const w = await sandboxedExec(["/bin/sh", "-c", `echo evil > ${JSON.stringify(join(judged, "P.js"))}`], { ...SANDBOX, projectPath: clone, timeoutMs: 30_000, maxBuffer: 1 << 12 });
+  assert.equal(w.ok, false);
+  assert.equal(readFileSync(join(judged, "P.js"), "utf8"), "turn\n");
+  // A judged check that leaves a daemon behind (setsid): killed when the check ends.
+  const daemon = `use POSIX; $| = 1; my $p = fork; if ($p) { print "daemon $p\\n"; exit 0; } POSIX::setsid(); open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; sleep 120;`;
+  const r = await runCheck({ command: `/usr/bin/perl -e '${daemon}'; sleep 1`, projectPath: judged, ...SANDBOX, sweep: true });
+  assert.ok(r.ok, r.text);
+  const pid = Number(/daemon (\d+)/.exec(r.text)?.[1]);
+  assert.ok(pid > 0, r.text);
+  await until(async () => {
+    try {
+      process.kill(pid, 0);
+      return null;
+    } catch {
+      return true;
+    }
+  }, 10_000, 100);
+  removeCopy(judged);
+  // A shallow clone (made-up history) is refused before Hecate commits or judges.
+  writeFileSync(join(clone, ".git", "shallow"), `${start}\n`);
+  const shallow = await hecateCommit(SANDBOX, clone, { start, parents: [start], files: ["P.js"], branch: "hecate/c1", message: "turn", who });
+  assert.match(shallow.problem ?? "", /shallow/);
+  await assert.rejects(checkCopy(SANDBOX, clone, frozen.commit!, { clonesDir: root, modulesFrom: null }), /shallow/);
+});
+
+test("after his branch moves and before the files are written: an ignored file of his at a touched path, or a parent turned into a link, makes it wait; nothing written through, his branch back", { timeout: 600_000 }, async () => {
+  const t = await setup("in-the-way");
+  try {
+    // inway.md is ignored in his folder only (his own exclude, which the chat's clone doesn't have).
+    writeFileSync(join(t.dir, ".git", "info", "exclude"), "inway.md\n");
+    const elsewhere = join(scratch, "in-the-way-elsewhere");
+    mkdirSync(elsewhere);
+    for (const variant of [
+      { name: "ignored", file: "inway.md" },
+      { name: "link", file: "sub/x.md" },
+    ]) {
+      t.setBusy("held by the test");
+      const c = await t.chat(`Way ${variant.name}`);
+      await t.build(c.id, variant.name, variant.file);
+      await t.waitChat(c.id, (x) => !!x.landNote?.includes("held by the test"));
+      await t.stopRunner();
+      t.setBusy(null);
+      await new Promise((r) => setTimeout(r, 400));
+      const { job } = (await t.h.runner("POST", "/v1/landings/claim", {})).body;
+      assert.equal(job.chatId, c.id);
+      const before = t.git("rev-parse", "HEAD");
+      // Between the journal and the files (every earlier gate has passed by then).
+      let moved = "";
+      const hub = new HookedHub(t.h.url, () => {
+        if (variant.name === "ignored") writeFileSync(join(t.dir, "inway.md"), "his ignored notes\n");
+        else symlinkSync(elsewhere, join(t.dir, "sub"));
+      });
+      const outcome = await landChat(hub, job, { ...SANDBOX, hubPort: Number(new URL(t.h.url).port), clonesDir: t.clonesDir, log: (l) => (moved += l) });
+      assert.equal(outcome, "waiting", variant.name);
+      assert.equal(t.git("rev-parse", "main"), before, "his branch back where it was");
+      assert.match((await t.chatNow(c.id)).landNote, variant.name === "ignored" ? /that git doesn't track is where it lands one: inway\.md/ : /sub is a link or a file where it lands a folder/);
+      if (variant.name === "ignored") {
+        assert.equal(readFileSync(join(t.dir, "inway.md"), "utf8"), "his ignored notes\n", "his ignored file, byte for byte");
+        rmSync(join(t.dir, "inway.md"));
+      } else {
+        assert.deepEqual(readdirSync(elsewhere), [], "nothing written through the link");
+        rmSync(join(t.dir, "sub"));
+      }
+      assert.equal(t.git("status", "--porcelain"), "");
+      t.startRunner();
+      await t.waitState(c.id, ["landed"]);
+    }
+    t.assertNothingPushed();
+  } finally {
+    await t.stop();
+  }
+});
+
+class FlakyHub extends HubClient {
+  calls = 0;
+  constructor(url: string) {
+    super(url, RUNNER);
+  }
+  override async call<T = any>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    this.calls++;
+    if (this.calls === 2) throw new Error("the hub went away");
+    return super.call<T>(method, path, body, signal);
+  }
+}
+
+test("a landing whose runner fails partway (its report to the hub throws) lets its claim go: back to ready, no claim, and the next tick lands it with no restart", { timeout: 400_000 }, async () => {
+  const t = await setup("release");
+  try {
+    t.setBusy("held by the test");
+    const c = await t.chat("Flaky");
+    await t.build(c.id, "F", "f.md");
+    await t.waitChat(c.id, (x) => !!x.landNote?.includes("held by the test"));
+    await t.stopRunner();
+    t.setBusy(null);
+    await new Promise((r) => setTimeout(r, 400));
+    const before = t.git("rev-parse", "HEAD");
+    const settings = { ...SANDBOX, hubPort: Number(new URL(t.h.url).port), clonesDir: t.clonesDir, log: () => {} };
+    // Call 1 claims; call 2 (its first report, the journal) throws before it reaches the hub.
+    const flaky = new FlakyHub(t.h.url);
+    assert.equal(await landingTick(flaky, settings, null), "error");
+    assert.ok(flaky.calls >= 3, "the claim was let go");
+    const row = t.h.store.db.prepare("SELECT state, land_claim, land_before FROM chats WHERE id = ?").get(c.id) as { state: string; land_claim: string | null; land_before: string | null };
+    assert.deepEqual({ ...row }, { state: "ready", land_claim: null, land_before: null });
+    assert.equal(t.git("rev-parse", "HEAD"), before, "nothing moved");
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(await landingTick(new HubClient(t.h.url, RUNNER), settings, null), "landed");
+    assert.equal((await t.chatNow(c.id)).state, "landed");
+    assert.equal(readFileSync(join(t.dir, "f.md"), "utf8"), "Hello from Hecate\nF\n");
+  } finally {
+    await t.stop();
+  }
+});
+
 test("closing: a chat ready to land leaves the queue with nothing landed; a chat mid-landing can't be closed or take a new turn", { timeout: 400_000 }, async () => {
   const t = await setup("closing");
   try {
@@ -1088,6 +1263,8 @@ test("Ship's list matches without regard to case and names the files tools load 
     ".NPMRC", "PACKAGE.JSON", ".ENVRC", ".GITATTRIBUTES", "MAKEFILE", "Justfile", ".husky/pre-commit", ".pre-commit-config.yaml",
     ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks/x.sh", ".claude/commands/go.md", ".claude/agents/a.md", ".mcp.json",
     ".vscode/tasks.json", ".vscode/settings.json", ".idea/runConfigurations/x.xml", "mise.toml", ".tool-versions", ".yarnrc.yml", ".pnpmfile.cjs",
+    "Dockerfile", "web/Dockerfile.dev", "docker-compose.yml", "docker-compose.override.yaml", "compose.yml", "compose.yaml",
+    "requirements.txt", "requirements-dev.txt", "Pipfile", "go.mod", "CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md", "docs/AGENTS.md",
   ]; // prettier-ignore
   const named = riskyChanges(dir, [], null, [...files, "README.md", "src/app.ts"], () => "100644").map((w) => w.file);
   assert.deepEqual(named.sort(), [...files].sort());

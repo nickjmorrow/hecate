@@ -200,6 +200,8 @@ CREATE TABLE IF NOT EXISTS chat_commits (
   -- What the commit changes against its first parent, hashed by Hecate from the checked files ({path: "<mode> <blob>"
   -- or null}, as JSON): his folder's git must see exactly this before the commit lands.
   manifest TEXT CHECK (manifest IS NULL OR json_valid(manifest)),
+  -- 1 once the check and verifier passed a fresh checkout of exactly this commit; only such commits land.
+  passed INTEGER NOT NULL DEFAULT 0 CHECK (passed IN (0,1)),
   PRIMARY KEY (chat_id, commit_id)
 );
 CREATE INDEX IF NOT EXISTS landings_by_project ON landings(project_id, landed_at);
@@ -803,7 +805,9 @@ export class Store {
     addColumn("tasks", tasks, "git_step", "TEXT CHECK (git_step IS NULL OR json_valid(git_step))");
     const chatCols = this.db.prepare("PRAGMA table_info(chats)").all() as Row[];
     for (const [n, t] of LANDING_COLUMNS) addColumn("chats", chatCols, n, t);
-    addColumn("chat_commits", this.db.prepare("PRAGMA table_info(chat_commits)").all() as Row[], "manifest", "TEXT CHECK (manifest IS NULL OR json_valid(manifest))");
+    const commitCols = this.db.prepare("PRAGMA table_info(chat_commits)").all() as Row[];
+    addColumn("chat_commits", commitCols, "manifest", "TEXT CHECK (manifest IS NULL OR json_valid(manifest))");
+    addColumn("chat_commits", commitCols, "passed", "INTEGER NOT NULL DEFAULT 0 CHECK (passed IN (0,1))");
     const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];
     if (projects.length && !projects.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");

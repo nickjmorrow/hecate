@@ -935,6 +935,9 @@ const ALWAYS_RISKY: [RegExp, string][] = [
   [/(?:^|\/)(?:\.?mise(?:\.[^/]*)?\.toml|\.mise\/.*|\.tool-versions|\.node-version|\.nvmrc|\.python-version|\.ruby-version)$/, "tool versions (an installer runs)"],
   [/(?:^|\/)\.claude\/(?:settings[^/]*\.json|hooks\/|commands\/|agents\/|skills\/)|(?:^|\/)\.mcp\.json$/, "Claude Code settings, hooks or commands"],
   [/(?:^|\/)\.vscode\/(?:tasks|settings|launch|extensions)\.json$|(?:^|\/)\.idea\//, "editor tasks and run settings"],
+  [/(?:^|\/)(?:Dockerfile(?:\.[^/]*)?|[^/]*\.Dockerfile|docker-compose[^/]*\.ya?ml|compose(?:\.[^/]*)?\.ya?ml)$/, "container build settings"],
+  [/(?:^|\/)(?:requirements[^/]*\.txt|Pipfile|go\.mod|go\.sum)$/, "dependencies (their install scripts run)"],
+  [/(?:^|\/)(?:CLAUDE(?:\.local)?\.md|AGENTS\.md)$/, "instructions every agent session reads"],
 ];
 
 /**

@@ -216,10 +216,12 @@ export function afterTaskEvent(store: Store, e: HubEvent, chatManifest?: unknown
   // The runner's chatHead is the commit Hecate made (or the one the turn started from): recorded, and where the
   // chat's next turn starts. A commit the agent made itself is never recorded, so it can never land.
   if (e.kind === "task_done" && head && !d.commitProblem) {
-    // With what it changes, as Hecate hashed the checked files (a commit carried over from an earlier turn keeps its own).
+    // With what it changes, as Hecate hashed the checked files (a commit carried over from an earlier turn keeps its
+    // own). A turn ends done only once the check and verifier passed a fresh checkout of exactly this commit (the
+    // runner freezes it before judging): so it is recorded as passed, and only passed commits land.
     const manifest = validManifest(chatManifest);
     store.db
-      .prepare("INSERT OR IGNORE INTO chat_commits (chat_id, commit_id, task_id, manifest) VALUES (?, ?, ?, ?)")
+      .prepare("INSERT OR IGNORE INTO chat_commits (chat_id, commit_id, task_id, manifest, passed) VALUES (?, ?, ?, ?, 1)")
       .run(chat.id, head, task.id, manifest ? JSON.stringify(manifest) : null);
     store.db.prepare("UPDATE chats SET head_commit = ? WHERE id = ?").run(head, chat.id);
   }
@@ -379,7 +381,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       }
     }
     const shipRecipe = recipe(store, projectId);
-    const recorded = (store.db.prepare("SELECT commit_id, manifest FROM chat_commits WHERE chat_id = ?").all(chat.id) as Row[]).map((x) => {
+    const recorded = (store.db.prepare("SELECT commit_id, manifest FROM chat_commits WHERE chat_id = ? AND passed = 1").all(chat.id) as Row[]).map((x) => {
       let manifest: Record<string, string | null> | null = null;
       try {
         manifest = x.manifest == null ? null : validManifest(JSON.parse(String(x.manifest)));

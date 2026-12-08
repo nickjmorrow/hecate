@@ -207,7 +207,7 @@ export interface Sandboxed {
  */
 export async function sandboxedExec(
   argv: string[],
-  x: Sandboxed & { timeoutMs: number; maxBuffer: number; env?: Record<string, string>; collectShots?: (dir: string) => Promise<void> },
+  x: Sandboxed & { timeoutMs: number; maxBuffer: number; env?: Record<string, string>; collectShots?: (dir: string) => Promise<void>; sweep?: boolean },
 ): Promise<{ ok: boolean; code: number | null; out: string; stdout: string }> {
   const tmp = mkdtempSync(join(tmpdir(), "hecate-check-"));
   // Screenshots: an empty folder in the writable temp area, named in HECATE_SHOTS and read before the area is removed.
@@ -254,8 +254,42 @@ export async function sandboxedExec(
   } finally {
     clearTimeout(timer);
     x.signal?.removeEventListener("abort", killGroup);
+    if (x.sweep) killEscapees([x.projectPath, tmp]);
     rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/**
+ * Defence in depth only: a process the run started that left its process group (setsid) survives the group kill.
+ * Any process of this user whose working folder lies in the run's folders is killed (found with lsof, no sudo). One
+ * that moved its working folder elsewhere isn't found; what lands never depends on this (a chat's turn is judged on a
+ * fresh checkout of a commit Hecate froze first).
+ */
+export function killEscapees(dirs: string[]): number {
+  const roots = [...new Set(dirs.flatMap((d) => [d, real(d)]))];
+  let listing: string;
+  try {
+    listing = execFileSync("/usr/sbin/lsof", ["-n", "-P", "-w", "-d", "cwd", "-a", "-u", String(process.getuid?.() ?? ""), "-F", "pn"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 16 << 20 });
+  } catch (e) {
+    listing = String((e as { stdout?: string }).stdout ?? "");
+  }
+  let pid = 0;
+  let killed = 0;
+  for (const l of listing.split("\n")) {
+    if (l.startsWith("p")) pid = Number(l.slice(1));
+    else if (l.startsWith("n") && pid && pid !== process.pid) {
+      const cwd = l.slice(1);
+      if (roots.some((r) => cwd === r || cwd.startsWith(r + "/"))) {
+        try {
+          process.kill(pid, "SIGKILL");
+          killed++;
+        } catch {
+          // gone already
+        }
+      }
+    }
+  }
+  return killed;
 }
 
 export interface CheckRun {
@@ -266,8 +300,12 @@ export interface CheckRun {
   ms?: number;
 }
 
-/** The project's check command, in the sandbox. */
-export async function runCheck(x: Sandboxed & { command: string }): Promise<CheckRun> {
+/**
+ * The project's check command, in the sandbox. `sweep`: the folder is a judged copy only this run works in, so any
+ * process still working in it afterwards is the run's escapee and is killed (never in his own folder, where his own
+ * shells and servers work, nor in a clone, where the agent's session works).
+ */
+export async function runCheck(x: Sandboxed & { command: string; sweep?: boolean }): Promise<CheckRun> {
   const t0 = Date.now();
   const r = await sandboxedExec(["/bin/sh", "-c", x.command], { ...x, timeoutMs: CHECK_TIMEOUT_MS, maxBuffer: 16 << 20 });
   const ms = Date.now() - t0;
