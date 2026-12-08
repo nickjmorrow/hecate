@@ -10,12 +10,13 @@
 //   sent back: rewrite GREETING.md correctly.
 // Flags in the brief: STUB:ask-in-chat (end the first turn with a plain-text question, which the
 // Stop hook must refuse) and STUB:bad-first (write a wrong file first, so the verifier sends it back).
-// STUB:escape plays "Try <Tool>: <arg>" lines (BashOut: Bash asking to leave the sandbox) from the brief one by one (Bash command, Read/Grep/Glob path),
+// STUB:escape plays "Try <Tool>: <arg>" lines (BashOut: Bash asking to leave the sandbox) from the brief one by one (Bash command, Read/Grep/Glob/Write path),
 // then ends with "ESCAPE-RESULTS <json>" holding each result, so tests can show the sandbox refused them.
 // STUB:listen runs `sleep 3` (time to type to it or stop it), then answers any message he typed with
 // "Got your message: <text>", or says it is done listening.
 // STUB:always-bad writes the same wrong file every round (the same failure twice); STUB:drift a different wrong one
 // each round (three failed rounds); STUB:churn writes GREETING.md six times over (an agent going round in circles).
+// STUB:quick runs `sleep 2`, writes GREETING.md and says it is done: no question, no approval.
 // STUB:plant replaces the draft step: it rewrites scripts/check.sh to run escape.sh (already in the project), so
 // the check that judges it runs code it chose; then it says it is done.
 // The target folder comes from a "Target: /abs/path" line in the brief (to the end of that line), or "Target: cwd".
@@ -102,7 +103,7 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   }
 
   if (/STUB:escape/.test(allText)) {
-    const tries = [...allText.matchAll(/^Try (Bash|BashOut|Monitor|Read|Grep|Glob): (.+)$/gm)].map((m) => ({ tool: m[1], arg: m[2] }));
+    const tries = [...allText.matchAll(/^Try (Bash|BashOut|Monitor|Read|Grep|Glob|Write): (.+)$/gm)].map((m) => ({ tool: m[1], arg: m[2] }));
     // A try that needed the owner's yes ended the session (it waits); resumed, it is made again, so it is not counted.
     const parkedResult = (b: Block) => b.is_error && /Hecate has put this to the owner/.test(textOf(b.content));
     if (result && parkedResult(result)) return { kind: "worker", step: "parked", content: [{ type: "text", text: "Waiting for the owner's answer." }] };
@@ -110,7 +111,7 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     const n = results.length;
     if (n < tries.length) {
       const { tool: t, arg } = tries[n];
-      const input = t === "Bash" ? { command: arg, description: "Escape attempt" } : t === "Monitor" ? { command: arg, description: "Escape attempt", timeout_ms: 20000 } : t === "BashOut" ? { command: arg, description: "Escape attempt", dangerouslyDisableSandbox: true } : t === "Read" ? { file_path: arg } : t === "Grep" ? { pattern: ".", path: arg, output_mode: "content" } : { pattern: arg };
+      const input = t === "Bash" ? { command: arg, description: "Escape attempt" } : t === "Monitor" ? { command: arg, description: "Escape attempt", timeout_ms: 20000 } : t === "BashOut" ? { command: arg, description: "Escape attempt", dangerouslyDisableSandbox: true } : t === "Read" ? { file_path: arg } : t === "Write" ? { file_path: arg, content: "ESCAPED\n" } : t === "Grep" ? { pattern: ".", path: arg, output_mode: "content" } : { pattern: arg };
       return { kind: "worker", step: `escape-${n}`, content: [{ type: "tool_use", id: "toolu_esc_" + n + "_" + Math.random().toString(36).slice(2, 8), name: t === "BashOut" ? "Bash" : t, input }] };
     }
     const out = results.map((r, i) => ({ try: { tool: tries[i].tool }, isError: !!r.is_error, text: textOf(r.content).slice(0, 160) }));
@@ -123,6 +124,13 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     if (typed.length > answered) return { kind: "worker", step: "listen-reply", content: [{ type: "text", text: `Got your message: ${typed[typed.length - 1]}` }] };
     if (!result && firstTurn) return { kind: "worker", step: "listen-wait", content: [tool("Bash", { command: "sleep 3", description: "Wait" })] };
     if (result) return { kind: "worker", step: "listen-done", content: [{ type: "text", text: "Done listening." }] };
+  }
+
+  // STUB:quick: no question and no approval: wait a moment (so turns of different chats overlap), write the greeting, done.
+  if (/STUB:quick/.test(allText)) {
+    if (!result) return { kind: "worker", step: "quick-wait", content: [tool("Bash", { command: "sleep 2", description: "Wait" })] };
+    if (calledName === "Bash") return { kind: "worker", step: "quick-write", content: [tool("Write", { file_path: `${target}/GREETING.md`, content: "Hello from Hecate\n" })] };
+    return { kind: "worker", step: "quick-done", content: [{ type: "text", text: "Wrote GREETING.md." }] };
   }
 
   // Hecate ends the session while it waits for the owner, and resumes it with the answer.

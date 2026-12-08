@@ -167,6 +167,10 @@ export function cannotShip(store: Store, taskId: string): string | null {
   if (!task) return "no such task";
   const project = store.project(task.projectId)!;
   if (task.chat || !passedDone(store, taskId)) return "This task didn't finish with a pass, so there is nothing to ship.";
+  // A chat with a folder of its own committed in its clone, not in his folder, which is where every ship runs and what
+  // the Ship scan reads: its work ships only once it has landed there.
+  const chat = task.chatId ? store.chat(task.chatId) : null;
+  if (chat && !chat.inPlace) return "This task's work is in its chat's own copy of the project, not in your folder: it can be shipped once it lands there.";
   if (!recipe(store, project.id).steps.length) return `${project.name} has no ship recipe yet: add its steps first.`;
   if (store.db.prepare("SELECT 1 FROM ships WHERE project_id = ? AND state IN ('queued','running')").get(project.id)) {
     return `A ship is already queued or running for ${project.name}: wait for it to finish.`;

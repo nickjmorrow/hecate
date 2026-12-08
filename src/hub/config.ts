@@ -2,7 +2,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { validateConfigAllow } from "../runner/private-paths.ts";
 
 export interface PushConfig {
@@ -113,6 +113,11 @@ export interface Config {
   // askChats and maxConcurrent are held when the hub hands out a task (claimTask), never when a chat is made: by design.
   askChats: number;
   maxConcurrent: number;
+  /**
+   * Where build chats' clones of their projects live: outside every project (so none shows in his git status or as a
+   * project) and outside Hecate's home (closed to workers). Its path may not name `.hecate`, which the guard refuses.
+   */
+  clonesDir: string;
 }
 
 /** The limits the hub's claim applies (Config's chat settings). */
@@ -167,6 +172,8 @@ export const DEFAULTS: Config = {
   chatsPerProject: 5,
   askChats: 3,
   maxConcurrent: 8,
+  // Beside the demo project (cli.ts).
+  clonesDir: "~/Library/Application Support/Hecate/clones",
 };
 
 export function home(): string {
@@ -231,6 +238,11 @@ export function loadConfig(): Config {
     throw new Error(`${file}: agentCommitIdentity must be null or { "name": "…", "email": "…@…" }`);
   }
   if (typeof config.ownerSetup !== "boolean") throw new Error(`${file}: ownerSetup must be true or false`);
+  const clones = typeof config.clonesDir === "string" && expand(config.clonesDir).startsWith("/") ? resolve(expand(config.clonesDir)) : "";
+  const inside = (p: string, dir: string) => p === dir || p.startsWith(dir + "/") || dir.startsWith(p + "/");
+  if (!clones.startsWith("/") || clones.toLowerCase().includes(".hecate") || inside(clones, resolve(home())) || inside(clones, resolve(expand(config.projectsDir)))) {
+    throw new Error(`${file}: clonesDir must be a folder outside Hecate's home and the projects folder, with no .hecate in its path`);
+  }
   const push = config.push;
   if (typeof push.enabled !== "boolean" || ["keyFile", "keyId", "teamId", "topic"].some((k) => typeof (push as any)[k] !== "string")) {
     throw new Error(`${file}: push must be { "enabled": true|false, "keyFile": "…", "keyId": "…", "teamId": "…", "topic": "…" }`);
