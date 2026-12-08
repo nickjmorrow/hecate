@@ -52,6 +52,7 @@ enum RL {
     static let r8: CGFloat = 8
     static let r9: CGFloat = 9
     static let r10: CGFloat = 10
+    static let r12: CGFloat = 12
 
     /// The design's size on the Mac; a text style of about that size on iPhone (LookA's type, on both platforms).
     static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { LookA.text(size, weight) }
@@ -80,6 +81,13 @@ enum ResultAgo {
         default: return AgoA.text(date, now: now)
         }
     }
+}
+
+/// What Esc does on the Mac's result sheet: with the Send back box open it closes the box (the note and the unsent
+/// comments stay); only with no box open does it dismiss the sheet.
+enum ResultEsc {
+    enum Action { case closeBox, dismissSheet }
+    static func action(boxOpen: Bool) -> Action { boxOpen ? .closeBox : .dismissSheet }
 }
 
 /// A flat 8-pt dot, as the design's status dot.
@@ -256,7 +264,8 @@ struct TaskResultPage: View {
     /// Off only to render the whole page to an image (an image renderer draws nothing inside a scroll view).
     var scrolls = true
 
-    init(taskId: String, compact: Bool = false, model: ResultModel? = nil, scrolls: Bool = true) {
+    init(taskId: String, compact: Bool = false, model: ResultModel? = nil, scrolls: Bool = true, sendBackOpen: Bool = false) {
+        _sendBackOpen = State(initialValue: sendBackOpen)
         self.taskId = taskId
         self.scrolls = scrolls
         self.compact = compact
@@ -283,6 +292,16 @@ struct TaskResultPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RL.window)
         .preferredColorScheme(.dark)
+        #if os(macOS)
+            // The design draws this page as a pane with no Close button. It is a sheet here, so Esc (and a sheet's own
+            // Esc) dismisses it; there is nothing to draw for that.
+            // Esc closes the Send back box first (its note and the unsent comments stay); only with no box open does it dismiss.
+            .interactiveDismissDisabled(sendBackOpen)
+            .background {
+                Button("") { if ResultEsc.action(boxOpen: sendBackOpen) == .closeBox { sendBackOpen = false } else { dismiss() } }
+                    .keyboardShortcut(.cancelAction).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+            }
+        #endif
         .task(id: "\(taskId)#\(model.kick)#\(tabIsVisible)") {
             guard tabIsVisible else { return }
             await model.load(store.client, task: taskId)
@@ -342,10 +361,7 @@ struct TaskResultPage: View {
                     }
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Button("Close") { dismiss() }.buttonStyle(ResultButtonStyle(kind: .ghost)).keyboardShortcut(.cancelAction)
-                            buttons
-                        }
+                        HStack(spacing: 8) { buttons }
                         notes
                     }
                 }
@@ -371,12 +387,11 @@ struct TaskResultPage: View {
     private var shipBlocked: String? { ShipText.blocked(state: info?.state ?? "idle", active: model.active || model.starting) }
 
     @ViewBuilder private var buttons: some View {
-        Button(model.wasSentBack ? "Sent back" : "Send back") { sendBackOpen = true }
+        Button(model.wasSentBack ? "Sent back" : "Send back") { sendBackOpen.toggle() }
             .buttonStyle(ResultButtonStyle(kind: model.wasSentBack ? .locked : .secondary, wide: compact))
             .disabled(!canSendBack)
-            .tapTarget(enabled: canSendBack) { sendBackOpen = true }
+            .tapTarget(enabled: canSendBack) { sendBackOpen.toggle() }
             .help(model.drafts.isEmpty ? "Send this task back with a note" : "Send this task back with your \(model.drafts.count) \(model.drafts.count == 1 ? "comment" : "comments")")
-            .popover(isPresented: $sendBackOpen, arrowEdge: .bottom) { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "") }
         let ship = { Task { if await model.ship(store.client, task: taskId) { shipConfirm = true } } }
         Button("Ship") { ship() }
             .buttonStyle(ResultButtonStyle(kind: .primary, wide: compact))
@@ -425,6 +440,9 @@ struct TaskResultPage: View {
 
     private func content(_ r: TaskResult) -> some View {
         VStack(alignment: .leading, spacing: compact ? 16 : 24) {
+            // The design's Send back dialog sits inline under the header, the column's width.
+            // Open until the send has gone (it stays while sending, with Send disabled inside).
+            if sendBackOpen, !model.wasSentBack { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "", close: { sendBackOpen = false }) }
             if !r.comments.isEmpty { SentBackSection(comments: r.comments, compact: compact) }
             verdict(r.verdict)
             if !r.checks.isEmpty { checks(r.checks) }
@@ -435,9 +453,12 @@ struct TaskResultPage: View {
         }
     }
 
-    private func verdict(_ v: TaskResult.Verdict?) -> some View {
-        ResultSection(title: "Verdict", sub: compact ? nil : "Reviewed by Hecate") {
-            VerdictCard(verdict: v, compact: compact)
+    /// The iPhone design shows the verdict card with no section title above it.
+    @ViewBuilder private func verdict(_ v: TaskResult.Verdict?) -> some View {
+        if compact {
+            VerdictCard(verdict: v, compact: true)
+        } else {
+            ResultSection(title: "Verdict", sub: "Reviewed by Hecate") { VerdictCard(verdict: v, compact: false) }
         }
     }
 
@@ -447,8 +468,8 @@ struct TaskResultPage: View {
         return ResultSection(title: compact ? "Checks" : "Checks that ran", sub: compact ? nil : sub) {
             VStack(spacing: 6) {
                 ForEach(list) { c in
-                    FoldRow(dot: c.passed ? RL.done : RL.failed, title: c.label, mono: c.isCommand,
-                            pill: c.passed ? "passed" : "failed", pillColor: c.passed ? RL.okInk : RL.badInk, output: c.tail, compact: compact)
+                    FoldRow(dot: c.passed ? RL.done : RL.failed, title: compact && c.name == "acceptance" ? c.command : c.label, mono: c.isCommand,
+                            pill: c.passed ? "passed" : "failed", pillColor: c.passed ? RL.okInk : RL.badInk, time: c.ms.map(ShipText.duration), output: c.tail, compact: compact)
                 }
             }
         }
@@ -514,7 +535,8 @@ struct TaskResultPage: View {
     }
 
     private func diff(_ d: TaskResult.Diff?) -> some View {
-        ResultSection(title: "Diff", sub: compact ? "Swipe →, tap a line to comment" : "Hover a line to comment") {
+        ResultSection(title: !compact && !model.drafts.isEmpty ? "Diff · Unsent comments" : "Diff",
+                      sub: compact ? "Swipe →" : model.drafts.isEmpty ? "Hover a line to comment" : "\(model.drafts.count) not sent yet") {
             VStack(alignment: .leading, spacing: 8) {
                 if model.diffFiles.isEmpty, let text = d?.text {
                     Text(text).font(RL.mono(12)).foregroundStyle(RL.row).textSelection(.enabled).padding(12)

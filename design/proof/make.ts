@@ -2,11 +2,13 @@
 // signed off on one page. Re-runnable (after UI branches land): from the repo root,
 //   node design/proof/make.ts            renders the built screens and the designs, then writes the page
 //   node design/proof/make.ts --page     only rewrites the page from the images already there
-//   node design/proof/make.ts --only=<screen id>   re-shoots one design (no built renders), then rewrites the page
+//   node design/proof/make.ts --only=<id>[,<id>…]  re-shoots those designs and re-renders only the test files those screens
+//                                       name (their built images; every other image is left as it is), then rewrites the page
+//   node design/proof/weight.ts          re-measures the type weight (writes weight.json, which the page shows)
 // Built screens: the Render*Tests (HECATE_RENDER_DIR) on the Mac, and RenderPhoneIOSTests in an iOS Simulator (the
 // iPhone's Chats list and orchestrator chat exist only in the iOS build). Designs: headless Chrome, one element each.
 import { execFileSync, execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -33,6 +35,9 @@ type Screen = {
 const WBC = "work-board-costs.html";
 const sec = (label: string, inner: string) => `section[aria-label="${label}"] ${inner}`;
 const phone = (label: string) => sec(label, ".iphone-frame");
+// The design's phone frame is 780 px tall and scrolls inside; this lets it grow to its whole page, so the sections below the
+// first screen can be compared too (the bottom bar then sits under the page).
+const PHONE_FULL = ".iphone-frame{height:auto!important}.iphone-screen{flex:none!important;overflow:visible!important}.iphone-scroll{flex:none!important;overflow:visible!important}";
 
 const screens: Screen[] = [
   // Mac
@@ -43,8 +48,8 @@ const screens: Screen[] = [
   { id: "mac-inbox", title: "Inbox", app: "Mac", design: { file: "updates.html", target: ".app-window" }, built: "inbox-mac", test: "RenderInboxTests", note: "the design also shows update notes (see Updates); the render has none" },
   { id: "mac-updates", title: "Updates (notes in the Inbox)", app: "Mac", design: { file: "updates.html", target: ".app-window" }, built: "updates-mac", test: "RenderScreensTests" },
   { id: "mac-settings", title: "Settings", app: "Mac", design: { file: "updates.html", target: ".settings-window" }, built: "settings-mac", test: "RenderScreensTests" },
-  { id: "mac-result", title: "Result / ship", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Task result page", ".result-column") }, built: "fresh-mac", test: "RenderResultTests", note: "the result page only, in its fresh state" },
-  { id: "mac-ship-recipe", title: "Ship recipe (project settings)", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Project settings — Ship recipe", ".settings-window") }, test: "none", note: "no render test: the sheet needs the hub" },
+  { id: "mac-result", title: "Result / ship", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Task result page", ".result-column") }, built: "fresh-mac", test: "RenderResultTests", note: "the result page only, in the design's state (900 pt wide as a sheet; the design's column is 1006 px)" },
+  { id: "mac-ship-recipe", title: "Ship recipe (project settings)", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Project settings — Ship recipe", ".settings-window") }, built: "ship-recipe-mac", test: "RenderResultTests", note: "the sheet as the app shows it (600 by 560 pt, scrolling: its extra fields sit below the first screen)" },
   { id: "mac-sent-back", title: "Sent back", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Task result page after sending back", ".result-column") }, built: "sent-mac", test: "RenderResultTests", note: "the result page only" },
   { id: "mac-before-send", title: "Before sending (comments, Send back box)", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", ".settings-window") }, built: "before-mac", test: "RenderResultTests", note: "the render is the page only, not the window around it" },
   { id: "mac-send-box", title: "Send back box", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", "#send-back-box") }, built: "sendbox-comments", test: "RenderResultTests" },
@@ -75,8 +80,8 @@ const screens: Screen[] = [
   { id: "iphone-chats", title: "Chats", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Project chat list") }, built: "chats-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
   { id: "iphone-orchestrator", title: "Orchestrator chat", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Orchestrator chat") }, built: "orchestrator-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
   { id: "iphone-project-chat", title: "Project chat", app: "iPhone", built: "project-chat-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
-  { id: "iphone-result", title: "Result", app: "iPhone", design: { file: "result-ship.html", target: phone("iPhone: Task result page") }, built: "fresh-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it, in its fresh state" },
-  { id: "iphone-sent-back", title: "Result: sent back", app: "iPhone", design: { file: "sent-back.html", target: phone("iPhone: Task result page after sending back") }, built: "sent-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it" },
+  { id: "iphone-result", title: "Result", app: "iPhone", design: { file: "result-ship.html", target: phone("iPhone: Task result page"), css: PHONE_FULL }, built: "fresh-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it, in the design's state; the design's frame is cut to its first screen there, so it is drawn whole here, with no status bar to match" },
+  { id: "iphone-sent-back", title: "Result: sent back", app: "iPhone", design: { file: "sent-back.html", target: phone("iPhone: Task result page after sending back"), css: PHONE_FULL }, built: "sent-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it; the design's frame is drawn whole here" },
   { id: "iphone-schedules", title: "Schedules", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Schedules list") }, built: "schedules-iphone", test: "RenderSchedulesTests" },
   { id: "iphone-settings", title: "Settings (notifications switch, push off)", app: "iPhone", built: "phone-more-off", test: "RenderPhoneShellTests", note: "the iPhone has no settings screen of its own: the switch sits on More" },
   { id: "iphone-lock", title: "Lock-screen notification", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Lock-screen notification") }, test: "none", note: "system UI: not renderable from the app" },
@@ -84,6 +89,8 @@ const screens: Screen[] = [
 
 const args = process.argv.slice(2);
 const pageOnly = args.includes("--page");
+const onlyIds = args.find((a) => a.startsWith("--only="))?.slice(7).split(",");
+for (const id of onlyIds ?? []) if (!screens.some((s) => s.id === id)) throw new Error(`--only: no screen "${id}"`);
 const builtDir = join(proof, "built");
 const designDir = join(proof, "design");
 mkdirSync(builtDir, { recursive: true });
@@ -96,14 +103,20 @@ function toJpeg(png: string) {
 }
 
 // 1. Built screens.
-function renderBuilt() {
+function renderBuilt(only?: Screen[]) {
   const tmp = mkdtempSync(join(tmpdir(), "hecate-render-"));
-  console.log("Mac renders…");
-  execFileSync("swift", ["test", "--package-path", join(root, "app", "UI"), "--filter", "Render"], {
-    env: { ...process.env, HECATE_RENDER_DIR: tmp }, stdio: "inherit",
-  });
+  // A subset re-runs just the test files its screens name (the iPhone Simulator one only if one of them is in it).
+  const files = only ? [...new Set(only.filter((s) => s.built && s.test !== "none").map((s) => s.test))] : [];
+  const mac = files.filter((t) => t !== "RenderPhoneIOSTests");
+  const wantSim = !only || files.includes("RenderPhoneIOSTests");
+  if (!only || mac.length) {
+    console.log("Mac renders…");
+    execFileSync("swift", ["test", "--package-path", join(root, "app", "UI"), "--filter", only ? mac.join("|") : "Render"], {
+      env: { ...process.env, HECATE_RENDER_DIR: tmp }, stdio: "inherit",
+    });
+  }
   let simId: string | undefined;
-  try {
+  if (wantSim) try {
     console.log("iPhone renders (iOS Simulator, headless)…");
     const list = execFileSync("xcrun", ["simctl", "list", "devices"], { encoding: "utf8" });
     let id = list.split("\n").find((l) => l.includes(`${SIM} (`))?.match(/\(([0-9A-F-]{36})\)/)?.[1];
@@ -121,8 +134,8 @@ function renderBuilt() {
   }
   const have = new Set(readdirSync(tmp));
   const wanted = new Set(screens.flatMap((s) => (s.built ? [`${s.built}.jpg`] : [])));
-  for (const f of readdirSync(builtDir)) if (!wanted.has(f)) rmSync(join(builtDir, f));
-  for (const s of screens) {
+  if (!only) for (const f of readdirSync(builtDir)) if (!wanted.has(f)) rmSync(join(builtDir, f));
+  for (const s of only ?? screens) {
     if (!s.built) continue;
     if (have.has(`${s.built}.png`)) copyFileSync(join(tmp, `${s.built}.png`), join(builtDir, `${s.built}.png`));
     else console.warn(`no render for ${s.built}`);
@@ -188,8 +201,7 @@ async function shootDesign(s: Screen, scratch: string) {
 
 async function renderDesigns() {
   const scratch = mkdtempSync(join(tmpdir(), "hecate-design-"));
-  const only = args.find((a) => a.startsWith("--only="))?.slice(7);
-  const queue = screens.filter((s) => s.design && (!only || s.id === only));
+  const queue = screens.filter((s) => s.design && (!onlyIds || onlyIds.includes(s.id)));
   let failed = 0;
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let s = queue.shift(); s; s = queue.shift()) {
@@ -227,8 +239,81 @@ const known: string[] = [
   "No design for: the Claude Code chats list and chat, the question with pictures, the iPhone project chat, and the iPhone Settings (the switch sits on More).",
 ];
 
+// What differs between the designs and the built app. Three lists: what this pass fixed, what is allowed (each with the
+// reason: the real values the app shows, test-data counts, or a feature he asked for after the designs), and what is open.
+// Edit them when a lane fixes or adds something. His asks after the designs: Schedules; voice input; project status; Ship and
+// ship recipes; Work and How it works screens; a shortcuts list; Claude Code chats.
+const fixed: string[] = [
+  "Type weight: the built text was heavier than the design's. Cause: the Mac's font smoothing (CoreGraphics thickens stems) against the designs' -webkit-font-smoothing: antialiased. Measured below; the app now draws with smoothing off (DesignTextRendering in LookAFonts.swift), and a stem at 13 px is 1.14 px, the design's.",
+  "Result, Mac and iPhone: the render's data now shows what the design shows: 5 files, 3 screenshots (made-up pictures), a comment on line 15, the Ship history (a passed ship of 4 steps, Yesterday) and the red \"Refused: privacy check\" card (3 days ago). All of these exist in the app; none was missing from it, only from the render's data.",
+  "Result, Mac: the Close button is gone. The page is a sheet; Esc dismisses it (a hidden Esc button keeps that certain). There is no visible way to dismiss it: the design draws the result as a pane, which would be a change to the Mac shell (another lane's file).",
+  "Result, iPhone: the header (project dot and name, age and commit, title) was already built and matches the design; checked in the render. Changed to match the design: no \"Verdict\" title over the card, and the diff's line reads \"Swipe →\".",
+  "Result: each check shows how long it took (\"4.2s\"), as the design does. The runner times each check command, the hub passes it in the result (ms), and the fixture has the design's 4.2s and 11.8s. Results made before this show no time.",
+  "Result, Mac and iPhone: Send back is now the design's dialog, inline under the header at the column's width (12 pt corner, hairline edge, no shadow), not a native popover. Cancel and a successful send close it; sending behaves as before.",
+  "Ship recipe sheet: now rendered (it was not), from made-up data without the hub, at the design's 822 by 590 pt. The sheet's own Close button is gone: its header now draws the design's three window dots (the first closes the sheet, the others are only drawn, since a sheet has no window controls) and Esc closes it.",
+  "Result, Mac: Esc with the Send back box open closes the box and keeps the note and the unsent comments; only Esc with no box open dismisses the sheet (the logic is tested; the key itself was not driven in a live window). The box stays on screen while a send is in flight, with Send disabled inside it.",
+  "Result, Mac: with comments written the Diff section reads \"Diff · Unsent comments\" and \"N not sent yet\", as sent-back.html draws it.",
+  "Refused card: the file path (docs/setup.md:14) is now set in the design's code chip (its .mono-sha: 11 px mono, #171918, a 1 px edge, 4 pt corner, 1 by 6 padding). The words wrap around it.",
+  "iPhone Result: the render uses the design's phone strings (verdict text and four short checks), no \"Acceptance:\" prefix on the phone's checks (the Mac design keeps it, so the Mac keeps it), three files, a four-line diff with the design's hunk header, the three screenshot thumbnails, and no draft comment, as the phone design draws them.",
+  "Mac \"Before sending\" is rendered with the Send back dialog open inline in the page, which is the design's state in context. The design's screen shows only the diff under the dialog; the app's page keeps its other sections.",
+  "Render defect: the magenta border on the Send back box image. Cause: the test framed the box on LookA.window, a themed colour token that draws magenta where no theme is set; the earlier box filled its frame, so it never showed, and the padding I added exposed it. It now uses the fixed window colour.",
+];
+
+// [reason, what differs]
+const allowed: [string, string][] = [
+  ["real values", "Sidebar: Costs shows $25.00 where the design says $25."],
+  ["real values", "How it works: card footers and copy are the hub's real values (the list is in design/juice/MANIFEST.md, under \"Differences from the design\")."],
+  ["asked after the designs: Work and How it works screens", "Sidebar: extra nav rows (Work, Board, How it works, Schedules) beyond the design's."],
+  ["asked after the designs: project status", "Sidebar status filters; the Status screen's suggestions, filters and archive; the status pill in Talk's header."],
+  ["asked after the designs: Claude Code chats", "Talk's header has a Chats button; the Claude Code chats list and chat have no design at all."],
+  ["asked after the designs: voice input", "Talk's message box has a microphone."],
+  ["asked after the designs: Ship and ship recipes", "Talk's header has a Ship recipe button. The recipe sheet has fields the design lacks (variables passed to steps, emails allowed, screenshot command) above the auto-ship switch."],
+  ["the iPhone design omits it; Ship is in result-ship.html's Mac part", "The iPhone Result page has a Ship section (the history, its steps and refusals). The iPhone design draws none; the Mac design does."],
+  ["asked after the designs: Schedules", "Schedules: an extra Day picker in the sheet, and shorter last-run details."],
+  ["asked after the designs: a shortcuts list", "The shortcuts sheet (⌘/) has no design."],
+  ["added after an independent check", "Result: under Files changed the app adds \"Edits you make in this project while a task runs are included here and aren't marked.\" It states that your edits during a task are included, because the hub cannot tell them from the agent's. The Orchestrator may overrule it."],
+  ["test data", "Result diff: the file bar counts (+8 -1) come from the short diff in the render's data; the design says +46 -6, which is the file list's count for that file."],
+  ["the two designs disagree", "Mac Result with a comment: result-ship.html draws the line-15 comment already sent (\"just now\") under the title Diff; sent-back.html draws unsent comments \"Not sent yet\" with a remove button under \"Diff · Unsent comments\" and \"2 not sent yet\". The app follows sent-back.html (the later one), so the Mac Result render, which has one such comment, differs from result-ship.html there."],
+  ["test data", "iPhone Result: the design says Files changed (5) over three rows; the render has three files, so it says (3). The diff's gutter starts at 12 because the fixture uses the design's hunk header (-12,5 +12,9); the design's rows are numbered from 13."],
+  ["test data", "Mac Settings: 3 updates where the design has 5. Sidebar: a waiting project reads \"waiting on you\" where the design's example is failed."],
+  ["render, not the app", "Mac Settings has no title bar in the render. iPhone panes are drawn without the design's header and tab bar. The phone frames' status bar, island and home indicator are device chrome."],
+];
+
+const open: string[] = [
+  "Result, Mac: the page is 900 pt wide as a sheet; the design's column is 1006 px in a window beside the sidebar. Showing it as a pane waits for the Mac shell's merge.",
+  "iPhone Orchestrator: the model name (\"Automatic\") in the navigation bar is dark on dark, the title is centred where the design has it left-aligned, and there is no model picker or attach button.",
+  "iPhone Chats: the tab bar has 4 tabs where the design shows 3, and the rows carry no times.",
+  "iPhone Project chat render: the first message bubble draws over the title row (inferred to be an artifact of drawing a scrolling view in the simulator render, not checked in the running app).",
+  "Time: the renders use times relative to the moment of the run, so the \"x min ago\" texts hold still. Two things can't be held: the clock time on a message bubble follows the wall clock, and Updates notes read the real clock inside the views, so they cannot be given the fixed 2026-12-07 date the Inbox and Schedules renders use.",
+  "Not built at all: the message box with attachments, Connected tools, Your rules and skills (all in setup-schedules-phone.html), and the lock-screen notification (system UI).",
+  "Built with no design: the question with pictures, the iPhone project chat, and the iPhone Settings (the switch sits on More).",
+  "Renders made before the type-weight fix (every screen except the Result ones, re-shot in this pass) still show the old, heavier text until their lane re-renders them.",
+];
+
+// Directions Juice drew that were not picked, so no render exists for them (design/README.md, design/juice/MANIFEST.md).
+const superseded: [string, string][] = [
+  ["design/a.html", "Round one, direction A (\"Night console\"). Not picked."],
+  ["design/b.html", "Round one, direction B (\"Plain iOS\"): picked on 6 Dec 2026 as the base, then taken further as b1, so b itself is superseded."],
+  ["design/c.html", "Round one, direction C (\"Light with ink\"). Not picked."],
+  ["design/juice/b1.html", "B taken further (the iPhone's first build). Superseded: the owner then picked look A (orch-a.html and the screens drawn \"in the same look as look A\"), which both apps now use."],
+  ["design/juice/b2.html", "The same round as b1, plainer. Not picked."],
+  ["design/juice/orch-b.html", "The second of three orchestrator-redesign directions. The owner picked A."],
+  ["design/juice/orch-c.html", "The third of three orchestrator-redesign directions. The owner picked A."],
+  ["design/juice/b1-mac.html, b1-mac-talk.html", "Not in the list given for this pass; the same case (B1 laid out for the Mac, replaced by look A's sidebar, orchestrator and conversation). Inferred from design/README.md, so marked as such."],
+];
+
 
 const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+// The type-weight table, from weight.json (node design/proof/weight.ts), at 13 px: stem widths and ink in CSS px.
+function weightTable() {
+  const file = join(proof, "weight.json");
+  if (!existsSync(file)) return "<p>Not measured yet: run <code>node design/proof/weight.ts</code>.</p>";
+  const { rows } = JSON.parse(readFileSync(file, "utf8")) as { rows: { label: string; sample: Record<string, Record<string, number>> }[] };
+  const line = (r: (typeof rows)[number]) => { const m = r.sample["13"]; return `<tr><td>${esc(r.label)}</td><td>${m.lStem.toFixed(2)}</td><td>${m.nStem.toFixed(2)}</td><td>${m.lInk.toFixed(1)}</td><td>${m.nInk.toFixed(1)}</td><td>${m.sentenceInk.toFixed(0)}</td></tr>`; };
+  return `<p>The same Inter Regular lines at 13 px, light on the window colour, drawn in headless Chrome as the designs set them (antialiased) and by the app before and after the fix. Stem: width of the l and n stems (px). Ink: summed coverage of one glyph (px²) and of the sentence. The font file's own l stem is 180 of 2048 units (0.0879 em, read with CoreText), which is 1.14 px at 13 px.</p>
+<table><tr><th></th><th>l stem</th><th>n stem</th><th>l ink</th><th>n ink</th><th>sentence ink</th></tr>${rows.map(line).join("")}</table>`;
+}
 function page() {
   const body = (app: Screen["app"]) => screens.filter((s) => s.app === app).map((s) => {
     const hasDesign = s.design && existsSync(join(designDir, `${s.id}.jpg`));
@@ -254,12 +339,18 @@ ol{font-size:13px;max-width:1100px;padding-left:22px}li{margin:6px 0}
 p{font-size:12px;color:#8b8f8d;margin:8px 0 0}
 </style></head><body>
 <header><h1>Hecate design proof</h1><p>Juice design on the left, the built app on the right. Rebuilt by <code>node design/proof/make.ts</code>.</p><nav>${nav}</nav></header>
-<main><h2>Known differences</h2><ol>${known.map((k) => `<li>${esc(k)}</li>`).join("")}</ol><h2>Mac</h2>${body("Mac")}<h2>iPhone</h2>${body("iPhone")}</main></body></html>
+<main><h2>Type weight (measured)</h2>${weightTable()}
+<h2>Fixed in this pass</h2><ol>${fixed.map((k) => `<li>${esc(k)}</li>`).join("")}</ol>
+<h2>Allowed differences</h2><ol>${allowed.map(([why, k]) => `<li><b>${esc(why)}.</b> ${esc(k)}</li>`).join("")}</ol>
+<h2>Mac orchestrator, sidebar, Inbox, Status and Talk: what differs and why (his requests, from the plan's step list)</h2><ol>${known.map((k) => `<li>${esc(k)}</li>`).join("")}</ol>
+<h2>Still open</h2><ol>${open.map((k) => `<li>${esc(k)}</li>`).join("")}</ol>
+<h2>Superseded directions (no render)</h2><p>Juice drew these as options; the owner picked look A (orch-a.html for the Mac; both apps are built in it), so the others are not built and have no render.</p><ul>${superseded.map(([f, k]) => `<li><code>${esc(f)}</code> ${esc(k)}</li>`).join("")}</ul>
+<h2>Mac</h2>${body("Mac")}<h2>iPhone</h2>${body("iPhone")}</main></body></html>
 `);
 }
 
 if (!pageOnly) {
-  if (!args.some((a) => a.startsWith("--only="))) renderBuilt();
+  renderBuilt(onlyIds && screens.filter((s) => onlyIds.includes(s.id)));
   await renderDesigns();
 }
 page();

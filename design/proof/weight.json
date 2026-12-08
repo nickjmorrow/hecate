@@ -1,0 +1,194 @@
+{
+ "rows": [
+  {
+   "label": "Design in Chrome (Google Fonts Inter, antialiased), 1x",
+   "sample": {
+    "13": {
+     "lStem": 1.141,
+     "nStem": 1.141,
+     "lInk": 11.41,
+     "nInk": 21.024,
+     "sentenceInk": 658.201
+    },
+    "26": {
+     "lStem": 2.281,
+     "nStem": 2.284,
+     "lInk": 43.152,
+     "nInk": 75.506,
+     "sentenceInk": 2433.041
+    }
+   }
+  },
+  {
+   "label": "Design in Chrome (Google Fonts Inter, antialiased), 2x",
+   "sample": {
+    "13": {
+     "lStem": 1.141,
+     "nStem": 1.142,
+     "lInk": 10.788,
+     "nInk": 18.877,
+     "sentenceInk": 608.26
+    },
+    "26": {
+     "lStem": 2.285,
+     "nStem": 2.285,
+     "lInk": 43.213,
+     "nInk": 75.905,
+     "sentenceInk": 2440.938
+    }
+   }
+  },
+  {
+   "label": "Design in Chrome (bundled Inter-Regular.ttf, antialiased), 1x",
+   "sample": {
+    "13": {
+     "lStem": 1.141,
+     "nStem": 1.141,
+     "lInk": 11.41,
+     "nInk": 20.938,
+     "sentenceInk": 660.719
+    },
+    "26": {
+     "lStem": 2.281,
+     "nStem": 2.284,
+     "lInk": 43.152,
+     "nInk": 75.517,
+     "sentenceInk": 2428.43
+    }
+   }
+  },
+  {
+   "label": "Design in Chrome (bundled Inter-Regular.ttf, antialiased), 2x",
+   "sample": {
+    "13": {
+     "lStem": 1.141,
+     "nStem": 1.142,
+     "lInk": 10.788,
+     "nInk": 18.879,
+     "sentenceInk": 607.108
+    },
+    "26": {
+     "lStem": 2.285,
+     "nStem": 2.285,
+     "lInk": 43.213,
+     "nInk": 75.825,
+     "sentenceInk": 2444.742
+    }
+   }
+  },
+  {
+   "label": "App, before: Mac font smoothing on: ImageRenderer 2x",
+   "sample": {
+    "13": {
+     "lStem": 1.443,
+     "nStem": 1.442,
+     "lInk": 14.033,
+     "nInk": 24.967,
+     "sentenceInk": 813.042
+    },
+    "26": {
+     "lStem": 2.584,
+     "nStem": 2.583,
+     "lInk": 49.603,
+     "nInk": 87.987,
+     "sentenceInk": 2857.652
+    }
+   }
+  },
+  {
+   "label": "App, before: Mac font smoothing on: ImageRenderer 2x halved to 1x (the proof renders)",
+   "sample": {
+    "13": {
+     "lStem": 1.461,
+     "nStem": 1.486,
+     "lInk": 14.18,
+     "nInk": 25.261,
+     "sentenceInk": 822.672
+    },
+    "26": {
+     "lStem": 2.585,
+     "nStem": 2.581,
+     "lInk": 49.565,
+     "nInk": 87.557,
+     "sentenceInk": 2845.967
+    }
+   }
+  },
+  {
+   "label": "App, before: Mac font smoothing on: ImageRenderer 1x",
+   "sample": {
+    "13": {
+     "lStem": 1.487,
+     "nStem": 1.488,
+     "lInk": 14.522,
+     "nInk": 27.41,
+     "sentenceInk": 877.793
+    },
+    "26": {
+     "lStem": 2.885,
+     "nStem": 2.884,
+     "lInk": 56.131,
+     "nInk": 99.869,
+     "sentenceInk": 3252.194
+    }
+   }
+  },
+  {
+   "label": "App, after: ImageRenderer 2x",
+   "sample": {
+    "13": {
+     "lStem": 1.143,
+     "nStem": 1.144,
+     "lInk": 10.809,
+     "nInk": 18.919,
+     "sentenceInk": 608.518
+    },
+    "26": {
+     "lStem": 2.288,
+     "nStem": 2.288,
+     "lInk": 43.277,
+     "nInk": 75.929,
+     "sentenceInk": 2447.665
+    }
+   }
+  },
+  {
+   "label": "App, after: ImageRenderer 2x halved to 1x (the proof renders)",
+   "sample": {
+    "13": {
+     "lStem": 1.186,
+     "nStem": 1.198,
+     "lInk": 11.208,
+     "nInk": 19.397,
+     "sentenceInk": 623.26
+    },
+    "26": {
+     "lStem": 2.284,
+     "nStem": 2.289,
+     "lInk": 43.137,
+     "nInk": 75.775,
+     "sentenceInk": 2444.349
+    }
+   }
+  },
+  {
+   "label": "App, after: ImageRenderer 1x",
+   "sample": {
+    "13": {
+     "lStem": 1.143,
+     "nStem": 1.143,
+     "lInk": 11.435,
+     "nInk": 21.007,
+     "sentenceInk": 663.062
+    },
+    "26": {
+     "lStem": 2.286,
+     "nStem": 2.288,
+     "lInk": 43.234,
+     "nInk": 75.676,
+     "sentenceInk": 2434.012
+    }
+   }
+  }
+ ]
+}

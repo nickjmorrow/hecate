@@ -250,14 +250,18 @@ export interface CheckRun {
   ok: boolean;
   /** The output's tail. */
   text: string;
+  /** How long the command ran, in milliseconds. */
+  ms?: number;
 }
 
 /** The project's check command, in the sandbox. */
 export async function runCheck(x: Sandboxed & { command: string }): Promise<CheckRun> {
+  const t0 = Date.now();
   const r = await sandboxedExec(["/bin/sh", "-c", x.command], { ...x, timeoutMs: CHECK_TIMEOUT_MS, maxBuffer: 16 << 20 });
-  if (r.ok) return { ok: true, text: r.out.trim().split("\n").slice(-5).join("\n") };
+  const ms = Date.now() - t0;
+  if (r.ok) return { ok: true, text: r.out.trim().split("\n").slice(-5).join("\n"), ms };
   const tail = r.out.trim().split("\n").slice(-15).join("\n");
-  return { ok: false, text: `The project's check (${x.command}) failed${r.code !== null ? ` with exit ${r.code}` : ""}:\n${tail}` };
+  return { ok: false, text: `The project's check (${x.command}) failed${r.code !== null ? ` with exit ${r.code}` : ""}:\n${tail}`, ms };
 }
 
 /** Git settings a repo's own config cannot override into running code. Filter drivers are blanked by name below. */
