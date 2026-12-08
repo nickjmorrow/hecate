@@ -71,9 +71,37 @@ struct InboxScreen: View {
     }
 }
 
+/// After an answer, the Inbox ignores taps on every card for a moment and keeps its cards where they are, so a quick
+/// second tap cannot land on the card that slides up under the finger. `frozen` is the list as it was at the first
+/// answer; each further answer in the window restarts the wait.
+@MainActor @Observable final class InboxLock {
+    static let window: Duration = .milliseconds(600)
+    private(set) var locked = false
+    private(set) var frozen: [InboxItem]?
+    private var generation = 0
+
+    /// Starts (or restarts) the wait; the list shown stays `snapshot` until it ends.
+    func engage(snapshot: [InboxItem], hold: Duration = InboxLock.window) {
+        if frozen == nil { frozen = snapshot }
+        locked = true
+        generation += 1
+        let mine = generation
+        Task {
+            try? await Task.sleep(for: hold)
+            if mine == generation { release() }
+        }
+    }
+
+    func release() {
+        locked = false
+        frozen = nil
+    }
+}
+
 /// The open items, then the latest answered ones.
 struct InboxList: View {
     @Environment(HubStore.self) private var store
+    @State private var lock = InboxLock()
     /// On the Mac, the item the Inbox keys act on, marked.
     var marked: String?
     var compact = InboxCard.phone
@@ -82,8 +110,9 @@ struct InboxList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(spacing: compact ? 12 : 14) {
-                ForEach(store.inbox) { InboxCard(item: $0, isMarked: $0.id == marked, compact: compact, now: now).id($0.id) }
+                ForEach(lock.frozen ?? store.inbox) { InboxCard(item: $0, isMarked: $0.id == marked, compact: compact, now: now).id($0.id) }
             }
+            .environment(lock)
             if !store.answered.isEmpty {
                 if compact {
                     Text("Recently answered").font(LookA.text(12, .medium)).foregroundStyle(LookA.label)
@@ -177,6 +206,7 @@ struct AnsweredRow: View {
 /// suggested one first and filled. Tapping an answer sends it.
 struct InboxCard: View {
     @Environment(HubStore.self) private var store
+    @Environment(InboxLock.self) private var lock: InboxLock?
     let item: InboxItem
     var isMarked = false
     var compact = InboxCard.phone
@@ -253,7 +283,10 @@ struct InboxCard: View {
 
     @ViewBuilder private func choice(_ option: Option) -> some View {
         let suggested = option.label == item.defaultLabel
-        let send = { Task { await store.answer(item, with: option.label) } }
+        let send = {
+            lock?.engage(snapshot: store.inbox)
+            Task { await store.answer(item, with: option.label) }
+        }
         Group {
             if compact {
                 Button { send() } label: {
@@ -268,7 +301,7 @@ struct InboxCard: View {
                 Button(option.label) { send() }.buttonStyle(ApprovalButtonA(suggested: suggested))
             }
         }
-        .disabled(busy)
+        .disabled(busy || lock?.locked == true)
         .help(option.text)
         .accessibilityHint(suggested ? "Suggested answer" : "")
     }
@@ -277,6 +310,7 @@ struct InboxCard: View {
 /// The context line, the picture the question is about, and answers that are pictures (a tap answers with one).
 struct InboxMediaA: View {
     @Environment(HubStore.self) private var store
+    @Environment(InboxLock.self) private var lock: InboxLock?
     let item: InboxItem
     /// The context under the title; the item's own when not given.
     var detail: String?
@@ -299,9 +333,10 @@ struct InboxMediaA: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
                 ForEach(ordered.filter { $0.image != nil }, id: \.label) { option in
                     PictureTileA(option: option, suggested: option.label == item.defaultLabel) {
+                        lock?.engage(snapshot: store.inbox)
                         Task { await store.answer(item, with: option.label) }
                     }
-                    .disabled(store.sending.contains(item.id))
+                    .disabled(store.sending.contains(item.id) || lock?.locked == true)
                 }
             }
         }
