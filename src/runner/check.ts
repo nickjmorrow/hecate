@@ -56,7 +56,7 @@ export const TEST_FILES = [
 ];
 /** Added test lines that would make the tests pass without testing: an early exit, a skip, a dead branch. */
 const NEUTRALISES =
-  /\b(process\.exit|sys\.exit|os\._exit)\b|^\s*exit\b|\.(skip|only|todo)\b|\b(xit|xdescribe|xtest)\s*\(|pytest\.mark\.(skip|xfail)|unittest\.skip|@(Skip|Disabled|Ignore)\b|\bif\s*\(?\s*(false|0|False)\s*\)?\s*[:{]|^\s*return\b/;
+  /\b(process\.exit|process\.abort|sys\.exit|os\._exit|os\.abort|os\.Exit)\b|^\s*exit\b|\.(skip|only|todo)\b|\b(xit|xdescribe|xtest)\s*\(|pytest\.mark\.(skip|xfail)|unittest\.skip|@(Skip|Disabled|Ignore)\b|\bif\s*\(?\s*(false|0|False)\s*\)?\s*[:{]|^\s*return\b/;
 const SKIP = ["node_modules", ".git", ".build", ".venv", "DerivedData"];
 const CHECK_TIMEOUT_MS = 15 * 60_000;
 const ENV_KEPT = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG"];
@@ -135,6 +135,16 @@ export function weakenedCheckFiles(before: CheckFiles, projectPath: string): str
   for (const [rel, old] of before.run) {
     const now = current(rel);
     if (now !== null && now !== old) found.push(`${rel} (changed; it decides what the check runs)`);
+  }
+  // Files that decide what the check runs, or tests, that weren't there before: a conftest.py or a test file that ends
+  // the run at once makes a check that "passes" with nothing tested. A new run file is flagged whatever it holds; every
+  // line of a new test file goes through the same test as lines added to an old one.
+  const newRun = [...read(projectPath, RUN_FILES).keys()].filter((rel) => !before.run.has(rel));
+  for (const rel of newRun) found.push(`${rel} (new; it decides what the check runs)`);
+  for (const [rel, text] of read(projectPath, TEST_FILES)) {
+    if (before.tests.has(rel) || before.run.has(rel) || newRun.includes(rel)) continue;
+    const suspect = text.split("\n").filter((l) => NEUTRALISES.test(l)).length;
+    if (suspect) found.push(`${rel} (new; ${plural(suspect, "line")} that could skip or end the tests early)`);
   }
   for (const [rel, old] of before.tests) {
     const now = current(rel);

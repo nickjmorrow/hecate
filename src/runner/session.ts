@@ -904,6 +904,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   let stoppedByOwner = false;
   /** The check files as they were at the start (or as he last accepted them). */
   let checkBaseline: { files: CheckFiles | null } = { files: null };
+  /** Check files the worker changed and he let the check run on: such a check isn't an independent one (kept in the task's state). */
+  let acceptedCheckFiles: string[] = [];
   // Where the task started, and the files the check made when the worker tried to finish (not the worker's work).
   let checkStart: Parameters<typeof changedFiles>[2] | null = null;
   const checkMade = new Set<string>();
@@ -1042,6 +1044,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     // The start is kept in the hub, so a resumed run still judges only this task's work and the check as it was.
     const baseline = { files: fromPairs(state.checkFiles) };
     checkBaseline = baseline;
+    acceptedCheckFiles = state.checkFilesAccepted ?? [];
     const start = { commit: state.start.commit, dirty: new Map(state.start.dirty) };
     checkStart = start;
     // The task as first put to the agent: a send-back after a git step that needed no agent has no session to
@@ -1472,6 +1475,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
               // What that commit changes, as hashed from the checked files: his folder lands it only if git there agrees.
               ...("manifest" in made && made.commit && made.manifest ? { chatManifest: made.manifest } : {}),
               // Only the parts that could run did: the hub holds the commit for his OK, whatever the rest said.
+              // Check files he let the check run on after the agent changed them: a check run that way doesn't count as one.
+              ...(acceptedCheckFiles.length ? { checkFilesAccepted: acceptedCheckFiles } : {}),
               ...(notRun.length ? { checkNotRun: notRunReason(notRun, result.checks.map((c) => c.command)) } : {}),
               ...(task.gitStep ? {} : { builderModel: workerModel.model }),
               ...(state.gitPrep && task.gitStep?.op === "catch_up" ? { gitBase: state.gitPrep.base } : {}),
@@ -1559,6 +1564,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       // He accepted these changes: later rounds (and a resumed run) compare against them.
       baseline.files = readCheckFiles(dir, checkedBy);
+      acceptedCheckFiles = [...new Set([...acceptedCheckFiles, ...changed])].slice(0, 50);
       await saveBaseline(baseline.files);
     }
     if (!project.checkCommand) return null;
@@ -1654,7 +1660,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
 
   async function saveBaseline(files: CheckFiles | null): Promise<void> {
     const t = (await hub.call<Task>("GET", `/v1/tasks/${encodeURIComponent(task.id)}`)).state;
-    if (t) await hub.setState(task.id, { ...t, checkFiles: toPairs(files) });
+    if (t) await hub.setState(task.id, { ...t, checkFiles: toPairs(files), checkFilesAccepted: acceptedCheckFiles });
   }
 
   /** What the resumed session is told, from his answers, and the one call an Allow grants. */

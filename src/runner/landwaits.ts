@@ -1,37 +1,47 @@
-// What always waits for his OK, whatever his setting "Land files that run on their own" says (8 Dec 2026). One list:
-// the runner's hold, the hub's check of a landing's start and the Settings text (GET /v1/landing/settings) all read
-// it, so flipping any of the three is a one-line change here.
-import { AGENT_INSTRUCTION_FILES, CLAUDE_CODE_FILES, WHY_RECIPE } from "./ship.ts";
-
+// What always waits for his OK, whatever his setting "Land files that run on their own" says. By his choice of
+// 8 Dec 2026 ("let them land too") the list is EMPTY: with the setting on, every risky file lands once the verifier
+// passes, in projects with no check too. The list stays as the one place to turn a kind back on: the runner's hold, the
+// hub's own look as a landing begins and the Settings text (GET /v1/landing/settings) all read it, so an entry here
+// is the whole change. (What the reviews found that could go here: the files the ship recipe runs, Claude Code and
+// agent-instruction files, links, a chat where no check ran.) The Swift `unrun` hold and the Swift marker hold are
+// separate decisions and don't read it.
 export interface AlwaysWaits {
-  id: "no-check" | "recipe" | "agent-files";
+  id: string;
   /** The line the Settings text shows for it. */
   text: string;
-  /** For a file: whether this entry holds it. A chat-level entry (no check) holds no file by itself. */
-  file?: (path: string, why: string) => boolean;
+  /** Whether this entry holds the file: its path, Ship's reason for it (riskyChanges) and its git mode. */
+  file: (path: string, why: string, mode: string | null) => boolean;
 }
 
-export const ALWAYS_WAITS: readonly AlwaysWaits[] = [
-  { id: "no-check", text: "a chat where no check ran and passed here (no check, or one that couldn't run)" },
-  { id: "recipe", text: "files its ship recipe or privacy check runs", file: (_p, why) => why === WHY_RECIPE },
-  {
-    id: "agent-files",
-    text: "Claude Code settings, hooks and commands, .mcp.json, CLAUDE.md and AGENTS.md",
-    // Judged on the path (the list's first match decides a file's reason, so a Makefile in .claude/hooks would say "make").
-    file: (p) => new RegExp(CLAUDE_CODE_FILES.source, "i").test(p) || new RegExp(AGENT_INSTRUCTION_FILES.source, "i").test(p),
-  },
-];
+/** Empty by his choice. An entry, for example `{ id: "recipe", text: "files its ship recipe runs", file: (_p, why) => why === WHY_RECIPE }` (WHY_RECIPE is in ship.ts), brings a kind back. */
+export const ALWAYS_WAITS: readonly AlwaysWaits[] = [];
 
-/** The lines of the Settings text. */
+/** The lines of the Settings text: nothing while nothing always waits. */
 export const alwaysWaitsText = (): string[] => ALWAYS_WAITS.map((e) => e.text);
 
 /** Whether this file waits for his OK whatever the setting says. */
-export const fileAlwaysWaits = (w: { file: string; why: string }): boolean => ALWAYS_WAITS.some((e) => e.file?.(w.file, w.why));
+export const fileAlwaysWaits = (w: { file: string; why: string; mode?: string | null }): boolean => ALWAYS_WAITS.some((e) => e.file(w.file, w.why, w.mode ?? null));
 
 /**
- * Whether a risky file lands without his OK: his setting is "auto", at least one check ran in full and passed (the
- * verifier passed too, for only such commits get here), and the file isn't one that always waits.
+ * Whether a risky file lands without his OK: his setting is "auto", the commit has no part of its check left out (an
+ * `unrun` commit waits for his OK of it, and then its files wait for their own), and the file isn't on the list. Whether
+ * a check ran is recorded and named in the landing's note, but isn't a condition.
  */
-export function landsAutomatically(job: { riskyAuto: boolean; unrun: string | null; checked: boolean }, w: { file: string; why: string }): boolean {
-  return job.riskyAuto && job.unrun === null && job.checked && !fileAlwaysWaits(w);
+export function landsAutomatically(job: { riskyAuto: boolean; unrun: string | null }, w: { file: string; why: string; mode?: string | null }): boolean {
+  return job.riskyAuto && job.unrun === null && !fileAlwaysWaits(w);
+}
+
+/** A file name or reason as shown in a line of text: control and format characters and line breaks written out, and cut at `max`. */
+export function plain(s: string, max: number): string {
+  // By code point: a control character outside the first plane is written out as one escape, and a cut never lands inside a surrogate pair.
+  const out = Array.from(s, (ch) => (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(ch) ? `\\u${ch.codePointAt(0)! > 0xffff ? `{${ch.codePointAt(0)!.toString(16)}}` : ch.charCodeAt(0).toString(16).padStart(4, "0")}` : ch));
+  if (out.reduce((n, p) => n + p.length, 0) <= max) return out.join("");
+  let len = 0;
+  const kept: string[] = [];
+  for (const p of out) {
+    if (len + p.length > max - 1) break;
+    kept.push(p);
+    len += p.length;
+  }
+  return `${kept.join("")}…`;
 }

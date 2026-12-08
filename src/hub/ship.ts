@@ -9,6 +9,7 @@ import { HttpError, type Store } from "./db.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
 import { SAFE_GIT } from "../runner/check.ts";
 import { hitKey } from "../runner/ship-rules.ts";
+import { plain } from "../runner/landwaits.ts";
 import { gitMetaChanged, gitMetaSnapshot, passEnvRefused, recipeFiles, riskyChanges, gitLocation, scanCommit, scanLocalOutgoing, scrub, unreadableInclude, type RiskyFile } from "../runner/ship.ts";
 
 export { recipeFiles };
@@ -321,6 +322,35 @@ export function approveGitMeta(store: Store, projectId: string, meta: GitMeta, o
 }
 
 /**
+ * Files that landed in the project on his setting "land automatically" (no OK of his) since the last ship he pressed
+ * himself. There is no "seen" in the app, so a ship by hand is the mark: until he presses Ship once, auto-ship refuses
+ * (a worker could otherwise write what the ship runs and have it run unseen), and Ship shows them to confirm. A landing
+ * he undid no longer counts.
+ */
+export function autoLandedUnseen(store: Store, projectId: string): RiskyFile[] {
+  const since = (store.db.prepare("SELECT MAX(created_at) AS t FROM ships WHERE project_id = ? AND via = 'button' AND state != 'refused'").get(projectId) as { t: string | null } | undefined)?.t ?? "";
+  const rows = store.db
+    .prepare("SELECT auto_landed FROM landings WHERE project_id = ? AND auto_landed IS NOT NULL AND undone_by IS NULL AND landed_at > ? ORDER BY landed_at")
+    .all(projectId, since) as { auto_landed: string }[];
+  const seen = new Set<string>();
+  const out: RiskyFile[] = [];
+  for (const r of rows) {
+    let list: unknown;
+    try {
+      list = JSON.parse(r.auto_landed);
+    } catch {
+      continue;
+    }
+    for (const x of Array.isArray(list) ? list : []) {
+      if (typeof x?.file !== "string" || seen.has(x.file)) continue;
+      seen.add(x.file);
+      out.push({ file: x.file, why: `landed without your OK on your setting (${plain(String(x.why ?? ""), 80)}); ship by hand once to see it` });
+    }
+  }
+  return out;
+}
+
+/**
  * The files the task changed that can change what its ship runs as him (riskyChanges), and any change to the
  * project's .git settings and hooks since he last approved them: auto-ship refuses on any; the Ship button shows them
  * before he runs it. `now` is a snapshot already taken, so a caller can approve exactly what was checked.
@@ -346,6 +376,7 @@ export async function shipWarning(store: Store, taskId: string, now?: GitMeta): 
       })
     : [];
   out.push(...(await outgoingWarning(project.path, commit, r.allowEmails, blocked !== null)));
+  out.push(...autoLandedUnseen(store, project.id));
   // git's own settings and hooks never show in a diff, and a hook planted by one task would run in a later task's
   // ship: compared with the project's baseline, the state he last approved, not with the task's start. Read fresh
   // each time, off the hub's thread, and never kept: a list he confirmed must match what the POST reads.
@@ -382,7 +413,7 @@ export async function unconfirmed(store: Store, taskId: string, confirmed: unkno
 
 /** "a.sh (executable), package.json (npm scripts and dependencies)" with the rest counted. */
 export function warningWords(w: RiskyFile[], max = 6): string {
-  const named = w.slice(0, max).map((x) => `${x.file} (${x.why})`);
+  const named = w.slice(0, max).map((x) => `${plain(x.file, 200)} (${plain(x.why, 300)})`);
   return named.join(", ") + (w.length > max ? ` and ${w.length - max} more` : "");
 }
 

@@ -19,7 +19,7 @@ import { SAFE_GIT, isSwiftMarker, sandboxedExec } from "./check.ts";
 import { chatCopyFor, real, retireClone } from "./chatclone.ts";
 import { assertOwnGit } from "./selfrepo.ts";
 import { riskyChanges, type TreeView } from "./ship.ts";
-import { landsAutomatically } from "./landwaits.ts";
+import { landsAutomatically, plain } from "./landwaits.ts";
 
 type Sandbox = { privatePaths: string[]; hubPort: number };
 type Settings = Sandbox & { clonesDir: string; log: (line: string) => void };
@@ -356,26 +356,25 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
   const markers = changed.filter((c) => isSwiftMarker(c.file) && (c.blob === null || blobAt(path, head, c.file) === null));
   const markerDigests = markers.map((c) => `${c.file}:${c.mode}:${c.blob ?? "gone"}`);
   if (markers.length && !markerDigests.every((d) => job.landOk.includes(d))) {
-    const named = markers.slice(0, 6).map((c) => `${c.file} (${c.blob ? "added" : "removed"})`).join(", ") + (markers.length > 6 ? ` and ${markers.length - 6} more` : "");
+    const named = markers.slice(0, 6).map((c) => `${plain(c.file, 200)} (${c.blob ? "added" : "removed"})`).join(", ") + (markers.length > 6 ? ` and ${markers.length - 6} more` : "");
     return report({ outcome: "held", note: `files that decide whether its check can run here: ${named}`, files: markers.map((c) => c.file), digests: markerDigests });
   }
   const risky =riskyChanges(path, job.recipe.steps, job.recipe.privacyCheck, touched, (f) => byFile.get(f)?.mode ?? null, treeView(path, tree)).filter((w) => !w.warnOnly);
-  // His setting "land automatically" (8 Dec 2026): when the check ran in full and passed (a commit with `unrun` set never
-  // gets here without his OK, and then still waits for these files: the check didn't run on them) and the verifier passed
-  // (only such commits are here), the files land without his OK, and the landing names each with why it is on the list.
+  // His setting "land automatically" (8 Dec 2026): when the verifier passed (only such commits are here) and no part of the check was left unrun
+  // (a commit with `unrun` set never gets here without his OK, and then still waits for these files), the files land without his OK, and the landing names each with why it is on the list.
   // The Swift markers above are never covered by it.
-  // What always waits (src/runner/landwaits.ts: no check that ran and passed, files the ship recipe runs, Claude Code and
-  // agent-instruction files) is judged by that one list, whatever the setting says.
+  // What always waits (src/runner/landwaits.ts: empty today, by his choice) is judged by that one list, whatever the setting says.
   const digestOf = (w: { file: string }) => `${w.file}:${byFile.get(w.file)?.mode}:${byFile.get(w.file)?.blob ?? "gone"}`;
   const waiting = risky.filter((w) => !job.landOk.includes(digestOf(w)));
-  const automatic = waiting.filter((w) => landsAutomatically(job, w));
-  const mustHold = waiting.filter((w) => !landsAutomatically(job, w));
+  const withMode = (w: { file: string; why: string }) => ({ file: w.file, why: w.why, mode: byFile.get(w.file)?.mode ?? null });
+  const automatic = waiting.filter((w) => landsAutomatically(job, withMode(w)));
+  const mustHold = waiting.filter((w) => !landsAutomatically(job, withMode(w)));
   const auto = mustHold.length ? [] : automatic.map((w) => ({ file: w.file, why: riskyWhy(w.why), raw: w.why, digest: digestOf(w) }));
   if (mustHold.length) {
     // The setting in play: only the files that still wait are asked about (the rest land by it once those are OK'd).
     // Otherwise every risky file is named, as it always was.
     const listed = automatic.length ? mustHold : risky;
-    const named = listed.slice(0, 6).map((w) => `${w.file} (${w.why})`).join(", ") + (listed.length > 6 ? ` and ${listed.length - 6} more` : "");
+    const named = listed.slice(0, 6).map((w) => `${plain(w.file, 200)} (${plain(w.why, 120)})`).join(", ") + (listed.length > 6 ? ` and ${listed.length - 6} more` : "");
     return report({ outcome: "held", note: named, files: listed.map((w) => w.file), digests: listed.map(digestOf) });
   }
 

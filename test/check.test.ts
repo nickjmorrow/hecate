@@ -135,6 +135,24 @@ test("check files: any change to what runs the check, and any cut, reworded or s
     ]);
     write("test/a.test.ts", "test.skip('adds', () => {\n  assert.equal(add(1, 2), 3);\n});\n");
     assert.ok(weakenedCheckFiles(before, s.project).includes("test/a.test.ts (existing lines changed or removed)"));
+
+    // New files: a new file that decides what the check runs, and a new test file that ends the run early, are flagged;
+    // a new test file that only tests is not.
+    write("test/a.test.ts", "test('adds', () => {\n  assert.equal(add(1, 2), 3);\n  assert.equal(add(0, 0), 0);\n});\n"); // back to a fine edit
+    write("tools/ci.sh", "npm test\n");
+    write("package.json", '{"scripts":{"test":"node --test"}}\n');
+    write("src/c.spec.ts", "expect(1).toBe(1);\n");
+    write("test/b.test.ts", "assert.ok(true);\n");
+    mkdirSync(p("tests"), { recursive: true });
+    write("tests/conftest.py", "import pytest\n");
+    write("tests/test_early.py", "import os\nos._exit(0)\n");
+    write("tests/test_fine.py", "def test_x():\n    assert 1 + 1 == 2\n");
+    write("main_test.go", "package main\nfunc TestMain(m *testing.M) {\n\tos.Exit(0)\n}\n");
+    assert.deepEqual(weakenedCheckFiles(before, s.project).sort(), [
+      "main_test.go (new; 1 line that could skip or end the tests early)",
+      "tests/conftest.py (new; it decides what the check runs)",
+      "tests/test_early.py (new; 1 line that could skip or end the tests early)",
+    ]);
   } finally {
     s.done();
   }

@@ -510,6 +510,19 @@ let inboxJSON = """
     #expect(RiskyLandingText.alwaysWaits([]).isEmpty)
 }
 
+@Test func theLandingDetailListsEveryFileAndWhyWritesOutHiddenCharactersAndOffersOneUndo() throws {
+    let json = #"{"id":"l1","title":"Pipeline","files":["a","b"],"undoneBy":null,"undoChatId":null,"note":"Landed without waiting for your OK, as your setting says. No check ran on this work; only the independent verifier read it. x","autoLanded":[{"file":".github/workflows/ci.yml","why":"runs on every push (CI workflow)"},{"file":"x‮y.sh","why":"executable\nfile"},{"file":"f3","why":"c"},{"file":"f4","why":"c"},{"file":"f5","why":"c"},{"file":"f6","why":"c"}]}"#
+    let m = LandingDetailModel(record: try HubJSON.decoder.decode(LandingRecord.self, from: Data(json.utf8)))
+    #expect(m.lines.count == 6, "every file, not the first few")
+    #expect(m.lines[0].file == ".github/workflows/ci.yml" && m.lines[0].why == "runs on every push (CI workflow)")
+    #expect(m.lines[1].file == "x\\u{202e}y.sh" && m.lines[1].why == "executable\\u{a}file")
+    #expect(m.summary == "6 files landed without waiting for your OK, as your setting says.")
+    #expect(m.noCheckLine == "No check ran on this work; only the independent verifier read it.")
+    #expect(m.canUndo && m.undoWords == "Undo this landing")
+    let undone = LandingDetailModel(record: try HubJSON.decoder.decode(LandingRecord.self, from: Data(#"{"id":"l2","title":"T","files":[],"undoneBy":"l3","undoChatId":null,"note":null,"autoLanded":[]}"#.utf8)))
+    #expect(!undone.canUndo && undone.undoWords == "Undone" && undone.noCheckLine == nil && undone.lines.isEmpty)
+}
+
 @Test func decodesWhatWorkersWouldGetAndSaysTheFilterIsAHeuristic() throws {
     let json = #"{"files":["CLAUDE.md","skills/atlas/SKILL.md"],"skipped":[{"path":"rules/old.md","reason":"looks like it holds a secret"}],"skills":["atlas"],"rules":0,"claudeMd":true}"#
     let p = try HubJSON.decoder.decode(OwnerSetupPreview.self, from: Data(json.utf8))

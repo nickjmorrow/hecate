@@ -219,6 +219,8 @@ export interface TaskState {
   start: { commit: string | null; dirty: [string, string][]; who?: CommitIdentity | null };
   /** The files that define the check, as they were at the start (or as he last accepted them). */
   checkFiles: { run: [string, string][]; tests: [string, string][] } | null;
+  /** Check files the worker changed that he let the check run on (a check run that way doesn't count as having run). */
+  checkFilesAccepted?: string[];
   /** Which round of the work this is (a send-back starts the next). */
   round: number;
   /** Set while the task waits for him: the inbox items, and for an approval the exact call he is asked about. */

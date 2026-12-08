@@ -917,9 +917,9 @@ export function gitMetaChanged(before: [string, string][] | null, now: [string, 
 }
 
 /** Claude Code's own settings, hooks, commands, agents and skills, and .mcp.json: they run in his own unsandboxed sessions. */
-export const CLAUDE_CODE_FILES = /(?:^|\/)\.claude\/(?:settings[^/]*\.json|hooks\/|commands\/|agents\/|skills\/)|(?:^|\/)\.mcp\.json$/;
+export const CLAUDE_CODE_FILES = /(?:^|\/)\.claude\/(?:settings[^/]*\.json|hooks\/|commands\/|agents\/|skills\/)|(?:^|\/)\.mcp\.json$/i;
 /** CLAUDE.md and AGENTS.md: every agent session reads them as instructions. */
-export const AGENT_INSTRUCTION_FILES = /(?:^|\/)(?:CLAUDE(?:\.local)?\.md|AGENTS\.md)$/;
+export const AGENT_INSTRUCTION_FILES = /(?:^|\/)(?:CLAUDE(?:\.local)?\.md|AGENTS\.md)$/i;
 /** The reason riskyChanges gives a file the ship recipe or its privacy check runs. */
 export const WHY_RECIPE = "the recipe runs it";
 

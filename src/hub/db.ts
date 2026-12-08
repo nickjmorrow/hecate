@@ -190,7 +190,8 @@ CREATE TABLE IF NOT EXISTS landings (
   undone_by TEXT REFERENCES landings(id),
   undoes TEXT REFERENCES landings(id),
   -- Risky files that landed without his OK because "land automatically" was on: [{file, why}], null when none.
-  auto_landed TEXT CHECK (auto_landed IS NULL OR json_valid(auto_landed))
+  auto_landed TEXT CHECK (auto_landed IS NULL OR json_valid(auto_landed)),
+  auto_checked INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS landings_one_per_chat ON landings(chat_id);
 
@@ -828,6 +829,7 @@ export class Store {
     addColumn("chat_commits", commitCols, "check_ran", "INTEGER NOT NULL DEFAULT 0 CHECK (check_ran IN (0,1))");
     const landingCols = this.db.prepare("PRAGMA table_info(landings)").all() as Row[];
     addColumn("landings", landingCols, "auto_landed", "TEXT CHECK (auto_landed IS NULL OR json_valid(auto_landed))");
+    addColumn("landings", landingCols, "auto_checked", "INTEGER");
     const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];
     if (projects.length && !projects.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");
