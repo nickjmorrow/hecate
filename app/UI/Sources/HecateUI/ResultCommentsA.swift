@@ -323,10 +323,11 @@ struct SentBackSection: View {
 /// The note box under Send back: with comments written, an optional overall note; with none, a note is needed.
 struct SendBackNote: View {
     @Environment(HubStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
     @Bindable var model: ResultModel
     let taskId: String
     let project: String
+    /// Closes the box (Cancel, and after a send): the page shows it inline, so there is no popover to dismiss.
+    var close: () -> Void = {}
 
     var body: some View {
         let count = model.drafts.count
@@ -346,11 +347,11 @@ struct SendBackNote: View {
             HStack(alignment: .center, spacing: 10) {
                 if let error = model.sendError { SendErrorNote(text: error, leading: true) }
                 Spacer(minLength: 0)
-                Button("Cancel") { dismiss() }.buttonStyle(ResultButtonStyle(kind: .ghost)).tapTarget { dismiss() }
+                Button("Cancel") { close() }.buttonStyle(ResultButtonStyle(kind: .ghost)).tapTarget { close() }
                 let sendBack = {
                     Task {
                         await model.sendBack(store.client, task: taskId)
-                        if model.sent != nil { dismiss() }
+                        if model.sent != nil { close() }
                     }
                 }
                 Button("Send back") { sendBack() }
@@ -361,10 +362,10 @@ struct SendBackNote: View {
         }
         .padding(16)
         .tapTargets()
-        #if os(macOS)
-            .frame(width: 400)
-        #endif
-        .background(RL.sendBox)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // The design's dialog: the column's width, a 12-pt corner and a hairline edge (#2D302F); no shadow, because the offscreen renders draw a blur as magenta and on this dark page it would barely show.
+        .background(RL.sendBox, in: RoundedRectangle(cornerRadius: RL.r12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: RL.r12, style: .continuous).strokeBorder(RGB(0x2D302F).color))
         .preferredColorScheme(.dark)
     }
 }

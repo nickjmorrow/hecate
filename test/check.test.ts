@@ -90,6 +90,8 @@ test("a failing check reports its exit code and output", async () => {
     const r = await runCheck({ command: "echo nope; exit 3", projectPath: s.project, privatePaths: [s.priv], hubPort: 1 });
     assert.equal(r.ok, false);
     assert.match(r.text, /failed with exit 3:\nnope/);
+    assert.equal(typeof r.ms, "number");
+    assert.ok(r.ms! >= 0);
   } finally {
     s.done();
   }

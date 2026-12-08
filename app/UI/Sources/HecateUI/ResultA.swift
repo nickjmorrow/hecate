@@ -52,6 +52,7 @@ enum RL {
     static let r8: CGFloat = 8
     static let r9: CGFloat = 9
     static let r10: CGFloat = 10
+    static let r12: CGFloat = 12
 
     /// The design's size on the Mac; a text style of about that size on iPhone (LookA's type, on both platforms).
     static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { LookA.text(size, weight) }
@@ -373,12 +374,11 @@ struct TaskResultPage: View {
     private var shipBlocked: String? { ShipText.blocked(state: info?.state ?? "idle", active: model.active || model.starting) }
 
     @ViewBuilder private var buttons: some View {
-        Button(model.wasSentBack ? "Sent back" : "Send back") { sendBackOpen = true }
+        Button(model.wasSentBack ? "Sent back" : "Send back") { sendBackOpen.toggle() }
             .buttonStyle(ResultButtonStyle(kind: model.wasSentBack ? .locked : .secondary, wide: compact))
             .disabled(!canSendBack)
-            .tapTarget(enabled: canSendBack) { sendBackOpen = true }
+            .tapTarget(enabled: canSendBack) { sendBackOpen.toggle() }
             .help(model.drafts.isEmpty ? "Send this task back with a note" : "Send this task back with your \(model.drafts.count) \(model.drafts.count == 1 ? "comment" : "comments")")
-            .popover(isPresented: $sendBackOpen, arrowEdge: .bottom) { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "") }
         let ship = { Task { if await model.ship(store.client, task: taskId) { shipConfirm = true } } }
         Button("Ship") { ship() }
             .buttonStyle(ResultButtonStyle(kind: .primary, wide: compact))
@@ -427,6 +427,8 @@ struct TaskResultPage: View {
 
     private func content(_ r: TaskResult) -> some View {
         VStack(alignment: .leading, spacing: compact ? 16 : 24) {
+            // The design's Send back dialog sits inline under the header, the column's width.
+            if sendBackOpen, canSendBack { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "", close: { sendBackOpen = false }) }
             if !r.comments.isEmpty { SentBackSection(comments: r.comments, compact: compact) }
             verdict(r.verdict)
             if !r.checks.isEmpty { checks(r.checks) }
@@ -453,7 +455,7 @@ struct TaskResultPage: View {
             VStack(spacing: 6) {
                 ForEach(list) { c in
                     FoldRow(dot: c.passed ? RL.done : RL.failed, title: c.label, mono: c.isCommand,
-                            pill: c.passed ? "passed" : "failed", pillColor: c.passed ? RL.okInk : RL.badInk, output: c.tail, compact: compact)
+                            pill: c.passed ? "passed" : "failed", pillColor: c.passed ? RL.okInk : RL.badInk, time: c.ms.map(ShipText.duration), output: c.tail, compact: compact)
                 }
             }
         }

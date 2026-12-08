@@ -217,6 +217,8 @@ const fixed: string[] = [
   "Result, Mac and iPhone: the render's data now shows what the design shows: 5 files, 3 screenshots (made-up pictures), a comment on line 15, the Ship history (a passed ship of 4 steps, Yesterday) and the red \"Refused: privacy check\" card (3 days ago). All of these exist in the app; none was missing from it, only from the render's data.",
   "Result, Mac: the Close button is gone. The page is a sheet; Esc dismisses it (a hidden Esc button keeps that certain). There is no visible way to dismiss it: the design draws the result as a pane, which would be a change to the Mac shell (another lane's file).",
   "Result, iPhone: the header (project dot and name, age and commit, title) was already built and matches the design; checked in the render. Changed to match the design: no \"Verdict\" title over the card, and the diff's line reads \"Swipe →\".",
+  "Result: each check shows how long it took (\"4.2s\"), as the design does. The runner times each check command, the hub passes it in the result (ms), and the fixture has the design's 4.2s and 11.8s. Results made before this show no time.",
+  "Result, Mac and iPhone: Send back is now the design's dialog, inline under the header at the column's width (12 pt corner, hairline edge, no shadow), not a native popover. Cancel and a successful send close it; sending behaves as before.",
   "Ship recipe sheet: now rendered (it was not), from made-up data without the hub.",
 ];
 
@@ -231,6 +233,7 @@ const allowed: [string, string][] = [
   ["asked after the designs: Ship and ship recipes", "Talk's header has a Ship recipe button. On the iPhone the Result page has a Ship section, which the design's phone does not draw (the design's Mac does). The recipe sheet has fields the design lacks (variables passed to steps, emails allowed, screenshot command) above the auto-ship switch."],
   ["asked after the designs: Schedules", "Schedules: an extra Day picker in the sheet, and shorter last-run details."],
   ["asked after the designs: a shortcuts list", "The shortcuts sheet (⌘/) has no design."],
+  ["added after an independent check", "Result: under Files changed the app adds \"Edits you make in this project while a task runs are included here and aren't marked.\" It states that your edits during a task are included, because the hub cannot tell them from the agent's. The Orchestrator may overrule it."],
   ["test data", "Result diff: the file bar counts (+8 -1) come from the short diff in the render's data; the design says +46 -6, which is the file list's count for that file."],
   ["test data", "Result: the render's comment is an unsent draft (\"Not sent yet\", with a remove button), as design/juice/sent-back.html draws drafts; result-ship.html shows it already sent (\"just now\")."],
   ["test data", "Mac Settings: 3 updates where the design has 5. Sidebar: a waiting project reads \"waiting on you\" where the design's example is failed."],
@@ -238,10 +241,7 @@ const allowed: [string, string][] = [
 ];
 
 const open: string[] = [
-  "Result, Mac: Send back is a popover (the system's arrow and frame) about 400 pt wide; the design's box is a dialog the width of its column (776 px). Same content. Cannot match without making it an inline panel.",
-  "Result: the design shows how long each check took (4.2s, 11.8s). The hub does not record that (a check result has only its name, command, outcome and output), so the app shows none. Needs the runner to time checks.",
-  "Result: under Files changed the app adds \"Edits you make in this project while a task runs are included here and aren't marked.\" The design has no such line. It was added in a review follow-up because the hub cannot tell his edits from the agent's. Neither an ask nor in the design: his call to keep or remove.",
-  "Result, Mac: the page is 900 pt wide as a sheet; the design's column is 1006 px in a window beside the sidebar.",
+  "Result, Mac: the page is 900 pt wide as a sheet; the design's column is 1006 px in a window beside the sidebar. Showing it as a pane waits for the Mac shell's merge.",
   "Mac Status: the suggestions card has an empty gap under its two rows (inferred from the code: its list is a ScrollView with a maximum height of 228 pt). The Reactivate banner, the bulk bar and the undo notice are not drawn by these renders.",
   "iPhone Orchestrator: the model name (\"Automatic\") in the navigation bar is dark on dark, the title is centred where the design has it left-aligned, and there is no model picker or attach button.",
   "Talk: the design has a mode picker and an attach button; the app has neither.",

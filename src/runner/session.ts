@@ -1083,12 +1083,12 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         return;
       }
       const result: TaskResult = { status: "failed", summary: oneLine(r.text, 500), filesChanged: [], outsideOwned: [], checks: [], verdict: null };
-      if (det) result.checks.push({ name: "project check", command: project.checkCommand!, ok: det.ok, output: det.text });
+      if (det) result.checks.push({ name: "project check", command: project.checkCommand!, ok: det.ok, output: det.text, ...(det.ms === undefined ? {} : { ms: det.ms }) });
       result.filesChanged = changed ?? [];
       if (task.spec) result.outsideOwned = changed === null ? [] : outsideOwned(changed, task.spec.owns);
       if (task.spec && det?.ok !== false) {
         const acc = await runCheck({ command: task.spec.acceptance, projectPath: project.path, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal });
-        result.checks.push({ name: "acceptance", command: task.spec.acceptance, ok: acc.ok, output: acc.text });
+        result.checks.push({ name: "acceptance", command: task.spec.acceptance, ok: acc.ok, output: acc.text, ...(acc.ms === undefined ? {} : { ms: acc.ms }) });
       }
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);
@@ -1226,7 +1226,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
    * The project's own check, in the sandbox. If the worker deleted or cut lines from the files that define it, he
    * decides first whether it still counts; by default it does not, and the work is sent back.
    */
-  async function projectCheck(sessionId: string, baseline: { files: CheckFiles | null }): Promise<{ ok: boolean; text: string } | null> {
+  async function projectCheck(sessionId: string, baseline: { files: CheckFiles | null }): Promise<{ ok: boolean; text: string; ms?: number } | null> {
     if (!baseline.files) return null;
     const changed = weakenedCheckFiles(baseline.files, project.path);
     if (changed.length) {
@@ -1311,7 +1311,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   }
 
   /** The project's check and the brief's acceptance command, as the worker tries to finish; the first failure. */
-  async function doneCheck(): Promise<{ ok: boolean; text: string } | null> {
+  async function doneCheck(): Promise<{ ok: boolean; text: string; ms?: number } | null> {
     // A check the worker has changed is not run here: the independent check asks him about it first.
     if (checkBaseline.files && weakenedCheckFiles(checkBaseline.files, project.path).length) return null;
     const from = checkStart;

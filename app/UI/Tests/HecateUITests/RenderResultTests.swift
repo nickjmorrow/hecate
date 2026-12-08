@@ -146,9 +146,9 @@
         let none = ResultModel(result: freshResult, ships: [], holdKey: "render")
         let broken = ResultModel(result: freshResult, ships: [], holdKey: "render", sendError: "Couldn't send back: Kiln worker is offline.")
         broken.addDraft(.line(line(14)), "Name this constant")
-        try hosted(SendBackNote(model: withComments, taskId: "t1", project: "Kiln").frame(width: 776).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 776, height: 210), "sendbox-comments", dir)
-        try hosted(SendBackNote(model: none, taskId: "t1", project: "Kiln").frame(width: 776).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 776, height: 210), "sendbox-empty", dir)
-        try hosted(SendBackNote(model: broken, taskId: "t1", project: "Kiln").frame(width: 776).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 776, height: 230), "sendbox-failed", dir)
+        try hosted(SendBackNote(model: withComments, taskId: "t1", project: "Kiln").frame(width: 776).padding(10).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 796, height: 210 + 20), "sendbox-comments", dir)
+        try hosted(SendBackNote(model: none, taskId: "t1", project: "Kiln").frame(width: 776).padding(10).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 796, height: 210 + 20), "sendbox-empty", dir)
+        try hosted(SendBackNote(model: broken, taskId: "t1", project: "Kiln").frame(width: 776).padding(10).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 796, height: 230 + 20), "sendbox-failed", dir)
     }
 
     /// A made-up screenshot like the ones in the design's thumbnails: a settings or home screen, light or dark (PNG data).
@@ -233,8 +233,8 @@
                                     "Contrast across settings and home views meets target ratios in both modes."],
                         "checked": ["Toggle switches theme immediately in Settings", "Preference persists across full app relaunch",
                                     "Home and Settings screens render cleanly in dark mode", "Existing unit and settings tests pass without regressions"]],
-            "checks": [["name": "project check", "command": "npm test", "passed": true, "tail": "Test Files  12 passed (12)\n     Tests  92 passed (92)"],
-                       ["name": "acceptance", "command": "toggle persists after relaunch", "passed": true, "tail": "Verified data-theme=\"dark\" after relaunch"]],
+            "checks": [["name": "project check", "command": "npm test", "passed": true, "ms": 4200, "tail": "Test Files  12 passed (12)\n     Tests  92 passed (92)"],
+                       ["name": "acceptance", "command": "toggle persists after relaunch", "passed": true, "ms": 11800, "tail": "Verified data-theme=\"dark\" after relaunch"]],
             "files": [file("src/settings/theme.ts", 46, 6), file("src/settings/SettingsView.tsx", 38, 9), file("src/styles/tokens.css", 24, 2),
                       file("src/settings/theme.test.ts", 17, 0), file("README.md", 3, 2, outside: true)],
             "diff": ["base": "0a1b2c3", "truncated": false, "text": diff],

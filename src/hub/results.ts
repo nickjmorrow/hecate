@@ -88,7 +88,7 @@ export function taskResult(store: Store, taskId: string) {
       merged: typeof done?.data.merged === "boolean" ? done.data.merged : null,
     },
     verdict,
-    checks: (result?.checks ?? []).map((c) => ({ name: c.name, command: c.command, passed: c.ok, tail: c.output })),
+    checks: (result?.checks ?? []).map((c) => ({ name: c.name, command: c.command, passed: c.ok, tail: c.output, ...(typeof c.ms === "number" ? { ms: c.ms } : {}) })),
     files,
     diff: stored ? { base: String(stored.base), text: String(stored.text), truncated: Number(stored.truncated) === 1 } : null,
     // The proof command's images (ids for GET /v1/pictures/:id) and why there are none, if it failed.

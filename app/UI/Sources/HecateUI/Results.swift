@@ -55,6 +55,8 @@ public struct TaskResult: Decodable, Equatable, Sendable {
         public var command: String
         public var passed: Bool
         public var tail: String
+        /// How long it ran, in milliseconds; absent from results made before the runner timed checks.
+        public var ms: Int?
         public var id: String { name + "\u{0}" + command }
         /// As the design names them: the project check by its command, the acceptance check as "Acceptance: …".
         public var label: String { name == "acceptance" ? "Acceptance: \(command)" : command.isEmpty ? name : command }
