@@ -1,0 +1,436 @@
+#!/bin/sh
+# Hecate checks user: setup. Creates a hidden macOS user, _hecatecheck (uid and gid 460), the folders it works in, one
+# root-owned wrapper with its sandbox profile, and one sudoers rule that lets YOU run that wrapper as that user. Nothing
+# runs as root afterwards. See README.md, "Swift checks as a separate user".
+#
+#   sudo /bin/sh <repo>/checks-user/setup --expect <digest>    set up (the digest comes from the dry run)
+#   /bin/sh <repo>/checks-user/setup --dry-run                 print everything it would do; changes nothing, needs no sudo
+#   ... --update                                               also replace installed files that differ from this repo's
+#
+# Dry run: no command that changes anything is ever started. Every change goes through act() or put_file(), which only
+# print under --dry-run. (test/checksuser-setup.test.ts runs the dry run under a profile that refuses every write and
+# every launch of sudo, visudo and the user tools.)
+#
+# Real run: refuses unless it is root with a non-root SUDO_USER; checks everything first and changes nothing until all
+# of it passes; each step checks the current state and skips what already matches, so a second run says "nothing to do".
+
+USER_NAME=_hecatecheck
+ID=460
+LABEL="Hecate checks"
+REPO_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+
+DRY=0
+UPDATE=0
+EXPECT=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --update) UPDATE=1 ;;
+    --expect) shift; EXPECT=${1:-} ;;
+    *) echo "usage: setup [--dry-run] [--update] [--expect <digest>]" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+# Test hooks: honoured only in a dry run (which changes nothing), so a real install can never use them.
+P=""; DSCL=/usr/bin/dscl; XCODE_SELECT=/usr/bin/xcode-select; DEFAULTS=/usr/bin/defaults; DRY_USER=; ROOT_UID_WANT=0
+for _v in HC_TEST_PREFIX HC_TEST_DSCL HC_TEST_XCODE_SELECT HC_TEST_DEFAULTS HC_TEST_USER HC_TEST_ROOT_UID; do
+  eval "_set=\${$_v:-}"
+  if [ -n "$_set" ]; then
+    [ "$DRY" = 1 ] || { echo "setup: $_v is a test setting and works only with --dry-run" >&2; exit 2; }
+  fi
+done
+if [ "$DRY" = 1 ]; then
+  P=${HC_TEST_PREFIX:-}
+  DSCL=${HC_TEST_DSCL:-$DSCL}
+  XCODE_SELECT=${HC_TEST_XCODE_SELECT:-$XCODE_SELECT}
+  DEFAULTS=${HC_TEST_DEFAULTS:-$DEFAULTS}
+  DRY_USER=${HC_TEST_USER:-}
+  ROOT_UID_WANT=${HC_TEST_ROOT_UID:-0}
+fi
+
+HC_ROOT=$P/private/var/hecate-check
+LIBEXEC=$P/usr/local/libexec/hecate-check
+LIBEXEC_PARENT=$P/usr/local/libexec
+SUDOERS_FILE=$P/private/etc/sudoers.d/hecate-check
+# What the sudoers file names (the real paths, whatever the test prefix).
+WRAPPER_PATH=/usr/local/libexec/hecate-check/run
+
+PROBLEMS=""
+problem() { PROBLEMS="$PROBLEMS
+  - $1"; }
+NOTES=""
+note() { NOTES="$NOTES
+  - $1"; }
+CHANGES=0
+
+q() { # shell-quote one word for display
+  case "$1" in
+    ''|*[!A-Za-z0-9_./:=@%+,-]*) printf "'%s'" "$(printf '%s' "$1" | /usr/bin/sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+# What is printed for a command: the real tool names and paths (a test's stand-ins and prefix are not shown).
+show() {
+  _s=""
+  for _a in "$@"; do
+    case "$_a" in "$DSCL") _a=/usr/bin/dscl;; esac
+    [ -z "$P" ] || _a=${_a#"$P"}
+    _s="$_s $(q "$_a")"
+  done
+  printf '%s' "${_s# }"
+}
+
+# Every change goes through here.
+act() {
+  CHANGES=$((CHANGES + 1))
+  if [ "$DRY" = 1 ]; then
+    printf '  would run: %s\n' "$(show "$@")"
+  else
+    printf '  run: %s\n' "$(show "$@")"
+    "$@" || { echo "setup: failed: $(show "$@")" >&2; exit 1; }
+  fi
+}
+
+# ------------------------------------------------------------------ who
+if [ "$DRY" = 1 ]; then
+  OWNER=${DRY_USER:-${SUDO_USER:-$(/usr/bin/id -un)}}
+else
+  [ "$(/usr/bin/id -u)" = 0 ] || { echo "setup: run it with sudo (a real run needs root; --dry-run needs none)" >&2; exit 2; }
+  OWNER=${SUDO_USER:-}
+  [ -n "$OWNER" ] && [ "$OWNER" != root ] || { echo "setup: SUDO_USER is empty or root: run it as 'sudo /bin/sh ...' from your own account" >&2; exit 2; }
+fi
+case "$OWNER" in ''|[!a-z_]*|*[!a-z0-9_.-]*) echo "setup: the user name '$OWNER' is not one a sudoers line can name safely" >&2; exit 2 ;; esac
+OWNER_UID=$(/usr/bin/id -u "$OWNER" 2>/dev/null) || { echo "setup: no such user: $OWNER" >&2; exit 2; }
+[ "$OWNER_UID" -ge 500 ] 2>/dev/null || [ "$DRY" = 1 ] || { echo "setup: $OWNER is not an ordinary user (uid $OWNER_UID)" >&2; exit 2; }
+OWNER_HOME=$("$DSCL" . -read "/Users/$OWNER" NFSHomeDirectory 2>/dev/null | /usr/bin/sed -n 's/^NFSHomeDirectory: *//p')
+[ -n "$OWNER_HOME" ] || OWNER_HOME=$(eval echo "~$OWNER")
+case "$OWNER_HOME" in /*) ;; *) echo "setup: cannot find ${OWNER}'s home folder" >&2; exit 2 ;; esac
+case "$OWNER_HOME" in *[!A-Za-z0-9._/:+@-]*) echo "setup: the home folder path has characters the wrapper's config does not allow" >&2; exit 2 ;; esac
+
+# ------------------------------------------------------------------ the files this repo ships
+SRC_RUN=$REPO_DIR/run
+SRC_PROFILE=$REPO_DIR/check.sb
+for f in "$SRC_RUN" "$SRC_PROFILE"; do [ -f "$f" ] || { echo "setup: missing $f" >&2; exit 2; }; done
+DIGEST=$(/bin/cat "$SRC_RUN" "$SRC_PROFILE" "$0" | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
+
+CONFIG_TEXT="# Written by checks-user/setup. Read by the wrapper (parsed, never sourced).
+OWNER_UID=$OWNER_UID
+OWNER_HOME=$OWNER_HOME
+RUN_PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin
+MAX_TIMEOUT=3600
+MAX_TREE_KB=4194304
+MAX_FILES=500000"
+
+SUDOERS_TEXT="Defaults!$WRAPPER_PATH env_reset, !env_keep, !setenv
+$OWNER ALL = ($USER_NAME : $USER_NAME) NOPASSWD: $WRAPPER_PATH \"\""
+
+# ------------------------------------------------------------------ preflight (reads only)
+st() { /usr/bin/stat -f "$1" "$2" 2>/dev/null; }
+
+# Every folder from / down to $1 that exists is a real folder of root's that no one else can write.
+chain_check() {
+  _p=""; _rest=${1#"$P"}; _rest=${_rest#/}
+  if [ -z "$P" ]; then [ "$(st '%u' /)" = "$ROOT_UID_WANT" ] || problem "/ is not owned by root"; fi
+  while [ -n "$_rest" ]; do
+    case "$_rest" in */*) _c=${_rest%%/*}; _rest=${_rest#*/};; *) _c=$_rest; _rest="";; esac
+    _p="$_p/$_c"
+    [ -e "$P$_p" ] || [ -L "$P$_p" ] || return 0
+    if [ -L "$P$_p" ]; then problem "$_p is a link"; return 0; fi
+    [ "$(st '%u' "$P$_p")" = "$ROOT_UID_WANT" ] || problem "$_p is not owned by root"
+    case "$(st '%Sp' "$P$_p")" in ?????w????|????????w?) problem "$_p is writable by its group or others";; esac
+  done
+}
+
+# A path that exists must be as setup would make it. Sets NODE to missing or ok.
+NODE=missing
+node() { # path kind owner:group mode
+  NODE=missing
+  [ -e "$1" ] || [ -L "$1" ] || return 0
+  if [ -L "$1" ]; then problem "${1#"$P"} is a link"; NODE=bad; return 0; fi
+  NODE=ok
+  _have="$(st '%Su:%Sg' "$1") $(st '%Mp%Lp' "$1")"
+  [ "$_have" = "$3 $4" ] || { problem "${1#"$P"} is $_have, setup makes it $3 $4"; NODE=bad; }
+  case "$2" in d) [ -d "$1" ] || { problem "${1#"$P"} is not a folder"; NODE=bad; } ;; f) [ -f "$1" ] || { problem "${1#"$P"} is not a plain file"; NODE=bad; } ;; esac
+}
+
+dattr() { "$DSCL" . -read "$1" "$2" 2>/dev/null | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/^[^:]*: *//; s/ *$//'; }
+dnames() { "$DSCL" . -read "$1" 2>/dev/null | /usr/bin/sed -n 's/^\([A-Za-z0-9:_.-]*\):.*/\1/p'; }
+dexists() { "$DSCL" . -read "$1" RecordName >/dev/null 2>&1; }
+
+USER_REC=/Users/$USER_NAME
+GROUP_REC=/Groups/$USER_NAME
+# (RealName=LABEL: the word LABEL stands for the real name, which has a space; the loops below swap it in.)
+USER_ATTRS="UniqueID=$ID PrimaryGroupID=$ID UserShell=/usr/bin/false NFSHomeDirectory=/private/var/hecate-check/home RealName=LABEL Password=* IsHidden=1"
+GROUP_ATTRS="PrimaryGroupID=$ID Password=* RealName=LABEL"
+USER_ALLOWED=" RecordName RecordType UniqueID PrimaryGroupID UserShell NFSHomeDirectory RealName Password IsHidden GeneratedUID AppleMetaNodeLocation "
+GROUP_ALLOWED=" RecordName RecordType PrimaryGroupID Password RealName GeneratedUID AppleMetaNodeLocation "
+
+# Records: uid and gid 460 free or ours, and ours holds exactly the attributes setup sets.
+for kind in Users Groups; do
+  field=UniqueID; [ "$kind" = Groups ] && field=PrimaryGroupID
+  taken=$("$DSCL" . -list "/$kind" "$field" 2>/dev/null | /usr/bin/awk -v id="$ID" '$2 == id {print $1}')
+  for t in $taken; do [ "$t" = "$USER_NAME" ] || problem "$field $ID is taken by $t"; done
+done
+USER_EXISTS=0; GROUP_EXISTS=0
+if dexists "$USER_REC"; then
+  USER_EXISTS=1
+  for n in $(dnames "$USER_REC"); do case "$USER_ALLOWED" in *" $n "*) ;; *) problem "the user $USER_NAME has an attribute setup did not set: $n";; esac; done
+  for kv in $USER_ATTRS; do
+    k=${kv%%=*}; want=${kv#*=}
+    [ "$k" = RealName ] && want=$LABEL
+    have=$(dattr "$USER_REC" "$k")
+    [ -z "$have" ] || [ "$have" = "$want" ] || problem "the user $USER_NAME has $k=$have (setup sets $want)"
+  done
+fi
+if dexists "$GROUP_REC"; then
+  GROUP_EXISTS=1
+  for n in $(dnames "$GROUP_REC"); do case "$GROUP_ALLOWED" in *" $n "*) ;; *) problem "the group $USER_NAME has an attribute setup did not set: $n";; esac; done
+  for kv in $GROUP_ATTRS; do
+    k=${kv%%=*}; want=${kv#*=}
+    [ "$k" = RealName ] && want=$LABEL
+    have=$(dattr "$GROUP_REC" "$k")
+    [ -z "$have" ] || [ "$have" = "$want" ] || problem "the group $USER_NAME has $k=$have (setup sets $want)"
+  done
+fi
+
+# The path chain and what is already on disk.
+for p in "$LIBEXEC" "$LIBEXEC/run" "$LIBEXEC/check.sb" "$LIBEXEC/config" "$HC_ROOT"; do chain_check "$p"; done
+node "$LIBEXEC_PARENT" d root:wheel 0755; PARENT_STATE=$NODE
+node "$LIBEXEC" d root:wheel 0755; LIBEXEC_STATE=$NODE
+node "$LIBEXEC/run" f root:wheel 0755; RUN_STATE=$NODE
+node "$LIBEXEC/check.sb" f root:wheel 0644; PROFILE_STATE=$NODE
+node "$LIBEXEC/config" f root:wheel 0644; CONFIG_STATE=$NODE
+node "$HC_ROOT" d root:wheel 0755; ROOT_STATE=$NODE
+node "$HC_ROOT/inbox" d "$OWNER:$USER_NAME" 2750; INBOX_STATE=$NODE
+node "$HC_ROOT/home" d "$USER_NAME:$USER_NAME" 0700; HOME_STATE=$NODE
+node "$HC_ROOT/home/results" d "$USER_NAME:$USER_NAME" 0700; RESULTS_STATE=$NODE
+node "$HC_ROOT/home/work" d "$USER_NAME:$USER_NAME" 0700; WORK_STATE=$NODE
+node "$SUDOERS_FILE" f root:wheel 0440; SUDOERS_STATE=$NODE
+# The ACL on the checks user's home: nothing but the owner's entry.
+HOME_ACL=0
+if [ -d "$HC_ROOT/home" ]; then
+  acls=$(/bin/ls -lde "$HC_ROOT/home" 2>/dev/null | /usr/bin/sed -n 's/^ *[0-9]*: *//p')
+  if [ -n "$acls" ]; then
+    n=$(printf '%s\n' "$acls" | /usr/bin/wc -l | /usr/bin/tr -d ' ')
+    [ "$n" = 1 ] && printf '%s\n' "$acls" | /usr/bin/grep -q "^user:$OWNER " && HOME_ACL=1 || problem "the checks user's home has an ACL other than yours"
+  fi
+fi
+
+same() { [ -f "$2" ] && /usr/bin/cmp -s "$1" "$2"; }
+differs() { # label state source installed
+  [ "$2" = ok ] || return 0
+  same "$3" "$4" || { [ "$UPDATE" = 1 ] || problem "the installed $1 is not this repo's version (run again with --update to replace it)"; }
+}
+differs "wrapper" "$RUN_STATE" "$SRC_RUN" "$LIBEXEC/run"
+differs "sandbox profile" "$PROFILE_STATE" "$SRC_PROFILE" "$LIBEXEC/check.sb"
+if [ "$SUDOERS_STATE" = ok ]; then
+  [ "$(/bin/cat "$SUDOERS_FILE" 2>/dev/null)" = "$SUDOERS_TEXT" ] || [ "$UPDATE" = 1 ] || problem "the installed sudoers file is not what setup writes (run again with --update to replace it)"
+fi
+
+# sudoers: includedir present, and no other file there mentions the user or the wrapper (root-only reads).
+if [ "$DRY" = 1 ] && [ ! -r "$P/private/etc/sudoers" ]; then
+  note "not checked in a dry run (needs root to read): that /etc/sudoers has the #includedir /private/etc/sudoers.d line, and that no other sudoers file mentions $USER_NAME or $WRAPPER_PATH"
+else
+  if ! /usr/bin/grep -Eq '^[#@]includedir[[:space:]]+(/private)?/etc/sudoers\.d[[:space:]]*$' "$P/private/etc/sudoers" 2>/dev/null; then
+    problem "/etc/sudoers has no #includedir /private/etc/sudoers.d line (setup never edits /etc/sudoers)"
+  fi
+  others=""
+  for f in "$P/private/etc/sudoers" "$P"/private/etc/sudoers.d/*; do
+    [ -f "$f" ] || continue
+    [ "$f" = "$SUDOERS_FILE" ] && continue
+    if /usr/bin/grep -Eqi -e "$USER_NAME" -e "hecate-check" "$f" 2>/dev/null; then others="$others $f"; fi
+  done
+  [ -z "$others" ] || problem "another sudoers file mentions $USER_NAME or the wrapper:$others"
+fi
+
+# Xcode: selected in a root-owned /Applications/*.app, licence accepted, first launch done.
+DEV=$("$XCODE_SELECT" -p 2>/dev/null)
+case "$DEV" in
+  /Applications/*.app/Contents/Developer)
+    app=${DEV%/Contents/Developer}
+    [ "$(st '%u' "$P$app")" = 0 ] || [ -n "$P" ] || problem "$app is not owned by root"
+    ;;
+  *) problem "xcode-select points at '${DEV:-nothing}', not into a root-owned /Applications/*.app" ;;
+esac
+LICENSE=$("$DEFAULTS" read /Library/Preferences/com.apple.dt.Xcode IDEXcodeVersionForAgreedToGMLicense 2>/dev/null)
+[ -n "$LICENSE" ] || problem "the Xcode licence has not been accepted (sudo xcodebuild -license)"
+if [ "$DRY" = 1 ]; then
+  note "not run in a dry run: xcodebuild -checkFirstLaunchStatus (the real run refuses unless it exits 0)"
+elif ! /usr/bin/xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
+  problem "Xcode's first launch is not done (sudo xcodebuild -runFirstLaunch)"
+fi
+
+# The digest of what is about to run as root.
+if [ "$DRY" = 0 ]; then
+  [ -n "$EXPECT" ] || problem "no --expect <digest>: run the dry run, read it, and pass the digest it prints"
+  [ -z "$EXPECT" ] || [ "$EXPECT" = "$DIGEST" ] || problem "the files in $REPO_DIR changed since the dry run (digest $DIGEST, expected $EXPECT)"
+fi
+
+echo "Hecate checks user: setup$([ "$DRY" = 1 ] && echo ' (dry run: nothing is changed)')"
+echo "  owner:        $OWNER (uid $OWNER_UID), home $OWNER_HOME"
+echo "  checks user:  $USER_NAME, uid and gid $ID, hidden, no password, shell /usr/bin/false"
+echo "  files from:   $REPO_DIR"
+echo "  digest:       $DIGEST"
+if [ -n "$NOTES" ]; then echo "Notes:$NOTES"; fi
+if [ -n "$PROBLEMS" ]; then
+  echo "REFUSED. Nothing was changed. Fix these first:$PROBLEMS"
+  exit 1
+fi
+echo "Preflight passed."
+echo
+
+# ------------------------------------------------------------------ the plan
+put_file() { # destination mode text-variable-name source-file
+  _dest=$1; _mode=$2; _name=$3; _src=${4:-}
+  if [ -n "$_src" ]; then
+    [ -f "$_dest" ] && /usr/bin/cmp -s "$_src" "$_dest" && { echo "  ok: ${_dest#"$P"} is already this repo's"; return 0; }
+    act /usr/bin/install -o root -g wheel -m "$_mode" "$_src" "$_dest.new"
+    act /bin/mv -f "$_dest.new" "$_dest"
+    return 0
+  fi
+  eval "_text=\$$_name"
+  if [ -f "$_dest" ] && [ "$(/bin/cat "$_dest")" = "$_text" ]; then echo "  ok: ${_dest#"$P"} is already as setup writes it"; return 0; fi
+  if [ "$DRY" = 1 ]; then
+    CHANGES=$((CHANGES + 1))
+    printf '  would write %s (root:wheel %s) with exactly:\n' "${_dest#"$P"}" "$_mode"
+    printf '%s\n' "$_text" | /usr/bin/sed 's/^/      | /'
+  else
+    # BEGIN REAL-ONLY (reached only when DRY is 0)
+    _tmp=$(/usr/bin/mktemp "$_dest.new.XXXXXX") || exit 1
+    printf '%s\n' "$_text" > "$_tmp"
+    act /usr/sbin/chown root:wheel "$_tmp"
+    act /bin/chmod "$_mode" "$_tmp"
+    act /bin/mv -f "$_tmp" "$_dest"
+    # END REAL-ONLY
+  fi
+}
+
+echo "1. The group and the user (dscl, not sysadminctl: exact attributes, mirrored by uninstall)"
+if [ "$GROUP_EXISTS" = 0 ]; then act "$DSCL" . -create "$GROUP_REC"; fi
+for kv in $GROUP_ATTRS; do
+  k=${kv%%=*}; want=${kv#*=}; [ "$k" = RealName ] && want=$LABEL
+  [ "$(dattr "$GROUP_REC" "$k")" = "$want" ] && [ "$GROUP_EXISTS" = 1 ] || act "$DSCL" . -create "$GROUP_REC" "$k" "$want"
+done
+if [ "$USER_EXISTS" = 0 ]; then act "$DSCL" . -create "$USER_REC"; fi
+for kv in $USER_ATTRS; do
+  k=${kv%%=*}; want=${kv#*=}; [ "$k" = RealName ] && want=$LABEL
+  [ "$(dattr "$USER_REC" "$k")" = "$want" ] && [ "$USER_EXISTS" = 1 ] || act "$DSCL" . -create "$USER_REC" "$k" "$want"
+done
+
+echo "2. The checks user's folders"
+if [ "$ROOT_STATE" = missing ]; then act /usr/bin/install -d -o root -g wheel -m 0755 "$HC_ROOT"; else echo "  ok: ${HC_ROOT#"$P"}"; fi
+if [ "$INBOX_STATE" = missing ]; then
+  act /bin/mkdir "$HC_ROOT/inbox"
+  act /usr/sbin/chown "$OWNER:$USER_NAME" "$HC_ROOT/inbox"
+  act /bin/chmod 2750 "$HC_ROOT/inbox"
+else echo "  ok: ${HC_ROOT#"$P"}/inbox"; fi
+if [ "$HOME_STATE" = missing ]; then
+  act /bin/mkdir "$HC_ROOT/home"
+  act /usr/sbin/chown "$USER_NAME:$USER_NAME" "$HC_ROOT/home"
+  act /bin/chmod 0700 "$HC_ROOT/home"
+else echo "  ok: ${HC_ROOT#"$P"}/home"; fi
+if [ "$HOME_ACL" = 0 ]; then
+  act /bin/chmod +a "user:$OWNER allow list,search,read,readattr,readextattr,readsecurity,delete,delete_child,file_inherit,directory_inherit" "$HC_ROOT/home"
+else echo "  ok: the ACL on home"; fi
+for d in results work; do
+  eval "_st=\$$(printf %s "$d" | /usr/bin/tr a-z A-Z)_STATE"
+  if [ "$_st" = missing ]; then
+    act /bin/mkdir "$HC_ROOT/home/$d"
+    act /usr/sbin/chown "$USER_NAME:$USER_NAME" "$HC_ROOT/home/$d"
+    act /bin/chmod 0700 "$HC_ROOT/home/$d"
+  else echo "  ok: ${HC_ROOT#"$P"}/home/$d"; fi
+done
+
+echo "3. The wrapper, its sandbox profile and its config (root:wheel, nobody else can write them)"
+if [ "$PARENT_STATE" = missing ]; then
+  act /usr/bin/install -d -o root -g wheel -m 0755 "$LIBEXEC_PARENT"
+  CREATED_PARENT=1
+else CREATED_PARENT=0; fi
+if [ "$LIBEXEC_STATE" = missing ]; then act /usr/bin/install -d -o root -g wheel -m 0755 "$LIBEXEC"; else echo "  ok: ${LIBEXEC#"$P"}"; fi
+put_file "$LIBEXEC/run" 0755 "" "$SRC_RUN"
+put_file "$LIBEXEC/check.sb" 0644 "" "$SRC_PROFILE"
+put_file "$LIBEXEC/config" 0644 CONFIG_TEXT
+if [ "$CREATED_PARENT" = 1 ]; then
+  act /usr/bin/install -o root -g wheel -m 0644 /dev/null "$LIBEXEC/created-parent"
+fi
+
+echo "4. The sudoers rule: one fixed wrapper, run as $USER_NAME only, no arguments, no password"
+if [ "$DRY" = 1 ]; then
+  put_file "$SUDOERS_FILE" 0440 SUDOERS_TEXT
+  echo "     (the real run checks the file with visudo -cf before it is moved into place)"
+else
+  if [ "$SUDOERS_STATE" = ok ] && [ "$(/bin/cat "$SUDOERS_FILE")" = "$SUDOERS_TEXT" ]; then
+    echo "  ok: ${SUDOERS_FILE#"$P"}"
+  else
+    # BEGIN REAL-ONLY (reached only when DRY is 0)
+    STAGE=$(/usr/bin/mktemp /private/var/root/hecate-sudoers.XXXXXX) || exit 1
+    printf '%s\n' "$SUDOERS_TEXT" > "$STAGE"
+    act /usr/sbin/chown root:wheel "$STAGE"
+    act /bin/chmod 0440 "$STAGE"
+    /usr/sbin/visudo -cf "$STAGE" >/dev/null || { /bin/rm -f "$STAGE"; echo "setup: visudo refused the staged sudoers file; nothing was installed" >&2; exit 1; }
+    # A name with a dot is skipped by #includedir, so the file is inert until the final rename.
+    act /bin/cp "$STAGE" "$SUDOERS_FILE.new"
+    act /bin/mv -f "$SUDOERS_FILE.new" "$SUDOERS_FILE"
+    /bin/rm -f "$STAGE"
+    /usr/sbin/visudo -c >/dev/null || { echo "setup: visudo -c now fails with the new file; removing it" >&2; /bin/rm -f "$SUDOERS_FILE"; exit 1; }
+    # END REAL-ONLY
+  fi
+fi
+
+echo "5. Checks afterwards"
+if [ "$DRY" = 1 ]; then
+  echo "  would check: id $USER_NAME shows uid $ID, gid $ID and no other group"
+  echo "  would check: dsmemberutil checkmembership says $USER_NAME is not a member of staff, admin or _developer"
+  echo "  would check: sudo -l -U $OWNER lists exactly one new NOPASSWD rule, the one above"
+  echo "  would run a self-test job through the real path (sudo -u $OWNER sudo -n -u $USER_NAME $WRAPPER_PATH): swift --version, a write in its own temp folder, a read of $OWNER_HOME that must fail"
+  echo "  would run a second job and send SIGTERM to its sudo, then check no process of $USER_NAME is left"
+else
+  # BEGIN REAL-ONLY (reached only when DRY is 0)
+  FAILED=0
+  ok() { echo "  PASS: $1"; }
+  bad() { echo "  FAIL: $1"; FAILED=1; }
+  idout=$(/usr/bin/id "$USER_NAME" 2>&1)
+  case "$idout" in "uid=$ID($USER_NAME) gid=$ID($USER_NAME) groups=$ID($USER_NAME)"*) ok "id: $idout" ;; *) bad "id $USER_NAME says: $idout" ;; esac
+  for g in staff admin _developer; do
+    /usr/sbin/dsmemberutil checkmembership -U "$USER_NAME" -G "$g" 2>&1 | /usr/bin/grep -q "not a member" && ok "not a member of $g" || bad "$USER_NAME is (or may be) a member of $g"
+  done
+  rules=$(/usr/bin/sudo -l -U "$OWNER" 2>&1 | /usr/bin/grep -c "hecate-check")
+  nopw=$(/usr/bin/sudo -l -U "$OWNER" 2>&1 | /usr/bin/grep -c "NOPASSWD")
+  [ "$rules" -ge 1 ] && ok "sudo -l -U $OWNER names the wrapper ($rules lines; NOPASSWD lines in all: $nopw: compare with what you had before)" || bad "sudo -l -U $OWNER does not show the wrapper"
+  JID=$(/usr/bin/uuidgen | /usr/bin/tr 'A-Z' 'a-z')
+  mkjob() { # id command
+    _j=$HC_ROOT/inbox/$1
+    /bin/mkdir "$_j" "$_j/tree" && printf 'x\n' > "$_j/tree/a.txt"
+    printf '{"v":1,"command":%s,"timeoutSec":120,"hubPort":1,"shots":false}\n' "$2" > "$_j/job.json"
+    /usr/sbin/chown -R "$OWNER:$USER_NAME" "$_j"
+    /bin/chmod 0750 "$_j"
+    /bin/chmod -R g+rX "$_j"
+  }
+  mkjob "$JID" '"/usr/bin/swift --version >/dev/null && echo ok > \"$TMPDIR/t\" && ! /bin/ls \"'"$OWNER_HOME"'\" >/dev/null 2>&1"'
+  out=$(printf '%s' "$JID" | /usr/bin/sudo -u "$OWNER" /usr/bin/sudo -n -u "$USER_NAME" -- "$WRAPPER_PATH" 2>&1); code=$?
+  res=$(/bin/cat "$HC_ROOT/home/results/$JID" 2>/dev/null)
+  [ "$code" = 0 ] && [ "$res" = "ran 0" ] && ok "self-test job ran as $USER_NAME in the sandbox" || bad "self-test job: exit $code, result '$res': $out"
+  /bin/rm -rf "$HC_ROOT/inbox/$JID" "$HC_ROOT/home/work/$JID" "$HC_ROOT/home/results/$JID"
+  JID2=$(/usr/bin/uuidgen | /usr/bin/tr 'A-Z' 'a-z')
+  mkjob "$JID2" '"/bin/sleep 120"'
+  ( printf '%s' "$JID2" | /usr/bin/sudo -u "$OWNER" /usr/bin/sudo -n -u "$USER_NAME" -- "$WRAPPER_PATH" >/dev/null 2>&1 ) &
+  /bin/sleep 4
+  for p in $(/usr/bin/pgrep -f "^/usr/bin/sudo -n -u $USER_NAME"); do /bin/kill -TERM "$p"; done
+  /bin/sleep 5
+  left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
+  [ -z "$left" ] && ok "SIGTERM to sudo ended the run and left no process of $USER_NAME" || bad "processes of $USER_NAME left after SIGTERM: $left"
+  /bin/rm -rf "$HC_ROOT/inbox/$JID2" "$HC_ROOT/home/work/$JID2" "$HC_ROOT/home/results/$JID2"
+  wait
+  if [ "$FAILED" = 1 ]; then echo "Installed, but a check failed: Hecate will keep saying 'check cannot run here yet' until it is fixed. Uninstall: sudo /bin/sh $REPO_DIR/uninstall"; exit 1; fi
+  # END REAL-ONLY
+fi
+
+echo
+if [ "$CHANGES" = 0 ]; then echo "Nothing to do: everything is already as setup makes it."; fi
+if [ "$DRY" = 1 ]; then
+  echo "Dry run only: nothing was changed. To set up exactly this:"
+  echo "  sudo /bin/sh $REPO_DIR/setup --expect $DIGEST"
+else
+  echo "Done."
+fi

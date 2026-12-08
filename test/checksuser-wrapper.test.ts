@@ -1,0 +1,433 @@
+// The checks user's wrapper (checks-user/run), run as the person running the test, against temp folders, through a
+// variant whose PATHS block is replaced (test/checksuser-rig.ts). No sudo, no other user, no system folder; the
+// process sweep is aimed at a uid nobody has, or at a stand-in `ps` that lists only the test's own marked children.
+// Every fail-closed case must end with the command NOT run (a marker file it would write stays absent) and with
+// "cannot" or "refused" in the result file, never "ran".
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, openSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { RUN_SOURCE, SOURCE, mkJob, psStub, resultOf, rig, runWrapper, startWrapper, variantText } from "./checksuser-rig.ts";
+
+const source = readFileSync(RUN_SOURCE, "utf8");
+
+/** Whether any job's command ran: each one in these tests would write ran.txt in its own copy of the tree. (Writes outside it are refused by the sandbox, so no other marker would prove anything.) */
+const ran = (r: { root: string }): boolean => {
+  const work = join(r.root, "home", "work");
+  return readdirSync(work).some((d) => existsSync(join(work, d, "src", "ran.txt")));
+};
+
+test("the repo's wrapper holds the real values, reads nothing from the environment and sources nothing", () => {
+  for (const line of ["HC_ROOT=/private/var/hecate-check", "HC_LIBEXEC=/usr/local/libexec/hecate-check", "RUN_UID=460", "RUN_GID=460", "SWEEP_UID=460", "ROOT_UID=0", "CHAIN_FROM=/", "KILL=/bin/kill", "PS=/bin/ps", "FIXED_T=", "FIXED_C="]) {
+    assert.ok(source.split("\n").includes(line), line);
+  }
+  const outside = source.slice(0, source.indexOf("# --- BEGIN PATHS")) + source.slice(source.indexOf("# --- END PATHS ---"));
+  // No variable of the environment is read: PATH is set first; everything else is the script's own.
+  assert.doesNotMatch(outside, /\$\{?(HECATE|SUDO_|HOME\b|USER\b|TMPDIR|LOGNAME|SHELL)/);
+  assert.doesNotMatch(outside, /^\s*(\.|source)\s/m);
+  assert.doesNotMatch(outside, /\bjq\b|\bpython|\bnode\b|\bperl\b|\bruby\b/);
+  // Every program is named by its full /bin or /usr/bin path before the sandbox (builtins aside), and the one place the command runs is under sandbox-exec.
+  assert.equal((source.match(/-c "\$CMD"/g) ?? []).length, 1, "the command is the argument of sh -c in one place");
+  assert.equal(source.split("\n").filter((l) => !l.trim().startsWith("#") && /\bsh -c\b/.test(l)).length, 1);
+  // eval appears only where a config key (checked against a fixed list first) is assigned or read.
+  assert.deepEqual(source.split("\n").filter((l) => /\beval\b/.test(l)).map((l) => l.trim()), ['eval "$_k=\\$_v" ;;', 'eval "$_k=\\$_v" ;;', 'eval "_v=\\$$_k"; [ -n "$_v" ] || fail "config lacks $_k" 64']);
+  assert.match(source, /\/usr\/bin\/sandbox-exec -f "\$PROFILE"[^\n]*\n\s*\/bin\/sh -c "\$CMD"/);
+  // The variant differs from the file only inside the PATHS block.
+  const v = variantText({ HC_ROOT: "/x" });
+  assert.equal(v.slice(v.indexOf("# --- END PATHS ---")), source.slice(source.indexOf("# --- END PATHS ---")));
+});
+
+test("runs the command in the sandbox, in a clean environment, in a copy of the tree, and reports its exit code", () => {
+  const r = rig();
+  try {
+    writeFileSync(join(r.temp, "left-over"), "x"); // an earlier run's file in its temp folder
+    const probe = join(r.base, "probe");
+    const id = mkJob(r, {
+      files: { "a.txt": "hello\n", "sub/b.txt": "b\n" },
+      links: { link: "/etc/hosts" },
+      command: [
+        "echo out; echo err >&2",
+        'test "$USER" = _hecatecheck && test "$HECATE_SESSION" = 1 && test -z "${LEAK:-}" || echo BADENV',
+        'case "$HOME" in */work/*/home) ;; *) echo BADHOME;; esac',
+        "test -L link || echo NOTALINK",
+        "echo w > written.txt",
+        '/bin/ls "$INBOX_PATH" >/dev/null 2>&1 && echo INBOX_READABLE',
+        `{ echo no > ${probe}; } 2>/dev/null && echo WROTE_OUTSIDE`,
+        "exit 3",
+      ].join("\n").replace("$INBOX_PATH", join(r.root, "inbox")),
+    });
+    const res = runWrapper(r, id, { env: { LEAK: "yes" } });
+    assert.equal(res.code, 3, res.err);
+    assert.equal(res.out, "out\n");
+    assert.equal(res.err, "err\n");
+    assert.equal(resultOf(r, id), "ran 3");
+    assert.ok(!existsSync(probe));
+    assert.ok(existsSync(join(r.root, "home", "work", id, "src", "written.txt")));
+    assert.equal(readFileSync(join(r.root, "home", "work", id, "src", "sub", "b.txt"), "utf8"), "b\n");
+    assert.ok(lstatSync(join(r.root, "home", "work", id, "src", "link")).isSymbolicLink());
+    assert.ok(!existsSync(join(r.temp, "left-over")), "its temp folder is emptied first");
+    // Only the copy was written: the inbox tree is as it was.
+    assert.ok(!existsSync(join(r.root, "inbox", id, "tree", "written.txt")));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("refuses when stdin, stdout or stderr is a terminal (exit 64), before it reads anything", () => {
+  const r = rig();
+  try {
+    const id = mkJob(r, { command: `echo x > ran.txt` });
+    // Each in turn: the other two are files or pipes. `script` gives the shell a pseudo-terminal, headless.
+    const cases: [string, string][] = [
+      ["stdin", `/bin/sh ${r.runPath} >/dev/null 2>&1; echo EXIT=$?`],
+      ["stdout", `echo ${id} | /bin/sh ${r.runPath} 2>/dev/null; echo EXIT=$?`],
+      ["stderr", `echo ${id} | /bin/sh ${r.runPath} >/dev/null; echo EXIT=$?`],
+    ];
+    // script(1) wants a file, not a socket, on its own stdin.
+    const stdio: ["ignore" | number, "pipe", "pipe"] = [openSync("/dev/null", "r"), "pipe", "pipe"];
+    for (const [name, inner] of cases) {
+      const res = spawnSync("/usr/bin/script", ["-q", "/dev/null", "/bin/bash", "-c", inner], { encoding: "utf8", stdio, timeout: 30_000 });
+      assert.match(res.stdout, /EXIT=64/, `${name}: ${res.stdout}`);
+      assert.equal(resultOf(r, id), null, `${name}: nothing was written`);
+    }
+    assert.ok(!ran(r));
+    // The same pseudo-terminal with no terminal on the wrapper's three descriptors runs the job (the control).
+    const ok = mkJob(r, { command: "echo fine" });
+    const control = spawnSync("/usr/bin/script", ["-q", "/dev/null", "/bin/bash", "-c", `echo ${ok} | /bin/sh ${r.runPath} 2>&1 | cat; echo EXIT=\${PIPESTATUS[1]}`], { encoding: "utf8", stdio, timeout: 30_000 });
+    assert.match(control.stdout, /fine/, control.stdout);
+    assert.match(control.stdout, /EXIT=0/, control.stdout);
+    assert.equal(resultOf(r, ok), "ran 0");
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("the path-chain preflight: refuses unless every folder down to the wrapper, profile, config and root is root's and closed", () => {
+  // Root is uid 0; these temp folders are the test user's, so with the real expectation the chain is refused.
+  const notRoot = rig({ values: { ROOT_UID: "0" } });
+  try {
+    const id = mkJob(notRoot, { command: "echo x > ran.txt" });
+    const res = runWrapper(notRoot, id);
+    assert.equal(res.code, 64);
+    assert.match(res.err, /not owned by uid 0/);
+    assert.ok(!ran(notRoot));
+  } finally {
+    notRoot.cleanup();
+  }
+  const cases: [string, (r: ReturnType<typeof rig>) => void, RegExp][] = [
+    ["a group-writable libexec", (r) => chmodSync(r.libexec, 0o775), /libexec is writable by its group or others/],
+    ["a world-writable profile", (r) => chmodSync(join(r.libexec, "check.sb"), 0o666), /check\.sb is writable/],
+    ["a group-writable config", (r) => chmodSync(join(r.libexec, "config"), 0o664), /config is writable/],
+    ["a group-writable root", (r) => chmodSync(r.root, 0o775), /root is writable/],
+    ["a group-writable folder above the wrapper", (r) => chmodSync(r.base, 0o775), /(?:^|\W)hecate-cu-\S+ is writable/],
+  ];
+  for (const [name, change, why] of cases) {
+    const r = rig();
+    try {
+        const id = mkJob(r, { command: `echo x > ran.txt` });
+      change(r);
+      const res = runWrapper(r, id);
+      assert.equal(res.code, 64, name);
+      assert.match(res.err, why, name);
+      assert.ok(!ran(r), name);
+    } finally {
+      chmodSync(r.base, 0o755);
+      r.cleanup();
+    }
+  }
+  // A link where a folder or file should be.
+  const linked = rig();
+  try {
+    const real = join(linked.base, "real-run");
+    writeFileSync(real, readFileSync(linked.runPath));
+    const id = mkJob(linked);
+    // The wrapper itself is run directly, but its profile is a link.
+    const profile = join(linked.libexec, "check.sb");
+    writeFileSync(join(linked.base, "other.sb"), readFileSync(profile));
+    spawnSync("/bin/rm", [profile]);
+    symlinkSync(join(linked.base, "other.sb"), profile);
+    const res = runWrapper(linked, id);
+    assert.equal(res.code, 64);
+    assert.match(res.err, /not a plain -/);
+  } finally {
+    linked.cleanup();
+  }
+});
+
+test("takes no arguments but its own second stage, and only a uuid on stdin", () => {
+  const r = rig();
+  try {
+    mkJob(r, { command: `echo x > ran.txt` });
+    assert.equal(runWrapper(r, "../../etc/passwd").code, 64);
+    assert.equal(runWrapper(r, "not-a-uuid").code, 64);
+    assert.equal(runWrapper(r, "").code, 64);
+    assert.equal(runWrapper(r, "A".repeat(100000)).code, 64);
+    assert.equal(runWrapper(r, "00000000-0000-0000-0000-000000000000\nextra").code, 64);
+    assert.equal(runWrapper(r, "00000000-0000-0000-0000-00000000000g").code, 64);
+    assert.equal(runWrapper(r, randomId(), { args: ["--anything"] }).code, 64);
+    assert.equal(runWrapper(r, randomId(), { args: ["--locked", "../x"] }).code, 64);
+    assert.equal(runWrapper(r, randomId(), { args: ["a", "b", "c"] }).code, 64);
+    assert.ok(!ran(r));
+  } finally {
+    r.cleanup();
+  }
+});
+
+const randomId = () => crypto.randomUUID();
+
+test("refuses a job folder or job.json that is not as Hecate leaves it, and runs nothing", () => {
+  const cases: [string, (r: ReturnType<typeof rig>, id: string) => void, RegExp][] = [
+    ["a missing job folder", (r, id) => spawnSync("/bin/rm", ["-rf", join(r.root, "inbox", id)]), /missing or a link/],
+    ["a job folder that is a link", (r, id) => { spawnSync("/bin/mv", [join(r.root, "inbox", id), join(r.base, "moved")]); symlinkSync(join(r.base, "moved"), join(r.root, "inbox", id)); }, /missing or a link/],
+    ["a job folder writable by its group", (r, id) => chmodSync(join(r.root, "inbox", id), 0o770), /writable by its group/],
+    ["a job folder of another owner", (r) => writeFileSync(join(r.libexec, "config"), readFileSync(join(r.libexec, "config"), "utf8").replace(/OWNER_UID=\d+/, "OWNER_UID=1")), /not the owner's/],
+    ["a job.json that is a link", (r, id) => { const p = join(r.root, "inbox", id, "job.json"); spawnSync("/bin/mv", [p, join(r.base, "j.json")]); symlinkSync(join(r.base, "j.json"), p); }, /not a plain file/],
+    ["a job.json over 64 KB", (r, id) => writeFileSync(join(r.root, "inbox", id, "job.json"), JSON.stringify({ v: 1, command: "true", hubPort: 1, pad: "x".repeat(70000) })), /over 64 KB/],
+    ["a tree that is a link", (r, id) => { const p = join(r.root, "inbox", id, "tree"); spawnSync("/bin/mv", [p, join(r.base, "t")]); symlinkSync(join(r.base, "t"), p); }, /tree is missing or a link/],
+    ["a job that already has a result", (r, id) => writeFileSync(join(r.root, "home", "results", id), "ran 0\n"), /already has a result/],
+  ];
+  for (const [name, change, why] of cases) {
+    const r = rig();
+    try {
+        const id = mkJob(r, { command: `echo x > ran.txt` });
+      change(r, id);
+      if (name === "a job that already has a result") chmodSync(join(r.root, "home", "results", id), 0o600);
+      const res = runWrapper(r, id);
+      assert.equal(res.code, 64, `${name}: ${res.err}`);
+      assert.match(res.err, why, name);
+      assert.ok(!ran(r), name);
+    } finally {
+      r.cleanup();
+    }
+  }
+});
+
+test("caps: the size of job.json, the command, the tree's size and its number of entries", () => {
+  const cases: [string, NonNullable<Parameters<typeof mkJob>[1]>, Record<string, string>, RegExp][] = [
+    ["a command over 16 KB", { command: "echo " + "x".repeat(17000) }, {}, /over 16 KB/],
+    ["a tree over the size cap", { files: { "big.bin": "x".repeat(300_000) } }, { MAX_TREE_KB: "100" }, /size cap/],
+    ["a tree over the file cap", { files: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`f${i}.txt`, "x"])) }, { MAX_FILES: "10" }, /file cap/],
+    ["an empty command", { command: "" }, {}, /command is empty/],
+    ["a hub port out of range", { job: { hubPort: 70000 } }, {}, /out of range/],
+    ["a hub port that is text", { job: { hubPort: "1; touch /tmp/x" } }, {}, /hub port/],
+    ["no version", { job: { v: null } }, {}, /no version/],
+    ["another version", { job: { v: 2 } }, {}, /unknown version/],
+    ["a command with a control character", { command: "echo a\u0001b" }, {}, /control characters/],
+    ["job.json that is not json", { raw: "{not json" }, {}, /no version/],
+  ];
+  for (const [name, job, config, why] of cases) {
+    const r = rig({ config });
+    try {
+        const id = mkJob(r, { ...job, command: job.command === undefined ? `echo x > ran.txt` : job.command + (job.command.startsWith("echo ") && job.command.length > 16000 ? " > ran.txt" : "") });
+      const res = runWrapper(r, id);
+      assert.equal(res.code, 64, `${name}: ${res.err}`);
+      assert.match(res.err, why, name);
+      assert.ok(!ran(r), name);
+      assert.match(resultOf(r, id) ?? "", /^refused /, name);
+    } finally {
+      r.cleanup();
+    }
+  }
+});
+
+test("every field of job.json is data: nothing in one is run, put in the environment or taken as a path", () => {
+  const r = rig();
+  try {
+    const marker = join(r.base, "pwned");
+    const m = (s: string) => `$(touch ${marker})${s}\`touch ${marker}\`; touch ${marker}`;
+    const id = mkJob(r, {
+      // The command is one argument of sh -c inside the sandbox: its quotes, $, backticks and ; are the command's own.
+      command: `echo '"$HOME"' "it's" > out.txt; test -n "$HOME" && echo ok-\${HOME##*/}`,
+      job: {
+        // Fields the wrapper reads, with the wrong type: refused or ignored, never run.
+        shots: m("x"),
+        timeoutSec: m("5"),
+        // Fields it does not read: no effect at all.
+        env: { PATH: "/tmp/evil", HOME: "/tmp/evil" },
+        sandbox: false,
+        profile: "/tmp/evil.sb",
+        user: "root",
+        cwd: "/",
+        HECATE_SHOTS: m(""),
+        "$(touch x)": 1,
+      },
+    });
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 0, res.err);
+    assert.match(res.out, /^ok-home$/m);
+    assert.ok(!existsSync(marker), "nothing in job.json ran");
+    assert.equal(readFileSync(join(r.root, "home", "work", id, "src", "out.txt"), "utf8"), `"$HOME" it's\n`);
+    // shots was not a boolean, so it counts as off; timeoutSec not an integer, so the config's maximum applies.
+    assert.ok(readdirSync(join(r.root, "home", "work", id)).includes("shots"));
+    // A field that holds a shell expansion where a number is expected is refused.
+    const bad = mkJob(r, { job: { hubPort: m("") } });
+    assert.equal(runWrapper(r, bad).code, 64);
+    assert.ok(!existsSync(join(r.base, "pwned")));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("HECATE_SHOTS is the run's own shots folder when asked for, and absent when not", () => {
+  const r = rig();
+  try {
+    const a = mkJob(r, { command: 'echo "${HECATE_SHOTS:-none}"', job: { shots: true } });
+    assert.equal(runWrapper(r, a).out.trim(), join(r.root, "home", "work", a, "shots"));
+    const b = mkJob(r, { command: 'echo "${HECATE_SHOTS:-none}"' });
+    assert.equal(runWrapper(r, b).out.trim(), "none");
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("fails closed, never unsandboxed: a profile that will not apply, one that is not in force, a missing one", () => {
+  const cases: [string, string | undefined, RegExp][] = [
+    ["a profile sandbox-exec cannot apply", "(version 1) (this is not a profile", /could not apply the profile/],
+    ["a profile that does not close the inbox", "(version 1)\n(allow default)\n", /not in force/],
+    ["a profile that closes the inbox but not writes", '(version 1)\n(allow default)\n(deny file-read* (subpath (param "INBOX")))\n(deny file-write* (subpath (param "NOPE")))', /not in force|could not apply/],
+  ];
+  for (const [name, profile, why] of cases) {
+    const r = rig({ profile });
+    try {
+        const id = mkJob(r, { command: `echo x > ran.txt` });
+      const res = runWrapper(r, id);
+      assert.equal(res.code, 70, `${name}: ${res.err}`);
+      assert.match(res.err, why, name);
+      assert.match(resultOf(r, id) ?? "", /^cannot /, name);
+      assert.ok(!ran(r), name);
+    } finally {
+      r.cleanup();
+    }
+  }
+  const r = rig();
+  try {
+    const id = mkJob(r, { command: `echo x > ran.txt` });
+    spawnSync("/bin/rm", [join(r.libexec, "check.sb")]);
+    const res = runWrapper(r, id);
+    assert.notEqual(res.code, 0);
+    assert.ok(![0, 3].includes(res.code ?? 0));
+    assert.match(res.err, /check\.sb cannot be read/);
+    assert.ok(!ran(r));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("fails closed when the lock cannot be taken", async () => {
+  const r = rig({ values: { LOCK_WAIT: "1" } });
+  try {
+    const id = mkJob(r, { command: `echo x > ran.txt` });
+    const holder = (await import("node:child_process")).spawn("/usr/bin/lockf", ["-s", "-k", join(r.root, "home", ".lock"), "/bin/sleep", "8"], { stdio: "ignore" });
+    await new Promise((res) => setTimeout(res, 500));
+    const res = runWrapper(r, id);
+    holder.kill();
+    assert.equal(res.code, 70, res.err);
+    assert.match(res.err, /no lock or no result/);
+    assert.match(resultOf(r, id) ?? "", /^cannot /);
+    assert.ok(!ran(r));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("a command that does run writes ran.txt in its copy (the marker the cases above rely on)", () => {
+  const r = rig();
+  try {
+    const id = mkJob(r, { command: "echo x > ran.txt" });
+    assert.equal(runWrapper(r, id).code, 0);
+    assert.ok(ran(r));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("fails closed when a process of the checks user will not die", () => {
+  // The sweep is pointed at root's processes and the kill is a no-op: every one is "left over". Nothing is killed.
+  const r = rig({ values: { SWEEP_UID: "0", KILL: "/usr/bin/true" } });
+  try {
+    const id = mkJob(r, { command: `echo x > ran.txt` });
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 70, res.err);
+    assert.match(res.err, /would not die/);
+    assert.match(resultOf(r, id) ?? "", /^cannot /);
+    assert.ok(!ran(r));
+    assert.ok(!existsSync(join(r.root, "home", "work", id)), "nothing was copied");
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("the sweep kills what is left of an earlier run, then the run goes ahead", async () => {
+  const mark = `hecate-sweep-test-${process.pid}-${Date.now()}`;
+  const r = rig();
+  const stub = psStub(r, mark);
+  const { spawn } = await import("node:child_process");
+  const stray = spawn("/bin/sh", ["-c", "while :; do sleep 1; done", mark], { stdio: "ignore" });
+  const exited = new Promise((res) => stray.on("exit", res));
+  try {
+    writeFileSync(r.runPath, variantText({ ...r.values, PS: stub }), { mode: 0o755 });
+    const id = mkJob(r, { command: "echo ok" });
+    await new Promise((res) => setTimeout(res, 300));
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 0, res.err);
+    await Promise.race([exited, new Promise((_, rej) => setTimeout(() => rej(new Error("the stray process was not killed")), 5000))]);
+  } finally {
+    stray.kill("SIGKILL");
+    r.cleanup();
+  }
+});
+
+test("a command that outlives its timeout is killed and recorded as a timeout; the stop file ends it too", async () => {
+  const mark = `hecate-timeout-test-${process.pid}-${Date.now()}`;
+  const r = rig();
+  writeFileSync(r.runPath, variantText({ ...r.values, PS: psStub(r, mark) }), { mode: 0o755 });
+  try {
+    // A loop in a script whose name holds the mark: the stand-in `ps` finds it by that name (the real sweep takes every process of the checks user).
+    const loop = { [`loop-${mark}.sh`]: "while :; do sleep 1; done\n" };
+    const slow = mkJob(r, { files: loop, command: `/bin/sh loop-${mark}.sh`, job: { timeoutSec: 2 } });
+    const t0 = Date.now();
+    const res = runWrapper(r, slow);
+    assert.equal(res.code, 124, res.err);
+    assert.equal(resultOf(r, slow), "timeout");
+    assert.ok(Date.now() - t0 < 20_000);
+    assert.equal(spawnSync("/usr/bin/pgrep", ["-f", mark]).status, 1, "the sleep is gone");
+    // The stop file, written after the run began.
+    const stopped = mkJob(r, { files: { [`loop-${mark}b.sh`]: "while :; do sleep 1; done\n" }, command: `/bin/sh loop-${mark}b.sh` });
+    writeFileSync(r.runPath, variantText({ ...r.values, PS: psStub(r, mark + "b") }), { mode: 0o755 });
+    const w = startWrapper(r, stopped);
+    await new Promise((res) => setTimeout(res, 3000));
+    writeFileSync(join(r.root, "inbox", stopped, "stop"), "");
+    const code = await Promise.race([w.done, new Promise<number | null>((res) => setTimeout(() => res(-1), 20_000))]);
+    assert.equal(code, 130, w.output());
+    assert.equal(resultOf(r, stopped), "stopped");
+    assert.equal(spawnSync("/usr/bin/pgrep", ["-f", mark + "b"]).status, 1);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("a SIGTERM to the wrapper (what sudo relays) ends the run and everything it started", async () => {
+  const mark = `hecate-term-test-${process.pid}-${Date.now()}`;
+  const r = rig();
+  writeFileSync(r.runPath, variantText({ ...r.values, PS: psStub(r, mark) }), { mode: 0o755 });
+  try {
+    const id = mkJob(r, { files: { [`loop-${mark}.sh`]: "while :; do sleep 1; done\n" }, command: `/bin/sh loop-${mark}.sh` });
+    const w = startWrapper(r, id);
+    await new Promise((res) => setTimeout(res, 3000));
+    w.child.kill("SIGTERM");
+    const code = await Promise.race([w.done, new Promise<number | null>((res) => setTimeout(() => res(-1), 20_000))]);
+    assert.notEqual(code, -1, "the wrapper ended");
+    assert.notEqual(code, 0);
+    // (The killed shell is a zombie until the second stage, which the stand-in sweep does not reach, reaps it.)
+    for (let i = 0; i < 50 && spawnSync("/usr/bin/pgrep", ["-f", mark]).status === 0; i++) await new Promise((res) => setTimeout(res, 100));
+    assert.equal(spawnSync("/usr/bin/pgrep", ["-f", mark]).status, 1, "the loop is gone");
+    assert.doesNotMatch(resultOf(r, id) ?? "", /^ran 0/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("the installed profile is the repo's, and the repo ships the files setup installs", () => {
+  for (const f of ["run", "check.sb", "setup", "uninstall"]) assert.ok(existsSync(join(SOURCE, f)), f);
+});

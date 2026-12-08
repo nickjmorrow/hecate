@@ -151,10 +151,47 @@ A running Hecate is never replaced under it: the new build waits beside it as `.
 
 To build it yourself, change `bundleIdPrefix` in `app/App/project.yml` and set your own signing team.
 
+## Swift checks as a separate user
+
+A check that builds Swift (`swift build`, `swift test`, `xcodebuild`) can't run in the check's own sandbox: SwiftPM and Xcode write to the user's shared temp and cache folders, which the sandbox refuses. Until you install the checks user, such a check ends as "can't run here yet" and the chat is held for your OK of the exact commit, as before. Installing it is optional and changes nothing else.
+
+**What it installs** (one script, nothing resident, no daemon, no launchd job):
+
+| What | Where |
+|---|---|
+| a hidden macOS user and group `_hecatecheck`, uid and gid 460 (not in staff, admin or `_developer`; no password, shell `/usr/bin/false`; made with `dscl`) | the local directory |
+| the wrapper `run`, its Seatbelt profile `check.sb` and a `config` (root:wheel, nobody else can write them) | `/usr/local/libexec/hecate-check/` |
+| `inbox/` (yours, group `_hecatecheck`, mode 2750: Hecate leaves the checkout there) and `home/` (the checks user's, plus one ACL entry that lets you read and delete what it leaves) | `/private/var/hecate-check/` |
+| one sudoers file with two lines: `Defaults!…/run env_reset, !env_keep, !setenv` and `<you> ALL = (_hecatecheck : _hecatecheck) NOPASSWD: …/run ""` | `/private/etc/sudoers.d/hecate-check` |
+
+**Set it up** (one command; read the dry run first, it needs no sudo and changes nothing, and prints every command, both sudoers lines and a digest):
+
+```sh
+/bin/sh ~/Projects/hecate/checks-user/setup --dry-run
+sudo /bin/sh ~/Projects/hecate/checks-user/setup --expect <the digest the dry run printed>
+```
+
+Setup checks everything first and changes nothing until all of it passes: uid and gid 460 free, nothing already named `_hecatecheck` with other attributes, every folder from `/` down to the wrapper root-owned and not group- or world-writable, no other sudoers file naming the user or the wrapper, Xcode selected in a root-owned `/Applications/*.app` with its licence accepted and first launch done. It is idempotent (a second run says "nothing to do"; `--update` replaces files that differ from this repo's). Afterwards it checks `id`, that the user is in no privileged group, what `sudo -l` shows, runs one job through the real path and sends SIGTERM to a second.
+
+**Remove it** (the same order as the design: the sudoers rule first, then the user's processes, the wrapper folder, `/private/var/hecate-check`, the user's `/private/var/folders` folders, the user record, the group record):
+
+```sh
+/bin/sh ~/Projects/hecate/checks-user/uninstall --dry-run
+sudo /bin/sh ~/Projects/hecate/checks-user/uninstall --expect <the digest the dry run printed>
+```
+
+**What happens when a chat's judged check builds Swift.** Hecate checks the install first: the installed wrapper's sha256 equals this repo's `checks-user/run`, the installed profile equals the one `src/runner/checksuser.ts` generates, the config names you, and every folder on the way is root's. Anything off and the check is "can't run here yet", exactly as without the install. Otherwise it clones the frozen checkout into `inbox/<job id>/tree`, writes `job.json`, and runs `sudo -n -u _hecatecheck /usr/local/libexec/hecate-check/run` with the job id on stdin. The wrapper refuses to run with a terminal on stdin, stdout or stderr (exit 64) and takes no arguments; takes a lock (one check at a time); kills every leftover process of the checks user; copies the tree (size and file-count caps); reads `job.json` with `plutil` and treats every field as data (the command goes as one argument to `sh -c`, only inside `sandbox-exec`); proves the sandbox is in force before the command starts; runs it with a clean environment, its own HOME, temp and cache folders; and kills everything of the checks user at the end, on the timeout, on a stop from Hecate or on SIGTERM. Hecate then compares the run's copy with the frozen commit (a rewritten, removed or unreadable file fails the check), collects any screenshots and deletes the job. Stdout, stderr and the exit status come back through sudo's pipes.
+
+Each of these ends as "can't run here yet" and never as an unsandboxed run or a run as you: a wrapper whose hash differs, a missing profile, `sandbox-exec` failing to apply (or not being in force), a lock that can't be taken, a leftover process of the checks user that won't die, a job that fails the wrapper's checks (not a plain job folder of yours, `job.json` over 64 KB, a tree over the caps).
+
+**What it can and can't do.** The sandbox is today's check profile plus: writes only in the run's own folder and the checks user's own temp and cache folders; your whole home, the inbox and the checks user's home closed; localhost only, the hub's port denied. It serialises Swift checks across all projects and chats (one at a time, by the wrapper's lock and by Hecate), so a long Xcode build holds the next one. It does not do code signing (the checks user has no keychain; use `CODE_SIGNING_ALLOWED=NO`) and cannot run simulator tests (`xcodebuild test` needs services the sandbox refuses; use build-for-testing and `xcrun xctest`). SwiftPM and `xcodebuild` need `--disable-sandbox` or the project's own flags because sandboxes don't nest; remote packages can't be fetched (no network), so resolve them first. Toolchains under your own home (nvm, rustup) are not reachable; Homebrew under `/opt/homebrew` is. The checks user is a throwaway identity: even a fully abused wrapper yields code as `_hecatecheck`, never as root and never as you.
+
+Unmeasured until it is installed on a real machine: the sudo path end to end (signal relay, environment), the checks user's own `/var/folders` folders being created, `swift --version` and a real build under the profile, and `xcodebuild`.
+
 ## Tests
 
 ```sh
-npm test                                # node:test: 506 tests in 41 files
+npm test                                # node:test: 541 tests in 44 files
 npm run typecheck
 app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 226 Swift tests
 ```
@@ -177,6 +214,7 @@ src/runner/    Agent SDK sessions, inbox hooks, guard, sandbox settings, the san
 src/stub/      stand-in Anthropic Messages API for tests and demos
 src/cli.ts     bin/hecate
 src/supervisor.ts  runs the hub and runner from a copy of one commit, reloads when idle, goes back on a bad version
+checks-user/   the checks user: setup, uninstall, the wrapper and its Seatbelt profile (see "Swift checks as a separate user")
 test/          node:test suites (hub, guard, end to end)
 app/           SwiftUI app: UI package, XcodeGen project, scripts, lint rules
 design/        Juice directions, the pick, screenshots of the built app

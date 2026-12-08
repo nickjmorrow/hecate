@@ -1,0 +1,174 @@
+#!/bin/sh
+# Hecate checks user: uninstall. Removes exactly what setup made, in this order: the sudoers rule first (no new run can
+# start), every process of the checks user, the wrapper folder, the checks user's root folder (home, inbox, work), the
+# folders it owns under /private/var/folders, then the user record and the group record. Hecate then says "check cannot
+# run here yet" for Swift checks, as it did before setup. See README.md, "Swift checks as a separate user".
+#
+#   sudo /bin/sh <repo>/checks-user/uninstall --expect <digest>    remove it (the digest comes from the dry run)
+#   /bin/sh <repo>/checks-user/uninstall --dry-run                 print everything it would do; changes nothing, needs no sudo
+#
+# Refuses, and changes nothing, if either record carries an attribute setup did not set (a password, an
+# AuthenticationAuthority, extra group members) or a path is not what setup made: something else may be using it.
+
+USER_NAME=_hecatecheck
+ID=460
+LABEL="Hecate checks"
+REPO_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+
+DRY=0
+EXPECT=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --expect) shift; EXPECT=${1:-} ;;
+    *) echo "usage: uninstall [--dry-run] [--expect <digest>]" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+# Test hooks: honoured only in a dry run (which changes nothing), so a real run can never use them.
+P=""; DSCL=/usr/bin/dscl
+for _v in HC_TEST_PREFIX HC_TEST_DSCL; do
+  eval "_set=\${$_v:-}"
+  if [ -n "$_set" ]; then
+    [ "$DRY" = 1 ] || { echo "uninstall: $_v is a test setting and works only with --dry-run" >&2; exit 2; }
+  fi
+done
+if [ "$DRY" = 1 ]; then P=${HC_TEST_PREFIX:-}; DSCL=${HC_TEST_DSCL:-$DSCL}; fi
+
+HC_ROOT=$P/private/var/hecate-check
+LIBEXEC=$P/usr/local/libexec/hecate-check
+LIBEXEC_PARENT=$P/usr/local/libexec
+SUDOERS_FILE=$P/private/etc/sudoers.d/hecate-check
+FOLDERS=$P/private/var/folders
+
+PROBLEMS=""
+problem() { PROBLEMS="$PROBLEMS
+  - $1"; }
+CHANGES=0
+
+q() {
+  case "$1" in
+    ''|*[!A-Za-z0-9_./:=@%+,-]*) printf "'%s'" "$(printf '%s' "$1" | /usr/bin/sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+# What is printed for a command: the real tool names and paths (a test's stand-ins and prefix are not shown).
+show() {
+  _s=""
+  for _a in "$@"; do
+    case "$_a" in "$DSCL") _a=/usr/bin/dscl;; esac
+    [ -z "$P" ] || _a=${_a#"$P"}
+    _s="$_s $(q "$_a")"
+  done
+  printf '%s' "${_s# }"
+}
+act() {
+  CHANGES=$((CHANGES + 1))
+  if [ "$DRY" = 1 ]; then
+    printf '  would run: %s\n' "$(show "$@")"
+  else
+    printf '  run: %s\n' "$(show "$@")"
+    "$@" || { echo "uninstall: failed: $(show "$@")" >&2; exit 1; }
+  fi
+}
+
+if [ "$DRY" = 0 ]; then
+  [ "$(/usr/bin/id -u)" = 0 ] || { echo "uninstall: run it with sudo (a real run needs root; --dry-run needs none)" >&2; exit 2; }
+fi
+DIGEST=$(/bin/cat "$0" | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}')
+
+dattr() { "$DSCL" . -read "$1" "$2" 2>/dev/null | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/^[^:]*: *//; s/ *$//'; }
+dnames() { "$DSCL" . -read "$1" 2>/dev/null | /usr/bin/sed -n 's/^\([A-Za-z0-9:_.-]*\):.*/\1/p'; }
+dexists() { "$DSCL" . -read "$1" RecordName >/dev/null 2>&1; }
+
+USER_REC=/Users/$USER_NAME
+GROUP_REC=/Groups/$USER_NAME
+USER_ALLOWED=" RecordName RecordType UniqueID PrimaryGroupID UserShell NFSHomeDirectory RealName Password IsHidden GeneratedUID AppleMetaNodeLocation "
+GROUP_ALLOWED=" RecordName RecordType PrimaryGroupID Password RealName GeneratedUID AppleMetaNodeLocation "
+
+USER_EXISTS=0; GROUP_EXISTS=0
+if dexists "$USER_REC"; then
+  USER_EXISTS=1
+  for n in $(dnames "$USER_REC"); do case "$USER_ALLOWED" in *" $n "*) ;; *) problem "the user $USER_NAME has an attribute setup did not set: $n";; esac; done
+  [ "$(dattr "$USER_REC" UniqueID)" = "$ID" ] || problem "the user $USER_NAME does not have uid $ID"
+  [ "$(dattr "$USER_REC" Password)" = "*" ] || problem "the user $USER_NAME has a password set"
+fi
+if dexists "$GROUP_REC"; then
+  GROUP_EXISTS=1
+  for n in $(dnames "$GROUP_REC"); do case "$GROUP_ALLOWED" in *" $n "*) ;; *) problem "the group $USER_NAME has an attribute setup did not set: $n";; esac; done
+  [ "$(dattr "$GROUP_REC" PrimaryGroupID)" = "$ID" ] || problem "the group $USER_NAME does not have gid $ID"
+fi
+# What would be removed must be what setup made: no link, owned as setup makes it.
+for d in "$HC_ROOT" "$LIBEXEC"; do
+  if [ -L "$d" ]; then problem "${d#"$P"} is a link"; fi
+  if [ -e "$d" ] && [ -z "$P" ] && [ "$(/usr/bin/stat -f '%Su' "$d")" != root ]; then problem "${d#"$P"} is not owned by root"; fi
+done
+if [ "$DRY" = 0 ]; then
+  [ -n "$EXPECT" ] || problem "no --expect <digest>: run the dry run, read it, and pass the digest it prints"
+  [ -z "$EXPECT" ] || [ "$EXPECT" = "$DIGEST" ] || problem "this script changed since the dry run (digest $DIGEST, expected $EXPECT)"
+fi
+
+echo "Hecate checks user: uninstall$([ "$DRY" = 1 ] && echo ' (dry run: nothing is changed)')"
+echo "  digest:       $DIGEST"
+if [ -n "$PROBLEMS" ]; then
+  echo "REFUSED. Nothing was changed. Look at these first:$PROBLEMS"
+  exit 1
+fi
+echo "Preflight passed."
+echo
+
+echo "1. The sudoers rule (first, so no new run can start)"
+if [ -e "$SUDOERS_FILE" ]; then
+  act /bin/rm -f "$SUDOERS_FILE"
+  if [ "$DRY" = 1 ]; then
+    echo "  would run: /usr/sbin/visudo -c"
+  else
+    # BEGIN REAL-ONLY (reached only when DRY is 0)
+    /usr/sbin/visudo -c >/dev/null || { echo "uninstall: visudo -c fails after removing the rule; look at /etc/sudoers.d" >&2; exit 1; }
+    # END REAL-ONLY
+  fi
+else echo "  ok: ${SUDOERS_FILE#"$P"} is already gone"; fi
+
+echo "2. Every process of $USER_NAME"
+if [ "$USER_EXISTS" = 1 ] || [ "$DRY" = 1 ]; then
+  left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
+  if [ "$DRY" = 1 ]; then
+    if [ -n "$left" ]; then echo "  would run: /usr/bin/pkill -9 -U $ID"; else echo "  ok: none running (the real run still sweeps once)"; fi
+  else
+    # BEGIN REAL-ONLY (reached only when DRY is 0)
+    echo "  run: /usr/bin/pkill -9 -U $ID"
+    /usr/bin/pkill -9 -U "$ID" || true
+    # END REAL-ONLY
+  fi
+fi
+
+echo "3. The wrapper folder"
+if [ -d "$LIBEXEC" ]; then
+  had_marker=0; [ -e "$LIBEXEC/created-parent" ] && had_marker=1
+  act /bin/rm -rf "$LIBEXEC"
+  if [ "$had_marker" = 1 ]; then act /bin/rmdir "$LIBEXEC_PARENT"; fi
+else echo "  ok: ${LIBEXEC#"$P"} is already gone"; fi
+
+echo "4. The checks user's root folder (home, inbox, work, results)"
+if [ -d "$HC_ROOT" ]; then act /bin/rm -rf "$HC_ROOT"; else echo "  ok: ${HC_ROOT#"$P"} is already gone"; fi
+
+echo "5. The folders $USER_NAME owns under /private/var/folders"
+mine=""
+if [ -d "$FOLDERS" ]; then mine=$(/usr/bin/find "$FOLDERS" -mindepth 2 -maxdepth 3 -type d -user "$ID" -prune 2>/dev/null); fi
+if [ -n "$mine" ]; then
+  for d in $mine; do act /bin/rm -rf "$d"; done
+else echo "  ok: none"; fi
+
+echo "6. The user record, then the group record"
+if [ "$USER_EXISTS" = 1 ]; then act "$DSCL" . -delete "$USER_REC"; else echo "  ok: no user record"; fi
+if [ "$GROUP_EXISTS" = 1 ]; then act "$DSCL" . -delete "$GROUP_REC"; else echo "  ok: no group record"; fi
+
+echo
+if [ "$CHANGES" = 0 ]; then echo "Nothing to do: the checks user is not installed."; fi
+if [ "$DRY" = 1 ]; then
+  echo "Dry run only: nothing was changed. To remove exactly this:"
+  echo "  sudo /bin/sh $REPO_DIR/uninstall --expect $DIGEST"
+else
+  echo "Done. Hecate will say 'check cannot run here yet' for Swift checks."
+fi

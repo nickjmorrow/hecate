@@ -1,0 +1,304 @@
+#!/bin/sh
+# Hecate checks user: the one program sudo lets the owner run as _hecatecheck (see README, "Swift checks as a
+# separate user"). Installed root-owned at /usr/local/libexec/hecate-check/run; Hecate compares its sha256 with this
+# file's before every use.
+#
+# Rules this script keeps, in order:
+#  - It reads nothing from its environment and takes no arguments from the owner (sudoers allows none). The one
+#    argument it has, `--locked <id>`, is its own second stage, started by itself under the lock.
+#  - It refuses to run if any of stdin, stdout or stderr is a terminal (exit 64), before it reads anything.
+#  - Before the sandbox it uses only /bin and /usr/bin tools by full path. job.json is read by plutil (a parser that
+#    runs nothing); every field is data: checked for shape and size, never evaluated, never put in a command line
+#    except as ONE argument to `sh -c`, which only ever runs inside sandbox-exec.
+#  - Every failure ends as a result file the owner's Hecate reads ("refused ..." or "cannot ...") and never as a run
+#    without the sandbox or as the owner. Only "ran <code>" means the command ran.
+# Result file: <root>/home/results/<id>. Exit codes: the command's own after "ran", 64 refused, 70 cannot run,
+# 124 timed out, 130 stopped.
+
+# --- BEGIN PATHS: the only lines a test may replace (test/checksuser-wrapper.test.ts builds a variant from them). ---
+HC_ROOT=/private/var/hecate-check
+HC_LIBEXEC=/usr/local/libexec/hecate-check
+RUN_UID=460
+RUN_GID=460
+SWEEP_UID=460
+ROOT_UID=0
+CHAIN_FROM=/
+KILL=/bin/kill
+PS=/bin/ps
+LOCK_WAIT=900
+FIXED_T=
+FIXED_C=
+# --- END PATHS ---
+
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+_nl='
+'
+IFS=" $(printf '\t')$_nl"
+unset ENV BASH_ENV CDPATH GLOBIGNORE
+umask 077
+set -u
+
+fail() { echo "hecate-check: $1" >&2; exit "${2:-64}"; }
+
+# 1. No terminal on any of fd 0, 1, 2 (a terminal could receive injected input through a tty ioctl).
+if [ -t 0 ] || [ -t 1 ] || [ -t 2 ]; then fail "refusing to run with a terminal on stdin, stdout or stderr" 64; fi
+
+# 2. Who runs this.
+[ "$(/usr/bin/id -u)" = "$RUN_UID" ] || fail "not running as uid $RUN_UID" 64
+[ "$(/usr/bin/id -g)" = "$RUN_GID" ] || fail "not running with gid $RUN_GID" 64
+
+# 3. The path chain: every directory from / down to this program's own directory and files, and to the root folder, is
+# a real directory owned by root and not writable by its group or others. (The program, profile and config are files.)
+WHY=
+node_ok() { # path, kind (d or -)
+  _s=$(/usr/bin/stat -f '%u %Sp' "$1" 2>/dev/null) || { WHY="$1 cannot be read"; return 1; }
+  _u=${_s%% *}; _m=${_s#* }
+  case "$_m" in "$2"*) ;; *) WHY="$1 is not a plain ${2}"; return 1;; esac
+  [ "$_u" = "$ROOT_UID" ] || { WHY="$1 is not owned by uid $ROOT_UID"; return 1; }
+  case "$_m" in ?????w????|????????w?) WHY="$1 is writable by its group or others"; return 1;; esac
+  return 0
+}
+under() { [ "$CHAIN_FROM" = / ] && return 0; case "$1/" in "$CHAIN_FROM"/*) return 0;; esac; return 1; }
+chain_ok() { # path, kind of its last part
+  _p=""; _rest=${1#/}
+  if [ "$CHAIN_FROM" = / ]; then node_ok / d || return 1; fi
+  while [ -n "$_rest" ]; do
+    case "$_rest" in */*) _c=${_rest%%/*}; _rest=${_rest#*/};; *) _c=$_rest; _rest="";; esac
+    _p="$_p/$_c"
+    under "$_p" || continue
+    if [ -z "$_rest" ]; then node_ok "$_p" "$2" || return 1; else node_ok "$_p" d || return 1; fi
+  done
+  return 0
+}
+chain_ok "$HC_LIBEXEC" d || fail "$WHY" 64
+chain_ok "$HC_LIBEXEC/run" - || fail "$WHY" 64
+chain_ok "$HC_LIBEXEC/check.sb" - || fail "$WHY" 64
+chain_ok "$HC_LIBEXEC/config" - || fail "$WHY" 64
+chain_ok "$HC_ROOT" d || fail "$WHY" 64
+
+# 4. The job id: at most 64 bytes of stdin, one uuid (or, in the second stage, its argument).
+valid_id() {
+  [ "${#1}" = 36 ] || return 1
+  case "$1" in *[!0-9a-f-]*) return 1;; esac
+  printf '%s\n' "$1" | /usr/bin/grep -Eq '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$'
+}
+STAGE=1
+if [ "$#" -eq 0 ]; then
+  ID=$(/usr/bin/head -c 64 | /usr/bin/tr -d '\n')
+elif [ "$#" -eq 2 ] && [ "$1" = "--locked" ]; then
+  STAGE=2
+  ID=$2
+else
+  fail "no arguments are accepted" 64
+fi
+valid_id "$ID" || fail "the job id is not a uuid" 64
+
+J=$HC_ROOT/inbox/$ID
+W=$HC_ROOT/home/work/$ID
+RES=$HC_ROOT/home/results/$ID
+
+result() { ( set -C; printf '%s\n' "$1" > "$RES" ) 2>/dev/null; }
+refuse() { result "refused $1"; echo "hecate-check: refused: $1" >&2; exit 64; }
+cannot() { result "cannot $1"; echo "hecate-check: cannot run: $1" >&2; exit 70; }
+
+# Process sweep: every process of the checks user except this shell, its parent and grandparent (the lock holder and
+# the first stage).
+KEEP="$$"
+sweep() {
+  _ps=$HC_ROOT/home/.ps.$$
+  _n=0
+  while [ "$_n" -lt 6 ]; do
+    $PS -U "$SWEEP_UID" -o pid= > "$_ps" 2>/dev/null &
+    _pp=$!
+    wait "$_pp"
+    _left=""
+    while read -r _p; do
+      case "$_p" in ''|*[!0-9]*) continue;; esac
+      [ "$_p" = "$_pp" ] && continue
+      case " $KEEP " in *" $_p "*) continue;; esac
+      _left="$_left $_p"
+    done < "$_ps"
+    if [ -z "$_left" ]; then /bin/rm -f "$_ps"; return 0; fi
+    # shellcheck disable=SC2086
+    $KILL -9 $_left 2>/dev/null
+    _n=$((_n + 1))
+    /bin/sleep 0.3
+  done
+  /bin/rm -f "$_ps"
+  return 1
+}
+
+# 5. The config (root-owned): plain KEY=VALUE lines, parsed here, never sourced.
+OWNER_UID=; OWNER_HOME=; RUN_PATH=; MAX_TIMEOUT=; MAX_TREE_KB=; MAX_FILES=
+while IFS= read -r _line || [ -n "$_line" ]; do
+  case "$_line" in ''|'#'*) continue;; esac
+  _k=${_line%%=*}; _v=${_line#*=}
+  case "$_k" in
+    OWNER_UID|MAX_TIMEOUT|MAX_TREE_KB|MAX_FILES)
+      case "$_v" in ''|*[!0-9]*) fail "bad config value for $_k" 64;; esac
+      eval "$_k=\$_v" ;;
+    OWNER_HOME|RUN_PATH)
+      case "$_v" in /*) ;; *) fail "bad config value for $_k" 64;; esac
+      case "$_v" in *[!A-Za-z0-9._/:+@-]*) fail "bad config value for $_k" 64;; esac
+      eval "$_k=\$_v" ;;
+    *) fail "unknown config key" 64 ;;
+  esac
+done < "$HC_LIBEXEC/config"
+for _k in OWNER_UID OWNER_HOME RUN_PATH MAX_TIMEOUT MAX_TREE_KB MAX_FILES; do
+  eval "_v=\$$_k"; [ -n "$_v" ] || fail "config lacks $_k" 64
+done
+
+# 6. The job folder: a real folder (no link on its path), owned by the owner, group-owned by the checks group, not
+# writable by anyone but its owner; job.json a plain file of the owner's, under 64 KB; tree a real folder.
+job_ok() {
+  [ -d "$J" ] && [ ! -L "$J" ] || { WHY="the job folder is missing or a link"; return 1; }
+  [ "$(cd -P "$J" 2>/dev/null && pwd -P)" = "$J" ] || { WHY="the job folder's path has a link in it"; return 1; }
+  _s=$(/usr/bin/stat -f '%u %g %Sp' "$J") || { WHY="the job folder cannot be read"; return 1; }
+  set -- $_s
+  [ "$1" = "$OWNER_UID" ] || { WHY="the job folder is not the owner's"; return 1; }
+  [ "$2" = "$RUN_GID" ] || { WHY="the job folder is not in the checks group"; return 1; }
+  case "$3" in ?????w????|????????w?) WHY="the job folder is writable by its group or others"; return 1;; esac
+  _s=$(/usr/bin/stat -f '%u %Sp %z' "$J/job.json" 2>/dev/null) || { WHY="job.json is missing"; return 1; }
+  set -- $_s
+  [ "$1" = "$OWNER_UID" ] || { WHY="job.json is not the owner's"; return 1; }
+  case "$2" in -*) ;; *) WHY="job.json is not a plain file"; return 1;; esac
+  [ "$3" -le 65536 ] || { WHY="job.json is over 64 KB"; return 1; }
+  [ -d "$J/tree" ] && [ ! -L "$J/tree" ] || { WHY="tree is missing or a link"; return 1; }
+  return 0
+}
+
+# ---------------------------------------------------------------- first stage: take the lock, run the second
+if [ "$STAGE" = 1 ]; then
+  [ -d "$HC_ROOT/home/results" ] || fail "the results folder is missing" 64
+  [ ! -e "$RES" ] && [ ! -L "$RES" ] || fail "this job already has a result" 64
+  trap 'sweep; result "stopped"; exit 130' TERM INT HUP
+  _gp=$(/bin/ps -o ppid= -p "$$" 2>/dev/null | /usr/bin/tr -d ' ')
+  KEEP="$$ ${_gp:-0}"
+  /usr/bin/lockf -s -k -t "$LOCK_WAIT" "$HC_ROOT/home/.lock" /bin/sh "$HC_LIBEXEC/run" --locked "$ID" < /dev/null &
+  _lp=$!
+  wait "$_lp"
+  _rc=$?
+  if [ -r "$RES" ]; then
+    read -r _kind _rest < "$RES"
+    case "$_kind" in
+      ran) exit "${_rest:-70}" ;;
+      timeout) exit 124 ;;
+      stopped) exit 130 ;;
+      refused) exit 64 ;;
+    esac
+    exit 70
+  fi
+  result "cannot the lock could not be taken or the second stage did not finish (lockf exit $_rc)"
+  echo "hecate-check: cannot run: no lock or no result (exit $_rc)" >&2
+  exit 70
+fi
+
+# ---------------------------------------------------------------- second stage: under the lock
+[ -d "$HC_ROOT/home/results" ] || fail "the results folder is missing" 64
+_gp=$(/bin/ps -o ppid= -p "$PPID" 2>/dev/null | /usr/bin/tr -d ' ')
+KEEP="$$ $PPID ${_gp:-0}"
+trap 'sweep; result "stopped"; exit 130' TERM INT HUP
+[ ! -e "$RES" ] || refuse "this job already has a result"
+job_ok || refuse "$WHY"
+
+# Leftovers of an earlier run; old work folders (older than two hours) of runs nobody collected.
+sweep || cannot "a process of the checks user would not die"
+/usr/bin/find "$HC_ROOT/home/work" -mindepth 1 -maxdepth 1 -mmin +120 -exec /bin/rm -rf {} + 2>/dev/null
+/usr/bin/find "$HC_ROOT/home/results" -mindepth 1 -maxdepth 1 -mmin +120 -exec /bin/rm -f {} + 2>/dev/null
+
+# Its own temp and cache folders (dirhelper makes them), emptied.
+if [ -n "$FIXED_T" ]; then T=$FIXED_T; C=$FIXED_C; else T=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR); C=$(/usr/bin/getconf DARWIN_USER_CACHE_DIR); fi
+T=$(cd -P "$T" 2>/dev/null && pwd -P) || cannot "no temp folder"
+C=$(cd -P "$C" 2>/dev/null && pwd -P) || cannot "no cache folder"
+[ -n "$T" ] && [ -n "$C" ] && [ "$T" != "/" ] && [ "$C" != "/" ] && [ "$T" != "$C" ] || cannot "the temp and cache folders are not usable"
+[ -O "$T" ] && [ -O "$C" ] || cannot "the temp or cache folder is not the checks user's own"
+/usr/bin/find "$T" -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} + 2>/dev/null
+/usr/bin/find "$C" -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} + 2>/dev/null
+
+# Caps, before anything is copied: the size and the number of entries of the tree (find never follows links).
+_kb=$(/usr/bin/du -sk "$J/tree" 2>/dev/null | /usr/bin/awk '{print $1}')
+case "$_kb" in ''|*[!0-9]*) refuse "the tree's size could not be read";; esac
+[ "$_kb" -le "$MAX_TREE_KB" ] || refuse "the tree is over the size cap ($_kb KB > $MAX_TREE_KB KB)"
+_files=$(/usr/bin/find "$J/tree" 2>/dev/null | /usr/bin/head -n "$((MAX_FILES + 1))" | /usr/bin/wc -l | /usr/bin/tr -d ' ')
+case "$_files" in ''|*[!0-9]*) refuse "the tree's entries could not be counted";; esac
+[ "$_files" -le "$MAX_FILES" ] || refuse "the tree is over the file cap (more than $MAX_FILES entries)"
+
+# The copy (clones on APFS, links copied as links and never followed); from here on only the copy is used.
+/bin/mkdir "$W" || refuse "the work folder already exists"
+/bin/mkdir "$W/home" "$W/tmp" "$W/shots" || cannot "the work folder could not be made"
+/bin/cp -cRP "$J/tree" "$W/src" 2>/dev/null || cannot "the tree could not be copied"
+
+# job.json: copied once, then read with plutil. Every field is data and is checked for shape.
+/bin/cp -P "$J/job.json" "$W/job.json" 2>/dev/null || cannot "job.json could not be copied"
+_s=$(/usr/bin/stat -f '%Sp %z' "$W/job.json") || cannot "job.json could not be read"
+case "$_s" in -*) ;; *) refuse "job.json is not a plain file";; esac
+[ "${_s#* }" -le 65536 ] || refuse "job.json is over 64 KB"
+pl() { /usr/bin/plutil -extract "$1" raw -expect "$2" -o - "$W/job.json" 2>/dev/null; }
+_v=$(pl v integer) || refuse "job.json has no version"
+[ "$_v" = 1 ] || refuse "job.json has an unknown version"
+CMD=$(pl command string) || refuse "job.json has no command"
+[ -n "$CMD" ] || refuse "the command is empty"
+[ "${#CMD}" -le 16384 ] || refuse "the command is over 16 KB"
+[ "$(printf '%s' "$CMD" | LC_ALL=C /usr/bin/tr -d '\000-\010\013\014\016-\037\177' | /usr/bin/wc -c | /usr/bin/tr -d ' ')" = "$(printf '%s' "$CMD" | /usr/bin/wc -c | /usr/bin/tr -d ' ')" ] || refuse "the command holds control characters"
+TIMEOUT=$(pl timeoutSec integer) || TIMEOUT=$MAX_TIMEOUT
+case "$TIMEOUT" in ''|*[!0-9]*) refuse "the timeout is not a number";; esac
+[ "$TIMEOUT" -ge 1 ] || refuse "the timeout is not positive"
+[ "$TIMEOUT" -le "$MAX_TIMEOUT" ] || TIMEOUT=$MAX_TIMEOUT
+HUB_PORT=$(pl hubPort integer) || refuse "job.json has no hub port"
+case "$HUB_PORT" in ''|*[!0-9]*) refuse "the hub port is not a number";; esac
+[ "$HUB_PORT" -ge 1 ] && [ "$HUB_PORT" -le 65535 ] || refuse "the hub port is out of range"
+SHOTS=$(pl shots bool) || SHOTS=false
+case "$SHOTS" in true|false) ;; *) refuse "shots is not a boolean";; esac
+
+# The sandbox must apply, and must be in force, before the command is started: the profile applies; a read of the
+# inbox and a write outside the work folder are both refused.
+PROFILE=$HC_LIBEXEC/check.sb
+[ -f "$PROFILE" ] || cannot "the sandbox profile is missing"
+sbx() {
+  /usr/bin/sandbox-exec -f "$PROFILE" -D "WORK=$W" -D "TMP=$T" -D "CACHE=$C" -D "HUB_PORT=$HUB_PORT" -D "OWNER_HOME=$OWNER_HOME" -D "HCHOME=$HC_ROOT/home" -D "INBOX=$HC_ROOT/inbox" "$@"
+}
+sbx /usr/bin/true < /dev/null > /dev/null 2>&1 || cannot "sandbox-exec could not apply the profile"
+if sbx /bin/ls "$HC_ROOT/inbox" < /dev/null > /dev/null 2>&1; then cannot "the sandbox is not in force (the inbox is readable inside it)"; fi
+_probe=$HC_ROOT/home/.canary.$$
+sbx /usr/bin/touch "$_probe" < /dev/null > /dev/null 2>&1
+if [ -e "$_probe" ]; then /bin/rm -f "$_probe"; cannot "the sandbox is not in force (a write outside the work folder succeeded)"; fi
+
+# Run: one argument to sh -c, inside the sandbox, in a clean environment.
+_shots=""
+[ "$SHOTS" = true ] && _shots="HECATE_SHOTS=$W/shots"
+(
+  cd "$W/src" || exit 70
+  # shellcheck disable=SC2086
+  exec /usr/bin/env -i "PATH=$RUN_PATH" "HOME=$W/home" "CFFIXED_USER_HOME=$W/home" "TMPDIR=$W/tmp" "USER=_hecatecheck" "LOGNAME=_hecatecheck" "SHELL=/bin/sh" "LANG=en_US.UTF-8" "HECATE_SESSION=1" $_shots \
+    /usr/bin/sandbox-exec -f "$PROFILE" -D "WORK=$W" -D "TMP=$T" -D "CACHE=$C" -D "HUB_PORT=$HUB_PORT" -D "OWNER_HOME=$OWNER_HOME" -D "HCHOME=$HC_ROOT/home" -D "INBOX=$HC_ROOT/inbox" \
+    /bin/sh -c "$CMD"
+) < /dev/null &
+CPID=$!
+
+START=$(/bin/date +%s)
+REASON=""
+while kill -0 "$CPID" 2>/dev/null; do
+  NOW=$(/bin/date +%s)
+  if [ $((NOW - START)) -ge "$TIMEOUT" ]; then REASON=timeout; break; fi
+  if [ -e "$J/stop" ]; then REASON=stopped; break; fi
+  /bin/sleep 1
+done
+CODE=0
+if [ -n "$REASON" ]; then
+  sweep
+  wait "$CPID" 2>/dev/null
+else
+  wait "$CPID"
+  CODE=$?
+fi
+sweep || cannot "a process of the checks user would not die after the run"
+# Readable by mode, not only by the ACL the check could strip from its own files: the owner's Hecate reads the copy
+# to compare it with the frozen commit (a file it still can't read counts as rewritten). The home folder above stays 0700.
+/bin/chmod -R -P go+rX "$W" 2>/dev/null
+case "$REASON" in
+  timeout) result "timeout"; exit 124 ;;
+  stopped) result "stopped"; exit 130 ;;
+esac
+result "ran $CODE"
+exit "$CODE"
