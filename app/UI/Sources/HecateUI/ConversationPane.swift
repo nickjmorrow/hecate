@@ -65,7 +65,7 @@
                             Text("Ship recipe")
                         }
                     }
-                    .buttonStyle(ActionButtonA(kind: .stop))
+                    .buttonStyle(SchedButtonStyle(kind: .secondary))
                     .help("The commands that ship this project's finished tasks")
                     if let task = p.taskId, !taskOpen(p), p.state.canRetry {
                         Button {
@@ -79,7 +79,7 @@
                                 Text("Retry")
                             }
                         }
-                        .buttonStyle(ActionButtonA(kind: .stop))
+                        .buttonStyle(SchedButtonStyle(kind: .secondary))
                         .disabled(store.sending.contains("retry-\(task)"))
                         .help("Queue the last brief again, on \(ModelName.display(retryModel(p)))")
                     }

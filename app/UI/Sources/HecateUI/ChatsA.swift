@@ -79,7 +79,7 @@ extension HubClient {
                     Text("Chats")
                 }
             }
-            .buttonStyle(ActionButtonA(kind: .stop))
+            .buttonStyle(SchedButtonStyle(kind: .secondary))
             .help("Your Claude Code chats in this project: read one, continue it here, or go back to it in Claude Code")
             .popover(isPresented: $shown, arrowEdge: .bottom) { list.frame(width: 420).task { await load() } }
         }
@@ -131,7 +131,7 @@ extension HubClient {
             VStack(alignment: .leading, spacing: 3) {
                 Text(chat.title).font(LookA.text(13)).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.tail)
                 HStack(spacing: 6) {
-                    Text(chat.lastActivity.formatted(.relative(presentation: .named)))
+                    Text(AgoA.text(chat.lastActivity))
                     if let status = ChatText.status(chat) {
                         Text("·")
                         Text(status).foregroundStyle(chat.busy != nil ? LookA.waiting : LookA.secondary)
@@ -207,7 +207,7 @@ extension HubClient {
                         NSPasteboard.general.setString(chat.command, forType: .string)
                         copied = true
                     }
-                    .buttonStyle(ActionButtonA(kind: .stop))
+                    .buttonStyle(SchedButtonStyle(kind: .secondary))
                 }
                 Text(chat.command).font(LookA.mono(12)).foregroundStyle(LookA.secondary).textSelection(.enabled).lineLimit(2)
                 Text(ChatText.backNote).font(LookA.text(11)).foregroundStyle(LookA.muted).fixedSize(horizontal: false, vertical: true)
