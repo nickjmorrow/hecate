@@ -102,24 +102,49 @@
             """)
         }
 
+        /// A small mock of Kiln's window, as the design's screenshot thumbnails draw them.
+        private func mockScreenshot(_ title: String, light: Bool, accent: Bool = false) -> Data {
+            let size = CGSize(width: 240, height: 180)
+            let image = UIGraphicsImageRenderer(size: size).image { ctx in
+                (light ? UIColor.white : UIColor(white: 0.07, alpha: 1)).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let ink = light ? UIColor(white: 0.1, alpha: 1) : UIColor(white: 0.9, alpha: 1)
+                (title as NSString).draw(at: CGPoint(x: 14, y: 12), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 14), .foregroundColor: ink])
+                (light ? UIColor(white: 0.93, alpha: 1) : UIColor(white: 0.16, alpha: 1)).setFill()
+                UIBezierPath(roundedRect: CGRect(x: 14, y: 44, width: 212, height: 32), cornerRadius: 8).fill()
+                ("Dark" as NSString).draw(at: CGPoint(x: 24, y: 52), withAttributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: ink])
+                (accent ? UIColor.systemBlue : UIColor.systemGray3).setFill()
+                UIBezierPath(roundedRect: CGRect(x: 180, y: 52, width: 36, height: 16), cornerRadius: 8).fill()
+            }
+            return image.pngData() ?? Data()
+        }
+
+        /// The Result page in the state the design draws: fresh (three files, four checks, screenshots) or sent back (the
+        /// task's note and a comment on line 14, one check, no files list).
         private func result(sent: Bool) throws -> TaskResult {
             let comments = sent ? """
             ,"comments":[{"id":"n1","on":"task","text":"Use the system setting as the default","createdAt":"\(ago(181))"},
-              {"id":"c2","on":"diff","file":"src/settings/theme.ts","line":15,"side":"new","text":"Use the system setting as the default","createdAt":"\(ago(181))"}],
+              {"id":"c1","on":"diff","file":"src/settings/theme.ts","line":14,"side":"new","text":"Name this constant","createdAt":"\(ago(181))"}],
               "sentBackTo":"t2"
             """ : ""
+            let checked = sent ? "[]" : #"["Switches theme immediately","Persists after relaunch","Home & Settings contrast OK","Unit tests pass"]"#
+            let checks = sent ? #"{"name":"project check","command":"npm test","passed":true,"ms":4200,"tail":"ok"}"#
+                : #"{"name":"project check","command":"npm test","passed":true,"ms":4200,"tail":"ok"},{"name":"acceptance","command":"Toggle persists after relaunch","passed":true,"ms":11800,"tail":"ok"}"#
+            let files = sent ? "[]" : """
+            [{"path":"src/settings/theme.ts","added":46,"removed":6,"outsideOwned":false},
+             {"path":"src/settings/SettingsView.tsx","added":38,"removed":9,"outsideOwned":false},
+             {"path":"README.md","added":3,"removed":2,"outsideOwned":true}]
+            """
+            let shots = sent ? "[]" : #"[{"picture":"p1","name":"Settings light"},{"picture":"p2","name":"Settings dark"},{"picture":"p3","name":"Home dark"}]"#
             return try dec(TaskResult.self, """
             {"task":{"id":"t1","projectId":"kiln","projectName":"Kiln","brief":"Add a dark mode toggle to Kiln's settings",
               "state":"passed","finishedAt":"\(ago(sent ? 181 : 12))","commit":"3f9c2ab7d1e0","branch":null,"merged":null},
              "verdict":{"pass":true,"reasons":["Dark mode toggle updates tokens immediately and persists across relaunch without a light flash."],
-               "checked":["Switches theme immediately","Persists after relaunch","Home & Settings contrast OK","Unit tests pass"]},
-             "checks":[{"name":"project check","command":"npm test","passed":true,"ms":4200,"tail":"ok"},
-                       {"name":"acceptance","command":"Toggle persists after relaunch","passed":true,"ms":11800,"tail":"ok"}],
-             "files":[{"path":"src/settings/theme.ts","added":46,"removed":6,"outsideOwned":false},
-                      {"path":"src/settings/SettingsView.tsx","added":38,"removed":9,"outsideOwned":false},
-                      {"path":"README.md","added":3,"removed":2,"outsideOwned":true}],
-             "diff":{"base":"0a1b2c3","truncated":false,"text":"diff --git a/src/settings/theme.ts b/src/settings/theme.ts\\n--- a/src/settings/theme.ts\\n+++ b/src/settings/theme.ts\\n@@ -12,5 +12,9 @@\\n-export function loadTheme() { return 'light'; }\\n+export function loadTheme(): ThemeMode {\\n+  const saved = window.localStorage.getItem(STORAGE_KEY);\\n+  return saved === 'dark' ? 'dark' : 'light';\\n"},
-             "screenshots":[]\(comments)}
+               "checked":\(checked)},
+             "checks":[\(checks)],
+             "files":\(files),
+             "diff":{"base":"0a1b2c3","truncated":false,"text":"diff --git a/src/settings/theme.ts b/src/settings/theme.ts\\n--- a/src/settings/theme.ts\\n+++ b/src/settings/theme.ts\\n@@ -12,5 +12,9 @@\\n const STORAGE_KEY = 'kiln.theme';\\n-export function loadTheme() { return 'light'; }\\n+export function loadTheme(): ThemeMode {\\n+  const saved = window.localStorage.getItem(STORAGE_KEY);\\n+  return saved === 'dark' ? 'dark' : 'light';\\n"},
+             "screenshots":\(shots)\(comments)}
             """)
         }
 
@@ -132,8 +157,8 @@
             let board = try board()
             let store = fxStore(board: board, inbox: [], chat: [], graph: try graph())
             store.setup = try setup()
-            func shell(_ tab: PhoneTab, inbox: Int = 3, _ content: some View, _ s: HubStore) -> some View {
-                PhoneShellLayout(selection: tab, inboxCount: inbox, barHidden: false, select: { _ in }) { content }
+            func shell(_ tab: PhoneTab, inbox: Int = 3, barHidden: Bool = false, _ content: some View, _ s: HubStore) -> some View {
+                PhoneShellLayout(selection: tab, inboxCount: inbox, barHidden: barHidden, select: { _ in }) { content }
                     .background(LookA.window).environment(s)
             }
             // Inbox: open questions and approvals, then the answered ones.
@@ -160,15 +185,19 @@
             try snapshot(shell(.more, PushedForRender { HowItWorksView() }, store), size, "whole-how", dir)
             // Result and Sent back, under the tab bar.
             let fresh = ResultModel(result: try result(sent: false), ships: [], holdKey: "render")
-            try snapshot(shell(.chats, NavigationStack { TaskResultPage(taskId: "t1", compact: true, model: fresh) }, store), size, "whole-result", dir)
+            // Reached from a project chat's "Open result": pushed, so the system's back button, and no tab bar.
+            let shotStore = HubStore(board: board, inbox: [], pictures: ["p1": mockScreenshot("Kiln · Settings", light: true),
+                                                                      "p2": mockScreenshot("Kiln · Settings", light: false, accent: true),
+                                                                      "p3": mockScreenshot("Kiln · Home", light: false)])
+            try snapshot(shell(.chats, barHidden: true, PushedForRender { TaskResultPage(taskId: "t1", compact: true, model: fresh) }, shotStore), size, "whole-result", dir)
             let sent = ResultModel(result: try result(sent: true), ships: [], holdKey: "render")
-            try snapshot(shell(.chats, NavigationStack { TaskResultPage(taskId: "t1", compact: true, model: sent) }, store), size, "whole-sent", dir)
+            try snapshot(shell(.chats, barHidden: true, PushedForRender { TaskResultPage(taskId: "t1", compact: true, model: sent) }, shotStore), size, "whole-sent", dir)
             // Connected tools, pushed from the project chat's menu (Kiln's dot is green: its task is done).
             let toolsStore = fxStore(board: try fxBoard([fxProject("kiln", "Kiln", "done", last: "Fixed the parser tests", task: "t1")]), inbox: [])
             let tools = [ConnectedTool(name: "Linear", type: "http"), ConnectedTool(name: "Notebook", type: "stdio"),
                          ConnectedTool(name: "GitHub", type: "http"), ConnectedTool(name: "Calendar", type: "stdio")]
             let picked = [ToolChoice(name: "Linear", mode: ToolChoice.ask), ToolChoice(name: "Notebook", mode: ToolChoice.ask), ToolChoice(name: "GitHub", mode: ToolChoice.ask)]
-            try snapshot(shell(.chats, PushedForRender { PhoneConnectedTools(projectID: "kiln", preloaded: (tools, picked)) }, toolsStore), size, "whole-tools", dir)
+            try snapshot(shell(.chats, barHidden: true, PushedForRender { PhoneConnectedTools(projectID: "kiln", preloaded: (tools, picked)) }, toolsStore), size, "whole-tools", dir)
         }
     }
 

@@ -38,7 +38,9 @@ struct CostsContent: View {
             }
             if compact {
                 month
-                whoPays
+                // The phone's drawing has no Who pays card: its This month card names the credential. The card stays
+                // when the plan is in play, because it then says what the plan has left.
+                if (spend.billing?.plan ?? "none") != "none" { whoPays }
             } else {
                 WeightedRow(weights: [1.4, 1], spacing: 14) {
                     month
@@ -62,14 +64,15 @@ struct CostsContent: View {
 
     /// By project, by goal and by model, each a card (the drawing leaves out a group that has nothing in it).
     private var cards: [BreakdownCardA] {
-        let projects = board.projects.sorted { $0.costUsd > $1.costUsd }
+        // The phone's drawing lists the projects that spent something, and has no By goal card (Board shows the goals).
+        let projects = board.projects.sorted { $0.costUsd > $1.costUsd }.filter { !compact || $0.costUsd > 0 }
         var cards: [BreakdownCardA] = []
         if !projects.isEmpty {
             cards.append(BreakdownCardA(title: "By project", compact: compact, rows: projects.map {
                 CostLine(id: $0.id, title: $0.name, dot: LookA.color($0.state), value: Money.usd($0.costUsd), meta: $0.budgetUsd.map { "of \(Money.usd($0)) cap" })
             }))
         }
-        if !board.goals.isEmpty {
+        if !compact, !board.goals.isEmpty {
             cards.append(BreakdownCardA(title: "By goal", compact: compact, rows: board.goals.map { g in
                 CostLine(id: g.id, title: g.title, dot: nil, value: Money.usd(g.costUsd), meta: g.budgetUsd.map { "of \(Money.usd($0)) budget" })
             }))
@@ -78,7 +81,7 @@ struct CostsContent: View {
             cards.append(BreakdownCardA(title: "By model", compact: compact, rows: spend.byModel.map { m in
                 CostLine(id: "\(m.model)-\(m.paidBy ?? "")", title: [ModelName.display(m.model), PaidBy.words(m.paidBy)].compactMap { $0 }.joined(separator: " "),
                          dot: nil, value: Money.usd(m.usd),
-                         meta: "\(m.sessions) \(m.sessions == 1 ? "session" : "sessions") · \(Tokens.short(m.inputTokens)) in, \(Tokens.short(m.outputTokens)) out")
+                         meta: compact ? nil : "\(m.sessions) \(m.sessions == 1 ? "session" : "sessions") · \(Tokens.short(m.inputTokens)) in, \(Tokens.short(m.outputTokens)) out")
             }))
         }
         return cards

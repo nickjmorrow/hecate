@@ -166,7 +166,7 @@ export function chooseChatFiles(store: Store, messageId: string | null, wanted: 
   if (!Array.isArray(wanted) || wanted.some((n) => typeof n !== "string")) fail(400, "attachments must be a list of file names");
   const missing = (wanted as string[]).filter((n) => !have.includes(n));
   if (missing.length) fail(400, `his message has no attachment named ${missing.join(", ")}`);
-  return wanted as string[];
+  return [...new Set(wanted as string[])]; // a name given twice is one file
 }
 
 export function copyChatAttachments(store: Store, messageId: string | null, taskId: string, names: string[]): void {

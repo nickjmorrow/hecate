@@ -404,9 +404,13 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     } catch (e) {
       fail(400, (e as Error).message);
     }
-    const task = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec, model: model === AUTO ? undefined : model });
-    markStarted(task.id, request);
-    copyChatAttachments(store, request, task.id, files);
+    // One transaction: a failure while copying the files leaves no task without its Started step.
+    const task = store.tx(() => {
+      const t = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec, model: model === AUTO ? undefined : model });
+      markStarted(t.id, request);
+      copyChatAttachments(store, request, t.id, files);
+      return t;
+    });
     step(`Started agent in ${nameOf(projectId)}`, `${spec.objective}\ndone when: ${spec.acceptance}${files.length ? `\nfiles: ${files.join(", ")}` : ""}`);
     return { taskId: task.id, projectId };
   });

@@ -373,6 +373,17 @@ test("a message to the orchestrator carries files: checked like a task's, shown 
     assert.equal((await h.app("GET", "/v1/board")).body.projects.find((p: any) => p.id === "atlas").taskId ?? null, null);
     const atlas = (await h.orch("POST", "/v1/orchestrator/tasks", brief("atlas", { attachments: ["shot.png"] }))).body;
     assert.deepEqual((await h.runner("GET", `/v1/tasks/${atlas.taskId}/attachments`)).body.attachments.map((a: any) => a.name), ["shot.png"]);
+    // A name given twice is one file, and the task starts whole (not once without its Started step).
+    await h.runner("POST", "/v1/events", { projectId: "atlas", taskId: atlas.taskId, kind: "task_failed", data: { reason: "x" } });
+    const twice = await h.orch("POST", "/v1/orchestrator/tasks", brief("atlas", { attachments: ["shot.png", "shot.png"] }));
+    assert.equal(twice.status, 200);
+    assert.deepEqual((await h.runner("GET", `/v1/tasks/${twice.body.taskId}/attachments`)).body.attachments.map((a: any) => a.name), ["shot.png"]);
+    // Only his devices send messages and read the bytes: the runner and the orchestrator get 403.
+    assert.equal((await h.runner("POST", "/v1/chat", { text: "hi" })).status, 403);
+    assert.equal((await h.orch("POST", "/v1/chat", { text: "hi" })).status, 403);
+    const fileId = sent.body.attachments[0].id;
+    assert.equal((await h.runner("GET", `/v1/attachments/${fileId}`)).status, 403);
+    assert.equal((await h.orch("GET", `/v1/attachments/${fileId}`)).status, 403);
     // An empty list gives a task none; the message keeps its own copy.
     await h.runner("POST", "/v1/events", { projectId: "kiln", taskId: kiln.taskId, kind: "task_failed", data: { reason: "x" } });
     const none = (await h.orch("POST", "/v1/orchestrator/tasks", brief("kiln", { attachments: [] }))).body;

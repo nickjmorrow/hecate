@@ -60,7 +60,7 @@ function realish(p: string): string {
 /** A real folder (made if missing), never a link: false when something else is in its place. */
 function realDir(p: string): boolean {
   try {
-    mkdirSync(p, { mode: 0o755 });
+    mkdirSync(p, { mode: 0o700 });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") return false;
   }
@@ -106,7 +106,7 @@ export function writeAttachments(projectPath: string, taskId: string, files: { n
     try {
       // O_EXCL: created here, or not at all (an existing file or a link in its place is never written through).
       beforeOpen?.(); // tests: a swap between the check and the open
-      const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
+      const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
       let moved = false;
       try {
         // A folder swapped between the check and the open: the file landed elsewhere, so it is taken back out.

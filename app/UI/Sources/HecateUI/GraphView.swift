@@ -10,7 +10,7 @@ public struct GraphView: View {
     public var body: some View {
         ScrollView { GraphContent(compact: true).tapTargets() }
             .scrollContentBackground(.hidden)
-            .pageChromeA(title: "Work", fact: store.graph?.requests.first { !$0.tasks.isEmpty }.map { AgoA.text($0.at) })
+            .pageChromeA(title: "Work", fact: store.graph?.requests.first { !$0.tasks.isEmpty }.map { AgoA.short($0.at) })
     }
 }
 
@@ -303,7 +303,8 @@ private struct TaskRowA: View {
 
     @ViewBuilder private var actions: some View {
         // The result page; for a task that passed, "Ship" opens it too, where the ship button and the diff are.
-        if task.ended {
+        // The phone's drawing gives a failed task Retry alone; the Result button is for a task that finished.
+        if task.ended, !(compact && task.stages.last?.status != .done) {
             ResultLink(taskId: task.id, title: "Result").buttonStyle(SmallButtonA(kind: .secondary))
                 .accessibilityLabel("Result of the task in \(task.project): \(task.objective)")
             if task.stages.last?.status == .done {
