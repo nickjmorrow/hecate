@@ -43,7 +43,7 @@
                     HStack(spacing: 6) {
                         BrandHA().stroke(LookA.secondary, style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
                             .frame(width: 14, height: 16)
-                        Text("Hecate").font(LookA.text(12, .medium)).tracking(-0.2).foregroundStyle(LookA.muted)
+                        Text("Hecate").lookAText(12, .medium, line: LookA.line(12)).tracking(-0.2).foregroundStyle(LookA.muted)
                     }
                     .accessibilityHidden(true)
                 }
@@ -53,7 +53,7 @@
                 Button(action: onNew) {
                     HStack(spacing: 8) {
                         Image(systemName: "plus").font(LookA.icon(12)).foregroundStyle(LookA.secondary)
-                        Text("New").font(LookA.text(14)).foregroundStyle(LookA.ink)
+                        Text("New").lookAText(14, line: LookA.line(14)).foregroundStyle(LookA.ink)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 10).padding(.vertical, 7)
@@ -67,19 +67,19 @@
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         orchestratorRow
-                        Text("Projects").font(LookA.text(12)).foregroundStyle(LookA.label)
+                        Text("Projects").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.label)
                             .padding(.horizontal, 10).padding(.top, 14).padding(.bottom, 6)
                             .accessibilityAddTraits(.isHeader)
                         projects
                         VStack(alignment: .leading, spacing: 2) {
                             iconRow(.schedules, "Schedules", "clock") {
                                 if !store.schedules.isEmpty {
-                                    Text("\(store.schedules.count)").font(LookA.text(12)).foregroundStyle(LookA.time)
+                                    Text("\(store.schedules.count)").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
                                 }
                             }
                             iconRow(.inbox, "Inbox", "tray") {
                                 if !store.inbox.isEmpty {
-                                    Text("\(store.inbox.count)").font(LookA.text(12, .medium)).foregroundStyle(LookA.waiting)
+                                    Text("\(store.inbox.count)").lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.waiting)
                                         .padding(.horizontal, 7).padding(.vertical, 1)
                                         .background(LookA.waiting.opacity(0.12), in: Capsule())
                                         .accessibilityLabel("\(store.inbox.count) waiting")
@@ -154,7 +154,7 @@
                 "Orchestrator"
             } meta: {
                 if let last = store.chat.last {
-                    Text(AgoA.text(last.at)).font(LookA.text(12)).foregroundStyle(LookA.time)
+                    Text(AgoA.text(last.at)).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
                 }
             }
         }
@@ -179,14 +179,14 @@
                 if !store.live {
                     HStack(spacing: 8) {
                         DotA(color: LookA.waiting, live: true)
-                        Text("Reconnecting to the hub…").font(LookA.text(12)).foregroundStyle(LookA.waiting)
+                        Text("Reconnecting to the hub…").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.waiting)
                     }
                     .padding(.horizontal, 10).padding(.bottom, 10)
                     .accessibilityElement(children: .combine)
                 }
                 if AppUpdate.shared.ready {
                     Button { AppUpdate.shared.restartNow() } label: {
-                        Text(AppUpdate.line).font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                        Text(AppUpdate.line).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 10).padding(.bottom, 10)
                             .contentShape(.rect)
@@ -196,9 +196,9 @@
                 }
                 Button { pick = .tab(.costs) } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Costs").font(LookA.text(12)).foregroundStyle(pick == .tab(.costs) ? LookA.ink : LookA.costs)
+                        Text("Costs").lookAText(12, line: LookA.line(12)).foregroundStyle(pick == .tab(.costs) ? LookA.ink : LookA.costs)
                         if let spend, let summary {
-                            Text(summary).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.secondary)
+                            Text(summary).lookAText(12, line: LookA.line(12)).monospacedDigit().foregroundStyle(LookA.secondary)
                             // While the plan is used up, the sidebar says the API key is paying.
                             if spend.billing?.plan == "limited" {
                                 Text("Plan limit: the API key pays\(spend.billing?.until.map { " until \($0.formatted(date: .omitted, time: .shortened))" } ?? "")")
@@ -243,7 +243,7 @@
                 HStack(spacing: 8) {
                     HStack(spacing: 9) {
                         leading
-                        Text(name()).font(LookA.text(14)).lineLimit(1).truncationMode(.tail)
+                        Text(name()).lookAText(14, line: LookA.line(14)).lineLimit(1).truncationMode(.tail)
                             .foregroundStyle(picked || hovering ? LookA.ink : LookA.row)
                     }
                     Spacer(minLength: 8)

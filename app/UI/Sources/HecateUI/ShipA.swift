@@ -111,8 +111,8 @@ private struct RefusedCard: View {
         let shape = RoundedRectangle(cornerRadius: RL.r8, style: .continuous)
         let reason = ship.note.flatMap { $0.isEmpty ? nil : $0 } ?? "the privacy check turned the push down."
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            (Text("Refused: ").fontWeight(.semibold).foregroundStyle(RL.badInk) + RefusedText.styled(reason))
-                .font(RL.text(13)).foregroundStyle(RL.refusedInk).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+            (Text("Refused: ").font(RL.text(13, .semibold)).foregroundStyle(RL.badInk) + RefusedText.styled(reason))
+                .lookAText(13, line: 19).foregroundStyle(RL.refusedInk).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).foregroundStyle(RL.time)
         }
@@ -174,7 +174,7 @@ struct ShipRecipeView: View {
                 Text("Pass these variables to steps").font(RL.text(12, .medium)).foregroundStyle(RL.label)
                 field("None (e.g. NPM_TOKEN)", text: $passEnv, label: "Variables passed to steps")
                 Text(ShipText.passEnvNote)
-                    .font(RL.text(12)).lineSpacing(4).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                    .lookAText(12, line: 18).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 10) {
                 Text("Emails allowed in public commits").font(RL.text(12, .medium)).foregroundStyle(RL.label)
@@ -184,13 +184,13 @@ struct ShipRecipeView: View {
                 Text("Screenshots").font(RL.text(12, .medium)).foregroundStyle(RL.label)
                 field("None", text: $proof, label: "Screenshot command")
                 Text("Runs after the checks pass, inside the sandbox; write PNGs to $HECATE_SHOTS (up to 6).")
-                    .font(RL.text(12)).lineSpacing(4).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                    .lookAText(12, line: 18).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
             }
             autoShip
             HStack(alignment: .top, spacing: 9) {
-                Image(systemName: "shield").font(RL.text(12)).foregroundStyle(RL.waiting).frame(width: 15).padding(.top, 1)
+                Image(systemName: "shield").font(LookA.icon(12)).foregroundStyle(RL.waiting).frame(width: 15).padding(.top, 1)
                 Text(ShipText.gateCovers)
-                    .font(RL.text(12)).lineSpacing(4).foregroundStyle(RGB(0xD8C89C).color).fixedSize(horizontal: false, vertical: true)
+                    .lookAText(12, line: 18).foregroundStyle(RGB(0xD8C89C).color).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -246,7 +246,7 @@ struct ShipRecipeView: View {
 
     private func control(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(RL.text(11, .semibold)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
+            Image(systemName: symbol).font(LookA.icon(11, .semibold)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
         }
         .buttonStyle(.plain).accessibilityLabel(label)
     }
@@ -266,9 +266,9 @@ struct ShipRecipeView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Ship on its own after a task passes").font(RL.text(14, .medium)).foregroundStyle(RL.ink)
                 Text("Runs the ship recipe automatically when the verdict passes. Off: waits for you to click Ship.")
-                    .font(RL.text(12)).lineSpacing(4).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                    .lookAText(12, line: 18).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Runs with your permissions, using the code the task wrote.")
-                    .font(RL.text(12)).lineSpacing(4).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                    .lookAText(12, line: 18).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             #if os(macOS)

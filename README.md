@@ -139,7 +139,7 @@ To build it yourself, change `bundleIdPrefix` in `app/App/project.yml` and set y
 ## Tests
 
 ```sh
-npm test                                # node:test: 230 tests in 24 files
+npm test                                # node:test: 231 tests in 24 files
 npm run typecheck
 app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 121 Swift tests
 ```
@@ -170,3 +170,10 @@ design/        Juice directions, the pick, screenshots of the built app
 ## License
 
 See [LICENSE](LICENSE).
+
+### Fonts
+
+The apps bundle two typefaces, both under the SIL Open Font License 1.1 (the licence files sit beside the fonts in `app/UI/Sources/HecateUI/Resources/Fonts/`):
+
+- [Inter](https://github.com/rsms/inter) 4.1 (Regular, Medium, SemiBold), copyright 2016 The Inter Project Authors: [Inter-OFL.txt](app/UI/Sources/HecateUI/Resources/Fonts/Inter-OFL.txt)
+- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304 (Regular, Medium), copyright 2020 The JetBrains Mono Project Authors: [JetBrainsMono-OFL.txt](app/UI/Sources/HecateUI/Resources/Fonts/JetBrainsMono-OFL.txt)

@@ -115,9 +115,9 @@
         var body: some View {
             Button(action: action) {
                 HStack(spacing: 4) {
-                    Text(title).font(LookA.text(11, on ? .medium : .regular))
+                    Text(title).lookAText(11, on ? .medium : .regular, line: LookA.line(11))
                         .foregroundStyle(on ? AnyShapeStyle(LookA.white) : hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.secondary))
-                    Text("\(count)").font(LookA.text(11)).monospacedDigit().foregroundStyle(on ? LookA.secondary : LookA.muted)
+                    Text("\(count)").lookAText(11, line: LookA.line(11)).monospacedDigit().foregroundStyle(on ? LookA.secondary : LookA.muted)
                 }
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background(on ? StatusLook.pillActive : hovering ? StatusLook.pillHover : StatusLook.pill, in: RoundedRectangle(cornerRadius: StatusLook.r5, style: .continuous))
@@ -152,7 +152,7 @@
             HStack(spacing: 8) {
                 HStack(spacing: 9) {
                     if hovering || selected { checkbox } else { StatusDotA(status: status).frame(width: 13) }
-                    Text(project.name).font(LookA.text(14)).lineLimit(1).truncationMode(.tail)
+                    Text(project.name).lookAText(14, line: LookA.line(14)).lineLimit(1).truncationMode(.tail)
                         .foregroundStyle(selected ? AnyShapeStyle(LookA.white) : picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
                 }
                 Spacer(minLength: 8)
@@ -191,7 +191,7 @@
                 RoundedRectangle(cornerRadius: StatusLook.r3, style: .continuous)
                     .fill(selected ? StatusLook.color(.working) : .clear)
                     .overlay(RoundedRectangle(cornerRadius: StatusLook.r3, style: .continuous).strokeBorder(selected ? StatusLook.color(.working) : StatusLook.check))
-                    .overlay { if selected { Image(systemName: "checkmark").font(LookA.text(8, .bold)).foregroundStyle(LookA.window) } }
+                    .overlay { if selected { Image(systemName: "checkmark").font(LookA.icon(8, .bold)).foregroundStyle(LookA.window) } }
                     .frame(width: 13, height: 13)
                     .contentShape(.rect)
             }
@@ -202,7 +202,7 @@
         /// The status word, or for a resting project how long since anything happened.
         @ViewBuilder private var meta: some View {
             let text = status == .inactive ? (project.status.map { DisplayFormat.ago($0.at) } ?? "inactive") : status.label.lowercased()
-            Text(text).font(LookA.text(12)).foregroundStyle(LookA.time)
+            Text(text).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
         }
 
         private var control: some View {
@@ -210,8 +210,8 @@
                 StatusMenuItems(ids: targets, current: targets.count == 1 ? project.status?.status : nil)
             } label: {
                 HStack(spacing: 3) {
-                    Text(status.short).font(LookA.text(11))
-                    Image(systemName: "chevron.down").font(LookA.text(7, .semibold))
+                    Text(status.short).lookAText(11, line: LookA.line(11))
+                    Image(systemName: "chevron.down").font(LookA.icon(7, .semibold))
                 }
                 .foregroundStyle(LookA.ink)
                 .padding(.horizontal, 5).padding(.vertical, 1)
@@ -235,7 +235,7 @@
                 Button { open.toggle() } label: {
                     HStack {
                         HStack(spacing: 6) {
-                            Image(systemName: "chevron.right").font(LookA.text(9, .semibold))
+                            Image(systemName: "chevron.right").font(LookA.icon(9, .semibold))
                                 .rotationEffect(.degrees(open ? 90 : 0))
                             Text("Archived")
                         }
@@ -269,7 +269,7 @@
 
         var body: some View {
             HStack(spacing: 6) {
-                Text("\(ids.count) selected").font(LookA.text(11, .medium)).foregroundStyle(LookA.ink).fixedSize()
+                Text("\(ids.count) selected").lookAText(11, .medium, line: LookA.line(11)).foregroundStyle(LookA.ink).fixedSize()
                 Spacer(minLength: 0)
                 HStack(spacing: 4) {
                     button("Archive") { Task { await store.setStatus(ids, .archived); clear() } }
@@ -316,7 +316,7 @@
         var body: some View {
             if let undo = store.statusUndo, undo.id != expired {
                 HStack(spacing: 12) {
-                    Text(undo.text).font(LookA.text(12)).foregroundStyle(LookA.ink).lineLimit(1)
+                    Text(undo.text).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.ink).lineLimit(1)
                     Button("Undo") { Task { await store.undoStatus(undo.id) } }
                         .buttonStyle(.plain).font(LookA.text(12, .medium)).foregroundStyle(StatusLook.undo)
                         .help("Put back what it was (⌘Z)")
@@ -350,8 +350,8 @@
             } label: {
                 HStack(spacing: 6) {
                     StatusDotA(status: status)
-                    Text([status.label, who].compactMap { $0 }.joined(separator: " · ")).font(LookA.text(12)).lineLimit(1)
-                    Image(systemName: "chevron.down").font(LookA.text(8, .semibold)).foregroundStyle(LookA.muted)
+                    Text([status.label, who].compactMap { $0 }.joined(separator: " · ")).lookAText(12, line: LookA.line(12)).lineLimit(1)
+                    Image(systemName: "chevron.down").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
                 }
                 .foregroundStyle(hovering ? LookA.white : LookA.row)
                 .padding(.horizontal, 10).padding(.vertical, 3)
@@ -375,7 +375,7 @@
         var body: some View {
             let (yes, no) = Self.buttons(suggestion, current: project.status?.status)
             HStack(spacing: 12) {
-                Text(Self.text(suggestion, name: project.name)).font(LookA.text(12)).foregroundStyle(LookA.secondary).lineLimit(2)
+                Text(Self.text(suggestion, name: project.name)).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary).lineLimit(2)
                 Spacer(minLength: 12)
                 HStack(spacing: 8) {
                     Button(yes) { Task { await store.decideSuggestions([suggestion.id], accept: true) } }.buttonStyle(InlineButtonA())
@@ -438,7 +438,7 @@
                     Text(rows.count == 1 ? "Suggested status for 1 project, from recent activity" : "Suggested statuses for \(rows.count) projects, from recent activity")
                         .font(LookA.text(13, .medium)).foregroundStyle(LookA.ink)
                     Spacer(minLength: 0)
-                    Text("Nothing is archived without you").font(LookA.text(11)).foregroundStyle(LookA.muted)
+                    Text("Nothing is archived without you").lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.muted)
                 }
                 ScrollView {
                     VStack(spacing: 6) {
@@ -463,14 +463,14 @@
         private func row(_ p: ProjectRow, _ s: StatusSuggestion) -> some View {
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
-                    Text(p.name).font(LookA.text(13, .medium)).foregroundStyle(LookA.ink).lineLimit(1)
-                    Text(s.why).font(LookA.text(12)).foregroundStyle(LookA.muted).lineLimit(1).truncationMode(.tail)
+                    Text(p.name).lookAText(13, .medium, line: LookA.line(13)).foregroundStyle(LookA.ink).lineLimit(1)
+                    Text(s.why).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.muted).lineLimit(1).truncationMode(.tail)
                 }
                 Spacer(minLength: 10)
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
                         StatusDotA(status: s.status)
-                        Text(s.status.label).font(LookA.text(11)).foregroundStyle(LookA.row)
+                        Text(s.status.label).lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.row)
                     }
                     .padding(.horizontal, 8).padding(.vertical, 2)
                     .background(StatusLook.pillActive, in: Capsule())

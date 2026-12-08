@@ -155,7 +155,7 @@ struct PhoneTabBarA: View {
                 Button { select(tab) } label: {
                     VStack(spacing: 3) {
                         FeatherIcon(name: tab.icon, size: 17, stroke: 1.8)
-                        Text(tab.title).font(LookA.text(10.5))
+                        Text(tab.title).lookAText(10.5, line: LookA.line(10.5))
                     }
                     .foregroundStyle(tab == selection ? LookA.ink : LookA.muted)
                     .overlay(alignment: .top) {
@@ -233,10 +233,10 @@ struct PhoneMoreScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Text("More").font(LookA.text(15, .semibold)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                Text("More").lookAText(15, .semibold, line: LookA.line(15)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 10)
                 if let header = summary.header {
-                    Text(header).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.header)
+                    Text(header).lookAText(12, line: LookA.line(12)).monospacedDigit().foregroundStyle(LookA.header)
                 }
             }
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
@@ -275,7 +275,7 @@ struct PhoneMoreScreen: View {
             HStack(spacing: 12) {
                 HStack(spacing: 10) {
                     FeatherIcon(name: icon, size: 15).foregroundStyle(LookA.secondary)
-                    Text(title).font(LookA.text(14)).foregroundStyle(LookA.ink)
+                    Text(title).lookAText(14, line: LookA.line(14)).foregroundStyle(LookA.ink)
                 }
                 Spacer(minLength: 12)
                 HStack(spacing: 6) {
@@ -294,8 +294,8 @@ struct PhoneMoreScreen: View {
     private var switchCard: some View {
         HStack(alignment: .top, spacing: 8) { // 12 less the 4 pt the switch's 44 pt frame takes
             VStack(alignment: .leading, spacing: 2) {
-                Text("Notifications").font(LookA.text(14, .medium)).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
-                Text(note ?? "Notify me when an agent asks or finishes").font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                Text("Notifications").lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
+                Text(note ?? "Notify me when an agent asks or finishes").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
             }
             .padding(.top, 12) // the card's top padding the switch's frame takes
             Spacer(minLength: 0)
