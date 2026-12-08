@@ -441,3 +441,25 @@ test("stopping while the first version comes up doesn't mark it failed", async (
     r.done();
   }
 });
+
+test("a running no-op merge stands for its parent: head descending from that parent is forward", async () => {
+  const r = rig(60_000);
+  const sup = r.supervisor(60_000);
+  try {
+    const a = r.commit("ok", "First version");
+    const b = r.commit("ok", "Second version");
+    // The running commit merges a into b and changes nothing: b's files.
+    const m = r.git("commit-tree", `${b}^{tree}`, "-p", b, "-p", a, "-m", "No-op merge");
+    r.git("reset", "-q", "--hard", m);
+    await sup.start();
+    assert.equal(r.state().good, m);
+    // The branch moves on from b, not from the merge.
+    r.git("reset", "-q", "--hard", b);
+    const c = r.commit("ok", "Third version");
+    await until(() => r.state().good === c, 8000);
+    assert.deepEqual(r.lines("started"), [m, c]);
+  } finally {
+    await sup.stop(0);
+    r.done();
+  }
+});

@@ -58,6 +58,8 @@ interface Version {
 const TAIL = 20;
 /** How many of head's latest commits are searched for the running commit's tree. */
 const TREE_SCAN = 500;
+/** How many commits of the running commit's same-files chain (no-op merges) are looked through. */
+const SAME_TREE_CHAIN = 50;
 
 export class Supervisor {
   private readonly o: Required<Omit<SupervisorOptions, "runnerArgs">> & { runnerArgs: string[] };
@@ -130,6 +132,14 @@ export class Supervisor {
     const tree = this.git("rev-parse", `${running}^{tree}`);
     if (!tree) return "the running commit is not in the checkout any more, so its files can't be compared";
     if (this.git("rev-parse", `${head}^{tree}`) === tree) return "head is the running version's files under another commit (history was rewritten), so there is nothing new to load";
+    // A running commit that changed nothing (a no-op merge) stands for its parents with the same files: head descending from one
+    // of those is ahead. A revert is not that: its parent has other files, so the chain is the running commit alone.
+    const chain = [running];
+    for (let i = 0; i < chain.length && chain.length < SAME_TREE_CHAIN; i++) {
+      const parents = this.git("rev-list", "--parents", "-n", "1", chain[i])?.split(" ").slice(1) ?? [];
+      for (const p of parents) if (!chain.includes(p) && this.git("rev-parse", `${p}^{tree}`) === tree) chain.push(p);
+    }
+    if (chain.slice(1).some((c) => this.isAfter(c, head))) return null;
     // Only commits head has that the running one doesn't: an ancestor they share (a revert back to old files) proves nothing.
     const seen = this.git("rev-list", `--max-count=${TREE_SCAN}`, "--format=%T", head, "--not", running);
     if (seen?.split("\n").some((l) => l === tree)) return null;
