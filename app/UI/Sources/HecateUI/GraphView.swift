@@ -10,7 +10,7 @@ public struct GraphView: View {
     public var body: some View {
         ScrollView { GraphContent(compact: true) }
             .scrollContentBackground(.hidden)
-            .pageChromeA(title: "Work", fact: store.graph?.requests.first { !$0.tasks.isEmpty }.map { DisplayFormat.ago($0.at) })
+            .pageChromeA(title: "Work", fact: store.graph?.requests.first { !$0.tasks.isEmpty }.map { AgoA.text($0.at) })
     }
 }
 
@@ -112,7 +112,7 @@ private struct RequestCardA: View {
                 .foregroundStyle(LookA.ink).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if !compact {
-                Text(DisplayFormat.ago(request.at)).font(LookA.text(12)).foregroundStyle(LookA.time).padding(.top, 2)
+                Text(AgoA.text(request.at)).font(LookA.text(12)).foregroundStyle(LookA.time).padding(.top, 2)
             }
         }
         .padding(.horizontal, compact ? 13 : 18).padding(.vertical, compact ? 12 : 16)

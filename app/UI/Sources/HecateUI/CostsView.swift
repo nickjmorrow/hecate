@@ -150,7 +150,7 @@ struct CostsContent: View {
         if r.role == "verifier" { parts.append("check") }
         if let paid = PaidBy.words(r.paidBy) { parts.append(paid) }
         if let start = r.startedAt, r.at.timeIntervalSince(start) >= 1 { parts.append(DisplayFormat.duration(seconds: Int(r.at.timeIntervalSince(start)))) }
-        parts.append(DisplayFormat.ago(r.at))
+        parts.append(AgoA.text(r.at))
         return parts.joined(separator: " · ")
     }
 }
