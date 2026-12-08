@@ -143,7 +143,10 @@ function reusedExclude(dest: string): void {
   }
   excludeSeen.add(dest);
   const info = join(dest, ".git", "info");
-  if (!lstatSync(info, { throwIfNoEntry: false })) mkdirSync(info);
+  const st = lstatSync(info, { throwIfNoEntry: false });
+  if (!st) mkdirSync(info);
+  else if (st.isSymbolicLink() || !st.isDirectory()) throw new Error("the copy's .git/info isn't a folder of its own");
+  // O_NOFOLLOW: an exclude file that is a link is refused (ELOOP), never written through.
   const file = join(info, "exclude");
   const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o644);
   try {

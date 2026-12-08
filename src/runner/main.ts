@@ -17,7 +17,7 @@ import { RULES, type Classifier } from "../shared/models.ts";
 import { Billing } from "./billing.ts";
 import { runShip, type Lookup } from "./ship.ts";
 import { sweepClones } from "./chatclone.ts";
-import { landingTick } from "./landing.ts";
+import { landingTick } from "./landfolder.ts";
 import { OWN_REPO } from "./selfrepo.ts";
 import { refreshOwnerSetup } from "./setup-sync.ts";
 import { homePrivatePaths, homeSecretMatches, setConfigAllow, userHome } from "./private-paths.ts";

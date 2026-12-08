@@ -98,8 +98,9 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   if (/STUB:land/.test(allText)) {
     const file = `${target}/${/^File: (\S+)$/m.exec(allText)?.[1] ?? "GREETING.md"}`;
     const line = /^Line: (.+)$/m.exec(allText)?.[1]?.trim() ?? "";
-    const catchUp = /This is a catch-up turn\./.test(allText);
-    const undo = /This is an undo turn\./.test(allText);
+    // At a line's start: Hecate's note about the project's last task quotes that task's brief mid-line.
+    const catchUp = /^This is a catch-up turn\./m.test(allText);
+    const undo = /^This is an undo turn\./m.test(allText);
     if (verifier) {
       if (!result) return { kind: "verifier", step: "land-read", content: [tool("Read", { file_path: file })] };
       if (calledName === "StructuredOutput") return { kind: "verifier", step: "after-verdict", content: [{ type: "text", text: "Verdict given." }] };
@@ -123,6 +124,9 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
       return { kind: "worker", step: "land-resolved", content: [{ type: "text", text: "Resolved the conflict, keeping both sides' lines." }] };
     }
     if (!result || /sent this back/i.test(lastUserText)) return { kind: "worker", step: "land-write", content: [tool("Write", { file_path: file, content: `Hello from Hecate\n${line}\n` })] };
+    // "Run: <command>" (a chmod, a link) runs in the folder after the file is written.
+    const run = /^Run: (.+)$/m.exec(allText)?.[1]?.trim();
+    if (run && calledName === "Write") return { kind: "worker", step: "land-run", content: [tool("Bash", { command: `cd "${target}" && ${run}`, description: "Finish the change" })] };
     return { kind: "worker", step: "land-done", content: [{ type: "text", text: `Wrote ${file.split("/").pop()}.` }] };
   }
 

@@ -29,7 +29,7 @@ import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billin
 import { OWN_REPO, assertOwnGit, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { chatBranch, cloneFence, openClone } from "./chatclone.ts";
 import { AUTO, pickForLandingVerifier, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
-import { clearLeftover, cloneHead, finishGitStep, gitStepPrompt, takeGitStep, unresolved } from "./landing.ts";
+import { clearLeftover, gitStepPrompt, hecateCommit, pinToRecorded, takeGitStep, unresolved } from "./landing.ts";
 import { SECRETISH, refreshOwnerSetup } from "./setup-sync.ts";
 import { configConfinement } from "./private-paths.ts";
 import { mcpFor, type ToolChoice } from "../hub/tools.ts";
@@ -955,6 +955,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       try {
         copyGitOwn();
         await clearLeftover(s, project.path);
+        // ...and from the last commit Hecate made there, whatever the agent did to the clone's HEAD or index since.
+        if (projectChat!.headCommit && projectChat!.branch) await pinToRecorded(s, project.path, projectChat!.branch, projectChat!.headCommit);
       } catch (e) {
         await hub.event({ ...base, kind: "task_failed", data: { reason: `Hecate stopped before working in the chat's copy: ${oneLine(String(e instanceof Error ? e.message : e))}` } });
         return;
@@ -1279,8 +1281,17 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         // may have written into .git/config, so it is left for him to commit.
         const who = s.agentCommitIdentity ? { ...s.agentCommitIdentity, signing: null } : (state.start.who ?? { name: null, email: null, signing: null });
         // A catch-up or Undo commits what git began (the merge with his branch, or the revert) with the agent's fixes.
-        const made = state.gitPrep && task.gitStep && inClone
-          ? await finishGitStep(s, project.path, own, gitStepMessage(task.gitStep, state.gitPrep.base, projectChat!), who)
+        // In a chat's clone Hecate builds the commit itself, from what was checked (never the clone's index or HEAD):
+        // parents it chose, his branch's commit as the second for a catch-up.
+        const made = inClone
+          ? await hecateCommit(s, project.path, {
+              start: start.commit ?? "",
+              parents: [start.commit ?? "", ...(state.gitPrep && task.gitStep?.op === "catch_up" ? [state.gitPrep.base] : [])],
+              files: own,
+              branch: projectChat!.branch ?? chatBranch(projectChat!.id),
+              message: state.gitPrep && task.gitStep ? gitStepMessage(task.gitStep, state.gitPrep.base, projectChat!) : subject,
+              who,
+            })
           : await commitTask(s, project.path, own, start.commit, subject, who);
         // Hecate's own code comes back from its clone as a branch, merged only into a clean checkout.
         // A chat's clone keeps its commits on the chat's branch for the chat's later turns; it comes back only by landing.
@@ -1295,12 +1306,13 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           ? {
               chatId: projectChat!.id,
               chatBranch: projectChat!.branch ?? chatBranch(projectChat!.id),
-              chatHead: await cloneHead(s, project.path),
+              // Hecate's own commit, or (nothing changed) the one the turn started from; none when it couldn't commit.
+              chatHead: made.problem ? null : (made.commit ?? start.commit),
               ...(task.gitStep ? {} : { builderModel: workerModel.model }),
               ...(state.gitPrep && task.gitStep?.op === "catch_up" ? { gitBase: state.gitPrep.base } : {}),
             }
           : {};
-        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done.", commit: made.commit, ...(made.problem ? { commitProblem: made.problem } : {}), ...self, ...inChat } });
+        await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done.", commit: inClone && made.commit ? made.commit.slice(0, 7) : made.commit, ...(made.problem ? { commitProblem: made.problem } : {}), ...self, ...inChat } });
         return;
       }
       // The same failure after a fix is a loop: stop rather than spend another round. After the last round, he is
@@ -1462,6 +1474,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     const start = await startPoint(s, project.path);
     // The identity is read by git outside the sandbox: in a copy, only from its own .git.
     if (start.commit !== null) copyGitOwn();
+    // A chat's clone holds no edits of his: whatever differs from Hecate's last commit there (an earlier turn's work,
+    // or what the agent committed itself) is this turn's, checked and committed with it.
+    if (inClone) start.dirty.clear();
     return { start: { commit: start.commit, dirty: [...start.dirty], who: start.commit === null ? null : repoIdentity(project.path) }, checkFiles: toPairs(files), round: 0, park: null, interrupted: false, interrupts: 0 };
   }
 

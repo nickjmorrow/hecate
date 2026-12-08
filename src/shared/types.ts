@@ -168,6 +168,8 @@ export interface ProjectChat {
   waitingOn: string | null;
   /** For an Undo chat: the landing it undoes. */
   undoOf: string | null;
+  /** The last commit Hecate made on its branch (its clone's start until then): where each turn starts. */
+  headCommit: string | null;
 }
 
 /** A chat's work brought into his folder: one merge commit. */

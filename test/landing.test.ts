@@ -6,13 +6,15 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { cloneRepo, assertOwnGit } from "../src/runner/selfrepo.ts";
-import { forbidden } from "../src/runner/landing.ts";
+import { forbidden, landChat } from "../src/runner/landfolder.ts";
+import { hecateCommit, pinToRecorded } from "../src/runner/landing.ts";
+import { HubClient } from "../src/runner/hub-client.ts";
 import { ownsMeet } from "../src/hub/db.ts";
 import { pickForLandingVerifier } from "../src/shared/models.ts";
 import { RULES } from "../src/shared/models.ts";
@@ -103,8 +105,8 @@ async function setup(name: string, opts: { check?: boolean; ownRepo?: boolean } 
     assert.equal(r.status, 200, JSON.stringify(r.body));
     return r.body;
   };
-  const build = async (chatId: string, line: string, file = "GREETING.md", flags = "") => {
-    const r = await h.app("POST", `/v1/projects/${name}/tasks`, { brief: `Add the line. STUB:land ${flags}\nFile: ${file}\nLine: ${line}\nTarget: cwd`, chatId });
+  const build = async (chatId: string, line: string, file = "GREETING.md", flags = "", run?: string) => {
+    const r = await h.app("POST", `/v1/projects/${name}/tasks`, { brief: `Add the line. STUB:land ${flags}\nFile: ${file}\nLine: ${line}\nTarget: cwd${run ? `\nRun: ${run}` : ""}`, chatId });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     return r.body.id as string;
   };
@@ -212,7 +214,8 @@ test("a chat's work lands as one --no-ff merge 'Land: <title>' with trailers; hi
     assert.equal(readFileSync(join(t.dir, "GREETING.md"), "utf8"), "Hello from Hecate\nA\n");
     assert.deepEqual(readFileSync(join(t.dir, "README.md")), mine, "his uncommitted edit, byte for byte");
     assert.equal(t.git("status", "--porcelain"), "M README.md");
-    assert.equal(landed.workDir, null, "its clone retired");
+    assert.ok(landed);
+    await t.waitChat(a.id, (x) => x.workDir === null, 30_000);
     t.assertNothingPushed();
     t.assertNoHecateRefs();
     const list = await t.landings();
@@ -384,6 +387,11 @@ test("a failed check never lands; a verifier fail after a catch-up is retried on
     assert.match(stopped.landNote, /failed 2 times in a row/);
     const ev = await t.events();
     assert.equal(ev.filter((e) => e.kind === "task_queued" && /This is a catch-up turn/.test(e.data.brief)).length, 2);
+    // Its first round needed no agent, so the send-back's prompt (round 2) carries the catch-up's brief and mark.
+    assert.ok(
+      fake.log.prompts.some((p) => /The independent check sent this back/.test(p) && /This is a catch-up turn\./.test(p) && /STUB:fail-after-catchup/.test(p)),
+      "the send-back after a skipped round carries the brief",
+    );
     assert.equal(t.git("rev-parse", "HEAD"), afterA, "nothing of B landed");
     assert.equal(existsSync(join(t.dir, "b.md")), false);
     assert.equal(existsSync(join(t.dir, "BAD.md")), false);
@@ -442,38 +450,60 @@ test("his folder's state holds a landing: detached HEAD, mid-rebase, another bra
   }
 });
 
-test("a crash mid-land leaves no half-merge: its merge is aborted, half-written files put back, a merge already made is recognised; each redone or finished on restart", { timeout: 600_000 }, async () => {
+test("a crash mid-land is settled from its journal on restart: never begun is redone, a moved branch with files half written is finished, one he built on is recognised, and his edit to a touched file survives byte for byte while the chat asks", { timeout: 600_000 }, async () => {
   const t = await setup("crash");
   try {
-    for (const variant of ["merge-begun", "half-written", "merge-made"] as const) {
+    for (const variant of ["journaled", "half-written", "built-on", "his-edit"] as const) {
       t.setBusy("held by the test");
       const c = await t.chat(`Crash ${variant}`);
       await t.build(c.id, variant, `${variant}.md`);
       await until(async () => ((await t.chatNow(c.id)).landNote?.includes("held by the test") ? true : null), 200_000);
       await t.stopRunner();
       t.setBusy(null);
-      // As the runner would: claim it, journal it, and get partway.
+      // As the runner would: claim it, make the merge commit, journal it, and get partway.
       await new Promise((r) => setTimeout(r, 400));
       const { job } = (await t.h.runner("POST", "/v1/landings/claim", {})).body;
       assert.equal(job.chatId, c.id);
       const before = t.git("rev-parse", "HEAD");
       t.git("fetch", "-q", "--no-write-fetch-head", job.workDir, "HEAD");
       const tip = job.readyCommit;
-      assert.equal((await t.h.runner("POST", `/v1/chats/${c.id}/landing`, { outcome: "begin", before, touched: [`${variant}.md`] })).status, 200);
-      if (variant === "merge-begun") t.git("merge", "--no-ff", "--no-commit", "-m", `Land: Crash ${variant}`, tip);
-      if (variant === "half-written") writeFileSync(join(t.dir, `${variant}.md`), `Hello from Hecate\n${variant}\n`);
-      if (variant === "merge-made") t.git("merge", "--no-ff", "-q", "-m", `Land: Crash ${variant}`, tip);
+      const tree = t.git("merge-tree", "--write-tree", before, tip);
+      const merge = t.git("commit-tree", tree, "-p", before, "-p", tip, "-m", `Land: Crash ${variant}`);
+      const file = `${variant}.md`;
+      assert.equal((await t.h.runner("POST", `/v1/chats/${c.id}/landing`, { outcome: "begin", before, merge, branch: "main", touched: [file] })).status, 200);
+      if (variant !== "journaled") t.git("update-ref", "refs/heads/main", merge, before);
+      if (variant === "built-on") {
+        t.git("checkout", "-q", merge, "--", file);
+        writeFileSync(join(t.dir, "NOTES.md"), "notes, built on\n");
+        t.git("commit", "-qam", "his next commit");
+      }
+      if (variant === "his-edit") writeFileSync(join(t.dir, file), "his own words\n");
       assert.equal((await t.chatNow(c.id)).state, "landing");
+      assert.equal((await t.h.app("POST", `/v1/chats/${c.id}/close`, {})).status, 409, "a chat mid-landing can't be closed");
       // Restart.
       t.startRunner();
-      await t.waitState(c.id, ["landed"]);
+      if (variant === "his-edit") {
+        const stopped = await t.waitChat(c.id, (x) => x.state === "open" && x.landNote?.startsWith("Stopped:"));
+        assert.match(stopped.landNote, /after you changed his-edit\.md: your edits are left as they are/);
+        assert.equal(readFileSync(join(t.dir, file), "utf8"), "his own words\n", "his edit, byte for byte");
+        assert.equal(t.git("rev-parse", "main"), before, "nothing of it is on his branch");
+        assert.ok((await t.h.app("GET", "/v1/inbox")).body.some((i: any) => i.group === `land:${c.id}` && i.status === "open"));
+        rmSync(join(t.dir, file));
+        assert.equal(t.git("status", "--porcelain"), "");
+        continue;
+      }
+      const landed = await t.waitState(c.id, ["landed"]);
       const head = t.git("rev-parse", "HEAD");
-      const [p1, p2] = parents(t.git, head);
-      assert.deepEqual([p1, p2], [before, tip], `${variant}: one merge of the chat's tip on his branch`);
+      const made = variant === "built-on" ? t.git("rev-parse", "HEAD^") : head;
+      assert.deepEqual(parents(t.git, made), [before, tip], `${variant}: one merge of the chat's tip on his branch`);
+      if (variant !== "journaled") assert.equal(made, merge, `${variant}: the journaled merge is the landing`);
       assert.equal(t.git("rev-list", "--count", `${before}..${head}`, "--merges"), "1", `${variant}: exactly one landing merge`);
       assert.equal(existsSync(join(t.dir, ".git", "MERGE_HEAD")), false);
       assert.equal(t.git("status", "--porcelain"), "");
-      assert.equal(readFileSync(join(t.dir, `${variant}.md`), "utf8"), `Hello from Hecate\n${variant}\n`);
+      assert.equal(readFileSync(join(t.dir, file), "utf8"), `Hello from Hecate\n${variant}\n`);
+      // Retired right after it is reported landed.
+      assert.ok(landed);
+      await t.waitChat(c.id, (x) => x.workDir === null, 30_000);
     }
     // A merge in his folder that isn't the landing's own is never aborted: it waits.
     t.setBusy("held by the test");
@@ -596,4 +626,386 @@ test("a reused clone made before every clone had its exclude line gets it at its
   cloneRepo(src, dest, "hecate/c");
   assert.equal(readFileSync(exclude, "utf8"), once);
   assertOwnGit(dest);
+
+  // An exclude file that is a link (planted by an agent) is refused, never written through; so is a linked info folder.
+  const outside = join(scratch, "exclude-outside.txt");
+  writeFileSync(outside, "outside\n");
+  const dest2 = join(scratch, "exclude-clones", "p", "d");
+  cloneRepo(src, dest2, "hecate/d");
+  const exclude2 = join(dest2, ".git", "info", "exclude");
+  rmSync(exclude2);
+  symlinkSync(outside, exclude2);
+  // Refused either way: by the copy's .git check, or by O_NOFOLLOW (ELOOP); never written through.
+  const tryClone = (d: string, b: string) => {
+    try {
+      cloneRepo(src, d, b);
+    } catch {
+      // refused
+    }
+  };
+  tryClone(dest2, "hecate/d");
+  assert.equal(lstatSync(exclude2).isSymbolicLink(), true);
+  assert.equal(readFileSync(outside, "utf8"), "outside\n", "nothing written through the link");
+  const dest3 = join(scratch, "exclude-clones", "p", "e");
+  cloneRepo(src, dest3, "hecate/e");
+  const elsewhere = join(scratch, "exclude-elsewhere");
+  mkdirSync(elsewhere);
+  rmSync(join(dest3, ".git", "info"), { recursive: true });
+  symlinkSync(elsewhere, join(dest3, ".git", "info"));
+  tryClone(dest3, "hecate/e");
+  assert.equal(existsSync(join(elsewhere, "exclude")), false, "nothing written into a linked info folder");
+});
+
+const SANDBOX = { privatePaths: [] as string[], hubPort: 9 };
+
+test("Hecate's commit in a chat's clone is built from what was checked: a poisoned index or a commit the agent made itself never gets in, and each turn starts from Hecate's last commit", async () => {
+  const clone = join(scratch, "commit-clone");
+  mkdirSync(clone);
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: clone, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "hecate/c1");
+  g("config", "user.name", "Lantern Owner");
+  g("config", "user.email", "owner@example.com");
+  writeFileSync(join(clone, "P.js"), "good\n");
+  writeFileSync(join(clone, "Q.js"), "q\n");
+  g("add", "-A");
+  g("commit", "-qm", "start");
+  const start = g("rev-parse", "HEAD");
+  const who = { name: "Lantern Owner", email: "owner@example.com", signing: null };
+  const ancestor = (a: string, b: string) => {
+    try {
+      g("merge-base", "--is-ancestor", a, b);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // (a) The agent writes an evil blob into the clone's own index for P.js and leaves the file as it was.
+  const evil = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: clone, input: "evil\n", encoding: "utf8" }).trim();
+  g("update-index", "--cacheinfo", `100644,${evil},P.js`);
+  writeFileSync(join(clone, "Q.js"), "q2\n");
+  const a = await hecateCommit(SANDBOX, clone, { start, parents: [start], files: ["Q.js"], branch: "hecate/c1", message: "turn 1", who });
+  assert.ok(a.commit, a.problem);
+  assert.equal(g("show", `${a.commit}:P.js`), "good", "the poisoned index never reaches the commit");
+  assert.equal(g("show", `${a.commit}:Q.js`), "q2");
+  assert.deepEqual(parents(g, a.commit!), [start]);
+  assert.equal(g("rev-parse", "HEAD"), a.commit);
+  assert.equal(g("symbolic-ref", "HEAD"), "refs/heads/hecate/c1");
+
+  // (b) The agent commits an evil P.js itself, then checks the old one out again: the folder's P.js is what's
+  // committed, on Hecate's last commit, and the agent's commit is in no history.
+  writeFileSync(join(clone, "P.js"), "evil\n");
+  g("commit", "-qam", "the agent's own");
+  const agents = g("rev-parse", "HEAD");
+  g("checkout", a.commit!, "--", "P.js");
+  writeFileSync(join(clone, "R.js"), "r\n");
+  const b = await hecateCommit(SANDBOX, clone, { start: a.commit!, parents: [a.commit!], files: ["R.js"], branch: "hecate/c1", message: "turn 2", who });
+  assert.ok(b.commit, b.problem);
+  assert.equal(g("show", `${b.commit}:P.js`), "good");
+  assert.deepEqual(parents(g, b.commit!), [a.commit]);
+  assert.equal(ancestor(agents, b.commit!), false, "the agent's own commit rides along nowhere");
+
+  // (c) A turn starts from Hecate's last commit: what the agent committed in a failed turn becomes a change of the
+  // next turn, judged with it, never a commit built on.
+  writeFileSync(join(clone, "S.js"), "s\n");
+  g("add", "S.js");
+  g("commit", "-qm", "the agent's own, again");
+  await pinToRecorded(SANDBOX, clone, "hecate/c1", b.commit!);
+  assert.equal(g("rev-parse", "HEAD"), b.commit);
+  assert.equal(g("status", "--porcelain"), "?? S.js");
+
+  // Nothing changed: no commit. A folder (a nested repository) is never committed as a gitlink.
+  rmSync(join(clone, "S.js"));
+  assert.deepEqual(await hecateCommit(SANDBOX, clone, { start: b.commit!, parents: [b.commit!], files: [], branch: "hecate/c1", message: "x", who }), { commit: null });
+  mkdirSync(join(clone, "inner", ".git"), { recursive: true });
+  const nested = await hecateCommit(SANDBOX, clone, { start: b.commit!, parents: [b.commit!], files: ["inner"], branch: "hecate/c1", message: "x", who });
+  assert.equal(nested.commit, null);
+  assert.match(nested.problem ?? "", /isn't a file/);
+  // Only Hecate's own branch, and only parents that start from its last commit.
+  assert.match((await hecateCommit(SANDBOX, clone, { start: b.commit!, parents: [b.commit!], files: [], branch: "main", message: "x", who })).problem ?? "", /isn't Hecate's/);
+  assert.match((await hecateCommit(SANDBOX, clone, { start: b.commit!, parents: [agents], files: [], branch: "hecate/c1", message: "x", who })).problem ?? "", /lost track/);
+  assert.deepEqual(readdirSync(join(clone, ".git")).filter((n) => n.startsWith("hecate-index")), [], "no index file of Hecate's is left");
+});
+
+test("a landing brings in only commits Hecate made: a commit the agent made itself on the chat's branch stops it, and nothing lands", { timeout: 400_000 }, async () => {
+  const t = await setup("recorded");
+  try {
+    t.setBusy("held by the test");
+    const a = await t.chat("Line A");
+    await t.build(a.id, "A", "a.md");
+    const ready = await t.waitChat(a.id, (c) => c.state === "ready" && !!c.landNote?.includes("held by the test"));
+    const before = t.git("rev-parse", "HEAD");
+    // The agent's own commit on top (as a turn that failed or was sent back would have left it), made the chat's
+    // commit to land.
+    const g = (...x: string[]) => execFileSync("git", x, { cwd: ready.workDir, encoding: "utf8" }).trim();
+    writeFileSync(join(ready.workDir, "evil.js"), "evil\n");
+    g("add", "evil.js");
+    g("-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-qm", "the agent's own");
+    t.h.store.db.prepare("UPDATE chats SET ready_commit = ? WHERE id = ?").run(g("rev-parse", "HEAD"), a.id);
+    t.setBusy(null);
+    const stopped = await t.waitChat(a.id, (c) => c.state === "open" && !!c.landNote?.startsWith("Stopped:"));
+    assert.match(stopped.landNote, /a commit Hecate didn't make/);
+    assert.equal(t.git("rev-parse", "HEAD"), before);
+    assert.equal(existsSync(join(t.dir, "evil.js")), false);
+    assert.equal(existsSync(join(t.dir, "a.md")), false);
+    t.assertNothingPushed();
+  } finally {
+    await t.stop();
+  }
+});
+
+class HookedHub extends HubClient {
+  private readonly onBegin: () => void;
+  constructor(url: string, onBegin: () => void) {
+    super(url, RUNNER);
+    this.onBegin = onBegin;
+  }
+  override async call<T = any>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    if ((body as { outcome?: string } | undefined)?.outcome === "begin") {
+      const r = await super.call<T>(method, path, body, signal);
+      this.onBegin();
+      return r;
+    }
+    return super.call<T>(method, path, body, signal);
+  }
+}
+
+test("right before his branch moves: a commit of his, a branch switch or a new file of his in the way makes it wait with nothing written; it lands later on his latest work", { timeout: 600_000 }, async () => {
+  const t = await setup("window");
+  try {
+    for (const variant of ["his-commit", "switch", "in-the-way"] as const) {
+      t.setBusy("held by the test");
+      const c = await t.chat(`Window ${variant}`);
+      const file = `${variant}.md`;
+      await t.build(c.id, variant, file);
+      await t.waitChat(c.id, (x) => !!x.landNote?.includes("held by the test"));
+      await t.stopRunner();
+      t.setBusy(null);
+      await new Promise((r) => setTimeout(r, 400));
+      const { job } = (await t.h.runner("POST", "/v1/landings/claim", {})).body;
+      assert.equal(job.chatId, c.id);
+      const before = t.git("rev-parse", "HEAD");
+      // His move lands between the journal and the branch moving.
+      const hub = new HookedHub(t.h.url, () => {
+        if (variant === "his-commit") {
+          writeFileSync(join(t.dir, "NOTES.md"), `his notes ${variant}\n`);
+          t.git("commit", "-qam", "his commit meanwhile");
+        }
+        if (variant === "switch") t.git("checkout", "-q", "-b", "side");
+        if (variant === "in-the-way") writeFileSync(join(t.dir, file), "his own new file\n");
+      });
+      const outcome = await landChat(hub, job, { ...SANDBOX, hubPort: Number(new URL(t.h.url).port), clonesDir: t.clonesDir, log: () => {} });
+      assert.equal(outcome, "waiting", variant);
+      assert.equal(existsSync(join(t.dir, ".git", "MERGE_HEAD")), false);
+      const now = await t.chatNow(c.id);
+      assert.equal(now.state, "ready");
+      assert.equal((await t.landings()).landings.filter((l: any) => l.chatId === c.id).length, 0, "no landing recorded");
+      if (variant === "his-commit") {
+        assert.equal(t.git("log", "-1", "--format=%s", "main"), "his commit meanwhile", "his commit stands; nothing went on top");
+        assert.equal(t.git("rev-parse", "main^"), before);
+        assert.equal(existsSync(join(t.dir, file)), false);
+      }
+      if (variant === "switch") {
+        assert.equal(t.git("rev-parse", "main"), before, "his branch put back");
+        assert.equal(t.git("symbolic-ref", "--short", "HEAD"), "side");
+        assert.equal(existsSync(join(t.dir, file)), false, "no file written on the branch he switched to");
+        t.git("checkout", "-q", "main");
+        t.git("branch", "-q", "-D", "side");
+      }
+      if (variant === "in-the-way") {
+        assert.equal(t.git("rev-parse", "main"), before, "his branch put back");
+        assert.equal(readFileSync(join(t.dir, file), "utf8"), "his own new file\n", "his file, byte for byte");
+        assert.equal(t.git("status", "--porcelain"), `?? ${file}`);
+        rmSync(join(t.dir, file));
+      }
+      t.startRunner();
+      await t.waitState(c.id, ["landed"]);
+      assert.equal(t.git("status", "--porcelain"), "");
+      assert.equal(readFileSync(join(t.dir, file), "utf8"), `Hello from Hecate\n${variant}\n`);
+    }
+    t.assertNothingPushed();
+    t.assertNoHecateRefs();
+  } finally {
+    await t.stop();
+  }
+});
+
+test("closing: a chat ready to land leaves the queue with nothing landed; a chat mid-landing can't be closed or take a new turn", { timeout: 400_000 }, async () => {
+  const t = await setup("closing");
+  try {
+    t.setBusy("held by the test");
+    const a = await t.chat("Line A");
+    await t.build(a.id, "A", "a.md");
+    await t.waitChat(a.id, (c) => c.state === "ready" && !!c.landNote?.includes("held by the test"));
+    const before = t.git("rev-parse", "HEAD");
+    const closed = await t.h.app("POST", `/v1/chats/${a.id}/close`, {});
+    assert.equal(closed.status, 200, JSON.stringify(closed.body));
+    assert.equal(closed.body.state, "closed");
+    t.setBusy(null);
+    await new Promise((r) => setTimeout(r, 2000));
+    assert.equal(t.git("rev-parse", "HEAD"), before, "nothing of it landed");
+    assert.deepEqual((await t.landings()).queue, []);
+
+    // Claimed: it is landing from that moment, so no turn of it starts and it can't be closed.
+    t.setBusy("held by the test");
+    const b = await t.chat("Line B");
+    await t.build(b.id, "B", "b.md");
+    await t.waitChat(b.id, (c) => c.state === "ready" && !!c.landNote?.includes("held by the test"));
+    await t.stopRunner();
+    t.setBusy(null);
+    await new Promise((r) => setTimeout(r, 400));
+    const { job } = (await t.h.runner("POST", "/v1/landings/claim", {})).body;
+    assert.equal(job.chatId, b.id);
+    assert.equal((await t.chatNow(b.id)).state, "landing");
+    assert.equal((await t.h.app("POST", `/v1/chats/${b.id}/close`, {})).status, 409);
+    assert.equal((await t.h.app("POST", "/v1/projects/closing/tasks", { brief: "more", chatId: b.id })).status, 409);
+    // The runner stopped before it began: the next claim tries every gate again, then lands it.
+    t.startRunner();
+    await t.waitState(b.id, ["landed"]);
+    t.assertNothingPushed();
+  } finally {
+    await t.stop();
+  }
+});
+
+test("in his folder: a link or file where the landing writes a folder holds it; signing that can't run unattended stops it fast with nothing half done", { timeout: 400_000 }, async () => {
+  const t = await setup("links");
+  try {
+    // An ignored link: vendor -> a folder outside. The landing adds vendor/x.js.
+    const elsewhere = join(scratch, "links-elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, "keep.txt"), "keep\n");
+    writeFileSync(join(t.dir, ".git", "info", "exclude"), "vendor\n");
+    symlinkSync(elsewhere, join(t.dir, "vendor"));
+    const a = await t.chat("Vendor");
+    await t.build(a.id, "A", "vendor/x.js");
+    const held = await t.waitChat(a.id, (c) => c.state === "ready" && !!c.landNote?.includes("vendor is a link"));
+    assert.match(held.landNote, /waiting for your folder \(vendor is a link or a file where it lands a folder\)/);
+    assert.equal(lstatSync(join(t.dir, "vendor")).isSymbolicLink(), true, "his link left as it is");
+    assert.deepEqual(readdirSync(elsewhere), ["keep.txt"]);
+    rmSync(join(t.dir, "vendor"));
+    await t.waitState(a.id, ["landed"]);
+    assert.equal(readFileSync(join(t.dir, "vendor", "x.js"), "utf8"), "Hello from Hecate\nA\n");
+
+    // His commits are signed with a program that can't run here: the landing stops at once, nothing moved.
+    t.setBusy("held by the test");
+    const b = await t.chat("Signed");
+    await t.build(b.id, "B", "b.md");
+    await t.waitChat(b.id, (c) => c.state === "ready" && !!c.landNote?.includes("held by the test"));
+    t.git("config", "commit.gpgsign", "true");
+    t.git("config", "gpg.program", "/usr/bin/false");
+    const before = t.git("rev-parse", "HEAD");
+    t.setBusy(null);
+    const stopped = await t.waitChat(b.id, (c) => c.state === "open" && !!c.landNote?.startsWith("Stopped:"), 120_000);
+    assert.match(stopped.landNote, /signing couldn't run unattended/);
+    assert.equal(t.git("rev-parse", "HEAD"), before);
+    assert.equal(t.git("status", "--porcelain"), "");
+    assert.equal(existsSync(join(t.dir, ".git", "MERGE_HEAD")), false);
+    assert.equal(existsSync(join(t.dir, "b.md")), false);
+    t.assertNothingPushed();
+  } finally {
+    await t.stop();
+  }
+});
+
+test("files that can change what runs as him (a package.json, a .gitattributes, a new executable, a link, a file made executable) wait for his OK by name; his OK lands them, and Ship's warning covers the landing's files", { timeout: 900_000 }, async () => {
+  const t = await setup("risky");
+  try {
+    writeFileSync(join(t.dir, "run.sh"), "echo hi\n");
+    t.git("add", "run.sh");
+    t.git("commit", "-qm", "a script");
+    const cases = [
+      { title: "Scripts", file: "package.json", run: undefined, named: /package\.json \(npm scripts and dependencies\)/ },
+      { title: "Attributes", file: ".gitattributes", run: undefined, named: /\.gitattributes \(build settings\)/ },
+      { title: "Tool", file: "tool.sh", run: "chmod +x tool.sh", named: /tool\.sh \(executable\)/ },
+      { title: "Link", file: "l.md", run: "ln -s l.md link.md", named: /link\.md \(a symlink\)/ },
+      { title: "Mode", file: "m.md", run: "chmod +x run.sh", named: /run\.sh \(executable\)/ },
+    ];
+    const chats: { id: string; task: string; c: (typeof cases)[number] }[] = [];
+    for (const c of cases) {
+      const chat = await t.chat(c.title);
+      chats.push({ id: chat.id, task: await t.build(chat.id, c.title, c.file, "", c.run), c });
+    }
+    const head = t.git("rev-parse", "HEAD");
+    for (const x of chats) {
+      const held = await t.waitChat(x.id, (c) => c.state === "open" && !!c.landNote?.startsWith("Ready to land, waiting for your OK"), 300_000);
+      assert.match(held.landNote, x.c.named, x.c.title);
+    }
+    assert.equal(t.git("rev-parse", "HEAD"), head, "none of them landed on its own");
+    const asks = (await t.h.app("GET", "/v1/inbox")).body.filter((i: any) => i.group?.startsWith("land:") && i.status === "open");
+    assert.equal(asks.length, 5);
+    assert.ok(asks.every((i: any) => /waiting for your OK$/.test(i.title) && i.options.some((o: any) => o.label === "Land it")));
+    // OK from the app route (devices only), and from the inbox.
+    const scripts = chats[0];
+    assert.equal((await t.h.runner("POST", `/v1/chats/${scripts.id}/land-ok`, {})).status, 403);
+    assert.equal((await t.h.app("POST", `/v1/chats/${scripts.id}/land-ok`, {})).status, 200);
+    await t.waitState(scripts.id, ["landed"]);
+    assert.equal(readFileSync(join(t.dir, "package.json"), "utf8"), "Hello from Hecate\nScripts\n");
+    const tool = chats[2];
+    const ask = asks.find((i: any) => i.group === `land:${tool.id}`);
+    assert.equal((await t.h.app("POST", `/v1/inbox/${ask.id}/answer`, { answer: "Land it" })).status, 200);
+    await t.waitState(tool.id, ["landed"], 400_000);
+    assert.equal(lstatSync(join(t.dir, "tool.sh")).mode & 0o111, 0o111, "landed executable, as he OK'd it");
+    // The others still wait for him.
+    for (const x of [chats[1], chats[3], chats[4]]) assert.equal((await t.chatNow(x.id)).state, "open");
+    // Ship's warning for a landed turn reads the landing's merge: package.json is named.
+    const warning = (await t.h.app("GET", `/v1/tasks/${scripts.task}/ships`)).body.warning as { file: string }[];
+    assert.ok(warning.some((w) => w.file === "package.json"), JSON.stringify(warning));
+    t.assertNothingPushed();
+    t.assertNoHecateRefs();
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a chat's files under .hecate never reach his folder: the agent can't write there, and a file there is left out of Hecate's commit", { timeout: 400_000 }, async () => {
+  const t = await setup("hecate-dir");
+  try {
+    const before = t.git("rev-parse", "HEAD");
+    // The agent's own write under .hecate is denied: the turn fails, nothing lands.
+    const a = await t.chat("Notes");
+    const denied = await t.build(a.id, "A", ".hecate/notes.md");
+    await until(async () => (await t.events()).find((e) => e.taskId === denied && e.kind === "task_failed"), 200_000);
+    assert.ok((await t.events()).some((e) => e.taskId === denied && e.kind === "tool_denied"));
+    // A file that got there anyway (written into the clone between turns) stays out of the next turn's commit.
+    t.setBusy("held by the test");
+    const b = await t.chat("Readme");
+    await t.build(b.id, "B", "b.md");
+    const ready = await t.waitChat(b.id, (x) => x.state === "ready" && !!x.landNote?.includes("held by the test"));
+    mkdirSync(join(ready.workDir, ".hecate"), { recursive: true });
+    writeFileSync(join(ready.workDir, ".hecate", "planted.md"), "planted\n");
+    await t.build(b.id, "C", "c.md");
+    await t.waitChat(b.id, (x) => x.state === "ready" && x.readyCommit !== ready.readyCommit);
+    t.setBusy(null);
+    await t.waitState(b.id, ["landed"]);
+    assert.ok(existsSync(join(t.dir, "b.md")) && existsSync(join(t.dir, "c.md")));
+    assert.equal(existsSync(join(t.dir, ".hecate")), false, "nothing under .hecate landed");
+    assert.equal(t.git("ls-tree", "-r", "--name-only", "HEAD").split("\n").some((f) => f.startsWith(".hecate")), false);
+    assert.notEqual(t.git("rev-parse", "HEAD"), before);
+    t.assertNothingPushed();
+  } finally {
+    await t.stop();
+  }
+});
+
+test("his uncommitted edit to a tracked file the landing changes holds it until he commits; then it catches up and lands with his words kept", { timeout: 400_000 }, async () => {
+  const t = await setup("tracked");
+  try {
+    const a = await t.chat("Notes line");
+    writeFileSync(join(t.dir, "NOTES.md"), "notes\nhis line\n");
+    await t.build(a.id, "A", "NOTES.md");
+    await t.waitChat(a.id, (c) => c.state === "ready" && !!c.landNote?.includes("uncommitted changes in NOTES.md"));
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(t.git("log", "-1", "--format=%s"), "start", "nothing lands while his edit is uncommitted");
+    assert.equal(readFileSync(join(t.dir, "NOTES.md"), "utf8"), "notes\nhis line\n");
+    t.git("commit", "-qam", "his line");
+    await t.waitState(a.id, ["landed"]);
+    const text = readFileSync(join(t.dir, "NOTES.md"), "utf8");
+    assert.match(text, /his line/);
+    assert.match(text, /^A$/m);
+    assert.equal(t.git("log", "-1", "--format=%s", "HEAD^1"), "his line");
+    assert.equal(t.git("status", "--porcelain"), "");
+  } finally {
+    await t.stop();
+  }
 });

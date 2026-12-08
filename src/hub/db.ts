@@ -48,7 +48,9 @@ export const MAIN_CHAT = "Main";
  * land_before: the journal of a landing under way (his branch's tip before the merge), so a crash mid-land is finished
  * or undone on restart; land_checked_at: when its gates were last tried; catchups_failed: failed catch-ups in a row;
  * waiting_on: the live chat it queues behind (the overlap check); undo_of: the landing an Undo chat reverts;
- * builder_model: the model its work was built on (its verifier and catch-ups follow it).
+ * builder_model: the model its work was built on (its verifier and catch-ups follow it); head_commit: the last commit
+ * Hecate itself made on the chat's branch (each turn starts from it, whatever the agent did to the clone's HEAD);
+ * land_ok: the files that need his OK (Ship's risky list) he said may land, each with the content he OK'd.
  */
 const LANDING_COLUMNS: [string, string][] = [
   ["base_branch", "TEXT"],
@@ -63,6 +65,8 @@ const LANDING_COLUMNS: [string, string][] = [
   ["waiting_on", "TEXT"],
   ["undo_of", "TEXT"],
   ["builder_model", "TEXT"],
+  ["head_commit", "TEXT"],
+  ["land_ok", "TEXT"],
 ];
 
 /**
@@ -183,6 +187,16 @@ CREATE TABLE IF NOT EXISTS landings (
   undoes TEXT REFERENCES landings(id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS landings_one_per_chat ON landings(chat_id);
+
+-- Every commit Hecate made on a build chat's branch (from its own fresh index, with parents it chose). A landing
+-- brings in only a chain of these: a commit the agent made itself never reaches his folder.
+CREATE TABLE IF NOT EXISTS chat_commits (
+  chat_id TEXT NOT NULL REFERENCES chats(id),
+  commit_id TEXT NOT NULL CHECK (length(commit_id) >= 40),
+  task_id TEXT,
+  made_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (chat_id, commit_id)
+);
 CREATE INDEX IF NOT EXISTS landings_by_project ON landings(project_id, landed_at);
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -547,6 +561,7 @@ function toChat(r: Row): ProjectChat {
     landNote: s(r.land_note),
     waitingOn: s(r.waiting_on),
     undoOf: s(r.undo_of),
+    headCommit: s(r.head_commit) ?? s(r.base_commit),
   };
 }
 
@@ -1314,10 +1329,16 @@ export class Store {
       const c = this.chat(id) ?? fail(404, "no such chat");
       if (c.inPlace) fail(409, "a chat in the project's own folder can't be closed");
       if (CHAT_ENDS.includes(c.state)) fail(409, `the chat is already ${c.state}`);
+      // Mid-landing its merge is being written into his folder: it closes once it has landed or stopped.
+      if (c.state === "landing") fail(409, "the chat is landing in your folder right now: close it once it has landed or stopped");
       if (this.db.prepare(`SELECT 1 FROM tasks t WHERE chat_id = ? AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))`).get(id)) {
         fail(409, "the chat has a task open: stop it or let it finish first");
       }
-      this.db.prepare("UPDATE chats SET state = 'closed', last_active_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(id);
+      // A chat ready to land leaves the queue with nothing of it landed; its work stays on its branch.
+      this.db
+        .prepare("UPDATE chats SET state = 'closed', ready_at = NULL, land_before = NULL, land_checked_at = NULL, last_active_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+        .run(id);
+      this.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${id}`);
       return this.chat(id)!;
     });
   }
