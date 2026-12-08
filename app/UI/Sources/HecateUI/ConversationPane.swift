@@ -26,6 +26,12 @@
 
         private static let shown = 300
 
+        /// `feed` is for the render test: a conversation already read.
+        init(projectID: String, feed: ConversationFeed = ConversationFeed()) {
+            self.projectID = projectID
+            _feed = State(initialValue: feed)
+        }
+
         var body: some View {
             VStack(spacing: 0) {
                 if let p = store.project(projectID) {

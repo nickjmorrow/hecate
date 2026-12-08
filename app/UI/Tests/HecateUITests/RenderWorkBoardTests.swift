@@ -209,6 +209,10 @@
         #expect(Set(LoopCardA.stages.flatMap(\.steps)) == Set(loop.map(\.title)))
     }
 
+    /// The drawing's board, graph and setup, for the other render tests (RenderScreensTests).
+    func fixtureBoard() throws -> Board { try board() }
+    func fixtureGraph() throws -> Graph { try graph() }
+
     /// An item wider than the line is cut to the line, not laid out past its edge.
     @MainActor
     @Test func aVeryLongProjectNameStaysInsideItsLine() throws {

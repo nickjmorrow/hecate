@@ -85,6 +85,30 @@ extension HubClient {
         }
 
         private var list: some View {
+            ChatListA(chats: chats, problem: problem) { c in
+                shown = false
+                open = c
+            }
+        }
+
+        private func load() async {
+            guard let client = store.client else { return }
+            do {
+                chats = try await client.chats(project: projectID)
+                problem = nil
+            } catch {
+                problem = "Couldn't read the chats: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// The popover's list of chats (the render test draws it too).
+    struct ChatListA: View {
+        let chats: [ClaudeChat]
+        let problem: String?
+        let pick: (ClaudeChat) -> Void
+
+        var body: some View {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Claude Code chats").font(LookA.text(13, .medium)).foregroundStyle(LookA.ink)
                     .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 8)
@@ -96,10 +120,7 @@ extension HubClient {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(chats) { c in
-                                Button {
-                                    shown = false
-                                    open = c
-                                } label: { ChatRowA(chat: c) }
+                                Button { pick(c) } label: { ChatRowA(chat: c) }
                                     .buttonStyle(.plain)
                             }
                         }
@@ -109,16 +130,6 @@ extension HubClient {
                 }
             }
             .background(LookA.window)
-        }
-
-        private func load() async {
-            guard let client = store.client else { return }
-            do {
-                chats = try await client.chats(project: projectID)
-                problem = nil
-            } catch {
-                problem = "Couldn't read the chats: \(error.localizedDescription)"
-            }
         }
     }
 
@@ -160,6 +171,13 @@ extension HubClient {
         @State private var draft = ""
         @State private var sending = false
         @State private var copied = false
+
+        /// `detail` is for the render test: a chat already read.
+        init(projectID: String, chat: ClaudeChat, detail: ClaudeChatDetail? = nil) {
+            self.projectID = projectID
+            self.chat = chat
+            _detail = State(initialValue: detail)
+        }
 
         var body: some View {
             VStack(spacing: 0) {
