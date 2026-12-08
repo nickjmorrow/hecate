@@ -18,7 +18,7 @@ import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { resultRoutes } from "./results.ts";
 import { pushRoutes, type PushOptions } from "./push.ts";
 import { scheduleRoutes } from "./schedules.ts";
-import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes } from "./ship.ts";
+import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes, trackAutoShip } from "./ship.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { setupView } from "./setup.ts";
@@ -660,7 +660,9 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     // Messages that never reached the session: the next task, or back to him after a stop. Never dropped.
     if (ends) store.settleMessages(b.taskId);
     // A passed task in a project with auto-ship on is queued to ship.
-    if (b.kind === "task_done" && typeof b.taskId === "string") autoShip(store, b.taskId);
+    // After the reply: reading the task's commit takes a moment, and nothing waits on it (a failure or a concurrent
+    // button ship is the next press's to handle).
+    if (b.kind === "task_done" && typeof b.taskId === "string") trackAutoShip(autoShip(store, b.taskId));
     return event;
   });
 

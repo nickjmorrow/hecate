@@ -84,10 +84,6 @@ enum PhoneToolsText {
         @State private var all: [ConnectedTool]?
         @State private var chosen: [ToolChoice]
         @State private var failure: String?
-        /// Screens too narrow for the select to sit beside the name (the widest row needs about 342 pt inside the card, which
-        /// a 402 pt phone has; a 393 pt one does not).
-        private var narrow: Bool { UIScreen.main.bounds.width < 400 }
-
         /// `preloaded` is for the render test: servers and choices already read.
         init(projectID: String, preloaded: (tools: [ConnectedTool], chosen: [ToolChoice])? = nil) {
             self.projectID = projectID
@@ -98,7 +94,7 @@ enum PhoneToolsText {
         var body: some View {
             let project = store.project(projectID)
             return ScrollView {
-                VStack(spacing: 12) {
+                VStack(spacing: 16) {
                     if let all {
                         HStack(spacing: 12) {
                             Text("Connected tools").lookAText(12, .medium, line: 16).foregroundStyle(PhoneLook.label)
@@ -106,17 +102,15 @@ enum PhoneToolsText {
                             Spacer(minLength: 8)
                             Text(PhoneToolsText.connected(all.count)).lookAText(12, line: 16).foregroundStyle(PhoneLook.muted)
                         }
-                        .padding(.horizontal, 2).padding(.top, 2)
                         if all.isEmpty {
                             Text("No MCP servers in your Claude Code setup.").lookARole(.footnote).foregroundStyle(PhoneLook.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
-                            // One card, rows divided by a hairline, as drawn.
-                            VStack(spacing: 0) {
-                                ForEach(Array(all.enumerated()), id: \.element.id) { i, tool in
-                                    if i > 0 { Rectangle().fill(RGB(0x1A1C1B).color).frame(height: 1) }
-                                    row(tool)
-                                }
+                            // One card, rows divided by a hairline, as drawn. The select sits beside the name where the width
+                            // allows (the first layout that fits is taken); otherwise under it.
+                            ViewThatFits(in: .horizontal) {
+                                list(all, narrow: false)
+                                list(all, narrow: true)
                             }
                             .background(PhoneLook.card, in: .rect(cornerRadius: LookA.inputRadius, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(PhoneLook.cardBorder))
@@ -134,7 +128,7 @@ enum PhoneToolsText {
                     .background(PageA.noteFill, in: .rect(cornerRadius: LookA.buttonRadius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous).strokeBorder(PhoneLook.cardBorder))
                 }
-                .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
+                .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 24)
                 .tapTargets()
             }
             .background(PhoneLook.window)
@@ -153,9 +147,17 @@ enum PhoneToolsText {
 
         /// The design's row: padding 12 and 14, the tile and the name 10 apart, the select and the switch 12 apart. The
         /// switch and the select keep their 44 pt tap frames; the negative padding gives the row back their extra height.
-        /// On a narrow screen (the design is a Mac window) the select would squeeze the name, so every row puts it
-        /// under the name instead.
-        private func row(_ tool: ConnectedTool) -> some View {
+        /// Where the select doesn't fit beside the name (the design is a Mac window) every row puts it under the name.
+        private func list(_ all: [ConnectedTool], narrow: Bool) -> some View {
+            VStack(spacing: 0) {
+                ForEach(Array(all.enumerated()), id: \.element.id) { i, tool in
+                    if i > 0 { Rectangle().fill(RGB(0x1A1C1B).color).frame(height: 1) }
+                    row(tool, narrow: narrow)
+                }
+            }
+        }
+
+        private func row(_ tool: ConnectedTool, narrow: Bool) -> some View {
             let current = chosen.first { $0.name == tool.name }
             let on = Binding(get: { current != nil }, set: { set(tool.name, on: $0) })
             let picker = picker(tool, current)

@@ -220,7 +220,7 @@ test("secrets are found by content: assignments, config passwords, JSON at any d
   const p = (a: string, b: string) => a + b; // built in pieces so no scanner takes this file for one
   const secret: [string, string][] = [
     ["nested.json", '{"auth":{"tokens":{"refresh":"abc"}},"x":1}'],
-    ["nested2.json", '{"profile":{"apiKey":"abc123def456"}}'],
+    ["nested2.json", '{"profile":{"apiKey":"abc123' + 'def456"}}'],
     ["pw.json", '{"user":"n","pass":"hunter2"}'],
     ["single.json", "{'password': 'x'}"],
     ["google.json", '{"type":"service_account","private_key_id":"x"}'],

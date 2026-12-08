@@ -305,7 +305,8 @@ CREATE TABLE IF NOT EXISTS ships (
   note TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   started_at TEXT,
-  finished_at TEXT
+  finished_at TEXT,
+  confirmed TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(confirmed))
 );
 CREATE INDEX IF NOT EXISTS ships_by_project ON ships(project_id, created_at);
 CREATE INDEX IF NOT EXISTS ships_by_task ON ships(task_id, created_at);
@@ -470,6 +471,15 @@ export class Store {
     }
     if (tasks.length && !tasks.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");
+    }
+    const shipCols = this.db.prepare("PRAGMA table_info(ships)").all() as Row[];
+    if (shipCols.length && !shipCols.some((c) => c.name === "confirmed")) {
+      // A second hub starting at the same moment may have added it: that is not an error.
+      try {
+        this.db.exec("ALTER TABLE ships ADD COLUMN confirmed TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(confirmed))");
+      } catch (e) {
+        if (!/duplicate column/i.test(String(e instanceof Error ? e.message : e))) throw e;
+      }
     }
     const recipes = this.db.prepare("PRAGMA table_info(ship_recipes)").all() as Row[];
     if (recipes.length && !recipes.some((c) => c.name === "pass_env")) {

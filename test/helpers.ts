@@ -1,3 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { settleAutoShips } from "../src/hub/ship.ts";
+
+/** The commit a stand-in task "made": the folder's HEAD when it is a git repo (the Ship warning reads it), else a stand-in id. */
+export function taskCommit(path: string): string {
+  try {
+    return execFileSync("git", ["-C", path, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "abcdef1234567";
+  }
+}
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,12 +37,16 @@ export async function startHub(config: Partial<Config> = {}, hubOptions: { onlin
   await new Promise<void>((r) => hub.server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(hub.server.address() as AddressInfo).port}`;
   const call = async (token: string | null, method: string, path: string, body?: unknown) => {
+    // Auto-ships start after the reply that causes them: a test sees them done, as it did when the reply waited.
+    await settleAutoShips();
     const res = await fetch(url + path, {
       method,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    return { status: res.status, body: (await res.json()) as any };
+    const out = { status: res.status, body: (await res.json()) as any };
+    await settleAutoShips();
+    return out;
   };
   return {
     dir,
