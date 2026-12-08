@@ -119,10 +119,10 @@ public enum PushEnvironment {
         public var body: some View {
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: Binding(get: { push.enabled }, set: { on in Task { await push.set(on) } })) {
-                    Text("Phone notifications")
+                    Text("Phone notifications").lookAText(14, .medium, line: 20)
                 }
                 Text(push.note ?? "Questions and approvals reach this phone even when Hecate is closed. Needs an Apple push key on the Mac.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .lookAText(13, line: 18).foregroundStyle(.secondary)
             }
         }
     }

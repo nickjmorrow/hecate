@@ -74,7 +74,7 @@ struct WorkBody: View {
     var body: some View {
         PageBodyA(compact: compact) {
             if graph.isEmpty {
-                EmptyState("No work yet", systemImage: "point.3.connected.trianglepath.dotted",
+                EmptyStateA("No work yet", systemImage: "point.3.connected.trianglepath.dotted",
                            message: "Ask the orchestrator for something and its tasks show up here as they run.") {}
                     .frame(maxWidth: .infinity)
                     .padding(.top, Space.xxl)
@@ -129,7 +129,7 @@ private struct RequestCardA: View {
 
     private var head: some View {
         HStack(alignment: .top, spacing: 16) {
-            Text("\"\(request.text)\"").font(LookA.text(compact ? 13 : 14.5, .medium)).lineSpacing(compact ? 3 : 4)
+            Text("\"\(request.text)\"").lookAText(compact ? 13 : 14.5, .medium, line: compact ? 19 : 21)
                 .foregroundStyle(LookA.ink).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if !compact {

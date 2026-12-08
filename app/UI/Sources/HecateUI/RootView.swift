@@ -29,8 +29,8 @@ public struct RootView: View {
                     tabs.task { store.start() }
                 #endif
             } else {
-                EmptyState("Pair with your hub", systemImage: "link",
-                           message: store.pairError ?? "On the Mac that runs the hub, run `bin/hecate pair <device name>` and open the hecate:// link it prints on this device.") {}
+                EmptyStateA("Pair with your hub", systemImage: "link",
+                            message: store.pairError ?? "On the Mac that runs the hub, run `bin/hecate pair <device name>` and open the hecate:// link it prints on this device.") {}
             }
         }
         .preferredColorScheme(.dark) // design B is a dark design (Look.swift)
@@ -119,7 +119,7 @@ struct PairErrorBanner: View {
 
     var body: some View {
         Button(action: dismiss) {
-            Text(message).font(.footnote).multilineTextAlignment(.leading).foregroundStyle(.white)
+            Text(message).lookAText(13, line: 18).multilineTextAlignment(.leading).foregroundStyle(.white)
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 .background(ThemeColor.danger.opacity(0.85), in: .rect(cornerRadius: Radius.control, style: .continuous))
         }

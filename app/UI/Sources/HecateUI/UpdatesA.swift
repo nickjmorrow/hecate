@@ -171,7 +171,7 @@
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Reload on its own when nothing is running").font(LookA.text(14, .medium)).foregroundStyle(LookA.ink)
                             Text("Hecate moves to a new version when no task is running and you're not typing. Off: it waits until you restart it.")
-                                .font(LookA.text(12)).foregroundStyle(LookA.secondary).lineSpacing(3)
+                                .lookAText(12, line: 17).foregroundStyle(LookA.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
