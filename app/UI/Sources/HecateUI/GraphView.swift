@@ -1,42 +1,42 @@
 import SharedUI
 import SwiftUI
 
-/// The graph of work on iPhone, in its own tab.
+/// The graph of work on iPhone, in its own tab. Look A (design/juice/work-board-costs.html, 07).
 public struct GraphView: View {
+    @Environment(HubStore.self) private var store
+
     public init() {}
 
     public var body: some View {
-        ScrollView { GraphContent().lookScreen() }
-            .screenSurface()
-            .navigationTitle("Work")
+        ScrollView { GraphContent(compact: true) }
+            .scrollContentBackground(.hidden)
+            .pageChromeA(title: "Work", fact: store.graph?.requests.first { !$0.tasks.isEmpty }.map { DisplayFormat.ago($0.at) })
     }
+}
+
+extension Graph {
+    /// Every task: those of a request, those the orchestrator started on its own, and his.
+    var allTasks: [GraphTask] { requests.flatMap(\.tasks) + unprompted + yours }
+}
+
+extension GraphTask {
+    /// Finished with the independent check passed: the loop's last step is done.
+    var passed: Bool { ended && stages.last?.status == .done }
+    var failedOrStopped: Bool { ended && stages.last?.status != .done }
 }
 
 /// The graph of work: each thing he asked the orchestrator for, the tasks it started for it, and where each task is in
 /// the loop. He can stop or retry a task here, or tell the orchestrator to change the plan for a request.
 struct GraphContent: View {
     @Environment(HubStore.self) private var store
+    var compact = PagePlatform.compact
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Look.sectionGap) {
-            Text("Each card is something you asked for. Under it are the tasks the orchestrator started for it, and each task's line shows where it is in the loop: brief, work, check, done. Stop or retry a task here, or tell the orchestrator to change the plan.")
-                .textRole(.fine).foregroundStyle(ThemeColor.dim).fixedSize(horizontal: false, vertical: true)
+        Group {
             if let graph = store.graph {
-                if graph.isEmpty {
-                    EmptyState("No work yet", systemImage: "point.3.connected.trianglepath.dotted",
-                               message: "Ask the orchestrator for something and its tasks show up here as they run.") {}
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, Space.xxl)
-                }
-                ForEach(graph.requests.filter { !$0.tasks.isEmpty }) { RequestCard(request: $0) }
-                if !graph.unprompted.isEmpty {
-                    TaskGroup(title: "Started by the orchestrator on its own", tasks: graph.unprompted)
-                }
-                if !graph.yours.isEmpty {
-                    TaskGroup(title: "Started by you", tasks: graph.yours)
-                }
+                WorkBody(graph: graph, compact: compact)
             } else {
-                LoadingOrError()
+                LoadingOrError().frame(maxWidth: .infinity).padding(.top, Space.xxl)
             }
         }
         .onAppear { store.graphWatchers += 1 }
@@ -45,47 +45,105 @@ struct GraphContent: View {
     }
 }
 
-/// One request: his words, the tasks for it, and a box to change the plan.
-private struct RequestCard: View {
+/// The Work page's cards: the request with its tasks, then what the orchestrator or he started outside a request.
+struct WorkBody: View {
+    let graph: Graph
+    var compact = false
+
+    var body: some View {
+        PageBodyA(compact: compact) {
+            if graph.isEmpty {
+                EmptyState("No work yet", systemImage: "point.3.connected.trianglepath.dotted",
+                           message: "Ask the orchestrator for something and its tasks show up here as they run.") {}
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, Space.xxl)
+            }
+            ForEach(graph.requests.filter { !$0.tasks.isEmpty }) { request in
+                VStack(alignment: .leading, spacing: 10) {
+                    if !compact {
+                        SectionHeadA(title: request.tasks.contains { !$0.ended } ? "Active request" : "Request",
+                                     sub: request.tasks.count == 1 ? "1 task" : "\(request.tasks.count) tasks")
+                    }
+                    RequestCardA(request: request, compact: compact)
+                }
+            }
+            if let own = Self.group(graph.unprompted, live: true) {
+                TaskGroupA(title: "Started by the orchestrator on its own", sub: nil, tasks: own, compact: compact)
+            }
+            if let mine = Self.group(graph.yours, live: true) {
+                TaskGroupA(title: "Started by you", sub: nil, tasks: mine, compact: compact)
+            }
+            // What ended outside a request, from either: the drawing's "Recent".
+            let recent = (graph.unprompted + graph.yours).filter(\.ended)
+            if !recent.isEmpty {
+                TaskGroupA(title: "Recent", sub: "Finished and failed tasks", tasks: recent, compact: compact, showsHead: !compact)
+            }
+        }
+    }
+
+    private static func group(_ tasks: [GraphTask], live: Bool) -> [GraphTask]? {
+        let some = tasks.filter { $0.ended != live }
+        return some.isEmpty ? nil : some
+    }
+}
+
+/// One request: his words on a tinted head, the tasks for it, and the Change the plan button on a darker foot.
+private struct RequestCardA: View {
     @Environment(HubStore.self) private var store
     let request: Graph.Request
+    var compact: Bool
     @State private var change = ""
     @State private var changing = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.m) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                Image(systemName: "text.bubble").foregroundStyle(ThemeColor.accent).accessibilityHidden(true)
-                Text(request.text).textRole(.callout, weight: .semibold).foregroundStyle(ThemeColor.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: Space.s)
-                Text(request.at.formatted(.relative(presentation: .named))).textRole(.fine).foregroundStyle(ThemeColor.dim)
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(request.tasks.enumerated()), id: \.element.id) { i, task in
-                    if i > 0 { Divider().overlay(ThemeColor.line) }
-                    TaskRow(task: task)
-                }
-            }
-            if changing {
-                HStack(spacing: Space.s) {
-                    TextField("Change the plan", text: $change, prompt: Text("What should change?"))
-                        .textFieldStyle(.plain).textRole(.callout)
-                        .onSubmit(send)
-                    Button("Send", action: send).buttonStyle(.pressable)
-                        .disabled(change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .padding(Space.s)
-                .background(ThemeColor.field, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-            } else {
-                Button { changing = true } label: {
-                    Label("Change the plan", systemImage: "arrow.triangle.branch").textRole(.fine, weight: .medium)
-                }
-                .buttonStyle(.pressable)
-                .foregroundStyle(ThemeColor.accent)
+        VStack(alignment: .leading, spacing: 0) {
+            head
+            Rectangle().fill(LookA.Fixed.cardBorder).frame(height: 1)
+            TaskRowsA(tasks: request.tasks, compact: compact)
+            Rectangle().fill(LookA.Fixed.cardBorder).frame(height: 1)
+            foot
+        }
+        .pageCard()
+    }
+
+    private var head: some View {
+        HStack(alignment: .top, spacing: 16) {
+            Text("\"\(request.text)\"").font(LookA.text(compact ? 13 : 14.5, .medium)).lineSpacing(compact ? 3 : 4)
+                .foregroundStyle(LookA.ink).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if !compact {
+                Text(DisplayFormat.ago(request.at)).font(LookA.text(12)).foregroundStyle(LookA.time).padding(.top, 2)
             }
         }
-        .cardSurface(.compact)
+        .padding(.horizontal, compact ? 13 : 18).padding(.vertical, compact ? 12 : 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PageA.headFill)
+    }
+
+    private var foot: some View {
+        Group {
+            if changing {
+                HStack(spacing: 8) {
+                    TextField("Change the plan", text: $change, prompt: Text("Tell the orchestrator how to adjust this plan…").foregroundStyle(LookA.placeholder))
+                        .textFieldStyle(.plain).font(LookA.text(13)).foregroundStyle(LookA.ink)
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(LookA.Fixed.card, in: RoundedRectangle(cornerRadius: PageA.r7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(LookA.Fixed.inputBorder))
+                        .onSubmit(send)
+                    Button("Update", action: send).buttonStyle(SmallButtonA(kind: .primary))
+                        .disabled(change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } else {
+                HStack(spacing: 12) {
+                    if !compact { Spacer(minLength: 0) }
+                    Button("Change the plan") { changing = true }
+                        .buttonStyle(SmallButtonA(kind: .secondary, wide: compact))
+                }
+            }
+        }
+        .padding(.horizontal, compact ? 13 : 18).padding(.vertical, compact ? 10 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PageA.footFill)
     }
 
     /// Goes to the orchestrator as a message naming the request, so it knows which plan to change.
@@ -99,99 +157,239 @@ private struct RequestCard: View {
     }
 }
 
-private struct TaskGroup: View {
+/// Tasks outside a request, in a card of their own under a section head (the drawing's "Recent").
+private struct TaskGroupA: View {
     let title: String
+    let sub: String?
     let tasks: [GraphTask]
+    var compact: Bool
+    var showsHead = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            SectionLabel(title)
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(tasks.enumerated()), id: \.element.id) { i, task in
-                    if i > 0 { Divider().overlay(ThemeColor.line) }
-                    TaskRow(task: task)
-                }
-            }
-            .cardSurface(.compact)
+        VStack(alignment: .leading, spacing: 10) {
+            if showsHead { SectionHeadA(title: title, sub: sub) }
+            TaskRowsA(tasks: tasks, compact: compact).pageCard()
         }
     }
 }
 
-/// A task: its project and objective, its line through the loop, and what can be done to it now.
-private struct TaskRow: View {
-    @Environment(HubStore.self) private var store
-    let task: GraphTask
+/// Task rows divided by hairlines.
+private struct TaskRowsA: View {
+    let tasks: [GraphTask]
+    var compact: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                Text(task.project).textRole(.callout, weight: .semibold).foregroundStyle(ThemeColor.text)
-                if task.round > 1 { Chip("Round \(task.round)", tone: .warning) }
-                Spacer(minLength: Space.s)
-                Text("\(ModelText.label(choice: task.model, used: task.modelUsed)) · \(Money.usd(task.costUsd))")
-                    .textRole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
-            }
-            Text(task.objective).textRole(.fine).foregroundStyle(ThemeColor.dim).fixedSize(horizontal: false, vertical: true)
-            StageLine(stages: task.stages)
-            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                if let note = task.current?.note {
-                    Text(note).textRole(.fine).foregroundStyle(ThemeColor.dim).lineLimit(2)
-                }
-                Spacer(minLength: Space.s)
-                actions
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(tasks.enumerated()), id: \.element.id) { i, task in
+                if i > 0 { Rectangle().fill(PageA.rowRule).frame(height: 1) }
+                TaskRowA(task: task, compact: compact)
             }
         }
-        .padding(.vertical, Space.s)
+    }
+}
+
+/// A task: its dot, project, objective, model and cost, its line through the loop, and what can be done to it now.
+/// Mac: the actions sit at the right. iPhone: Stop goes under the line, Result, Ship and Retry stay at the right and a
+/// finished task shows no line (the drawing's 07).
+private struct TaskRowA: View {
+    @Environment(HubStore.self) private var store
+    let task: GraphTask
+    var compact: Bool
+
+    private var dot: (color: ThemeExtra, live: Bool) {
+        switch (task.current?.key, task.current?.status) {
+        case (_, .waiting?): (LookA.waiting, false)
+        case (.done?, .done?): (LookA.done, false)
+        case (_, .failed?): (LookA.failed, false)
+        case (_, .halted?): (LookA.stopped, false)
+        case (.check?, _), (.work?, .active?): (LookA.working, true)
+        default: (LookA.stopped, false)
+        }
+    }
+
+    private var modelLabel: String? {
+        task.model == nil && task.modelUsed == nil ? nil : ModelText.label(choice: task.model, used: task.modelUsed)
+    }
+
+    var body: some View {
+        let pad = EdgeInsets(top: compact ? 11 : 14, leading: compact ? 13 : 18, bottom: compact ? 11 : 14, trailing: compact ? 13 : 18)
+        Group {
+            if compact {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 10) {
+                        main
+                        if task.ended {
+                            Spacer(minLength: 0)
+                            HStack(spacing: 8) { actions }
+                        }
+                    }
+                    if !task.ended { HStack(spacing: 8) { actions } }
+                }
+            } else {
+                HStack(alignment: .center, spacing: 16) {
+                    main
+                    Spacer(minLength: 0)
+                    HStack(spacing: 8) { actions }
+                }
+            }
+        }
+        .padding(pad)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var main: some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+            if compact {
+                HStack(spacing: 8) {
+                    project
+                    if let modelLabel { PillA(text: modelLabel) }
+                    cost
+                }
+                Text(task.objective).font(LookA.text(13)).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
+            } else {
+                // The drawing's one line of project, objective, model and cost, wrapping when the window is narrow.
+                FlowLine(spacing: 8) {
+                    project
+                    Text(task.objective).font(LookA.text(14)).foregroundStyle(LookA.row)
+                    if task.round > 1 { PillA(text: "Round \(task.round)", tone: .waiting) }
+                    if let modelLabel { PillA(text: modelLabel) }
+                    if let verdict { PillA(text: verdict.0, tone: verdict.1) }
+                    cost
+                }
+            }
+            if !compact || !task.ended { LoopStepperA(stages: task.stages, compact: compact) }
+            if !compact, let note = task.current?.note {
+                Text(note).font(LookA.text(12)).foregroundStyle(LookA.muted).lineLimit(2)
+            }
+        }
+    }
+
+    private var project: some View {
+        HStack(spacing: 7) {
+            DotA(color: dot.color, live: dot.live)
+            Text(task.project).font(LookA.text(13, .semibold)).foregroundStyle(LookA.ink)
+        }
+    }
+
+    private var cost: some View {
+        Text(Money.usd(task.costUsd)).font(LookA.mono(12)).monospacedDigit().foregroundStyle(LookA.secondary)
+    }
+
+    /// Passed, Failed or Stopped, for a task that ended.
+    private var verdict: (String, PageTone)? {
+        guard task.ended else { return nil }
+        if task.passed { return ("Passed", .done) }
+        return task.stages.contains { $0.status == .halted } ? ("Stopped", .neutral) : ("Failed", .failed)
     }
 
     @ViewBuilder private var actions: some View {
         // The result page; for a task that passed, "Ship" opens it too, where the ship button and the diff are.
         if task.ended {
-            ResultLink(taskId: task.id, title: "Result").buttonStyle(.pressable).foregroundStyle(ThemeColor.accent)
+            ResultLink(taskId: task.id, title: "Result").buttonStyle(SmallButtonA(kind: .secondary))
                 .accessibilityLabel("Result of the task in \(task.project): \(task.objective)")
             if task.stages.last?.status == .done {
-                ResultLink(taskId: task.id, title: "Ship", hint: "Opens the result, where you can ship it").buttonStyle(.pressable).foregroundStyle(ThemeColor.accent)
+                ResultLink(taskId: task.id, title: "Ship", hint: "Opens the result, where you can ship it").buttonStyle(SmallButtonA(kind: .primary))
                     .accessibilityLabel("Ship the task in \(task.project): \(task.objective)")
             }
         }
         if !task.ended {
             Button("Stop") { Task { await store.stop(task: task.id) } }
-                .buttonStyle(.pressable).foregroundStyle(ThemeColor.danger)
+                .buttonStyle(SmallButtonA(kind: .danger))
                 .disabled(store.sending.contains("stop-\(task.id)"))
                 .accessibilityLabel("Stop the task in \(task.project): \(task.objective)")
         } else if task.stages.last?.status != .done, store.project(task.projectId)?.taskId == task.id {
             // Only a project's newest task: an older one that a later task has already followed isn't offered again.
             Button("Retry") { Task { await store.retry(task: task.id) } }
-                .buttonStyle(.pressable).foregroundStyle(ThemeColor.accent)
+                .buttonStyle(SmallButtonA(kind: .secondary))
                 .disabled(store.sending.contains("retry-\(task.id)") || store.project(task.projectId)?.state.isLive == true)
                 .accessibilityLabel("Retry the task in \(task.project): \(task.objective)")
         }
     }
 }
 
-/// Brief → Work → Check → Done, each a dot coloured by how it went, joined by a line.
-struct StageLine: View {
+/// Items on one line that wrap onto the next when they don't fit (the CSS `flex-wrap`), centred on each line.
+struct FlowLine: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let laid = arrange(subviews, width: bounds.width)
+        for (i, frame) in laid.frames.enumerated() {
+            subviews[i].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading, proposal: .unspecified)
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (size: CGSize, frames: [CGRect]) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var line: CGFloat = 0
+        var widest: CGFloat = 0
+        // Items of a line share its height; their frames are centred once the line is known.
+        var starts = [0]
+        for (i, s) in subviews.enumerated() {
+            let size = s.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                y += line + spacing
+                x = 0
+                line = 0
+                starts.append(i)
+            }
+            frames.append(CGRect(x: x, y: y, width: size.width, height: size.height))
+            x += size.width + spacing
+            line = max(line, size.height)
+            widest = max(widest, x - spacing)
+        }
+        for (n, start) in starts.enumerated() {
+            let end = n + 1 < starts.count ? starts[n + 1] : frames.count
+            let top = frames[start].minY
+            let height = frames[start..<end].map(\.height).max() ?? 0
+            for i in start..<end { frames[i].origin.y = top + (height - frames[i].height) / 2 }
+        }
+        return (CGSize(width: widest, height: y + line), frames)
+    }
+}
+
+/// Brief → Work → Check → Done: each a small tag, coloured by how it went (the CSS `.loop-step`): passed with a green
+/// edge, the current one blue, a finished Done green, a failed one red. Arrows between on the Mac, none on the phone.
+struct LoopStepperA: View {
     let stages: [GraphTask.Stage]
+    var compact = false
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: compact ? 4 : 6) {
             ForEach(Array(stages.enumerated()), id: \.offset) { i, stage in
-                if i > 0 {
-                    Rectangle().fill(stage.status == .pending ? ThemeColor.line : Self.color(stages[i - 1].status))
-                        .frame(height: 1).frame(maxWidth: .infinity)
-                }
-                VStack(spacing: Space.xxs) {
-                    Image(systemName: Self.symbol(stage.status))
-                        .textRole(.fine, weight: .bold)
-                        .foregroundStyle(Self.color(stage.status))
-                        .symbolEffect(.pulse, isActive: stage.status == .active)
-                    Text(Self.title(stage.key)).textRole(.fine).foregroundStyle(stage.status == .pending ? ThemeColor.dim : ThemeColor.text)
-                }
-                .fixedSize()
+                if i > 0, !compact { Text("→").font(LookA.text(11)).foregroundStyle(PageA.arrow) }
+                step(stage, last: i == stages.count - 1)
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(stages.map { "\(Self.title($0.key)) \(Self.word($0.status))" }.joined(separator: ", "))
+    }
+
+    private func step(_ stage: GraphTask.Stage, last: Bool) -> some View {
+        let look = Self.look(stage.status, last: last)
+        let shape = RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous)
+        return Text(Self.title(stage.key)).font(LookA.text(compact ? 11 : 11.5, look.bold ? .medium : .regular))
+            .foregroundStyle(look.text)
+            .padding(.horizontal, compact ? 6 : 8).padding(.vertical, compact ? 1 : 2)
+            .background(look.fill, in: shape)
+            .overlay(shape.strokeBorder(look.border))
+    }
+
+    private static func look(_ status: GraphTask.Stage.Status, last: Bool) -> (text: Color, fill: Color, border: Color, bold: Bool) {
+        switch status {
+        case .pending: (LookA.Fixed.muted, PageA.stepFill, .clear, false)
+        case .active: (Color.white, LookA.Fixed.working.opacity(0.14), LookA.Fixed.working.opacity(0.42), true)
+        case .waiting: (LookA.Fixed.waiting, LookA.Fixed.waiting.opacity(0.14), LookA.Fixed.waiting.opacity(0.4), true)
+        case .done where last: (PageA.doneText, LookA.Fixed.done.opacity(0.14), LookA.Fixed.done.opacity(0.35), true)
+        case .done: (LookA.Fixed.secondary, PageA.stepPassedFill, LookA.Fixed.done.opacity(0.22), false)
+        case .failed: (PageA.failedText, LookA.Fixed.failed.opacity(0.14), LookA.Fixed.failed.opacity(0.38), true)
+        case .halted: (LookA.Fixed.secondary, PageA.stepFill, LookA.Fixed.inputBorder, false)
+        }
     }
 
     static func title(_ key: GraphTask.Stage.Key) -> String {
@@ -211,28 +409,6 @@ struct StageLine: View {
         case .done: "done"
         case .failed: "failed"
         case .halted: "stopped"
-        }
-    }
-
-    static func symbol(_ status: GraphTask.Stage.Status) -> String {
-        switch status {
-        case .pending: "circle"
-        case .active: "circle.dotted.circle"
-        case .waiting: "questionmark.circle.fill"
-        case .done: "checkmark.circle.fill"
-        case .failed: "xmark.circle.fill"
-        case .halted: "stop.circle.fill"
-        }
-    }
-
-    static func color(_ status: GraphTask.Stage.Status) -> ThemeColor {
-        switch status {
-        case .pending: ThemeColor.dim
-        case .active: ThemeColor.info
-        case .waiting: ThemeColor.warning
-        case .done: ThemeColor.done
-        case .failed: ThemeColor.danger
-        case .halted: ThemeColor.dim
         }
     }
 }

@@ -1,9 +1,9 @@
 import SharedUI
 import SwiftUI
 
-/// Usage as in design B1 and, on an API key, as close to Claude Code's /usage as a key allows: this month against the
-/// hard cap with what is left, all time, then by model, by project, by goal, and the latest sessions. Estimates from
-/// the Agent SDK, not billing.
+/// Usage in look A (design/juice/work-board-costs.html, 03 on the Mac, 09 on iPhone) and, on an API key, as close to
+/// Claude Code's /usage as a key allows: this month against the hard cap with what is left, who pays, all time, then
+/// by project, goal and model, and the latest sessions. Estimates from the Agent SDK, not billing.
 public struct CostsView: View {
     @Environment(HubStore.self) private var store
 
@@ -11,108 +11,137 @@ public struct CostsView: View {
 
     public var body: some View {
         ScrollView {
-            if let board = store.board { CostsContent(board: board).lookScreen() }
+            if let board = store.board { CostsContent(board: board, compact: true) }
         }
-        .screenSurface()
+        .scrollContentBackground(.hidden)
         .overlay { if store.board == nil { LoadingOrError() } }
-        .navigationTitle("Costs")
+        .pageChromeA(title: "Costs", fact: store.board.map { "All time \(Money.usd($0.spend.totalUsd))" })
         .refreshable { await store.refresh() }
     }
 }
 
-/// This month against the cap, all time, then by model, project and goal, and the latest sessions.
+/// This month against the cap, who pays, all time, then by project, goal and model, and the latest sessions.
 struct CostsContent: View {
     @Environment(HubStore.self) private var store
     let board: Board
+    var compact = PagePlatform.compact
+
+    private var spend: Board.Spend { board.spend }
+    private var used: Double { spend.monthCapUsd > 0 ? min(spend.monthUsd / spend.monthCapUsd, 1) : 0 }
+    private var pays: (title: String, detail: String, limited: Bool) { PaidBy.status(spend.billing, planMonthUsd: spend.planMonthUsd) }
 
     var body: some View {
-                let spend = board.spend
-                let used = spend.monthCapUsd > 0 ? min(spend.monthUsd / spend.monthCapUsd, 1) : 0
-                VStack(alignment: .leading, spacing: Look.sectionGap) {
-                    if spend.monthCapUsd > 0, spend.monthUsd >= spend.monthCapUsd * 0.8 {
-                        Notice(spend.monthUsd >= spend.monthCapUsd ? "Monthly cap reached" : "Near the monthly cap",
-                               message: "New tasks stop when the cap is reached.", tone: spend.monthUsd >= spend.monthCapUsd ? .danger : .warning)
-                    }
-                    VStack(alignment: .leading, spacing: Space.s) {
-                        SectionLabel("This month")
-                        VStack(alignment: .leading, spacing: Space.s) {
-                            HStack(alignment: .firstTextBaseline, spacing: Space.xs + Space.xxs) {
-                                Text(Money.usd(spend.monthUsd)).textRole(.figureLarge).foregroundStyle(ThemeColor.text)
-                                Text("of \(Money.usd(spend.monthCapUsd))").textRole(.callout).foregroundStyle(ThemeColor.dim)
-                            }
-                            Text("Spent from your API key against the hard monthly cap").textRole(.fine).foregroundStyle(ThemeColor.dim)
-                            ProgressLine(used, tone: used >= 1 ? .danger : used >= 0.8 ? .warning : .info, thickness: Space.xs, label: "Monthly cap used")
-                                .padding(.top, Space.xs)
-                            HStack {
-                                Text(String(format: "%.1f%% used", used * 100))
-                                Spacer()
-                                Text("\(Money.usd(max(spend.monthCapUsd - spend.monthUsd, 0))) left")
-                            }
-                            .textRole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
-                        }
-                        .cardSurface(.compact)
-                        .accessibilityElement(children: .combine)
-                    }
-
-                    let pays = PaidBy.status(spend.billing, planMonthUsd: spend.planMonthUsd)
-                    VStack(alignment: .leading, spacing: Space.s) {
-                        SectionLabel("Who pays")
-                        VStack(alignment: .leading, spacing: Space.xs) {
-                            HStack(spacing: Space.s) {
-                                Text(pays.title).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
-                                Spacer(minLength: Space.s)
-                                if pays.limited { Chip("API key", tone: .warning) }
-                            }
-                            Text(pays.detail).textRole(.fine).foregroundStyle(ThemeColor.dim)
-                        }
-                        .cardSurface(.compact)
-                        .accessibilityElement(children: .combine)
-                    }
-
-                    HStack {
-                        Text("All time").textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.dim)
-                        Spacer()
-                        Text(Money.usd(spend.totalUsd)).textRole(.headline, weight: .semibold).monospacedDigit().foregroundStyle(ThemeColor.text)
-                    }
-                    .cardSurface(.compact)
-                    .accessibilityElement(children: .combine)
-
-                    if !spend.byModel.isEmpty {
-                        let tones: [Chip.Tone] = [.info, .done, .accent, .warning]
-                        let all = spend.byModel.reduce(0) { $0 + $1.usd }
-                        CostGroup(title: "By model", rows: spend.byModel.enumerated().map { i, m in
-                            CostLine(id: "\(m.model)-\(m.paidBy ?? "")", title: [ModelName.display(m.model), PaidBy.words(m.paidBy)].compactMap { $0 }.joined(separator: " "),
-                                     dot: nil, value: Money.usd(m.usd),
-                                     meta: "\(m.sessions) \(m.sessions == 1 ? "session" : "sessions") · \(Tokens.short(m.inputTokens)) in, \(Tokens.short(m.outputTokens)) out",
-                                     share: all > 0 ? m.usd / all : 0, tone: tones[i % tones.count])
-                        })
-                    }
-
-                    let projects = board.projects.sorted { $0.costUsd > $1.costUsd }
-                    let top = max(projects.first?.costUsd ?? 0, 0.000_001)
-                    CostGroup(title: "By project", rows: projects.map {
-                        CostLine(id: $0.id, title: $0.name, dot: $0.state.tone, value: Money.usd($0.costUsd), meta: $0.budgetUsd.map { "of \(Money.usd($0)) cap" },
-                                 share: Self.share($0.costUsd, cap: $0.budgetUsd, top: top), tone: $0.state.tone)
-                    })
-                    if !board.goals.isEmpty {
-                        CostGroup(title: "By goal", rows: board.goals.map { g in
-                            CostLine(id: g.id, title: g.title, dot: nil, value: Money.usd(g.costUsd), meta: Money.of(g.costUsd, cap: g.budgetUsd),
-                                     share: nil, tone: .info)
-                        })
-                    }
-                    if !spend.recent.isEmpty {
-                        CostGroup(title: "Recent sessions", rows: spend.recent.enumerated().map { i, r in
-                            CostLine(id: "\(i)", title: r.role == "orchestrator" ? "Orchestrator" : store.project(r.projectId)?.name ?? r.projectId, dot: nil, value: Money.usd(r.usd),
-                                     meta: Self.sessionLine(r), share: nil, tone: .info)
-                        })
-                    }
-                    Text("Estimates from the Agent SDK, not your bill. The runner enforces the cap on the API key's spend.").textRole(.footnote).foregroundStyle(ThemeColor.dim)
+        PageBodyA(compact: compact) {
+            if spend.monthCapUsd > 0, spend.monthUsd >= spend.monthCapUsd * 0.8 {
+                NoteA(title: spend.monthUsd >= spend.monthCapUsd ? "Monthly cap reached" : "Near the monthly cap",
+                      message: "New tasks stop when the cap is reached.", tone: spend.monthUsd >= spend.monthCapUsd ? .failed : .waiting)
+            }
+            if compact {
+                month
+                whoPays
+            } else {
+                WeightedRow(weights: [1.4, 1], spacing: 14) {
+                    month
+                    whoPays
                 }
+            }
+            if compact {
+                ForEach(cards, id: \.title) { $0 }
+            } else {
+                WeightedRow(weights: [1, 1, 1], spacing: 14) { ForEach(cards, id: \.title) { $0 } }
+            }
+            if !spend.recent.isEmpty {
+                BreakdownCardA(title: "Recent sessions", compact: compact, rows: spend.recent.enumerated().map { i, r in
+                    CostLine(id: "\(i)", title: r.role == "orchestrator" ? "Orchestrator" : store.project(r.projectId)?.name ?? r.projectId, dot: nil,
+                             value: Money.usd(r.usd), meta: Self.sessionLine(r))
+                })
+            }
+            footnote
+        }
     }
 
-    static func share(_ cost: Double, cap: Double?, top: Double) -> Double {
-        if let cap { return cap > 0 ? cost / cap : 0 }
-        return cost / top
+    /// By project, by goal and by model, each a card (the drawing leaves out a group that has nothing in it).
+    private var cards: [BreakdownCardA] {
+        let projects = board.projects.sorted { $0.costUsd > $1.costUsd }
+        var cards = [BreakdownCardA(title: "By project", compact: compact, rows: projects.map {
+            CostLine(id: $0.id, title: $0.name, dot: LookA.color($0.state), value: Money.usd($0.costUsd), meta: $0.budgetUsd.map { "of \(Money.usd($0)) cap" })
+        })]
+        if !board.goals.isEmpty {
+            cards.append(BreakdownCardA(title: "By goal", compact: compact, rows: board.goals.map { g in
+                CostLine(id: g.id, title: g.title, dot: nil, value: Money.usd(g.costUsd), meta: g.budgetUsd.map { "of \(Money.usd($0)) budget" })
+            }))
+        }
+        if !spend.byModel.isEmpty {
+            cards.append(BreakdownCardA(title: "By model", compact: compact, rows: spend.byModel.map { m in
+                CostLine(id: "\(m.model)-\(m.paidBy ?? "")", title: [ModelName.display(m.model), PaidBy.words(m.paidBy)].compactMap { $0 }.joined(separator: " "),
+                         dot: nil, value: Money.usd(m.usd),
+                         meta: "\(m.sessions) \(m.sessions == 1 ? "session" : "sessions") · \(Tokens.short(m.inputTokens)) in, \(Tokens.short(m.outputTokens)) out")
+            }))
+        }
+        return cards
+    }
+
+    /// The month's spend against the cap: the figure, a bar (grey, amber from 80%, red at the cap), what is left.
+    private var month: some View {
+        let bar: Color = used >= 1 ? LookA.Fixed.failed : used >= 0.8 ? LookA.Fixed.waiting : LookA.Fixed.secondary
+        return VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+            SectionHeadA(title: "This month", sub: String(format: "%.1f%% used", used * 100))
+            (Text(Money.usd(spend.monthUsd)).font(LookA.text(compact ? 21 : 24, .semibold)).foregroundStyle(LookA.white)
+                + Text(" of \(Money.usd(spend.monthCapUsd))").font(LookA.text(14)).foregroundStyle(LookA.secondary))
+                .monospacedDigit()
+            Capsule().fill(PageA.track).frame(height: 5)
+                .overlay(alignment: .leading) { GeometryReader { g in Capsule().fill(bar).frame(width: g.size.width * used) } }
+                .accessibilityElement().accessibilityLabel("Monthly cap used").accessibilityValue(String(format: "%.1f%%", used * 100))
+            HStack {
+                Text("\(Money.usd(max(spend.monthCapUsd - spend.monthUsd, 0))) left")
+                Spacer()
+                Text(compact ? (spend.billing?.plan == "ready" ? "Plan pays first" : "API key") : "Cap enforced by runner")
+            }
+            .font(LookA.text(compact ? 12 : 12.5)).monospacedDigit().foregroundStyle(LookA.secondary)
+        }
+        .padding(.horizontal, compact ? 14 : 18).padding(.vertical, compact ? 13 : 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .pageCard()
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Which credential pays, with all time at the foot on the Mac (the phone has it in the bar).
+    private var whoPays: some View {
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+            HStack {
+                Text("Who pays").font(LookA.text(12, .medium)).foregroundStyle(LookA.label)
+                Spacer(minLength: 8)
+                PillA(text: spend.billing?.plan == "ready" ? "Claude plan" : "API key", tone: pays.limited ? .waiting : .neutral)
+            }
+            Text(pays.detail).font(LookA.text(compact ? 12 : 13)).lineSpacing(compact ? 3 : 4).foregroundStyle(LookA.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if !compact {
+                Spacer(minLength: 0)
+                Rectangle().fill(PageA.rowRule).frame(height: 1)
+                HStack {
+                    Text("All time").font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                    Spacer()
+                    Text(Money.usd(spend.totalUsd)).font(LookA.mono(12)).fontWeight(.semibold).monospacedDigit().foregroundStyle(LookA.ink)
+                }
+            }
+        }
+        .padding(.horizontal, compact ? 14 : 18).padding(.vertical, compact ? 13 : 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .pageCard()
+        .accessibilityElement(children: .combine)
+    }
+
+    private var footnote: some View {
+        HStack(alignment: .center, spacing: 8) {
+            if !compact { Image(systemName: "info.circle").font(LookA.icon(12)).foregroundStyle(LookA.muted).accessibilityHidden(true) }
+            Text("Estimates from the Agent SDK, not your bill. The runner enforces the cap on the API key's spend.")
+                .font(LookA.text(compact ? 11.5 : 12)).lineSpacing(compact ? 2 : 3).foregroundStyle(LookA.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, compact ? 13 : 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pageCard(fill: PageA.noteFill, border: LookA.Fixed.cardBorder, radius: LookA.buttonRadius)
+        .accessibilityElement(children: .combine)
     }
 
     /// "Sonnet 5.5 · check · 4 min · 2 min ago".
@@ -140,44 +169,46 @@ enum Tokens {
 struct CostLine: Identifiable {
     let id: String
     let title: String
-    /// A state dot before the title, in this tone.
-    let dot: Chip.Tone?
+    /// A state dot before the title.
+    let dot: ThemeExtra?
     let value: String
+    /// A line under the title (a cap, the sessions and tokens).
     let meta: String?
-    /// Its bar, 0 to 1. Nil: no bar.
-    let share: Double?
-    let tone: Chip.Tone
 }
 
-/// A group of B1's cost rows in one card: name and amount, a line below, a thin bar.
-struct CostGroup: View {
+/// The drawing's breakdown card: a tinted head, then rows of a name (with its state dot) and a mono amount on hairlines.
+struct BreakdownCardA: View {
     let title: String
+    var compact = false
     let rows: [CostLine]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            SectionLabel(title)
-            VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    if index > 0 { Divider().overlay(ThemeColor.line) }
-                    VStack(alignment: .leading, spacing: Space.xs + Space.xxs) {
-                        HStack(spacing: Space.s) {
-                            if let dot = row.dot {
-                                Circle().fill(dot.color).frame(width: Look.dot, height: Look.dot).accessibilityHidden(true)
-                            }
-                            Text(row.title).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
-                            Spacer(minLength: Space.s)
-                            Text(row.value).textRole(.callout, weight: .semibold).monospacedDigit().foregroundStyle(ThemeColor.text)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(LookA.text(12, .medium)).foregroundStyle(LookA.label)
+                .padding(.horizontal, compact ? 12 : 14).padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(PageA.headFill)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                Rectangle().fill(index == 0 ? LookA.Fixed.cardBorder : PageA.rowRule).frame(height: 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 7) {
+                            if let dot = row.dot { DotA(color: dot) }
+                            Text(row.title).font(LookA.text(compact ? 12.5 : 13)).foregroundStyle(LookA.row)
                         }
-                        if let meta = row.meta { Text(meta).textRole(.fine).foregroundStyle(ThemeColor.dim) }
-                        if let share = row.share { ProgressLine(min(max(share, 0), 1), tone: row.tone, thickness: Space.xs) }
+                        Spacer(minLength: 10)
+                        Text(row.value).font(LookA.mono(12)).monospacedDigit().foregroundStyle(LookA.ink)
                     }
-                    .padding(.horizontal, Space.l)
-                    .padding(.vertical, Space.m)
-                    .accessibilityElement(children: .combine)
+                    if let meta = row.meta { Text(meta).font(LookA.text(11)).foregroundStyle(LookA.muted) }
                 }
+                .padding(.horizontal, compact ? 12 : 14).padding(.vertical, compact ? 8 : 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
             }
-            .cardSurface(.rows)
+            Spacer(minLength: 0)
         }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .pageCard(border: LookA.Fixed.cardBorder)
     }
 }

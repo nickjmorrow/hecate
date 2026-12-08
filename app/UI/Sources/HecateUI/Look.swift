@@ -1,24 +1,15 @@
 import SharedUI
 import SwiftUI
 
-// The chosen Juice design, in one place: design/juice/b1.html, the round on B ("Plain iOS", the owner's pick on
-// 6 Dec 2026) briefed with his words: polished, Apple-looking, minimal, with tasteful colour. Built on SharedUI's
-// tokens and the .hecate system theme. Swapping to another direction means changing this file and the screens'
-// bodies; the models, store and hub client stay as they are.
+// Look A's pages for Work, Board, Costs and How it works, from design/juice/work-board-costs.html (01-04 on the Mac,
+// 07-10 on iPhone), and what is left of B1 that a project's page on iPhone still draws (design/juice/b1.html).
 //
-// What B1 asks for, and how it is met here:
-// - dark system screen, rounded cards with a hairline edge        -> preferredColorScheme(.dark), cardSurface (.hecate outlines cards)
-// - the system face; monospace only for a command                 -> SharedUI text roles
-// - state as a tinted pill, and a dot of the same colour          -> Chip(tone:) and StateDot, from ProjectState.tone
-// - small capitals over groups                                    -> SectionLabel
-// - a goal's ring; spend as thin coloured bars on Costs            -> ProgressRing, ProgressLine
-// - the check as a tinted green note; activity as a dotted list   -> Notice(tone: .done), TimelineRow
-// Deliberate differences: B1's blue selection is the .hecate violet accent (shared design package); the tab bar is
-// the system one.
-//
-// On the Mac the shell, the orchestrator, a project's conversation and the message box are look A (LookA.swift,
-// design/juice/orch-a.html); Work, Board, Inbox, Costs and How it works keep B1's cards as a centred column under A's
-// header. The primary button is SharedUI's (the violet accent), not B1's white one.
+// The page parts at the end (PageHeaderA, SectionHeadA, PillA, SmallButtonA, WeightedRow, the card and edge modifiers)
+// are the drawing's CSS copied 1:1 and compile on both platforms; the Mac draws the fixed sizes and the iPhone maps
+// them to Dynamic Type (LookAType.swift). Deliberate differences, each also listed where it is drawn:
+// - iPhone keeps the system navigation bar (a pushed page needs its back button): the title is inline, the drawing's
+//   right-hand fact (13h ago, 5 projects, All time) is a toolbar item.
+// - Inter and JetBrains Mono are SF Pro and SF Mono (neither ships with the app).
 
 enum Look {
     static let cardGap = Space.s + Space.xxs
@@ -27,10 +18,6 @@ enum Look {
     static let dot = Space.s
     /// The Mac's centred column (Work, Inbox, Costs, How it works).
     static let columnWidth: CGFloat = 680
-    /// A tinted note's fill over its tone.
-    static let tintFill = 0.1
-    static let pressedOpacity = 0.8
-    static let disabledOpacity = 0.5
 }
 
 extension View {
@@ -63,34 +50,6 @@ extension Chip.Tone {
     }
 }
 
-extension ProjectState {
-    var tint: ThemeColor { tone.color }
-}
-
-/// B1's state dot, always beside a word that says the state.
-struct StateDot: View {
-    let state: ProjectState
-    var body: some View {
-        Circle().fill(state.tint).frame(width: Look.dot, height: Look.dot).accessibilityHidden(true)
-    }
-}
-
-/// B1's "Live" pill: a green dot and a word while the hub's stream is open.
-struct LivePill: View {
-    let live: Bool
-    var body: some View {
-        HStack(spacing: Space.xs + Space.xxs) {
-            Circle().fill(live ? ThemeColor.done : ThemeColor.warning).frame(width: Space.xs + Space.xxs, height: Space.xs + Space.xxs)
-            Text(live ? "Live" : "Reconnecting").textRole(.fine, weight: .medium).foregroundStyle(ThemeColor.text)
-        }
-        .padding(.horizontal, Space.s + Space.xxs)
-        .padding(.vertical, Space.xs)
-        .background(ThemeColor.field, in: Capsule())
-        .overlay(Capsule().strokeBorder(ThemeColor.line))
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// One line of a project's activity in B1: a dot in the event's colour, what happened and its detail, and the time.
 struct TimelineRow: View {
     let title: String
@@ -116,48 +75,268 @@ struct TimelineRow: View {
     }
 }
 
-/// B1 Mac's independent check: a tinted card with the verdict and its time on one line and the verifier's words below.
-struct CheckNote: View {
-    let verdict: Verdict
+// MARK: - Look A page parts (design/juice/work-board-costs.html)
+
+/// The drawing's own greys and tints that look A's tokens don't name: copied from the CSS (#141716 header fill, #191b1a
+/// row rule, and so on). The pages draw dark whatever the theme says, as the result page does.
+enum PageA {
+    static let headFill = RGB(0x141716).color
+    static let footFill = RGB(0x0E1110).color
+    static let rowRule = RGB(0x191B1A).color
+    static let track = RGB(0x1E2120).color
+    static let stepFill = RGB(0x161817).color
+    static let stepPassedFill = RGB(0x161A18).color
+    static let arrow = RGB(0x3F4341).color
+    static let buttonFill = RGB(0x1C1E1D).color
+    static let buttonBorder = RGB(0x353837).color
+    static let pillFill = RGB(0x171918).color
+    static let metaSep = RGB(0x444746).color
+    static let workingText = RGB(0x38BDF8).color
+    static let doneText = RGB(0x4ADE80).color
+    static let failedText = RGB(0xF87171).color
+    static let noteFill = RGB(0x111312).color
+    /// 7 pt: the drawing's field radius, between A's 6 and 8.
+    static let r7: CGFloat = 7
+    static let edge: CGFloat = 2
+}
+
+/// A pill's colours (the CSS `.pill`, `.pill-working` and the rest): text, fill and edge.
+enum PageTone {
+    case neutral, working, done, waiting, failed
+
+    var text: Color {
+        switch self {
+        case .neutral: LookA.Fixed.row
+        case .working: PageA.workingText
+        case .done: PageA.doneText
+        case .waiting: LookA.Fixed.waiting
+        case .failed: PageA.failedText
+        }
+    }
+
+    private var base: Color? {
+        switch self {
+        case .neutral: nil
+        case .working: LookA.Fixed.working
+        case .done: LookA.Fixed.done
+        case .waiting: LookA.Fixed.waiting
+        case .failed: LookA.Fixed.failed
+        }
+    }
+
+    var fill: Color { base.map { $0.opacity(self == .done ? 0.14 : 0.12) } ?? PageA.pillFill }
+    var border: Color { base.map { $0.opacity(self == .done ? 0.32 : 0.3) } ?? LookA.Fixed.inputBorder }
+
+    /// A project's state as a pill.
+    static func of(_ state: ProjectState) -> PageTone {
+        switch state {
+        case .working, .checking: .working
+        case .waiting, .stuck: .waiting
+        case .done: .done
+        case .failed: .failed
+        case .idle, .queued, .paused, .stopped: .neutral
+        }
+    }
+}
+
+/// A small rounded pill: 11 pt medium, 1 by 8 padding.
+struct PillA: View {
+    let text: String
+    var tone: PageTone = .neutral
+    /// The grey "Guidance" pill reads in the secondary grey.
+    var quiet = false
 
     var body: some View {
-        let tint = verdict.passed ? ThemeColor.done : ThemeColor.danger
-        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-        VStack(alignment: .leading, spacing: Space.xs + Space.xxs) {
-            HStack(spacing: Space.s) {
-                Label(verdict.passed ? "Check passed" : "Check failed", systemImage: verdict.passed ? "checkmark.circle" : "xmark.circle")
-                    .textRole(.callout, weight: .semibold).foregroundStyle(tint)
-                Spacer(minLength: Space.s)
-                Text(DisplayFormat.ago(verdict.at)).textRole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
-            }
-            Text("\u{201C}\(verdict.text)\u{201D}").textRole(.callout).foregroundStyle(ThemeColor.text)
+        Text(text).font(LookA.text(11, .medium)).lineLimit(1).fixedSize()
+            .foregroundStyle(quiet ? LookA.Fixed.secondary : tone.text)
+            .padding(.horizontal, 8).padding(.vertical, 1)
+            .background(tone.fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(tone.border))
+    }
+}
+
+/// The drawing's small button (`.btn .btn-sm`): 12 pt, 5 by 10, radius 6. Primary is the light fill (Ship), secondary
+/// the dark one (Result, Retry, Change the plan), danger an outlined red (Stop).
+struct SmallButtonA: ButtonStyle {
+    enum Kind { case primary, secondary, danger }
+    var kind: Kind
+    var wide = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
+        let fill: Color = switch kind {
+        case .primary: LookA.Fixed.ink
+        case .secondary: PageA.buttonFill
+        case .danger: .clear
         }
+        let line: Color = switch kind {
+        case .primary: LookA.Fixed.ink
+        case .secondary: PageA.buttonBorder
+        case .danger: LookA.Fixed.failed.opacity(0.3)
+        }
+        let text: Color = switch kind {
+        case .primary: LookA.Fixed.window
+        case .secondary: LookA.Fixed.ink
+        case .danger: PageA.failedText
+        }
+        configuration.label
+            .font(LookA.text(12, kind == .primary ? .semibold : .medium)).lineLimit(1)
+            .foregroundStyle(text)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .frame(maxWidth: wide ? .infinity : nil)
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(line))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
+            .contentShape(shape)
+    }
+}
+
+extension View {
+    /// A drawing card: dark fill, a hairline edge, radius 10.
+    func pageCard(fill: Color = LookA.Fixed.card, border: Color = LookA.Fixed.inputBorder, radius: CGFloat = LookA.inputRadius) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background(fill, in: shape).clipShape(shape).overlay(shape.strokeBorder(border))
+    }
+
+    /// The 2 pt coloured left edge of a card that waits on him (amber) or failed (red).
+    func pageEdge(_ color: Color?, radius: CGFloat = LookA.inputRadius) -> some View {
+        overlay(alignment: .leading) {
+            if let color {
+                UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: radius).fill(color).frame(width: PageA.edge)
+            }
+        }
+    }
+}
+
+/// A's page header on the Mac: the title (16 semibold) over a grey line, and a fact on the right, on a rule.
+struct PageHeaderA<Trailing: View>: View {
+    let title: String
+    let subtitle: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(LookA.text(16, .semibold)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                    Text(subtitle).font(LookA.text(12)).foregroundStyle(LookA.header)
+                }
+                Spacer(minLength: 16)
+                trailing.font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.muted)
+            }
+            .padding(.horizontal, 28).padding(.vertical, 16)
+            Rectangle().fill(LookA.headerRule).frame(height: 1)
+        }
+    }
+}
+
+/// A section's head: a 12-pt title in the label grey and a quiet line on the right.
+struct SectionHeadA: View {
+    let title: String
+    var sub: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title).font(LookA.text(12, .medium)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if let sub { Text(sub).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.muted) }
+        }
+    }
+}
+
+/// A note in a card with a coloured edge: the runner is off, the monthly cap is near.
+struct NoteA: View {
+    let title: String
+    let message: String
+    var tone: PageTone = .waiting
+
+    var body: some View {
+        let edge: Color = tone == .failed ? LookA.Fixed.failed : LookA.Fixed.waiting
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(LookA.text(13, .medium)).foregroundStyle(LookA.ink)
+            Text(message).font(LookA.text(12)).foregroundStyle(LookA.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Space.l)
-        .background(tint.opacity(Look.tintFill), in: shape)
-        .overlay(shape.strokeBorder(tint.opacity(Notice.outlineOpacity)))
+        .pageCard(border: LookA.Fixed.cardBorder)
+        .pageEdge(edge)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// B1 Mac's inbox buttons: compact (about 32 pt) with a flat fill and the control radius. The primary is filled in
-/// the accent, the secondary is an outline. SharedUI's buttons are 44 pt with a gradient, which Juice did not draw here.
-struct CompactButtonStyle: ButtonStyle {
-    var primary: Bool
-    /// The header's size in B1 Mac talk (Stop, Retry): caption text, tighter padding.
-    var small = false
-    @Environment(\.isEnabled) private var isEnabled
+/// A row of columns sized by weights (the CSS grid's `fr`), all as tall as the tallest when `stretch`. A short last
+/// row leaves its columns empty, as a grid does.
+struct WeightedRow: Layout {
+    var weights: [CGFloat]
+    var spacing: CGFloat
+    var stretch = true
 
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: small ? Space.s : Radius.control, style: .continuous)
-        configuration.label
-            .textRole(small ? .caption : .callout, weight: primary ? .semibold : .medium)
-            .foregroundStyle(primary ? ThemeColor.onAccent : ThemeColor.text)
-            .padding(.horizontal, small ? Space.m - Space.xxs / 2 : Space.l)
-            .padding(.vertical, small ? Space.xs + Space.xxs / 2 : Space.s)
-            .background(primary ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(configuration.isPressed ? ThemeColor.raised : ThemeColor.card), in: shape)
-            .overlay { if !primary { shape.strokeBorder(ThemeColor.line) } }
-            .opacity(isEnabled ? (configuration.isPressed && primary ? Look.pressedOpacity : 1) : Look.disabledOpacity)
-            .contentShape(shape)
+    private func widths(_ total: CGFloat) -> [CGFloat] {
+        let room = max(total - spacing * CGFloat(weights.count - 1), 0)
+        let sum = weights.reduce(0, +)
+        return weights.map { room * $0 / sum }
     }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let total = proposal.width ?? 600
+        let w = widths(total)
+        var height: CGFloat = 0
+        for (i, s) in subviews.enumerated() where i < w.count {
+            height = max(height, s.sizeThatFits(ProposedViewSize(width: w[i], height: nil)).height)
+        }
+        return CGSize(width: total, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let w = widths(bounds.width)
+        var x = bounds.minX
+        for (i, s) in subviews.enumerated() where i < w.count {
+            s.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading,
+                    proposal: ProposedViewSize(width: w[i], height: stretch ? bounds.height : nil))
+            x += w[i] + spacing
+        }
+    }
+}
+
+/// The page body: the Mac's 24 / 28 / 32 padding with 24 between sections; the phone's 14 and 12.
+struct PageBodyA<Content: View>: View {
+    var compact = false
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 12 : 24) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, compact ? 14 : 28)
+            .padding(.top, compact ? 14 : 24)
+            .padding(.bottom, compact ? 20 : 32)
+    }
+}
+
+extension View {
+    /// An iPhone page in look A: the A ground, an inline title and the drawing's right-hand fact in the bar. On the Mac
+    /// the shell draws the header, so this does nothing there.
+    func pageChromeA(title: String, fact: String?) -> some View {
+        #if os(macOS)
+            self
+        #else
+            background(LookA.window, ignoresSafeAreaEdges: .all)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(LookA.window, for: .navigationBar)
+                .toolbarColorScheme(.dark, for: .navigationBar)
+                .toolbar {
+                    if let fact { ToolbarItem(placement: .topBarTrailing) { Text(fact).font(LookA.text(12)).foregroundStyle(LookA.header) } }
+                }
+        #endif
+    }
+}
+
+/// Whether to draw the phone's layout by default: on iPhone, not on the Mac.
+enum PagePlatform {
+    #if os(macOS)
+        static let compact = false
+    #else
+        static let compact = true
+    #endif
 }
