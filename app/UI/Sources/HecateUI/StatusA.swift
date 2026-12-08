@@ -191,7 +191,7 @@
                 RoundedRectangle(cornerRadius: StatusLook.r3, style: .continuous)
                     .fill(selected ? StatusLook.color(.working) : .clear)
                     .overlay(RoundedRectangle(cornerRadius: StatusLook.r3, style: .continuous).strokeBorder(selected ? StatusLook.color(.working) : StatusLook.check))
-                    .overlay { if selected { Image(systemName: "checkmark").font(LookA.text(8, .bold)).foregroundStyle(LookA.window) } }
+                    .overlay { if selected { Image(systemName: "checkmark").font(LookA.icon(8, .bold)).foregroundStyle(LookA.window) } }
                     .frame(width: 13, height: 13)
                     .contentShape(.rect)
             }
@@ -211,7 +211,7 @@
             } label: {
                 HStack(spacing: 3) {
                     Text(status.short).font(LookA.text(11))
-                    Image(systemName: "chevron.down").font(LookA.text(7, .semibold))
+                    Image(systemName: "chevron.down").font(LookA.icon(7, .semibold))
                 }
                 .foregroundStyle(LookA.ink)
                 .padding(.horizontal, 5).padding(.vertical, 1)
@@ -235,7 +235,7 @@
                 Button { open.toggle() } label: {
                     HStack {
                         HStack(spacing: 6) {
-                            Image(systemName: "chevron.right").font(LookA.text(9, .semibold))
+                            Image(systemName: "chevron.right").font(LookA.icon(9, .semibold))
                                 .rotationEffect(.degrees(open ? 90 : 0))
                             Text("Archived")
                         }
@@ -351,7 +351,7 @@
                 HStack(spacing: 6) {
                     StatusDotA(status: status)
                     Text([status.label, who].compactMap { $0 }.joined(separator: " · ")).font(LookA.text(12)).lineLimit(1)
-                    Image(systemName: "chevron.down").font(LookA.text(8, .semibold)).foregroundStyle(LookA.muted)
+                    Image(systemName: "chevron.down").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
                 }
                 .foregroundStyle(hovering ? LookA.white : LookA.row)
                 .padding(.horizontal, 10).padding(.vertical, 3)

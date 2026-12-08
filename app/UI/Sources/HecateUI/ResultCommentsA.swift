@@ -223,13 +223,13 @@ struct CommentCard: View {
                 .fontWeight(isSent ? .regular : .medium).foregroundStyle(isSent ? RL.muted : RL.waiting)
                 if let remove {
                     Button(action: remove) {
-                        Image(systemName: "xmark").font(RL.text(10, .semibold)).frame(width: 18, height: 18).contentShape(.rect)
+                        Image(systemName: "xmark").font(LookA.icon(10, .semibold)).frame(width: 18, height: 18).contentShape(.rect)
                     }
                     .buttonStyle(.plain).accessibilityLabel("Remove this comment")
                 }
             }
             .font(RL.text(11)).foregroundStyle(RL.muted)
-            Text(text).font(RL.text(13)).lineSpacing(5).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
+            Text(text).lookAText(13, line: 19).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .frame(maxWidth: 520, alignment: .leading)
@@ -250,7 +250,7 @@ struct SendErrorNote: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "exclamationmark.circle").font(RL.text(11, .medium)).accessibilityHidden(true)
+            Image(systemName: "exclamationmark.circle").font(LookA.icon(11, .medium)).accessibilityHidden(true)
             Text(text).multilineTextAlignment(leading ? .leading : centered ? .center : .trailing).fixedSize(horizontal: false, vertical: true)
         }
         .font(RL.text(12)).foregroundStyle(RL.badInk)
@@ -302,7 +302,7 @@ struct SentBackSection: View {
             let when = n.createdAt.map { " · \(ResultAgo.text($0, now: c.date, compact: compact))" } ?? ""
             let prefix = Text("You").fontWeight(.medium).foregroundStyle(RL.row) + Text(" · Sent\(when):  ").foregroundStyle(RL.secondary)
             (prefix.font(RL.text(compact ? 11.5 : 12.5)) + Text(n.text).font(RL.text(compact ? 12.5 : 13.5)).foregroundStyle(RL.ink))
-                .lineSpacing(compact ? 4 : 5).fixedSize(horizontal: false, vertical: true)
+                .lookALine(compact ? 12.5 : 13.5, line: compact ? 17 : 20).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -415,7 +415,7 @@ struct ShotSheet: View {
                 Text(target.title).font(RL.text(13, .medium)).foregroundStyle(RL.ink)
                 Spacer()
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(RL.text(12, .medium)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
+                    Image(systemName: "xmark").font(LookA.icon(12, .medium)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
                 }
                 .buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction)
             }

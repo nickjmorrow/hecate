@@ -246,7 +246,7 @@ struct InboxCard: View {
 
     var body: some View {
         ApprovalCardA(title: title, source: nil, command: shape == .titleOnly ? nil : item.command, header: AnyView(head),
-                      titleFont: LookA.text(compact ? 13.5 : 15, compact ? .regular : .medium), titleLineSpacing: compact ? 3 : 4,
+                      titleSize: compact ? 13.5 : 15, titleWeight: compact ? .regular : .medium, titleLine: compact ? 19 : 22,
                       inset: compact ? EdgeInsets(top: 12, leading: 13, bottom: 12, trailing: 13)
                           : EdgeInsets(top: 15, leading: 16, bottom: 15, trailing: 16),
                       radius: LookA.inputRadius, marked: isMarked, inlineCommand: shape == .inline) {
@@ -323,7 +323,7 @@ struct InboxMediaA: View {
 
     var body: some View {
         if showsDetail, let detail = detail ?? item.detail, !detail.isEmpty {
-            Text(detail).font(LookA.text(detailSize)).lineSpacing(4).foregroundStyle(LookA.secondary)
+            Text(detail).lookAText(detailSize, line: detailSize >= 13 ? 19 : 17).foregroundStyle(LookA.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         if let image = item.image {

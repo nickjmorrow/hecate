@@ -108,7 +108,7 @@ private struct RequestCardA: View {
 
     private var head: some View {
         HStack(alignment: .top, spacing: 16) {
-            Text("\"\(request.text)\"").font(LookA.text(compact ? 13 : 14.5, .medium)).lineSpacing(compact ? 3 : 4)
+            Text("\"\(request.text)\"").lookAText(compact ? 13 : 14.5, .medium, line: compact ? 19 : 21)
                 .foregroundStyle(LookA.ink).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if !compact {

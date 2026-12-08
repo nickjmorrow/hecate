@@ -1,27 +1,43 @@
+import CoreText
 import SwiftUI
 
-/// Look A's type, copied 1:1 from design/juice/orch-a.html. The Mac draws the design's fixed point sizes (it has no
-/// Dynamic Type); the iPhone maps each size to the nearest text style so it follows Dynamic Type. The one place look A
-/// calls the font API; listed as excluded in lint/suppressions.allow.
+/// Look A's type, copied 1:1 from design/juice/orch-a.html: Inter and JetBrains Mono (bundled, see LookAFonts.swift)
+/// at the CSS's font-size and line-height. The Mac draws the design's fixed point sizes (it has no Dynamic Type); the
+/// iPhone keeps each size but scales it with the nearest text style, so it follows Dynamic Type. If a face did not
+/// register, the text is SF at the same size. The one place look A calls the font API; listed as excluded in
+/// lint/suppressions.allow.
 extension LookA {
-    /// 15 on 24 for messages, 14 on 20 for rows, 12 on 16 for meta (the CSS's font-size / line-height).
+    /// The face a weight draws in: the designs use 400, 500 and 600; anything lighter is 400, anything heavier 600.
+    static func face(_ weight: Font.Weight) -> LookAFonts.Face {
+        switch weight {
+        case .medium: LookAFonts.interMedium
+        case .semibold, .bold, .heavy, .black: LookAFonts.interSemiBold
+        default: LookAFonts.interRegular
+        }
+    }
+
+    /// Inter at a drawn size (the CSS's font-size).
     static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        #if os(macOS)
-            .system(size: size, weight: weight)
-        #else
-            .system(style(size), weight: weight)
-        #endif
+        let face = face(weight)
+        guard LookAFonts.resolves(face) else { return .system(size: size, weight: weight) }
+        return custom(face, size)
     }
 
+    /// JetBrains Mono at a drawn size.
     static func mono(_ size: CGFloat) -> Font {
+        guard LookAFonts.resolves(LookAFonts.mono) else { return .system(size: size, design: .monospaced) }
+        return custom(LookAFonts.mono, size)
+    }
+
+    private static func custom(_ face: LookAFonts.Face, _ size: CGFloat) -> Font {
         #if os(macOS)
-            .system(size: size, design: .monospaced)
+            .custom(face.postScriptName, fixedSize: size)
         #else
-            .system(style(size), design: .monospaced)
+            .custom(face.postScriptName, size: size, relativeTo: style(size))
         #endif
     }
 
-    /// A symbol at the drawing's icon size.
+    /// A symbol at the drawing's icon size (SF Symbols, so SF whatever the text face is).
     static func icon(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         #if os(macOS)
             .system(size: size, weight: weight)
@@ -42,4 +58,103 @@ extension LookA {
             }
         }
     #endif
+
+    // MARK: Line height
+
+    /// The line height CoreText gives a face at a size, which is what SwiftUI lays a line out in before lineSpacing.
+    static func naturalLineHeight(_ face: LookAFonts.Face, size: CGFloat) -> CGFloat {
+        let font: CTFont = LookAFonts.resolves(face)
+            ? CTFontCreateWithName(face.postScriptName as CFString, size, nil)
+            : CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        return CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
+    }
+
+    /// The `lineSpacing` that makes lines the design's `lineHeight` apart: lineHeight - the font's own line height.
+    /// `scale` is how far Dynamic Type has grown the text (1 on the Mac), which grows the CSS line height with it.
+    static func lineSpacing(face: LookAFonts.Face, size: CGFloat, lineHeight: CGFloat, scale: CGFloat = 1) -> CGFloat {
+        scale * (lineHeight - naturalLineHeight(face, size: size))
+    }
+
+    /// How much the current Dynamic Type setting scales a drawn size (1 on the Mac).
+    static func scale(size: CGFloat, dynamicType: DynamicTypeSize) -> CGFloat {
+        #if os(macOS)
+            1
+        #else
+            UIFontMetrics(forTextStyle: uiStyle(size))
+                .scaledValue(for: size, compatibleWith: UITraitCollection(preferredContentSizeCategory: dynamicType.contentSizeCategory)) / size
+        #endif
+    }
+
+    #if !os(macOS)
+        private static func uiStyle(_ size: CGFloat) -> UIFont.TextStyle {
+            switch style(size) {
+            case .callout: .callout
+            case .subheadline: .subheadline
+            case .footnote: .footnote
+            case .caption: .caption1
+            default: .caption2
+            }
+        }
+    #endif
+}
+
+#if !os(macOS)
+    import UIKit
+
+    private extension DynamicTypeSize {
+        var contentSizeCategory: UIContentSizeCategory {
+            switch self {
+            case .xSmall: .extraSmall
+            case .small: .small
+            case .medium: .medium
+            case .large: .large
+            case .xLarge: .extraLarge
+            case .xxLarge: .extraExtraLarge
+            case .xxxLarge: .extraExtraExtraLarge
+            case .accessibility1: .accessibilityMedium
+            case .accessibility2: .accessibilityLarge
+            case .accessibility3: .accessibilityExtraLarge
+            case .accessibility4: .accessibilityExtraExtraLarge
+            case .accessibility5: .accessibilityExtraExtraExtraLarge
+            @unknown default: .large
+            }
+        }
+    }
+#endif
+
+/// Sets a look A text style's line height: lineSpacing is lineHeight minus the font's own, and the first and last
+/// line get half of that as padding, because CSS puts half the leading above the first line and below the last
+/// (SwiftUI only puts spacing between lines). With the font as well when `font` is given.
+private struct LookALine: ViewModifier {
+    var face: LookAFonts.Face
+    var size: CGFloat
+    var lineHeight: CGFloat
+    var font: Font?
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    func body(content: Content) -> some View {
+        let gap = LookA.lineSpacing(face: face, size: size, lineHeight: lineHeight, scale: LookA.scale(size: size, dynamicType: dynamicType))
+        if let font {
+            content.font(font).lineSpacing(gap).padding(.vertical, gap / 2)
+        } else {
+            content.lineSpacing(gap).padding(.vertical, gap / 2)
+        }
+    }
+}
+
+extension View {
+    /// Inter at a drawn size on the design's line height (CSS `font-size` and `line-height`).
+    func lookAText(_ size: CGFloat, _ weight: Font.Weight = .regular, line: CGFloat) -> some View {
+        modifier(LookALine(face: LookA.face(weight), size: size, lineHeight: line, font: LookA.text(size, weight)))
+    }
+
+    /// JetBrains Mono at a drawn size on the design's line height.
+    func lookAMono(_ size: CGFloat, line: CGFloat) -> some View {
+        modifier(LookALine(face: LookAFonts.mono, size: size, lineHeight: line, font: LookA.mono(size)))
+    }
+
+    /// Only the line height, for text whose runs set their own fonts (Text pieces joined with +).
+    func lookALine(_ size: CGFloat, _ weight: Font.Weight = .regular, line: CGFloat) -> some View {
+        modifier(LookALine(face: LookA.face(weight), size: size, lineHeight: line, font: nil))
+    }
 }

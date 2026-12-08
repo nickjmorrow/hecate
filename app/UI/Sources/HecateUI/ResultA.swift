@@ -205,7 +205,7 @@ struct FoldRow: View {
                         Text(pill).font(RL.text(11, .medium)).foregroundStyle(pillColor)
                         if let time, !compact { Text(time).font(RL.text(12)).monospacedDigit().foregroundStyle(RL.time) }
                         if !compact {
-                            Image(systemName: "chevron.right").font(RL.text(11)).foregroundStyle(RL.muted)
+                            Image(systemName: "chevron.right").font(LookA.icon(11)).foregroundStyle(RL.muted)
                                 .rotationEffect(.degrees(open ? 90 : 0)).opacity(canOpen ? 1 : 0)
                         }
                     }
@@ -217,7 +217,7 @@ struct FoldRow: View {
             .accessibilityHint(canOpen ? (open ? "Hides the output" : "Shows the output") : "")
             if open {
                 Rectangle().fill(RL.border).frame(height: 1)
-                Text(output).font(RL.mono(11.5)).lineSpacing(3).foregroundStyle(RL.secondary).textSelection(.enabled)
+                Text(output).lookAMono(11.5, line: 18).foregroundStyle(RL.secondary).textSelection(.enabled)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RL.output)
@@ -544,7 +544,7 @@ private struct VerdictCard: View {
                 badge(pass)
                 // One paragraph, as the design sets it.
                 if !verdict.reasons.isEmpty {
-                    Text(verdict.reasons.joined(separator: " ")).font(RL.text(compact ? 13 : 14)).lineSpacing(compact ? 6 : 8).foregroundStyle(RL.ink)
+                    Text(verdict.reasons.joined(separator: " ")).lookAText(compact ? 13 : 14, line: compact ? 20 : 22).foregroundStyle(RL.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !verdict.checked.isEmpty { checked(verdict.checked) }
@@ -561,7 +561,7 @@ private struct VerdictCard: View {
 
     private func badge(_ pass: Bool) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: pass ? "checkmark" : "xmark").font(RL.text(11, .bold))
+            Image(systemName: pass ? "checkmark" : "xmark").font(LookA.icon(11, .bold))
             Text(pass ? "Passed" : "Failed").font(RL.text(13, .semibold))
         }
         .foregroundStyle(pass ? RL.okInk : RL.badInk)
@@ -578,7 +578,7 @@ private struct VerdictCard: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .topLeading), count: compact ? 1 : 2), alignment: .leading, spacing: compact ? 5 : 7) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "checkmark").font(RL.text(11, .semibold)).foregroundStyle(RL.done).frame(width: 15, height: 19)
+                        Image(systemName: "checkmark").font(LookA.icon(11, .semibold)).foregroundStyle(RL.done).frame(width: 15, height: 19)
                         Text(item).font(RL.text(compact ? 12 : 13)).foregroundStyle(RL.row).fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

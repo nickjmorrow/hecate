@@ -117,7 +117,7 @@ struct CostsContent: View {
                 if pays.limited { PillA(text: "API key", tone: .waiting) }
             }
             if pays.limited { Text(pays.title).font(LookA.text(compact ? 12.5 : 13, .medium)).foregroundStyle(LookA.ink) }
-            Text(pays.detail).font(LookA.text(compact ? 12 : 13)).lineSpacing(compact ? 3 : 4).foregroundStyle(LookA.ink)
+            Text(pays.detail).lookAText(compact ? 12 : 13, line: compact ? 17 : 19).foregroundStyle(LookA.ink)
                 .fixedSize(horizontal: false, vertical: true)
             if !compact {
                 Spacer(minLength: 0)
@@ -139,7 +139,7 @@ struct CostsContent: View {
         HStack(alignment: .center, spacing: 8) {
             if !compact { Image(systemName: "info.circle").font(LookA.icon(12)).foregroundStyle(LookA.muted).accessibilityHidden(true) }
             Text("Estimates from the Agent SDK, not your bill. The runner enforces the cap on the API key's spend.")
-                .font(LookA.text(compact ? 11.5 : 12)).lineSpacing(compact ? 2 : 3).foregroundStyle(LookA.secondary)
+                .lookAText(compact ? 11.5 : 12, line: compact ? 16 : 18).foregroundStyle(LookA.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, compact ? 13 : 12).padding(.vertical, 10)

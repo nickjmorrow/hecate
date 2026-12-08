@@ -171,7 +171,7 @@ struct ProjectCardA: View {
     private func bodyLine(_ line: (label: String, text: String), extra: Text? = nil) -> some View {
         (Text(line.label).foregroundStyle(LookA.muted) + Text(" ") + Text(line.text).foregroundStyle(LookA.row)
             + (extra.map { Text(" · ").foregroundStyle(LookA.row) + $0 } ?? Text("")))
-            .font(LookA.text(compact ? 12.5 : 13)).lineSpacing(compact ? 3 : 4).lineLimit(3)
+            .lookAText(compact ? 12.5 : 13, line: compact ? 18 : 19).lineLimit(3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
     }

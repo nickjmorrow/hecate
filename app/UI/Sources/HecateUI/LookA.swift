@@ -8,7 +8,7 @@ import SwiftUI
 /// UpdatesLook, SchedLook and PhoneLook alias it.
 ///
 /// Deliberate differences, each because the drawn control has nothing behind it in Hecate:
-/// - Inter is the system face (SF Pro), and JetBrains Mono is SF Mono: neither font ships with the app.
+/// - Inter and JetBrains Mono ship with the app (LookAFonts.swift); SF is only the fallback if they fail to register.
 /// - The attach button's place in the message box holds the microphone (voice input).
 /// - The model is shown without a picker (the model is set in the hub's config, not per message), and there is no
 ///   "Ask before edits" mode picker (Hecate's approvals are fixed rules). The "/ commands" and "@ file mentions"
@@ -155,7 +155,7 @@ struct UserBubbleA: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            Text(text).font(LookA.text(15)).lineSpacing(9).foregroundStyle(LookA.ink).textSelection(.enabled)
+            Text(text).lookAText(15, line: 24).foregroundStyle(LookA.ink).textSelection(.enabled)
                 .padding(.horizontal, 16).padding(.vertical, 13)
                 .background(LookA.bubble, in: RoundedRectangle(cornerRadius: LookA.bubbleRadius, style: .continuous))
                 .frame(maxWidth: LookA.bubbleWidth, alignment: .trailing)
@@ -172,7 +172,7 @@ struct AgentTextA: View {
     let text: AttributedString
 
     var body: some View {
-        Text(text).font(LookA.text(15)).lineSpacing(9).foregroundStyle(LookA.ink).textSelection(.enabled)
+        Text(text).lookAText(15, line: 24).foregroundStyle(LookA.ink).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -252,7 +252,7 @@ struct ToolRowA: View {
             .accessibilityHint(detail == nil ? "" : open ? "Hides the detail" : "Shows the detail")
             if open, let detail {
                 Rectangle().fill(LookA.inputBorder).frame(height: 1)
-                Text(detail).font(LookA.mono(12)).lineSpacing(6).foregroundStyle(LookA.muted).textSelection(.enabled)
+                Text(detail).lookAMono(12, line: 18).foregroundStyle(LookA.muted).textSelection(.enabled)
                     .padding(.leading, 34).padding(.trailing, 12).padding(.top, 8).padding(.bottom, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -272,8 +272,9 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
     var resolved = false
     /// The Inbox's first line (dot, project, kind and time); the title then has no source beside it.
     var header: AnyView?
-    var titleFont: Font?
-    var titleLineSpacing: CGFloat = 0
+    var titleSize: CGFloat = 14
+    var titleWeight: Font.Weight = .medium
+    var titleLine: CGFloat = 20
     var inset = EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16)
     var radius = LookA.buttonRadius
     var marked = false
@@ -297,7 +298,7 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             if let header { header }
             HStack(spacing: 8) {
-                titleText.font(titleFont ?? LookA.text(14, .medium)).lineSpacing(titleLineSpacing).foregroundStyle(LookA.ink)
+                titleText.lookAText(titleSize, titleWeight, line: titleLine).foregroundStyle(LookA.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 if header == nil, let source { Text(source).font(LookA.text(12)).foregroundStyle(LookA.waiting) }
