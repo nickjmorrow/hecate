@@ -73,11 +73,13 @@ const q = (s: string) => JSON.stringify(s);
 const TASK_OPS = "signal process-info* mach-priv-task-port mach-task-read mach-task-inspect mach-task-name";
 
 /** The rules, as the last lines of the check profile (later rules win). */
-export function serviceRules(): string {
+export function serviceRules(opts: { chromium?: boolean } = {}): string {
+  // The checks user's profile leaves Chromium's rendezvous prefix out: a Swift check has no browser to start.
+  const prefixes = opts.chromium === false ? [] : MACH_ALLOW_PREFIXES;
   return [
     // The boundary: no service outside the allow-list can be reached.
     "(deny mach-lookup)",
-    `(allow mach-lookup ${MACH_ALLOW.map((n) => `(global-name ${q(n)})`).join(" ")} ${MACH_ALLOW_PREFIXES.map((n) => `(global-name-prefix ${q(n)})`).join(" ")})`,
+    `(allow mach-lookup ${[...MACH_ALLOW.map((n) => `(global-name ${q(n)})`), ...prefixes.map((n) => `(global-name-prefix ${q(n)})`)].join(" ")})`,
     `(deny mach-lookup ${MACH_DENY.map((n) => `(global-name ${q(n)})`).join(" ")} ${MACH_DENY_PREFIXES.map((n) => `(global-name-prefix ${q(n)})`).join(" ")})`,
     "(deny appleevent-send)",
     "(deny lsopen)",

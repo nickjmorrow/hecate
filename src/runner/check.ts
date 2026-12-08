@@ -58,7 +58,7 @@ export const TEST_FILES = [
 const NEUTRALISES =
   /\b(process\.exit|sys\.exit|os\._exit)\b|^\s*exit\b|\.(skip|only|todo)\b|\b(xit|xdescribe|xtest)\s*\(|pytest\.mark\.(skip|xfail)|unittest\.skip|@(Skip|Disabled|Ignore)\b|\bif\s*\(?\s*(false|0|False)\s*\)?\s*[:{]|^\s*return\b/;
 const SKIP = ["node_modules", ".git", ".build", ".venv", "DerivedData"];
-const CHECK_TIMEOUT_MS = 15 * 60_000;
+export const CHECK_TIMEOUT_MS = 15 * 60_000;
 const ENV_KEPT = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG"];
 
 export interface CheckFiles {
