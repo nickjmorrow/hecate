@@ -1,7 +1,8 @@
 // Builds design/proof/index.html: for each screen, the Juice design beside the built app, so the design pass can be
 // signed off on one page. Re-runnable (after UI branches land): from the repo root,
 //   node design/proof/make.ts            renders the built screens and the designs, then writes the page
-//   node design/proof/make.ts --page     only rewrites the page from the PNGs already there
+//   node design/proof/make.ts --page     only rewrites the page from the images already there
+//   node design/proof/make.ts --only=<screen id>   re-shoots one design (no built renders), then rewrites the page
 // Built screens: the Render*Tests (HECATE_RENDER_DIR) on the Mac, and RenderPhoneIOSTests in an iOS Simulator (the
 // iPhone's Chats list and orchestrator chat exist only in the iOS build). Designs: headless Chrome, one element each.
 import { execFileSync, execFile } from "node:child_process";
@@ -47,7 +48,7 @@ const screens: Screen[] = [
   { id: "mac-sent-back", title: "Sent back", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Task result page after sending back", ".result-column") }, built: "sent-mac", test: "RenderResultTests", note: "the result page only" },
   { id: "mac-before-send", title: "Before sending (comments, Send back box)", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", ".settings-window") }, built: "before-mac", test: "RenderResultTests", note: "the render is the page only, not the window around it" },
   { id: "mac-send-box", title: "Send back box", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", "#send-back-box") }, built: "sendbox-comments", test: "RenderResultTests" },
-  { id: "mac-schedules", title: "Schedules", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Schedules screen and New schedule sheet", ".main-col"), hide: "#new-schedule-form", css: ".schedules-list-pane{flex:1 1 auto !important;border-right:none !important}" }, built: "schedules-mac", test: "RenderSchedulesTests", note: "the main pane only" },
+  { id: "mac-schedules", title: "Schedules", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Schedules screen and New schedule sheet", ".schedules-list-pane"), hide: "#new-schedule-form" }, built: "schedules-mac", test: "RenderSchedulesTests", note: "the list only" },
   { id: "mac-schedule-sheet", title: "New schedule sheet", app: "Mac", design: { file: "setup-schedules-phone.html", target: "#new-schedule-form" }, built: "schedules-sheet", test: "RenderSchedulesTests" },
   { id: "mac-talk", title: "Talk: a project's conversation", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="kiln"]' }, built: "talk-mac", test: "RenderScreensTests" },
   { id: "mac-talk-done", title: "Talk: a finished task", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="demo"]' }, built: "talk-done-mac", test: "RenderScreensTests" },
@@ -182,7 +183,8 @@ async function shootDesign(s: Screen, scratch: string) {
 
 async function renderDesigns() {
   const scratch = mkdtempSync(join(tmpdir(), "hecate-design-"));
-  const queue = screens.filter((s) => s.design);
+  const only = args.find((a) => a.startsWith("--only="))?.slice(7);
+  const queue = screens.filter((s) => s.design && (!only || s.id === only));
   let failed = 0;
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let s = queue.shift(); s; s = queue.shift()) {
@@ -207,14 +209,15 @@ const known: string[] = [
   "iPhone panes (Costs, Board, Work and the rest) are drawn without the design's header and tab bar.",
   "Type weight: the built text can look heavier than the design's. The mapping is right in the code (regular text uses Inter Regular, a test checks the faces register), so the weight is not mislabelled; the extra heaviness is probably the Mac's text smoothing and the 2x-to-1x downscale of the renders. Not verified further.",
   "iPhone Project chat render: the first message bubble draws over the title row. Inferred to be an artifact of drawing a scrolling view in the simulator render, not checked in the running app.",
-  "Screenshot thumbnails on the Result page are empty placeholders in the iPhone render (the pictures come from the hub, which the render has not got). The Mac and fresh-state renders have none.",
+  "The design's Result has a Screenshots section with three thumbnails; the built fresh Result has none.",
+  "Result content comes from test data: the design shows 5 files, a ship history (\"Shipped by you · 4 steps\") and a red \"Refused: privacy check\" card; the built side shows 2 files and \"Not shipped yet\", and the Mac adds a Close button.",
   "Mac sidebar: the app has an extra block of nav rows (Schedules, Work, Board, How it works) and the status filters; the Orchestrator dot is grey where the design's is blue; and a waiting-on-you project reads \"waiting on you\" where the design says \"failed\".",
   "Mac How it works: the card footers and copy differ from the design on purpose (the hub's real values). The list is in design/juice/MANIFEST.md, under \"Differences from the design\".",
   "Mac Settings: the render has no title bar, and shows 3 updates where the design has 5.",
   "Mac Schedules: the app has an extra Day picker in the sheet, and the last-run details are shorter than the design's.",
   "\"Before sending\": the Send back box has its own section here instead of sitting inside the page render. The app's box is about 400 pt wide; the design's is 776 px wide, so the render shows it centred in a 776 px frame.",
   "Missing orchestrator-design states: Atlas queued, Orchard waiting and Abacus failed project views, and the design's Inbox view inside the orchestrator window, are not rendered (only Kiln working and Demo done are).",
-  "Time: the renders use times relative to the moment of the run, so the \"x min ago\" texts hold still. Two things can't be held: the clock time on a message bubble (for example \"8:01 PM\" on the orchestrator's first message) follows the wall clock, and Updates notes and the Claude Code chats list read the real clock inside the views, so they cannot be given the fixed 2026-12-07 date the Inbox and Schedules renders use.",
+  "Time: the renders use times relative to the moment of the run, so the \"x min ago\" texts hold still. Two things can't be held: the clock time on a message bubble (for example \"8:01 PM\" on the orchestrator's first message) follows the wall clock, and Updates notes read the real clock inside the views, so they cannot be given the fixed 2026-12-07 date the Inbox and Schedules renders use.",
   "Not built at all: the message box with attachments, Connected tools, Your rules and skills (all in setup-schedules-phone.html), the Ship recipe sheet and the lock-screen notification (system UI).",
   "No design for: the Claude Code chats list and chat, the question with pictures, the iPhone project chat, and the iPhone Settings (the switch sits on More).",
 ];
@@ -251,7 +254,7 @@ p{font-size:12px;color:#8b8f8d;margin:8px 0 0}
 }
 
 if (!pageOnly) {
-  renderBuilt();
+  if (!args.some((a) => a.startsWith("--only="))) renderBuilt();
   await renderDesigns();
 }
 page();
