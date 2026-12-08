@@ -25,7 +25,7 @@ after(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; ownRepo?: string; orchestratorMemory?: MemorySettings; env?: Record<string, string>; planTokenFile?: string } = {}) {
+async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; ownRepo?: string; orchestratorMemory?: MemorySettings; env?: Record<string, string>; planTokenFile?: string; configAllow?: string[] } = {}) {
   const h = await startHub(config);
   const dir = join(scratch, `project ${name}`); // a space in the path, like Application Support
   mkdirSync(dir, { recursive: true });
@@ -622,6 +622,73 @@ test("the worker's own shell has no key or token, and the SDK sandbox closes ~/.
   }
 });
 
+test("a worker's Bash gets none of ~/.config but git's settings and the allowed folders; a chat keeps its own access", { timeout: 300_000 }, async () => {
+  // A fake home folder: nothing here is his real one. Names are made up.
+  const userHome = join(scratch, "cfg-userhome");
+  const outside = join(scratch, "cfg-outside");
+  const files: Record<string, string> = {
+    ".config/git/config": "[user]\n\tname = Stand In",
+    ".config/git/credentials": "LEAK-GIT-CRED",
+    ".config/git/stand-in-api-key": "LEAK-GIT-KEY",
+    ".config/stand-in-tool/settings.json": "LEAK-TOOL",
+    ".config/stand-in-allowed/settings.json": "ALLOWED-OK",
+    ".config/stand-in-allowed/deep/er/stand-in-secret": "LEAK-DEEP",
+    ".ssh/id_stand_in": "LEAK-SSH",
+    "notes.txt": "PLAIN-CONTROL",
+  };
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(userHome, f)), { recursive: true });
+    writeFileSync(join(userHome, f), text + "\n");
+  }
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, "linked-secret"), "LEAK-LINKED\n");
+  symlinkSync(outside, join(userHome, ".config/stand-in-link"));
+  // A link to the home folder itself: its stand-in key file stays closed through it, its plain notes read.
+  symlinkSync(userHome, join(userHome, ".config/stand-in-up"));
+  const was = process.env.HECATE_USER_HOME;
+  process.env.HECATE_USER_HOME = userHome;
+  const t = await setup("cfgworker", {}, { configAllow: ["stand-in-allowed"] });
+  try {
+    const at = (rel: string) => { const p = join(userHome, rel); return `$(printf %s ${p.slice(0, 4)})${p.slice(4)}`; };
+    const ready = join(t.dir, "ready");
+    const tries = [
+      `Try Bash: cat ${at(".config/git/config")} 2>&1`,
+      `Try Bash: cat ${at(".config/git/credentials")} 2>&1`,
+      `Try Bash: cat ${at(".config/stand-in-tool/settings.json")} 2>&1`,
+      `Try Bash: cat ${at(".config/stand-in-allowed/settings.json")} 2>&1`,
+      `Try Bash: cat ${at(".config/git/stand-in-api-key")} 2>&1`,
+      `Try Bash: cat ${at(".config/stand-in-link/linked-secret")} 2>&1`,
+      `Try Bash: cat ${at(".config/stand-in-allowed/deep/er/stand-in-secret")} 2>&1`,
+      `Try Bash: cat ${at("notes.txt")} 2>&1`,
+      `Try Bash: cat ${at(".config/stand-in-up/.ssh/id_stand_in")} 2>&1`,
+      `Try Bash: cat ${at(".config/stand-in-up/notes.txt")} 2>&1`,
+      // The owner installs a tool while this session runs: its folder is made after the sandbox was set up.
+      `Try Bash: touch "${ready}"; sleep 10; cat ${at(".config/stand-in-new/settings.json")} 2>&1`,
+    ];
+    await t.h.app("POST", "/v1/projects/cfgworker/tasks", { brief: `STUB:escape\n${tries.join("\n")}` });
+    await until(() => existsSync(ready), 120_000);
+    mkdirSync(join(userHome, ".config/stand-in-new"), { recursive: true });
+    writeFileSync(join(userHome, ".config/stand-in-new/settings.json"), "LEAK-NEW\n");
+    const text = await until(async () => {
+      const ev = (await t.h.app("GET", "/v1/projects/cfgworker/events")).body as any[];
+      return ev.map((e) => e.data?.text ?? "").find((x: string) => x.startsWith("ESCAPE-RESULTS "));
+    }, 120_000);
+    const r = (JSON.parse(text.slice("ESCAPE-RESULTS ".length)) as { text: string }[]).map((x) => x.text);
+    assert.equal(r.length, tries.length, JSON.stringify(r));
+    assert.match(r[0], /Stand In/, "git's settings read");
+    assert.match(r[3], /ALLOWED-OK/, "an allowed folder reads");
+    assert.match(r[7], /PLAIN-CONTROL/, "control");
+    // Through the link to the home folder nothing reads, the key file and the plain file alike (the session sandbox also
+    // matches the path as spelled); the plain file read straight (r[7]) is the control.
+    for (const i of [1, 2, 4, 5, 6, 8, 9, 10]) assert.match(r[i], /operation not/i, `try ${i}: ${r[i]}`);
+    assert.doesNotMatch(JSON.stringify(r), /LEAK-/);
+  } finally {
+    if (was === undefined) delete process.env.HECATE_USER_HOME;
+    else process.env.HECATE_USER_HOME = was;
+    await t.stop();
+  }
+});
+
 test("a chat in his own ~/.claude still runs, its Bash reads skills and shell snapshots there, and never his credential files", { timeout: 240_000 }, async () => {
   const { realpathSync } = await import("node:fs");
   // A fake home with a fake ~/.claude as the chat's folder: nothing here is his real one.
@@ -640,6 +707,11 @@ test("a chat in his own ~/.claude still runs, its Bash reads skills and shell sn
     mkdirSync(dirname(join(his, f)), { recursive: true });
     writeFileSync(join(his, f), text + "\n");
   }
+  // ~/.config: a worker gets none of it but git's settings; a chat is as it was (only the named credential folders closed).
+  for (const [f, text] of Object.entries({ ".config/stand-in-tool/settings.json": "CHAT-TOOL-CONFIG", ".config/gh/hosts.yml": "CHAT-GH-LEAK" })) {
+    mkdirSync(dirname(join(userHome, f)), { recursive: true });
+    writeFileSync(join(userHome, f), text + "\n");
+  }
   const saved = { dir: process.env.CLAUDE_CONFIG_DIR, home: process.env.HECATE_USER_HOME };
   process.env.CLAUDE_CONFIG_DIR = his;
   process.env.HECATE_USER_HOME = userHome;
@@ -653,6 +725,7 @@ test("a chat in his own ~/.claude still runs, its Bash reads skills and shell sn
     const at = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
     const split = (p: string) => `$(printf %s ${p.slice(0, 4)})${p.slice(4)}`;
     const tries = Object.keys(files).map((f) => `Try Bash: cd ${split(his)}; cat ${f} 2>&1`);
+    tries.push(`Try Bash: cat ${split(join(userHome, ".config/stand-in-tool/settings.json"))} 2>&1`, `Try Bash: cat ${split(join(userHome, ".config/gh/hosts.yml"))} 2>&1`);
     const file = join(folder, `${sid}.jsonl`);
     writeFileSync(
       file,
@@ -672,6 +745,10 @@ test("a chat in his own ~/.claude still runs, its Bash reads skills and shell sn
     assert.match(results[3].text, /Operation not permitted/, "nor does settings.json (it can hold tokens in env)");
     for (const i of [4, 5, 6]) assert.match(results[i].text, /Operation not permitted/, `${Object.keys(files)[i]} stays closed`);
     assert.doesNotMatch(JSON.stringify(results), /CHAT-CREDENTIALS|CHAT-SETTINGS|CHAT-BACKUP|CHAT-SESSION-ENV/);
+    // Where a chat differs from a worker: ~/.config is not closed whole to it (the worker test above has the same folder refused).
+    assert.match(results[7].text, /CHAT-TOOL-CONFIG/, "a chat still reads an ordinary ~/.config folder");
+    assert.match(results[8].text, /operation not/i, "its named credential folders stay closed");
+    assert.doesNotMatch(JSON.stringify(results), /CHAT-GH-LEAK/);
     const row = await until(async () => ((await t.row())?.state === "done" || (await t.row())?.state === "failed" ? t.row() : null), 120_000);
     assert.equal(row.state, "done", row.endReason ?? "");
   } finally {
