@@ -4,7 +4,7 @@
 // outside. Nothing submits a job, opens anything or sends an Apple Event, with the rules or without them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,7 +80,8 @@ test("the check profile ends with the service rules: lookups default-denied, the
   assert.ok(at("(deny mach-lookup)") > at("(allow default)"));
   assert.ok(at("(allow mach-lookup") > at("(deny mach-lookup)"));
   assert.ok(at("(deny mach-lookup (global-name") > at("(allow mach-lookup"));
-  for (const rule of ["(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)"]) assert.ok(lines.includes(rule), rule);
+  for (const rule of ["(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)", "(deny signal process-info* mach-priv-task-port)", "(allow signal process-info* mach-priv-task-port (target same-sandbox))"]) assert.ok(lines.includes(rule), rule);
+  assert.ok(!MACH_ALLOW.includes("com.apple.diagnosticd"), "diagnosticd streams other processes' logs");
   assert.ok(lines.some((l) => l.startsWith("(deny process-exec") && l.includes('"/bin/launchctl"') && l.includes('"/usr/bin/open"') && l.includes('"/usr/bin/osascript"')));
   // Nothing that launches or opens is on the allow-list.
   for (const n of MACH_ALLOW) assert.ok(!MACH_DENY.includes(n) && !/launchservices|appleevents|coreservicesd|lsd\.|smd|cfprefsd|CoreSimulator/i.test(n), n);
@@ -129,9 +130,47 @@ test("Apple Events and LaunchServices opens are denied as operations: the sandbo
       assert.equal(ask(without, [...args])[op], 0, `without the rules: ${args.join(" ")}`);
       assert.equal(ask(full, [...args])[op], 1, `with the rules: ${args.join(" ")}`);
     }
-    // launchd asks the sandbox about job-creation on a submission; with the rules it is denied.
-    assert.equal(ask(full, ["job-creation"])["job-creation"], 1);
+    // job-creation is no proof of the rule: the sandbox answers "denied" for it under a plain `(allow default)` too,
+    // so with and without the rules look the same here. That the rule is in the profile is checked in the first test.
+    assert.equal(ask(full, ["job-creation"])["job-creation"], ask(without, ["job-creation"])["job-creation"]);
   } finally {
+    s.done();
+  }
+});
+
+test("other processes cannot be signalled, inspected or given a task port; the run's own processes can", { skip: !hasCc && "no C compiler" }, async () => {
+  const s = scratch();
+  // A process started outside the sandbox: a stand-in for the hub and the runner. kill -0 only asks whether a
+  // signal would be allowed; nothing is sent.
+  const outside = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+  try {
+    const bin = probe(s.project);
+    const tmp = mkdtempSync(join(s.base, "t-"));
+    const { full, without } = profiles(s.project, tmp);
+    const ask = (profile: string | null, op: string) => parse(profile ? under(profile, [bin, "check", op], s.project).out : execFileSync(bin, ["check", op], { encoding: "utf8" }))[op];
+    for (const op of ["signal", "process-info-pidinfo", "mach-priv-task-port"]) {
+      assert.equal(ask(null, op), 0, `outside: ${op}`);
+      assert.equal(ask(without, op), 0, `without the rules: ${op}`);
+      assert.equal(ask(full, op), 1, `with the rules: ${op}`);
+    }
+    // The real call, against the outside process: refused only with the rules.
+    const probeKill = `kill -0 ${outside.pid} && echo reachable`;
+    assert.match(under(without, ["/bin/sh", "-c", probeKill], s.project).out, /reachable/);
+    const r = await sandboxedExec(["/bin/sh", "-c", probeKill], { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: s.home });
+    assert.equal(r.ok, false, r.out);
+    assert.match(r.out, /Operation not permitted/);
+    assert.equal(outside.exitCode, null, "still running");
+    // Its own children: a shell's background job and node's child_process are signalled as before.
+    const own = await sandboxedExec(
+      ["/bin/sh", "-c", `sleep 30 & kill $! ; wait $! ; echo "sh $?" ; node -e "const c = require('node:child_process').spawn('sleep', ['30']); c.on('exit', (code, sig) => console.log('node', sig)); setTimeout(() => console.log('kill', c.kill('SIGTERM')), 50)"`],
+      { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: s.home },
+    );
+    assert.ok(own.ok, own.out);
+    assert.match(own.stdout, /sh 143/);
+    assert.match(own.stdout, /kill true/);
+    assert.match(own.stdout, /node SIGTERM/);
+  } finally {
+    outside.kill();
     s.done();
   }
 });

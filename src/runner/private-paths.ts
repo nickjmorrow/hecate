@@ -44,6 +44,10 @@ export const HOME_SECRETS = [
   ".profile",
   ".zlogin",
   ".envrc",
+  // Local Linux machine managers: their ssh keys and configs reach a machine that runs outside the sandbox.
+  ".orbstack",
+  ".colima",
+  ".lima",
   // The agent-setup harness keeps the tokens its ship and merge use in this folder: no worker may read them.
   ".config/personal-agent-harness",
   // The rest of ~/.config: tools keep tokens and logins there under names no list can foresee, so a worker gets none of

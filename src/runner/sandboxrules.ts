@@ -22,7 +22,6 @@ export const MACH_ALLOW = [
   "com.apple.system.opendirectoryd.membership", // group membership (git, python3, xcrun)
   "com.apple.logd", // os_log (node, git, curl, the Claude CLI)
   "com.apple.system.logger", // asl, the older log path (same callers on older systems)
-  "com.apple.diagnosticd", // os_log streaming when a log stream is attached
   "com.apple.bsd.dirhelper", // DARWIN_USER_CACHE_DIR; without it /usr/bin/git's xcrun shim falls back to xcodebuild (1.5 s a call)
   "com.apple.SystemConfiguration.configd", // proxy settings (curl, git over https)
   "com.apple.SystemConfiguration.DNSConfiguration", // resolver settings (node, curl)
@@ -68,5 +67,9 @@ export function serviceRules(): string {
     "(deny lsopen)",
     "(deny job-creation)",
     `(deny process-exec ${EXEC_DENY.map((p) => `(literal ${q(p)})`).join(" ")})`,
+    // Other processes: no signal (the hub and runner cannot be killed), no reading their state, no task port (with
+    // Developer Mode on, that would be control of the runner's node). The run's own processes keep all three.
+    "(deny signal process-info* mach-priv-task-port)",
+    "(allow signal process-info* mach-priv-task-port (target same-sandbox))",
   ].join("\n");
 }
