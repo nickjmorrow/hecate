@@ -74,7 +74,9 @@ function snapshot(dir: string): Map<string, string> {
 
 async function setup(name: string) {
   const clonesDir = join(scratch, `clones-${name}`);
-  const h = await startHub({ clonesDir });
+  // These tests are about the clones themselves: his folder is held busy, so no chat's work lands in it (landing has
+  // its own tests in landing.test.ts).
+  const h = await startHub({ clonesDir }, { landing: { folderBusy: async () => "held by the test" } });
   const p = project(name);
   const configDir = join(scratch, `claude-${name}`);
   mkdirSync(configDir, { recursive: true });

@@ -20,6 +20,7 @@ import { resultRoutes } from "./results.ts";
 import { pushRoutes, type PushOptions } from "./push.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes, trackAutoShip } from "./ship.ts";
+import { afterTaskEvent, landingAnswered, landingRoutes, type LandingOptions } from "./landing.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { setupView } from "./setup.ts";
@@ -50,6 +51,8 @@ export interface HubOptions {
   onlineCheckMs?: number;
   /** The agent-setup review's connection (tests). */
   harness?: HarnessOptions;
+  /** Landing's timing and his folder's busy signal (tests). */
+  landing?: Partial<LandingOptions>;
 }
 
 type Handler = (req: IncomingMessage, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown | Promise<unknown>;
@@ -172,7 +175,13 @@ export function checkState(b: any): TaskState {
     throw new HttpError(400, "state.failures must be a list of {hash, text}");
   }
   const failures = (b.failures ?? []).map((f: any) => ({ hash: f.hash.slice(0, 64), text: f.text.slice(0, 500) }));
-  return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty"), who: checkIdentity(start.who) }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts, activeMs, failures };
+  // A git step's outcome (a catch-up or an Undo in a chat's clone): kept so a resumed run doesn't take the step twice.
+  const g = b.gitPrep;
+  if (g != null && !(typeof g.base === "string" && /^[0-9a-f]{40,64}$/.test(g.base) && Array.isArray(g.conflicts) && g.conflicts.length <= 5000 && g.conflicts.every((f: unknown) => typeof f === "string" && f.length <= 4096))) {
+    throw new HttpError(400, "state.gitPrep must be {base, conflicts}");
+  }
+  const gitPrep = g == null ? undefined : { base: g.base as string, conflicts: g.conflicts as string[] };
+  return { start: { commit: start.commit, dirty: pairs(start.dirty, "start.dirty"), who: checkIdentity(start.who) }, checkFiles: files, round: b.round, park, interrupted: b.interrupted === true, interrupts, activeMs, failures, ...(gitPrep ? { gitPrep } : {}) };
 }
 
 export function checkOptions(options: unknown): (Option & { picture?: unknown })[] {
@@ -308,7 +317,23 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (!title || title.length > 120) fail(400, "title is required, at most 120 characters");
     // Its clone is taken from the project's committed HEAD: a folder that isn't a git repository has none.
     if (!existsSync(join(project.path, ".git"))) fail(409, `${project.name} isn't a git repository, so a chat can't have a copy of its own`);
-    return store.addChat({ projectId: project.id, kind: "build", title, inPlace: false, startedBy: "owner" }, config);
+    // What it will change, if he says: compared with the live build chats before it starts. On an overlap it either
+    // queues behind the first such chat (the default: its turns wait until that one lands or closes) or, with
+    // onOverlap "add", is not made at all: the answer is that chat, for the request to join.
+    let owns: string[] = [];
+    if (b.owns !== undefined) {
+      if (!Array.isArray(b.owns) || b.owns.length > MAX_LIST || !b.owns.every((o: unknown) => typeof o === "string" && o.trim() && insideProject(o.trim().replace(/^(\.\/)+/, "")))) {
+        fail(400, "owns must be a list of paths inside the project");
+      }
+      owns = b.owns.map((o: string) => o.trim().replace(/^(\.\/)+/, ""));
+    }
+    if (b.onOverlap !== undefined && b.onOverlap !== "queue" && b.onOverlap !== "add") fail(400, "onOverlap must be queue or add");
+    return store.tx(() => {
+      const first = store.overlapping(project.id, owns, null)[0];
+      const overlap = first ? { chatId: first.chat.id, title: first.chat.title, paths: first.paths } : null;
+      if (first && b.onOverlap === "add") return { ...first.chat, overlap, addedTo: true };
+      return { ...store.addChat({ projectId: project.id, kind: "build", title, inPlace: false, startedBy: "owner", owns }, config), overlap };
+    });
   });
   /** A chat, for the app and for the runner as it starts the chat's turn (where it works). */
   route("GET", "/v1/chats/:id", ["app", "runner"], (_r, _b, p) => store.chat(p.id) ?? fail(404, "no such chat"));
@@ -316,7 +341,14 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("PUT", "/v1/chats/:id/clone", ["runner"], (_r, b, p) => {
     if (b.workDir !== null && typeof b.workDir !== "string") fail(400, "workDir must be a path or null");
     if (b.branch != null && (typeof b.branch !== "string" || !/^hecate\/[0-9a-z-]{1,64}$/.test(b.branch))) fail(400, "branch must be hecate/<chat id>");
-    return store.setChatClone(p.id, b.workDir, b.branch ?? null, (projectId, chatId) => chatCopyFor(expand(config.clonesDir), projectId, chatId));
+    // Where the clone was taken from: his branch (null when his folder was on no branch) and its commit.
+    let base: { branch: string | null; commit: string } | null = null;
+    if (b.base != null) {
+      const okBranch = b.base.branch === null || (typeof b.base.branch === "string" && /^[^\0\n\r ~^:?*[\\]{1,200}$/.test(b.base.branch));
+      if (!okBranch || typeof b.base.commit !== "string" || !/^[0-9a-f]{40,64}$/.test(b.base.commit)) fail(400, "base must be {branch, commit}");
+      base = { branch: b.base.branch, commit: b.base.commit };
+    }
+    return store.setChatClone(p.id, b.workDir, b.branch ?? null, (projectId, chatId) => chatCopyFor(expand(config.clonesDir), projectId, chatId), base);
   });
   /** He closes a chat with a folder of its own; the runner removes its clone once nothing in it can land. */
   route("POST", "/v1/chats/:id/close", ["app"], (_r, _b, p) => store.closeChat(p.id));
@@ -660,6 +692,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (typeof answer !== "string") fail(400, "answer is required");
     const out = store.answer(p.id, answer, usedDefault);
     wake(p.id);
+    landingAnswered(store, out);
     return out;
   });
 
@@ -702,6 +735,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const event = store.addEvent({ projectId: b.projectId, taskId: b.taskId, sessionId: b.sessionId, kind: b.kind as EventKind, data: b.data ?? {} });
     // Messages that never reached the session: the next task, or back to him after a stop. Never dropped.
     if (ends) store.settleMessages(b.taskId);
+    // A build chat's turn ended: ready to land, back in the queue after a catch-up, or stopped to ask him.
+    if (ends) store.tx(() => afterTaskEvent(store, event));
     // A passed task in a project with auto-ship on is queued to ship.
     // After the reply: reading the task's commit takes a moment, and nothing waits on it (a failure or a concurrent
     // button ship is the next press's to handle).
@@ -845,6 +880,16 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   resultRoutes(route, store);
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
   shipRoutes(route, store);
+  landingRoutes(route, store, config, {
+    retryMs: opts.landing?.retryMs ?? 15_000,
+    // One of his Claude Code chats active in the folder (chats.ts's busy signal): landing waits for it.
+    folderBusy:
+      opts.landing?.folderBusy ??
+      (async (path) => {
+        const busy = (await listChats(path, (sid) => store.chatSeen(sid))).find((c) => c.busy);
+        return busy ? `your Claude Code chat "${busy.title.slice(0, 60)}" is active there` : null;
+      }),
+  });
   pushRoutes(route, store, config, opts.push);
   const timetable = scheduleRoutes(route, store, { checkSpec, briefText, given, checkBrief, clock: opts.clock, timeZone: opts.timeZone });
   // How it works, and what of his own setup workers load (the runner reads whether that is on).

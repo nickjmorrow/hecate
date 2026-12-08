@@ -22,6 +22,8 @@ import {
   type InboxItem,
   type InboxKind,
   type BriefSpec,
+  type GitStep,
+  type Landing,
   type Option,
   type Project,
   type Task,
@@ -39,6 +41,48 @@ const chatStates = CHAT_STATES.map((k) => `'${k}'`).join(",");
 const chatEnds = CHAT_ENDS.map((k) => `'${k}'`).join(",");
 /** The project's first chat: its conversation from before chats, in his own folder. */
 export const MAIN_CHAT = "Main";
+
+/**
+ * A build chat's landing, kept on the chat (added to older databases one by one). base_*: where its work stands on his
+ * folder; ready_*: its place in the project's landing queue and the commit it lands; land_note: why it waits or stopped;
+ * land_before: the journal of a landing under way (his branch's tip before the merge), so a crash mid-land is finished
+ * or undone on restart; land_checked_at: when its gates were last tried; catchups_failed: failed catch-ups in a row;
+ * waiting_on: the live chat it queues behind (the overlap check); undo_of: the landing an Undo chat reverts;
+ * builder_model: the model its work was built on (its verifier and catch-ups follow it).
+ */
+const LANDING_COLUMNS: [string, string][] = [
+  ["base_branch", "TEXT"],
+  ["base_commit", "TEXT"],
+  ["ready_at", "TEXT"],
+  ["ready_commit", "TEXT"],
+  ["ready_task", "TEXT"],
+  ["land_note", "TEXT"],
+  ["land_before", "TEXT"],
+  ["land_checked_at", "TEXT"],
+  ["catchups_failed", "INTEGER NOT NULL DEFAULT 0"],
+  ["waiting_on", "TEXT"],
+  ["undo_of", "TEXT"],
+  ["builder_model", "TEXT"],
+];
+
+/**
+ * Whether two owned paths (a folder ending in "/", a file or folder named bare, or a glob) can name the same file.
+ * Conservative: a glob is taken as everything under its literal start, so two that might meet are said to.
+ */
+export function ownsMeet(a: string, b: string): boolean {
+  const glob = (p: string) => /[*?[{]/.test(p);
+  const stem = (p: string) => p.replace(/[*?[{].*$/, "").replace(/\/+$/, "");
+  const [pa, pb] = [stem(a), stem(b)];
+  if (pa === "" || pb === "" || pa === pb) return true;
+  if (pa.startsWith(pb + "/") || pb.startsWith(pa + "/")) return true;
+  return (glob(a) && pb.startsWith(pa)) || (glob(b) && pa.startsWith(pb));
+}
+
+/** What a chat queued behind another shows: "Waiting on <title> · both change <paths>". */
+export function waitingWords(title: string, paths: string[]): string {
+  const shown = paths.slice(0, 3).join(", ") + (paths.length > 3 ? ` and ${paths.length - 3} more` : "");
+  return `Waiting on ${title} · both change ${shown}`;
+}
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -88,7 +132,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- A turn of one of his Claude Code chats (its session id): it resumes that chat instead of starting a session.
   chat TEXT,
   -- The project chat this run is a turn of. Null only where an older hub wrote the task; the next start links it.
-  chat_id TEXT REFERENCES chats(id)
+  chat_id TEXT REFERENCES chats(id),
+  -- A git step the runner takes in a chat's clone before the agent (a catch-up or an Undo): JSON, see GitStep.
+  git_step TEXT CHECK (git_step IS NULL OR json_valid(git_step))
 );
 
 -- A project's chats; each task is a turn of one. A chat in place works in his own folder, as every task did before
@@ -108,6 +154,7 @@ CREATE TABLE IF NOT EXISTS chats (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   last_active_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   owns TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(owns) AND json_type(owns) = 'array'),
+  ${LANDING_COLUMNS.map(([n, t]) => `${n} ${t},`).join("\n  ")}
   -- His folder is the place of a chat in place; a folder chat is one of his Claude Code chats, so always in place.
   CHECK (in_place = 0 OR work_dir IS NULL),
   CHECK (kind != 'folder' OR in_place = 1)
@@ -116,6 +163,27 @@ CREATE TABLE IF NOT EXISTS chats (
 CREATE UNIQUE INDEX IF NOT EXISTS chats_one_main ON chats(project_id) WHERE kind = 'build' AND in_place = 1;
 CREATE INDEX IF NOT EXISTS chats_by_project ON chats(project_id, last_active_at);
 CREATE INDEX IF NOT EXISTS tasks_by_chat ON tasks(chat_id);
+
+-- Each build chat's work brought into his folder: one merge commit on his branch. Never deleted; an Undo is a landing
+-- of its own (a revert), and the one it undid names it in undone_by.
+CREATE TABLE IF NOT EXISTS landings (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  chat_id TEXT NOT NULL REFERENCES chats(id),
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  title TEXT NOT NULL,
+  merge_commit TEXT NOT NULL CHECK (length(merge_commit) >= 40),
+  before TEXT NOT NULL,
+  chat_commit TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  files TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(files)),
+  landed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  undo_chat_id TEXT REFERENCES chats(id),
+  undone_by TEXT REFERENCES landings(id),
+  undoes TEXT REFERENCES landings(id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS landings_one_per_chat ON landings(chat_id);
+CREATE INDEX IF NOT EXISTS landings_by_project ON landings(project_id, landed_at);
 
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -453,6 +521,7 @@ function toTask(r: Row): Task {
     model: String(r.model ?? "auto"),
     chat: s(r.chat),
     chatId: s(r.chat_id),
+    gitStep: r.git_step == null ? null : JSON.parse(String(r.git_step)),
   };
 }
 
@@ -471,6 +540,13 @@ function toChat(r: Row): ProjectChat {
     createdAt: String(r.created_at),
     lastActiveAt: String(r.last_active_at),
     owns: JSON.parse(String(r.owns)),
+    baseBranch: s(r.base_branch),
+    baseCommit: s(r.base_commit),
+    readyAt: s(r.ready_at),
+    readyCommit: s(r.ready_commit),
+    landNote: s(r.land_note),
+    waitingOn: s(r.waiting_on),
+    undoOf: s(r.undo_of),
   };
 }
 
@@ -695,6 +771,18 @@ export class Store {
         if (!/duplicate column/i.test(String(e instanceof Error ? e.message : e))) throw e;
       }
     }
+    // Landing: a task's git step, and the chat's landing columns, each added where missing (a second hub may race).
+    const addColumn = (table: string, have: Row[], name: string, type: string) => {
+      if (!have.length || have.some((c) => c.name === name)) return;
+      try {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+      } catch (e) {
+        if (!/duplicate column/i.test(String(e instanceof Error ? e.message : e))) throw e;
+      }
+    };
+    addColumn("tasks", tasks, "git_step", "TEXT CHECK (git_step IS NULL OR json_valid(git_step))");
+    const chatCols = this.db.prepare("PRAGMA table_info(chats)").all() as Row[];
+    for (const [n, t] of LANDING_COLUMNS) addColumn("chats", chatCols, n, t);
     const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];
     if (projects.length && !projects.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");
@@ -1004,14 +1092,26 @@ export class Store {
   /** `fromMessages`: the brief is messages he already typed, which the conversation shows once already. */
   /** `model`: the choice for this task; left out, it takes the project's default. */
   /** `chatId`: the chat it is a turn of; left out, the project's Main (made if it has none), so every caller from before chats is unchanged. */
-  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean; model?: string; chat?: string | null; schedule?: string; chatId?: string | null }): Task {
+  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean; model?: string; chat?: string | null; schedule?: string; chatId?: string | null; gitStep?: GitStep | null }): Task {
     return this.tx(() => {
       const id = randomUUID();
       const model = t.model ?? this.project(t.projectId)?.model ?? "auto";
-      const chatId = t.chatId ? this.openChatOf(t.projectId, t.chatId).id : this.mainChat(t.projectId).id;
+      const chat = t.chatId ? this.openChatOf(t.projectId, t.chatId) : this.mainChat(t.projectId);
+      const chatId = chat.id;
+      if (!chat.inPlace && !t.gitStep) {
+        // A landing under way reads the chat's clone: a new turn waits until it has landed (or not).
+        if (chat.state === "landing") throw new HttpError(409, "the chat is landing its work right now: send this again in a moment");
+        // A new turn of a chat that was ready (or catching up) takes it out of the landing queue until the turn passes.
+        if (chat.state === "ready" || chat.state === "catching_up") {
+          this.db.prepare("UPDATE chats SET state = 'open', ready_at = NULL, land_note = NULL, catchups_failed = 0 WHERE id = ?").run(chatId);
+        }
+        // What the turn may change joins what the chat owns; a chat that hasn't run yet queues behind a live one that
+        // owns some of the same paths (the overlap check).
+        if (t.spec?.owns.length) this.addOwns(chat, t.spec.owns);
+      }
       this.db
-        .prepare("INSERT INTO tasks (id, project_id, goal_id, brief, spec, model, chat, chat_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(id, t.projectId, t.goalId ?? null, t.brief, t.spec ? JSON.stringify(t.spec) : null, model, t.chat ?? null, chatId);
+        .prepare("INSERT INTO tasks (id, project_id, goal_id, brief, spec, model, chat, chat_id, git_step) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, t.projectId, t.goalId ?? null, t.brief, t.spec ? JSON.stringify(t.spec) : null, model, t.chat ?? null, chatId, t.gitStep ? JSON.stringify(t.gitStep) : null);
       const data = { brief: t.brief, goalId: t.goalId ?? null, ...(t.spec ? { spec: true } : {}), ...(t.fromMessages ? { fromMessages: true } : {}), ...(t.chat ? { chat: t.chat } : {}), ...(t.schedule ? { schedule: t.schedule } : {}) };
       this.addEvent({ projectId: t.projectId, taskId: id, kind: "task_queued", data });
       return this.task(id)!;
@@ -1051,6 +1151,10 @@ export class Store {
                THEN NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND o.id != t.id AND ${holding("o")})
                ELSE NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND ${inPlace("o")} AND ${holding("o")})
                  AND NOT EXISTS (SELECT 1 FROM tasks o WHERE o.chat_id = t.chat_id AND o.id != t.id AND ${holding("o")})
+                 -- Queued behind a live chat that owns some of the same paths, until that one lands or closes; and
+                 -- never while its own work is being landed (the landing reads its clone).
+                 AND (c.waiting_on IS NULL OR NOT EXISTS (SELECT 1 FROM chats w WHERE w.id = c.waiting_on AND w.state NOT IN (${chatEnds})))
+                 AND c.state != 'landing'
                  -- Fairness: once a task in his folder is queued, no new turn of a chat in its own folder starts in the
                  -- project, so the ones running drain and his folder's task goes next. A turn already under way (back
                  -- from his answer, or handed back by a restart) still runs: his folder's task waits for it anyway.
@@ -1103,13 +1207,55 @@ export class Store {
   }
 
   /**
+   * The live build chats of a project (other than `except`) that own some of the same paths as `owns`, oldest first,
+   * each with the paths that meet. Chats that own nothing never overlap: what they change is caught at landing.
+   */
+  overlapping(projectId: string, owns: string[], except: string | null): { chat: ProjectChat; paths: string[] }[] {
+    if (!owns.length) return [];
+    const rows = this.db
+      .prepare(`SELECT * FROM chats WHERE project_id = ? AND in_place = 0 AND kind IN ('build','artifact') AND state NOT IN (${chatEnds}) AND id IS NOT ? ORDER BY created_at, rowid`)
+      .all(projectId, except) as Row[];
+    return rows
+      .map(toChat)
+      .map((chat) => ({ chat, paths: owns.filter((a) => chat.owns.some((b) => ownsMeet(a, b))) }))
+      .filter((x) => x.paths.length > 0);
+  }
+
+  /**
+   * Adds paths to what a chat owns. A chat that has not run a turn yet and owns paths a live chat also owns queues
+   * behind it (waiting_on): its turns start once that one has landed or closed.
+   */
+  private addOwns(chat: ProjectChat, owns: string[]): void {
+    const all = [...new Set([...chat.owns, ...owns])];
+    this.db.prepare("UPDATE chats SET owns = ? WHERE id = ?").run(JSON.stringify(all), chat.id);
+    const ran = this.db.prepare("SELECT 1 FROM tasks WHERE chat_id = ? AND (claimed_at IS NOT NULL OR state IS NOT NULL)").get(chat.id);
+    if (chat.waitingOn || ran) return;
+    const first = this.overlapping(chat.projectId, all, chat.id).filter((o) => o.chat.createdAt <= chat.createdAt)[0];
+    if (first) {
+      this.db.prepare("UPDATE chats SET waiting_on = ?, land_note = ? WHERE id = ?").run(first.chat.id, waitingWords(first.chat.title, first.paths), chat.id);
+    }
+  }
+
+  /**
    * A new chat. Main is made by mainChat, never here. Refused past the limits: limits.chatsPerProject open build and
    * artifact chats with folders of their own per project, and one open folder chat per project. Ask chats are limited
    * when they run (claimTask), not here.
    */
   addChat(
-    x: { projectId: string; kind: ChatKind; title: string; inPlace: boolean; workDir?: string | null; branch?: string | null; model?: string; startedBy?: "owner" | "orchestrator"; owns?: string[] },
+    x: { projectId: string; kind: ChatKind; title: string; inPlace: boolean; workDir?: string | null; branch?: string | null; model?: string; startedBy?: "owner" | "orchestrator"; owns?: string[]; undoOf?: string | null },
     limits: ChatLimits = DEFAULTS,
+  ): ProjectChat {
+    return this.tx(() => {
+      const made = this.insertChat(x, limits);
+      if (!made.inPlace && x.owns?.length) this.addOwns({ ...made, owns: [] }, x.owns);
+      if (x.undoOf) this.db.prepare("UPDATE chats SET undo_of = ? WHERE id = ?").run(x.undoOf, made.id);
+      return this.chat(made.id)!;
+    });
+  }
+
+  private insertChat(
+    x: { projectId: string; kind: ChatKind; title: string; inPlace: boolean; workDir?: string | null; branch?: string | null; model?: string; startedBy?: "owner" | "orchestrator"; owns?: string[] },
+    limits: ChatLimits,
   ): ProjectChat {
     return this.tx(() => {
       if (!this.project(x.projectId)) throw new HttpError(404, "no such project");
@@ -1133,7 +1279,7 @@ export class Store {
    * keeps one folder: a different one while it has a folder is refused, and so is one that lies in the project's own
    * folder (or holds it), where the chat's work would be his.
    */
-  setChatClone(id: string, workDir: string | null, branch: string | null, place: (projectId: string, chatId: string) => string): ProjectChat {
+  setChatClone(id: string, workDir: string | null, branch: string | null, place: (projectId: string, chatId: string) => string, base?: { branch: string | null; commit: string } | null): ProjectChat {
     return this.tx(() => {
       const c = this.chat(id) ?? fail(404, "no such chat");
       if (c.inPlace) fail(409, "this chat works in the project's own folder");
@@ -1156,6 +1302,8 @@ export class Store {
       const project = this.project(c.projectId)!.path.replace(/\/+$/, "");
       if (workDir === project || workDir.startsWith(project + "/") || project.startsWith(workDir + "/")) fail(409, "a chat's folder can't lie in the project's own folder");
       this.db.prepare("UPDATE chats SET work_dir = ?, branch = ? WHERE id = ?").run(workDir, branch, id);
+      // Where its work stands on his folder: written once, when the clone is made (a catch-up moves the commit on).
+      if (base && c.baseCommit === null) this.db.prepare("UPDATE chats SET base_branch = ?, base_commit = ? WHERE id = ?").run(base.branch, base.commit, id);
       return this.chat(id)!;
     });
   }

@@ -61,7 +61,7 @@ export interface CloneChat {
  * project isn't a git repository with a commit, or when the folder would lie in his project (or his project in it):
  * a clone there would show in his git status, and its writes would be his folder's.
  */
-export function openClone(root: string, project: { id: string; path: string }, chat: { id: string; workDir: string | null }): { path: string; branch: string } {
+export function openClone(root: string, project: { id: string; path: string }, chat: { id: string; workDir: string | null }): { path: string; branch: string; base: { branch: string | null; commit: string } | null } {
   // By its real path: the session's working folder is compared with the paths its file tools name, which Claude Code
   // resolves, so a clone reached through a link (/var is /private/var) would have every write in it asked about.
   // Only ever the chat's own place in the clones folder; a folder recorded anywhere else is refused, not used.
@@ -74,8 +74,24 @@ export function openClone(root: string, project: { id: string; path: string }, c
     throw new Error("the project isn't a git repository with a commit, so a chat can't have a copy of its own");
   }
   const branch = chatBranch(chat.id);
-  const path = cloneRepo(project.path, dest, branch, (copy) => setUp(project.path, copy));
-  return { path, branch };
+  // Where the work starts on his folder: his branch then (it lands only there) and the commit the clone was taken
+  // from, read in the clone while it is still only the runner's.
+  let base: { branch: string | null; commit: string } | null = null;
+  const path = cloneRepo(project.path, dest, branch, (copy) => {
+    setUp(project.path, copy);
+    const commit = execFileSync("/usr/bin/git", ["-C", copy, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    base = { branch: hisBranch(project.path), commit };
+  });
+  return { path, branch, base };
+}
+
+/** The branch his folder has checked out, or null (detached, or git couldn't say). Read by git in his own folder. */
+export function hisBranch(projectPath: string): string | null {
+  try {
+    return execFileSync("/usr/bin/git", ["-C", projectPath, "symbolic-ref", "-q", "--short", "HEAD"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 /**

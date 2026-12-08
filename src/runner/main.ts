@@ -17,6 +17,8 @@ import { RULES, type Classifier } from "../shared/models.ts";
 import { Billing } from "./billing.ts";
 import { runShip, type Lookup } from "./ship.ts";
 import { sweepClones } from "./chatclone.ts";
+import { landingTick } from "./landing.ts";
+import { OWN_REPO } from "./selfrepo.ts";
 import { refreshOwnerSetup } from "./setup-sync.ts";
 import { homePrivatePaths, homeSecretMatches, setConfigAllow, userHome } from "./private-paths.ts";
 import type { Ship, ShipRun } from "../shared/types.ts";
@@ -215,8 +217,20 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
     shipping.set(ship.id, { abort, done });
   };
 
+  // Landings: build chats' passed work into his folder, one at a time (src/runner/landing.ts; the hub keeps the
+  // queue). Busy for a reload too, so a reload never cuts one; one cut short anyway is finished or undone next time.
+  let landingNow: Promise<unknown> | null = null;
+  const ownRepo = o.ownRepo === undefined ? OWN_REPO : o.ownRepo;
+  const landTick = async () => {
+    if (stopped || draining || !ready || landingNow) return;
+    landingNow = landingTick(hub, settings, ownRepo)
+      .catch(() => null) // hub not up yet
+      .finally(() => (landingNow = null));
+    await landingNow;
+  };
+
   const poll = setInterval(() => {
-    for (const t of [tick(), shipTick()]) {
+    for (const t of [tick(), shipTick(), landTick()]) {
       ticking.add(t);
       void t.finally(() => ticking.delete(t));
     }
@@ -253,7 +267,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
       await Promise.all(ticking); // a claim already asked for lands in `running` before the count
       // The orchestrator's poll looks for work every second; a look ends at once, a turn doesn't.
       if (orchBusy) await Promise.race([orchBusy, new Promise((r) => setTimeout(r, ORCH_LOOK_MS))]);
-      return running.size + shipping.size + (orchBusy ? 1 : 0);
+      return running.size + shipping.size + (orchBusy ? 1 : 0) + (landingNow ? 1 : 0);
     },
     async stop() {
       stopped = true;
@@ -266,6 +280,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
       await Promise.all([...running.values(), ...shipping.values()].map((r) => r.done));
       await orchBusy;
       await sweeping;
+      await landingNow;
     },
   };
 }

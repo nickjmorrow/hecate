@@ -6,7 +6,7 @@
 // .git (which the agent can write) is never read by git running outside the sandbox.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { HECATE_EXCLUDE } from "./attachments.ts";
 import { SAFE_GIT, sandboxedExec } from "./check.ts";
@@ -63,7 +63,10 @@ export function workCopy(own: string, taskId: string): string {
  * is (a resumed task, a chat's next turn).
  */
 export function cloneRepo(source: string, dest: string, branch: string, prepare?: (copy: string) => void): string {
-  if (existsSync(join(dest, ".git"))) return dest;
+  if (existsSync(join(dest, ".git"))) {
+    reusedExclude(dest);
+    return dest;
+  }
   removeCopy(dest); // not a clone: something half made by an older version
   mkdirSync(dirname(dest), { recursive: true });
   removeDeadTemps(dest);
@@ -120,6 +123,36 @@ export function assertOwnGit(copy: string): void {
   if (est && !est.isFile()) throw new Error("the copy's .git/info/exclude is not a plain file");
   const config = lstatSync(join(git, "config"), { throwIfNoEntry: false });
   if (config && !config.isFile()) throw new Error("the copy's .git/config is not a plain file");
+}
+
+/** Reused clones whose exclude line has been seen to this run (each is looked at once). */
+const excludeSeen = new Set<string>();
+
+/**
+ * A reused clone (one made by an older version, before every clone got its exclude line when made) gets the line that
+ * leaves his attachments out of git, when it is missing. Only here: at a task's start, before any agent of it runs,
+ * once per clone in a run, and only after its .git is checked to be its own; the file is opened without following a
+ * link. A clone whose .git isn't its own is left alone here (the turn's own check stops it with the reason).
+ */
+function reusedExclude(dest: string): void {
+  if (excludeSeen.has(dest)) return;
+  try {
+    assertOwnGit(dest);
+  } catch {
+    return;
+  }
+  excludeSeen.add(dest);
+  const info = join(dest, ".git", "info");
+  if (!lstatSync(info, { throwIfNoEntry: false })) mkdirSync(info);
+  const file = join(info, "exclude");
+  const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o644);
+  try {
+    const text = readFileSync(fd, "utf8");
+    if (text.split("\n").some((l) => /^\/?\.hecate(\/\*?)?\s*$/i.test(l.trim()))) return;
+    writeSync(fd, `${text && !text.endsWith("\n") ? "\n" : ""}${HECATE_EXCLUDE}`);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Temporary clones beside `dest` whose maker has exited (a runner killed mid-clone): removed, never one still being made. */

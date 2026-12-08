@@ -18,7 +18,7 @@ import {
   type SettingSource,
   type StopHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
-import { DONE_CHECK_TRIES, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
+import { DONE_CHECK_TRIES, type GitStep, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { joinReasons } from "../shared/sentences.ts";
 import { taskDiff } from "./diff.ts";
 import { runProof } from "./proof.ts";
@@ -28,7 +28,8 @@ import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
 import { OWN_REPO, assertOwnGit, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { chatBranch, cloneFence, openClone } from "./chatclone.ts";
-import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
+import { AUTO, pickForLandingVerifier, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
+import { clearLeftover, cloneHead, finishGitStep, gitStepPrompt, takeGitStep, unresolved } from "./landing.ts";
 import { SECRETISH, refreshOwnerSetup } from "./setup-sync.ts";
 import { configConfinement } from "./private-paths.ts";
 import { mcpFor, type ToolChoice } from "../hub/tools.ts";
@@ -476,6 +477,21 @@ function oneLine(text: string, max = 160): string {
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
 }
 
+/** A git step with no conflicts stands in for the first round's agent: what the result page says it did. */
+function stepResult(step: GitStep): SessionResult {
+  const text = step.op === "undo" ? "Reverted the landing: no conflicts with what landed after it." : "Merged your folder's latest work into the chat's branch: no conflicts.";
+  return { sdkSessionId: null, totalCostUsd: 0, subtype: "success", isError: false, text, structured: null, inputTokens: 0, outputTokens: 0, model: null, parked: null, paidBy: "plan", planLimited: false };
+}
+
+/** The commit message of a passed catch-up or Undo. */
+function gitStepMessage(step: GitStep, base: string, chat: ProjectChat): string {
+  if (step.op === "undo") {
+    const title = chat.title.replace(/^Undo: /, "");
+    return `Revert "Land: ${title}"\n\nThis reverts commit ${step.commit} (the landing ${step.landingId}), undone from Hecate.`;
+  }
+  return `Catch up with ${chat.baseBranch ?? "his branch"} (${base.slice(0, 12)})`;
+}
+
 /** Runs one SDK session and turns its messages into hub events. */
 async function runSession(
   s: RunnerSettings,
@@ -819,8 +835,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   if (inClone) {
     try {
       const made = openClone(s.clonesDir, listed, projectChat!);
-      if (projectChat!.workDir !== made.path || projectChat!.branch !== made.branch) {
-        await hub.call("PUT", `/v1/chats/${encodeURIComponent(projectChat!.id)}/clone`, { workDir: made.path, branch: made.branch });
+      if (projectChat!.workDir !== made.path || projectChat!.branch !== made.branch || (made.base && !projectChat!.baseCommit)) {
+        await hub.call("PUT", `/v1/chats/${encodeURIComponent(projectChat!.id)}/clone`, { workDir: made.path, branch: made.branch, ...(made.base ? { base: made.base } : {}) });
       }
       project = { ...listed, path: made.path };
       fence = cloneFence(listed.path, s.clonesDir, made.path);
@@ -868,7 +884,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     workerModel = pick;
     if (decision?.costUsd) await hub.cost({ ...base, sessionId: null, role: "worker", usd: decision.costUsd, model: decision.model ?? "haiku", paidBy: decision.paidBy, final: false });
   }
-  const verifierModel = pickForVerifier(workerModel, s.verifierModel);
+  // A chat's work lands in his folder on its own once the verifier passes it, so its verifier is the last judgement
+  // before his folder: Sonnet, Opus when the work was built on Opus (a catch-up or Undo follows the chat's builder).
+  const verifierModel = inClone ? pickForLandingVerifier(task.gitStep?.builder ?? workerModel.model, s.verifierModel) : pickForVerifier(workerModel, s.verifierModel);
 
   // His stop and his messages, checked while the task runs. Messages go to the worker session that is open; any
   // that arrive while none is (during the check) stay in the hub and start the next task.
@@ -931,6 +949,17 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   }
 
   async function work(): Promise<void> {
+    // A chat's new turn starts from its own tip: a merge or revert a failed catch-up or Undo left in the clone is undone
+    // first (its .git checked to be its own before anything runs git there).
+    if (inClone && !task.state?.start) {
+      try {
+        copyGitOwn();
+        await clearLeftover(s, project.path);
+      } catch (e) {
+        await hub.event({ ...base, kind: "task_failed", data: { reason: `Hecate stopped before working in the chat's copy: ${oneLine(String(e instanceof Error ? e.message : e))}` } });
+        return;
+      }
+    }
     // A run that picks the task up again (after his answer, or after the runner stopped in the middle of it) resumes
     // the task's own session. A new task starts a fresh one, told about the last task by Hecate's own note.
     const state: TaskState = task.state?.start ? { ...task.state } : await firstState();
@@ -971,6 +1000,17 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       grant = next.grant;
       answerPending = true;
     } else if (state.interrupted) prompt = `${INTERRUPTED}\n\nThe task:\n${prompt}`;
+    // A catch-up or Undo: the runner takes the git step in the clone first (once; a resumed run finds it taken). The
+    // agent is needed only when git stopped on conflicts; without any, the check and verifier judge the step at once.
+    if (task.gitStep && inClone && !state.gitPrep) {
+      const step = await takeGitStep(s, task.gitStep, { projectPath: listed.path, clone: project.path, baseBranch: projectChat!.baseBranch, baseCommit: projectChat!.baseCommit });
+      if (!step.ok) {
+        await hub.event({ ...base, kind: "task_failed", data: { reason: step.reason } });
+        return;
+      }
+      state.gitPrep = { base: step.base, conflicts: step.conflicts };
+      if (step.conflicts.length) prompt = gitStepPrompt(task.gitStep, step.base, step.conflicts, prompt);
+    }
     state.interrupted = false;
     await hub.setState(task.id, state);
     const answerTaken = async () => {
@@ -998,7 +1038,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // Cost is recorded turn by turn as the running total grows, so a crash loses at most the turn in progress.
       let last: number | null = null;
       let spent = 0;
-      const r = await runSession(s, { project, task, hubSessionId: worker.id, role: "worker", model: workerModel, fence }, prompt, {
+      // A git step that left no conflicts needs no agent in its first round: straight to the check and verifier.
+      const skipWorker = round === 0 && !!state.gitPrep && state.gitPrep.conflicts.length === 0;
+      const r: SessionResult = skipWorker ? stepResult(task.gitStep!) : await runSession(s, { project, task, hubSessionId: worker.id, role: "worker", model: workerModel, fence }, prompt, {
         resume: sdkSessionId,
         budgetUsd: budget.remainingUsd,
         abort,
@@ -1042,8 +1084,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       stopSession = null;
       const unread = conversation.unread();
       if (unread.length) await giveBack(unread);
-      await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd: 0, model: r.model ?? workerModel.model, paidBy: r.paidBy });
-      await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: spent, isError: r.isError } });
+      if (!skipWorker) {
+        await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd: 0, model: r.model ?? workerModel.model, paidBy: r.paidBy });
+        await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: spent, isError: r.isError } });
+      }
 
       // A limit stops the session the way his Stop does, so it is checked first.
       if (limitHit && !stoppedByOwner) {
@@ -1094,6 +1138,15 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         const note = outside ? ` (Something else wrote ${outside} line${outside > 1 ? "s" : ""} to this chat while Hecate replied: read it before going on.)` : "";
         await hub.event({ ...base, kind: "task_done", data: { summary: (oneLine(r.text) || "Replied.") + note, chat: chat.sessionId, filesChanged: changed.length, ...(outside ? { outsideDuring: outside } : {}) } });
         return;
+      }
+
+      // A catch-up or Undo whose agent left conflict markers couldn't resolve them: it stops here and he is asked.
+      if (state.gitPrep?.conflicts.length) {
+        const left = await unresolved(s, project.path, [...new Set([...state.gitPrep.conflicts, ...((await changedFiles(s, project.path, start)) ?? [])])]);
+        if (left.length) {
+          await hub.event({ ...base, kind: "task_failed", data: { reason: `It couldn't resolve the conflicts with ${task.gitStep?.op === "undo" ? "the work that landed after it" : "your folder's latest work"} in ${left.slice(0, 5).join(", ")}: ${oneLine(r.text, 200)}`, unresolved: true } });
+          return;
+        }
       }
 
       // Independent check, in order: the project's own check, the brief's acceptance command and the paths the brief
@@ -1220,7 +1273,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         // A task saved by an older runner has no identity from its start; reading one now would trust what the agent
         // may have written into .git/config, so it is left for him to commit.
         const who = s.agentCommitIdentity ? { ...s.agentCommitIdentity, signing: null } : (state.start.who ?? { name: null, email: null, signing: null });
-        const made = await commitTask(s, project.path, own, start.commit, subject, who);
+        // A catch-up or Undo commits what git began (the merge with his branch, or the revert) with the agent's fixes.
+        const made = state.gitPrep && task.gitStep && inClone
+          ? await finishGitStep(s, project.path, own, gitStepMessage(task.gitStep, state.gitPrep.base, projectChat!), who)
+          : await commitTask(s, project.path, own, start.commit, subject, who);
         // Hecate's own code comes back from its clone as a branch, merged only into a clean checkout.
         // A chat's clone keeps its commits on the chat's branch for the chat's later turns; it comes back only by landing.
         const taskCopy = isSelf && !inClone;
@@ -1228,7 +1284,17 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         // Nothing to bring back (no changes): its clone goes; work left uncommitted stays in the clone for him.
         if (taskCopy && !made.commit && !made.problem) removeCopy(project.path);
         const self = taskCopy ? { branch: landed?.branch ?? null, merged: landed?.merged ?? false, landNote: landed?.note ?? (made.problem ? `Its work is in ${project.path}.` : "It changed nothing.") } : {};
-        const inChat = inClone ? { chatId: projectChat!.id, chatBranch: projectChat!.branch ?? chatBranch(projectChat!.id) } : {};
+        // A chat's turn tells the hub what it would land: its branch's tip (read now, in the sandbox), the model its work
+        // was built on, and for a catch-up the commit of his it now stands on.
+        const inChat = inClone
+          ? {
+              chatId: projectChat!.id,
+              chatBranch: projectChat!.branch ?? chatBranch(projectChat!.id),
+              chatHead: await cloneHead(s, project.path),
+              ...(task.gitStep ? {} : { builderModel: workerModel.model }),
+              ...(state.gitPrep && task.gitStep?.op === "catch_up" ? { gitBase: state.gitPrep.base } : {}),
+            }
+          : {};
         await hub.event({ ...base, kind: "task_done", data: { summary: oneLine(r.text) || "Done.", commit: made.commit, ...(made.problem ? { commitProblem: made.problem } : {}), ...self, ...inChat } });
         return;
       }

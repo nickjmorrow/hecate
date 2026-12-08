@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { Store } from "../src/hub/db.ts";
-import { createHub } from "../src/hub/server.ts";
+import { createHub, type HubOptions } from "../src/hub/server.ts";
 import { DEFAULTS, type Config, type Role } from "../src/hub/config.ts";
 
 // Tests never read his own Claude Code setup or MCP servers: empty stand-ins, unless a test points at its own.
@@ -28,7 +28,7 @@ export const APP = "app-token-for-tests";
 export const RUNNER = "runner-token-for-tests";
 export const ORCH = "orchestrator-token-for-tests";
 
-export async function startHub(config: Partial<Config> = {}, hubOptions: { onlineCheckMs?: number } = {}) {
+export async function startHub(config: Partial<Config> = {}, hubOptions: Omit<Partial<HubOptions>, "store" | "config" | "auth"> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hecate-test-"));
   const store = new Store(join(dir, "hub.sqlite"));
   const cfg = { ...DEFAULTS, ...config };
