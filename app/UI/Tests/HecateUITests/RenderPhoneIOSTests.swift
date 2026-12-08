@@ -76,9 +76,16 @@
         let kilnStore = try fxStore(board: board, inbox: [fxApproval("a1", "kiln", "Run npm test", "npm test -- --filter parser")], chat: fxOrchestratorChat(), graph: graph)
         try snapshot(PushedForRender { PhoneProjectChat(projectID: "kiln", feed: kiln) }.background(LookA.window).environment(kilnStore), size, "project-chat-iphone", dir)
         let tools = [ConnectedTool(name: "Linear", type: "http"), ConnectedTool(name: "Notebook", type: "stdio"), ConnectedTool(name: "GitHub", type: "http"), ConnectedTool(name: "Calendar", type: "stdio")]
-        let picked = [ToolChoice(name: "Linear", mode: ToolChoice.ask), ToolChoice(name: "Notebook", mode: ToolChoice.ask), ToolChoice(name: "GitHub", mode: ToolChoice.allow)]
+        let picked = [ToolChoice(name: "Linear", mode: ToolChoice.ask), ToolChoice(name: "Notebook", mode: ToolChoice.ask), ToolChoice(name: "GitHub", mode: ToolChoice.ask)]
         try snapshot(PushedForRender { PhoneConnectedTools(projectID: "kiln", preloaded: (tools, picked)) }.background(LookA.window).environment(kilnStore), size, "tools-iphone", dir)
-        let preview = OwnerSetupPreview(files: [], skipped: [], skills: Array(repeating: "s", count: 12), rules: 0, claudeMd: true)
+        // What the hub's dry run can hold: the files it would copy, and its counts derived from them as
+        // previewOwnerSetup does (src/runner/setup-sync.ts): CLAUDE.md, a SKILL.md in each of 12 skill folders, no rules.
+        let skillNames = ["brief", "check", "digest", "draft", "forge", "harbor", "lantern", "outline", "quill", "recipe", "review", "sketch"]
+        let files = (["CLAUDE.md"] + skillNames.map { "skills/\($0)/SKILL.md" }).sorted()
+        let preview = OwnerSetupPreview(
+            files: files, skipped: [],
+            skills: Set(files.filter { $0.hasPrefix("skills/") && $0.hasSuffix("/SKILL.md") }.map { String($0.split(separator: "/")[1]) }).sorted(),
+            rules: files.count(where: { $0.hasPrefix("rules/") && $0.lowercased().hasSuffix(".md") }), claudeMd: files.contains("CLAUDE.md"))
         try snapshot(PhoneMoreScreen(summary: PhoneMoreSummary(store: store), notifications: .constant(true), note: nil, rules: .constant(true),
                                      rulesHelp: PhoneToolsText.rulesHelp(preview), scrolls: false).background(LookA.window).environment(store), size, "more-rules-iphone", dir)
         try snapshot(PushedForRender { PhoneOrchestratorChat() }.background(LookA.window).environment(store), size, "orchestrator-iphone", dir)
@@ -114,7 +121,7 @@
         let kiln = try fxFeed("kiln", fxKilnEvents())
         try snapshot(shell(.chats, barHidden: true, PushedForRender { PhoneProjectChat(projectID: "kiln", feed: kiln) }), size, "shell-project-\(device)", dir)
         let tools = [ConnectedTool(name: "Linear", type: "http"), ConnectedTool(name: "Notebook", type: "stdio"), ConnectedTool(name: "GitHub", type: "http"), ConnectedTool(name: "Calendar", type: "stdio")]
-        let picked = [ToolChoice(name: "Linear", mode: ToolChoice.ask), ToolChoice(name: "Notebook", mode: ToolChoice.ask), ToolChoice(name: "GitHub", mode: ToolChoice.allow)]
+        let picked = [ToolChoice(name: "Linear", mode: ToolChoice.ask), ToolChoice(name: "Notebook", mode: ToolChoice.ask), ToolChoice(name: "GitHub", mode: ToolChoice.ask)]
         try snapshot(shell(.chats, barHidden: true, PushedForRender { PhoneConnectedTools(projectID: "kiln", preloaded: (tools, picked)) }), size, "shell-tools-\(device)", dir)
         let result = try HubJSON.decoder.decode(TaskResult.self, from: Data("""
         {"task":{"id":"t1","projectId":"kiln","projectName":"Kiln","brief":"Add a dark mode toggle to Kiln's settings",

@@ -104,7 +104,7 @@ import SwiftUI
             VStack(alignment: .trailing, spacing: 4) {
                 Text(text).lookAText(13.5, line: 20).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
                     .padding(.horizontal, 13).padding(.vertical, 10)
-                    .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.card, style: .continuous))
+                    .background(PhoneLook.bubble, in: .rect(cornerRadius: LookA.bubbleRadius, style: .continuous))
                     .containerRelativeFrame(.horizontal, alignment: .trailing) { w, _ in w * 0.88 }
                 ForEach(files) { f in
                     HStack(spacing: 5) {

@@ -139,7 +139,7 @@ To build it yourself, change `bundleIdPrefix` in `app/App/project.yml` and set y
 ## Tests
 
 ```sh
-npm test                                # node:test: 338 tests in 28 files
+npm test                                # node:test: 313 tests in 28 files
 npm run typecheck
 app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 185 Swift tests
 ```

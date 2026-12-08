@@ -298,8 +298,8 @@ const allowed: [string, string][] = [
   ["system chrome", "iPhone Orchestrator and project chat: the way back is the system's back button in a clear navigation bar above the header (the design's chat is a tab's root and has none). The edge swipe goes back too."],
   ["asked after the designs: Work, Board, Costs and How it works screens (work-board-costs.html)", "iPhone tab bar: setup-schedules-phone.html draws 3 tabs (Chats, Schedules, Inbox); the built bar has a 4th, More, which work-board-costs.html draws. No tab bar shows under a pushed chat, as the design draws none there."],
   ["hub has no icon", "iPhone Connected tools: the design draws a distinct icon per tool (a tile at the row's left); the hub holds none, so every row has the same neutral tile (a wrench and screwdriver)."],
-  ["no hub value", "iPhone Connected tools: the design's line under each name (\"Issues & cycles\") is the way the server runs (\"Runs on this Mac\" or \"Remote server\"), the only fact the hub holds. The design's title bar says Project Settings; the page keeps that title and the project's dot and name at the right."],
-  ["the Mac's warning", "iPhone Your rules and skills: under the card, the filter's warning from the Mac's Settings card, with its list kept on the Mac (the design draws neither)."],
+  ["real hub value (type)", "iPhone Connected tools: the design's line under each name (\"Issues & cycles\") is the way the server runs (\"Runs on this Mac\" or \"Remote server\"), the only fact the hub holds. The design's title bar says Project Settings; the page keeps that title and the project's dot and name at the right."],
+  ["his ask (as the Orchestrator put it; his words are not in the repo): the owner-setup switch says the filter is a heuristic, on the Mac since commit 88afc3f", "iPhone Your rules and skills: under the card, the filter's warning from the Mac's Settings card, with its list kept on the Mac (the design draws neither)."],
 ];
 
 const open: string[] = [

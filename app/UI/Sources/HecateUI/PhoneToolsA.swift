@@ -84,6 +84,9 @@ enum PhoneToolsText {
         @State private var all: [ConnectedTool]?
         @State private var chosen: [ToolChoice]
         @State private var failure: String?
+        /// Screens too narrow for the select to sit beside the name (the widest row needs about 342 pt inside the card, which
+        /// a 402 pt phone has; a 393 pt one does not).
+        private var narrow: Bool { UIScreen.main.bounds.width < 400 }
 
         /// `preloaded` is for the render test: servers and choices already read.
         init(projectID: String, preloaded: (tools: [ConnectedTool], chosen: [ToolChoice])? = nil) {
@@ -97,11 +100,11 @@ enum PhoneToolsText {
             return ScrollView {
                 VStack(spacing: 12) {
                     if let all {
-                        HStack {
-                            Text("Connected tools").lookARole(.footnote).foregroundStyle(PhoneLook.label)
+                        HStack(spacing: 12) {
+                            Text("Connected tools").lookAText(12, .medium, line: 16).foregroundStyle(PhoneLook.label)
                                 .accessibilityAddTraits(.isHeader)
                             Spacer(minLength: 8)
-                            Text(PhoneToolsText.connected(all.count)).lookARole(.caption).foregroundStyle(PhoneLook.muted)
+                            Text(PhoneToolsText.connected(all.count)).lookAText(12, line: 16).foregroundStyle(PhoneLook.muted)
                         }
                         .padding(.horizontal, 2).padding(.top, 2)
                         if all.isEmpty {
@@ -111,25 +114,25 @@ enum PhoneToolsText {
                             // One card, rows divided by a hairline, as drawn.
                             VStack(spacing: 0) {
                                 ForEach(Array(all.enumerated()), id: \.element.id) { i, tool in
-                                    if i > 0 { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
+                                    if i > 0 { Rectangle().fill(RGB(0x1A1C1B).color).frame(height: 1) }
                                     row(tool)
                                 }
                             }
-                            .background(PhoneLook.card, in: .rect(cornerRadius: Radius.control, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(PhoneLook.cardBorder))
+                            .background(PhoneLook.card, in: .rect(cornerRadius: LookA.inputRadius, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(PhoneLook.cardBorder))
                         }
                     } else if failure == nil {
                         Text("Reading your tools…").lookARole(.footnote).foregroundStyle(PhoneLook.muted).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let failure { Text(failure).lookARole(.footnote).foregroundStyle(PhoneLook.failed).frame(maxWidth: .infinity, alignment: .leading) }
                     HStack(spacing: 8) {
-                        FeatherIcon(name: .how, size: 14).foregroundStyle(PhoneLook.muted)
-                        Text(PhoneToolsText.note).lookARole(.caption).foregroundStyle(PhoneLook.secondary)
+                        FeatherIcon(name: .info, size: 14).foregroundStyle(PhoneLook.muted)
+                        Text(PhoneToolsText.note).lookAText(12, line: 18).foregroundStyle(PhoneLook.secondary)
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(PhoneLook.card, in: .rect(cornerRadius: Radius.control, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(PhoneLook.cardBorder))
+                    .background(PageA.noteFill, in: .rect(cornerRadius: LookA.buttonRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous).strokeBorder(PhoneLook.cardBorder))
                 }
                 .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
                 .tapTargets()
@@ -148,46 +151,78 @@ enum PhoneToolsText {
             .task { if all == nil { await load() } }
         }
 
+        /// The design's row: padding 12 and 14, the tile and the name 10 apart, the select and the switch 12 apart. The
+        /// switch and the select keep their 44 pt tap frames; the negative padding gives the row back their extra height.
+        /// On a narrow screen (the design is a Mac window) the select would squeeze the name, so every row puts it
+        /// under the name instead.
         private func row(_ tool: ConnectedTool) -> some View {
             let current = chosen.first { $0.name == tool.name }
             let on = Binding(get: { current != nil }, set: { set(tool.name, on: $0) })
-            return HStack(spacing: 8) {
+            let picker = picker(tool, current)
+            let toggle = PhoneSwitchA(isOn: on, label: "Allow agents to use \(tool.name)").padding(.vertical, -4)
+            return Group {
+                if narrow {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            identity(tool)
+                            Spacer(minLength: 0)
+                            toggle
+                        }
+                        picker.padding(.leading, 38)
+                    }
+                } else {
+                    HStack(spacing: 14) {
+                        identity(tool)
+                        Spacer(minLength: 0)
+                        HStack(spacing: 8) { // 12 less the 4 pt the switch's 44 pt frame takes
+                            picker
+                            toggle
+                        }
+                    }
+                }
+            }
+            .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 12)
+        }
+
+        private func identity(_ tool: ConnectedTool) -> some View {
+            HStack(spacing: 10) {
                 // The design draws an icon per tool; the hub has none, so every row gets the same neutral glyph.
-                Image(systemName: "wrench.and.screwdriver").font(LookA.icon(13)).foregroundStyle(PhoneLook.secondary)
+                Image(systemName: "wrench.and.screwdriver").font(LookA.icon(14)).foregroundStyle(PhoneLook.row)
                     .frame(width: 28, height: 28)
-                    .background(PhoneLook.tool, in: .rect(cornerRadius: Radius.small, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(PhoneLook.cardBorder))
+                    .background(RGB(0x191C1B).color, in: .rect(cornerRadius: PageA.r7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(RGB(0x2A2D2C).color))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(tool.name).lookAText(14, .medium, line: 18).foregroundStyle(current == nil ? PhoneLook.secondary : PhoneLook.ink).lineLimit(1)
-                    Text(PhoneToolsText.kind(tool.type)).lookAText(11, line: 14).foregroundStyle(PhoneLook.muted)
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true) // wraps rather than being cut by the picker
+                    Text(tool.name).lookAText(14, .medium, line: 19).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                    Text(PhoneToolsText.kind(tool.type)).lookAText(12, line: 16).foregroundStyle(PhoneLook.muted).lineLimit(1)
                 }
-                .layoutPriority(1)
-                Spacer(minLength: 4)
-                Menu {
-                    ForEach([ToolChoice.ask, ToolChoice.allow], id: \.self) { m in
-                        Button { mode(tool.name, m) } label: { if current?.mode == m { Image(systemName: "checkmark") }; Text(PhoneToolsText.mode(m)) }
-                    }
-                } label: {
-                    // A bordered box with a chevron, as the design's select; its 44 pt tap frame is the padding around it.
-                    HStack(spacing: 4) {
-                        Text(PhoneToolsText.mode(current?.mode ?? ToolChoice.ask)).lookAText(11, line: 16).lineLimit(1).fixedSize()
-                        Image(systemName: "chevron.down").font(LookA.icon(8, .bold))
-                    }
-                    .foregroundStyle(PhoneLook.row)
-                    .padding(.horizontal, 7).padding(.vertical, 6)
-                    .background(PhoneLook.input, in: .rect(cornerRadius: Radius.small, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(PhoneLook.inputBorder))
-                    .frame(minHeight: TapTargets.minimum).contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .disabled(current == nil)
-                .opacity(current == nil ? 0.45 : 1)
-                .accessibilityLabel("\(tool.name) permission")
-                PhoneSwitchA(isOn: on, label: "Allow agents to use \(tool.name)")
+                .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.leading, 12).padding(.trailing, 4)
+        }
+
+        private func picker(_ tool: ConnectedTool, _ current: ToolChoice?) -> some View {
+            Menu {
+                ForEach([ToolChoice.ask, ToolChoice.allow], id: \.self) { m in
+                    Button { mode(tool.name, m) } label: { if current?.mode == m { Image(systemName: "checkmark") }; Text(PhoneToolsText.mode(m)) }
+                }
+            } label: {
+                // The design's select: 12 pt, padding 5, 28 at the right (the chevron in it) and 10.
+                HStack(spacing: 0) {
+                    Text(PhoneToolsText.mode(current?.mode ?? ToolChoice.ask)).lookAText(12, line: 16).lineLimit(1).fixedSize()
+                    Image(systemName: "chevron.down").font(LookA.icon(9, .bold)).foregroundStyle(PhoneLook.placeholder)
+                        .frame(width: 12).padding(.leading, 7).padding(.trailing, 9)
+                }
+                .foregroundStyle(PhoneLook.row)
+                .padding(.leading, 10).padding(.vertical, 5)
+                .background(PageA.pillFill, in: .rect(cornerRadius: Radius.small, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(PhoneLook.inputBorder))
+                .frame(minHeight: TapTargets.minimum).contentShape(.rect)
+                .padding(.vertical, -8) // the 44 pt frame is for the finger; the box is 28 pt
+            }
+            .buttonStyle(.plain)
+            .disabled(current == nil)
+            .opacity(current == nil ? 0.4 : 1) // an off row dims only its select
+            .accessibilityLabel("\(tool.name) permission")
         }
 
         private func load() async {

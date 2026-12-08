@@ -378,9 +378,9 @@ struct PhoneMoreScreen: View {
             switchCard
             if let rules {
                 HStack {
-                    Text("Your rules and skills").lookAText(13, .medium, line: LookA.line(13)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                    Text("Your rules and skills").lookAText(12, .medium, line: 16).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 8)
-                    Text("~/.claude").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.muted)
+                    Text("~/.claude").lookAText(12, line: 16).foregroundStyle(LookA.muted)
                 }
                 .padding(.horizontal, 2).padding(.top, 6)
                 rulesCard(rules)
