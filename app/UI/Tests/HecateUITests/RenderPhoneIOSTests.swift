@@ -16,6 +16,7 @@
         host.overrideUserInterfaceStyle = .dark
         let window = UIWindow(frame: CGRect(origin: .zero, size: size))
         window.rootViewController = host
+        window.isHidden = false // inside the headless simulator only
         host.view.frame = window.bounds
         host.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.8))

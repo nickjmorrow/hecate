@@ -45,7 +45,7 @@ const screens: Screen[] = [
   { id: "mac-result", title: "Result / ship", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Task result page", ".app-window") }, built: "result-mac", test: "RenderResultTests", note: "the render is the page only, without the sidebar" },
   { id: "mac-ship-recipe", title: "Ship recipe (project settings)", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Project settings — Ship recipe", ".settings-window") }, test: "none", note: "no render test: the sheet needs the hub" },
   { id: "mac-sent-back", title: "Sent back", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Task result page after sending back", ".app-window") }, built: "sent-mac", test: "RenderResultTests", note: "the render is the page only, without the sidebar" },
-  { id: "mac-before-send", title: "Before sending (comments, Send back box)", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", ".settings-window") }, built: "before-mac", test: "RenderResultTests", note: "the render is the page only; sendbox-*.png and failed-mac.png (same test) show the box and the failure" },
+  { id: "mac-before-send", title: "Before sending (comments, Send back box)", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", ".settings-window") }, built: "before-mac", test: "RenderResultTests", note: "the render is the page only; the same test also draws the Send back box and a failed send" },
   { id: "mac-schedules", title: "Schedules", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Schedules screen and New schedule sheet", ".app-window") }, built: "schedules-mac", test: "RenderSchedulesTests", note: "the render is the list only" },
   { id: "mac-schedule-sheet", title: "New schedule sheet", app: "Mac", design: { file: "setup-schedules-phone.html", target: "#new-schedule-form" }, built: "schedules-sheet", test: "RenderSchedulesTests" },
   { id: "mac-talk", title: "Talk: a project's conversation", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="kiln"]' }, built: "talk-mac", test: "RenderScreensTests" },
@@ -78,6 +78,12 @@ const designDir = join(proof, "design");
 mkdirSync(builtDir, { recursive: true });
 mkdirSync(designDir, { recursive: true });
 
+// The page's images are JPEGs (quality 65): the PNGs of these 60 screens came to 12 MB.
+function toJpeg(png: string) {
+  execFileSync("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "65", png, "--out", png.replace(/\.png$/, ".jpg")], { stdio: "ignore" });
+  rmSync(png);
+}
+
 // 1. Built screens.
 function renderBuilt() {
   const tmp = mkdtempSync(join(tmpdir(), "hecate-render-"));
@@ -85,27 +91,35 @@ function renderBuilt() {
   execFileSync("swift", ["test", "--package-path", join(root, "app", "UI"), "--filter", "Render"], {
     env: { ...process.env, HECATE_RENDER_DIR: tmp }, stdio: "inherit",
   });
+  let simId: string | undefined;
   try {
-    console.log("iPhone renders (iOS Simulator)…");
+    console.log("iPhone renders (iOS Simulator, headless)…");
     const list = execFileSync("xcrun", ["simctl", "list", "devices"], { encoding: "utf8" });
     let id = list.split("\n").find((l) => l.includes(`${SIM} (`))?.match(/\(([0-9A-F-]{36})\)/)?.[1];
     id ??= execFileSync("xcrun", ["simctl", "create", SIM, "com.apple.CoreSimulator.SimDeviceType.iPhone-17", "com.apple.CoreSimulator.SimRuntime.iOS-27-0"], { encoding: "utf8" }).trim();
+    simId = id;
     execFileSync("xcodebuild", ["test", "-scheme", "HecateUI", "-destination", `platform=iOS Simulator,id=${id}`,
       "-only-testing:HecateUITests/renderPhoneChatsAndOrchestrator()", "CODE_SIGNING_ALLOWED=NO"], {
       cwd: join(root, "app", "UI"), env: { ...process.env, TEST_RUNNER_HECATE_RENDER_DIR: tmp }, stdio: "ignore",
     });
   } catch (e) {
     console.warn("iPhone Simulator renders failed; keeping the PNGs already in built/:", (e as Error).message);
+  } finally {
+    // xcodebuild boots only that one device (never Simulator.app); put it back to sleep.
+    if (simId) try { execFileSync("xcrun", ["simctl", "shutdown", simId], { stdio: "ignore" }); } catch { /* already off */ }
   }
   const have = new Set(readdirSync(tmp));
+  const wanted = new Set(screens.flatMap((s) => (s.built ? [`${s.built}.jpg`] : [])));
+  for (const f of readdirSync(builtDir)) if (!wanted.has(f)) rmSync(join(builtDir, f));
   for (const s of screens) {
     if (!s.built) continue;
     if (have.has(`${s.built}.png`)) copyFileSync(join(tmp, `${s.built}.png`), join(builtDir, `${s.built}.png`));
     else console.warn(`no render for ${s.built}`);
   }
-  for (const extra of ["failed-mac", "sendbox-comments", "sendbox-empty", "sendbox-failed"]) {
-    if (have.has(`${extra}.png`)) copyFileSync(join(tmp, `${extra}.png`), join(builtDir, `${extra}.png`));
-  }
+  // The renders are 2x with blank rows under the screen: trim them and halve to 1x (the design shots are 1x).
+  const fresh = readdirSync(builtDir).filter((f) => f.endsWith(".png")).map((f) => join(builtDir, f));
+  if (fresh.length) execFileSync("swift", [join(proof, "shrink.swift"), ...fresh], { stdio: "inherit" });
+  fresh.forEach(toJpeg);
   rmSync(tmp, { recursive: true, force: true });
 }
 
@@ -147,7 +161,8 @@ async function shootDesign(s: Screen, scratch: string) {
   const title = stdout.match(/<title>([^<]*)<\/title>/)?.[1].replaceAll("&quot;", '"') ?? "";
   if (!title.startsWith("[")) throw new Error(`${s.id}: target not found in ${d.file}`);
   const [w, h] = JSON.parse(title) as [number, number];
-  await chrome([`--screenshot=${join(designDir, `${s.id}.png`)}`, "--force-device-scale-factor=2", `--window-size=${w},${h}`, page("shoot", w, h)], profile);
+  await chrome([`--screenshot=${join(designDir, `${s.id}.png`)}`, "--force-device-scale-factor=1", `--window-size=${w},${h}`, page("shoot", w, h)], profile);
+  toJpeg(join(designDir, `${s.id}.png`));
 }
 
 async function renderDesigns() {
@@ -167,11 +182,11 @@ async function renderDesigns() {
 const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 function page() {
   const body = (app: Screen["app"]) => screens.filter((s) => s.app === app).map((s) => {
-    const hasDesign = s.design && existsSync(join(designDir, `${s.id}.png`));
-    const hasBuilt = s.built && existsSync(join(builtDir, `${s.built}.png`));
-    const left = hasDesign ? `<img src="design/${s.id}.png" alt="Design: ${esc(s.title)}">` : `<div class="none">${s.design ? "design shot missing" : "no design"}</div>`;
-    const right = hasBuilt ? `<img src="built/${s.built}.png" alt="Built: ${esc(s.title)}">` : `<div class="none">no built render</div>`;
-    const line = `${s.design ? `Juice: design/juice/${esc(s.design.file)}` : "Juice: none"} · Built: ${s.built ? `${esc(s.test)} (${esc(s.built)}.png)` : "none"}${s.note ? ` · ${esc(s.note)}` : ""}`;
+    const hasDesign = s.design && existsSync(join(designDir, `${s.id}.jpg`));
+    const hasBuilt = s.built && existsSync(join(builtDir, `${s.built}.jpg`));
+    const left = hasDesign ? `<img src="design/${s.id}.jpg" alt="Design: ${esc(s.title)}">` : `<div class="none">${s.design ? "design shot missing" : "no design"}</div>`;
+    const right = hasBuilt ? `<img src="built/${s.built}.jpg" alt="Built: ${esc(s.title)}">` : `<div class="none">no built render</div>`;
+    const line = `${s.design ? `Juice: design/juice/${esc(s.design.file)}` : "Juice: none"} · Built: ${s.built ? `${esc(s.test)} (${esc(s.built)})` : "none"}${s.note ? ` · ${esc(s.note)}` : ""}`;
     return `<section id="${s.id}"><h3>${esc(s.title)}</h3><div class="pair ${app === "iPhone" ? "phone" : ""}"><figure><figcaption>Design</figcaption>${left}</figure><figure><figcaption>Built</figcaption>${right}</figure></div><p>${line}</p></section>`;
   }).join("\n");
   const nav = screens.map((s) => `<a href="#${s.id}">${s.app === "Mac" ? "Mac" : "iPhone"} · ${esc(s.title)}</a>`).join("");
