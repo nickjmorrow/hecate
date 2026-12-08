@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import UniformTypeIdentifiers
 
 /// A file he attached to a message: the hub takes at most `limit` of them, each at most `maxBytes`, as base64 in the body.
 public struct AttachedFile: Equatable, Sendable, Identifiable {
@@ -14,6 +15,27 @@ public struct AttachedFile: Equatable, Sendable, Identifiable {
         self.name = name
         self.type = type
         self.data = data
+    }
+
+    /// The kinds the hub takes (it checks them again from their bytes): images, PDFs and plain text, for a file picker.
+    public static let pickerTypes: [UTType] = [.png, .jpeg, .gif, .webP, .pdf, .plainText, .json, .commaSeparatedText,
+                                               UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap(\.self)
+
+    /// The files a picker returned, read in. `alreadyAttached` counts toward the limit. Files that are too many, too big,
+    /// empty or unreadable are left out, each named in `problems` (plain sentences, ready to show).
+    public static func load(urls: [URL], alreadyAttached: Int = 0) -> (files: [AttachedFile], problems: [String]) {
+        var files: [AttachedFile] = []
+        var problems: [String] = []
+        for url in urls {
+            guard alreadyAttached + files.count < limit else { problems.append("At most \(limit) files"); break }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else { problems.append("\(url.lastPathComponent) couldn't be read"); continue }
+            guard data.count <= maxBytes else { problems.append("\(url.lastPathComponent) is over 5 MB"); continue }
+            let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            files.append(AttachedFile(name: url.lastPathComponent, type: type, data: data))
+        }
+        return (files, problems)
     }
 
     var json: [String: Any] { ["name": name, "type": type, "data": data.base64EncodedString()] }
@@ -141,7 +163,17 @@ public struct HubClient: Sendable {
     public func chat() async throws -> [ChatMessage] { try await send(request("GET", "/v1/chat"), as: [ChatMessage].self) }
     /// Text to the orchestrator; it answers in the conversation.
     public func say(_ text: String) async throws -> ChatMessage {
-        try await send(request("POST", "/v1/chat", body: ["text": text]), as: ChatMessage.self)
+        try await chat(text: text)
+    }
+    /// Text to the orchestrator with files (at most `AttachedFile.limit`, each at most `AttachedFile.maxBytes`; the hub
+    /// checks the kinds again from their bytes). It answers in the conversation and can pass the files on to the tasks
+    /// it starts for this message.
+    public func chat(text: String, attachments: [AttachedFile] = []) async throws -> ChatMessage {
+        var body: [String: Any] = ["text": text]
+        if !attachments.isEmpty { body["attachments"] = attachments.map(\.json) }
+        var r = request("POST", "/v1/chat", body: body)
+        if !attachments.isEmpty { r.timeoutInterval = 60 } // up to 15 MB goes up
+        return try await send(r, as: ChatMessage.self)
     }
     /// A picture in a question: its bytes (PNG, JPEG, GIF or WebP).
     public func picture(_ id: String) async throws -> Data {

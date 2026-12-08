@@ -338,3 +338,54 @@ test("end to end: the files are in the project when the worker starts, its first
     else process.env.HECATE_HOME = was;
   }
 });
+
+test("a message to the orchestrator carries files: checked like a task's, shown with the message, seen by the orchestrator, and passed on to the tasks it starts", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: join(scratch, "kiln") });
+    await h.app("PUT", "/v1/projects/atlas", { name: "Atlas", path: join(scratch, "atlas") });
+    const files = [{ name: "spec.md", type: "text/markdown", data: b64("# Spec\n") }, { name: "shot.png", type: "image/png", data: b64(PNG) }];
+    // The same checks: a refused file keeps nothing, not even the message.
+    const bad = await h.app("POST", "/v1/chat", { text: "look", attachments: [{ name: "x.exe", type: "application/x-msdownload", data: b64("MZ") }] });
+    assert.equal(bad.status, 400);
+    assert.equal((await h.app("POST", "/v1/chat", { text: "look", attachments: Array.from({ length: 7 }, (_, i) => ({ name: `${i}.txt`, type: "text/plain", data: b64("x") })) })).status, 400);
+    assert.equal((await h.app("GET", "/v1/chat")).body.length, 0);
+    const sent = await h.app("POST", "/v1/chat", { text: "Use these in Kiln", attachments: files });
+    assert.equal(sent.status, 200);
+    assert.deepEqual(sent.body.attachments.map((a: any) => [a.name, a.type, a.size]), [["spec.md", "text/markdown", 7], ["shot.png", "image/png", PNG.length]]);
+    assert.ok(sent.body.attachments.every((a: any) => !("data" in a)));
+    assert.deepEqual((await h.app("GET", "/v1/chat")).body[0].attachments.map((a: any) => a.name), ["spec.md", "shot.png"]);
+    // His devices read the bytes.
+    const res = await fetch(`${h.url}/v1/attachments/${sent.body.attachments[1].id}`, { headers: { authorization: "Bearer app-token-for-tests" } });
+    assert.ok(Buffer.from(await res.arrayBuffer()).equals(PNG));
+    // The orchestrator's wake-up lists them (names, kinds, sizes: no bytes).
+    const pending = (await h.runner("GET", "/v1/orchestrator/pending")).body.messages[0];
+    assert.deepEqual(pending.attachments.map((a: any) => a.name), ["spec.md", "shot.png"]);
+    assert.ok(pending.attachments.every((a: any) => !("data" in a)));
+    // A task it starts from that message gets all of them through the task's own files...
+    const brief = (projectId: string, extra: object = {}) => ({ projectId, objective: "Use the spec.", acceptance: "npm test", owns: ["src/"], requestId: sent.body.id, ...extra });
+    const kiln = (await h.orch("POST", "/v1/orchestrator/tasks", brief("kiln"))).body;
+    const given = (await h.runner("GET", `/v1/tasks/${kiln.taskId}/attachments`)).body.attachments;
+    assert.deepEqual(given.map((a: any) => a.name), ["spec.md", "shot.png"]);
+    assert.ok(Buffer.from(given[1].data, "base64").equals(PNG));
+    // ...or only the ones it names; a name the message lacks is refused and starts nothing.
+    assert.equal((await h.orch("POST", "/v1/orchestrator/tasks", brief("atlas", { attachments: ["nope.txt"] }))).status, 400);
+    assert.equal((await h.app("GET", "/v1/board")).body.projects.find((p: any) => p.id === "atlas").taskId ?? null, null);
+    const atlas = (await h.orch("POST", "/v1/orchestrator/tasks", brief("atlas", { attachments: ["shot.png"] }))).body;
+    assert.deepEqual((await h.runner("GET", `/v1/tasks/${atlas.taskId}/attachments`)).body.attachments.map((a: any) => a.name), ["shot.png"]);
+    // An empty list gives a task none; the message keeps its own copy.
+    await h.runner("POST", "/v1/events", { projectId: "kiln", taskId: kiln.taskId, kind: "task_failed", data: { reason: "x" } });
+    const none = (await h.orch("POST", "/v1/orchestrator/tasks", brief("kiln", { attachments: [] }))).body;
+    assert.deepEqual((await h.runner("GET", `/v1/tasks/${none.taskId}/attachments`)).body.attachments, []);
+    assert.deepEqual((await h.app("GET", "/v1/chat")).body[0].attachments.map((a: any) => a.name), ["spec.md", "shot.png"]);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the orchestrator's wake-up prompt names his files and says how to pass them on", async () => {
+  const { wakePrompt } = await import("../src/runner/orchestrator.ts");
+  const p = wakePrompt({ messages: [{ id: "m1", text: "Use these in Kiln", at: "x", attachments: [{ name: "spec.md", type: "text/markdown", size: 2048 }] }, { id: "m2", text: "plain", at: "x", attachments: [] }], finished: [], answers: [], cursor: 0, sdkSessionId: null, model: "auto" });
+  assert.match(p, /He attached: spec\.md \(text\/markdown, 2 KB\)\..*start_task's attachments/);
+  assert.equal((p.match(/He attached/g) ?? []).length, 1);
+});

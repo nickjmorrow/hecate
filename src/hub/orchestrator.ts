@@ -13,6 +13,7 @@ import { board } from "./board.ts";
 import { RESTING, STATUSES, isStatus, setStatuses, statusOf } from "./status.ts";
 import { expand, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
+import { addChatAttachments, checkAttachments, chooseChatFiles, chatAttachments, copyChatAttachments, type ChatAttachmentInfo } from "./attachments.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
 import { AUTO, checkChoice } from "../shared/models.ts";
 import { joinReasons } from "../shared/sentences.ts";
@@ -34,6 +35,8 @@ export interface ChatMessage {
   from: "owner" | "orchestrator" | "step";
   text: string;
   detail?: string | null;
+  /** Files he attached to this message (his messages only). */
+  attachments?: ChatAttachmentInfo[];
 }
 
 /** How long a step's line and its detail may be. */
@@ -95,18 +98,19 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     return r ? String(r.value) : null;
   };
   const set = (key: string, value: string) => db.prepare("INSERT INTO orchestrator (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
-  const chat = (limit: number): ChatMessage[] =>
-    (db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(limit) as Row[]).map((r) => ({
-      id: String(r.id),
-      at: String(r.at),
-      from: r.sender === "owner" ? "owner" : "orchestrator",
-      text: String(r.text),
-    }));
+  /** A message of his with its files, when it has any. */
+  const withFiles = (m: ChatMessage, files: Map<string, ChatAttachmentInfo[]>): ChatMessage => (files.has(m.id) ? { ...m, attachments: files.get(m.id) } : m);
+  const chat = (limit: number): ChatMessage[] => {
+    const rows = db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(limit) as Row[];
+    const files = chatAttachments(store, rows.map((r) => String(r.id)));
+    return rows.map((r) => withFiles({ id: String(r.id), at: String(r.at), from: r.sender === "owner" ? "owner" : "orchestrator", text: String(r.text) }, files));
+  };
   /** The conversation with the orchestrator's steps, each placed after the message it came after. */
   const chatWithSteps = (limit: number): ChatMessage[] => {
     const rows = db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(limit) as Row[];
     const first = rows.length ? Number(rows[0].n) : 0;
     const steps = db.prepare("SELECT * FROM (SELECT * FROM steps WHERE after >= ? ORDER BY n DESC LIMIT ?) ORDER BY n").all(first, MAX_STEPS_SHOWN) as Row[];
+    const files = chatAttachments(store, rows.map((r) => String(r.id)));
     const out: ChatMessage[] = [];
     const stepsAfter = (n: number) => {
       for (const s of steps) if (Number(s.after) === n)
@@ -114,7 +118,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     };
     if (!rows.length) stepsAfter(0);
     for (const r of rows) {
-      out.push({ id: String(r.id), at: String(r.at), from: r.sender === "owner" ? "owner" : "orchestrator", text: String(r.text) });
+      out.push(withFiles({ id: String(r.id), at: String(r.at), from: r.sender === "owner" ? "owner" : "orchestrator", text: String(r.text) }, files));
       stepsAfter(Number(r.n));
     }
     return out;
@@ -184,17 +188,26 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const text = typeof b.text === "string" ? b.text.trim() : "";
     if (!text) fail(400, "text is required");
     if (text.length > MAX_CHAT) fail(400, `text is longer than ${MAX_CHAT} characters`);
-    return say("owner", text);
+    // His files are checked before anything is kept, like a task's, and stored with the message.
+    const files = checkAttachments(b.attachments);
+    return store.tx(() => {
+      const m = say("owner", text);
+      addChatAttachments(store, m.id, files);
+      return withFiles(m, chatAttachments(store, [m.id]));
+    });
   });
 
   // The runner's side: what wakes it, and its reply.
   route("GET", "/v1/orchestrator/pending", ["runner"], () => {
     set("turnAnchor", String(latestChat()));
     const cursor = Number(get("cursor") ?? 0);
-    const messages = (db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' AND handled = 0 ORDER BY rowid").all() as Row[]).map((r) => ({
+    const unread = db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' AND handled = 0 ORDER BY rowid").all() as Row[];
+    const files = chatAttachments(store, unread.map((r) => String(r.id)));
+    const messages = unread.map((r) => ({
       id: String(r.id),
       text: String(r.text),
       at: String(r.at),
+      attachments: files.get(String(r.id)) ?? [],
     }));
     const rows = db
       .prepare(
@@ -365,6 +378,9 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!folder) wakeOnlyIfAsked(projectId, requestFrom(b.requestId));
     canStart(projectId);
     checkBudget(projectId, spec.budgetUsd);
+    // His files from the message this is for go with the task (all of them, or the names given).
+    const request = requestFrom(b.requestId);
+    const files = chooseChatFiles(store, request, b.attachments);
     if (folder) store.upsertProject({ id: folder.id, name: given, path: folder.path, checkCommand: detectCheck(folder.path) });
     let model: string = AUTO;
     try {
@@ -373,8 +389,9 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       fail(400, (e as Error).message);
     }
     const task = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec, model: model === AUTO ? undefined : model });
-    markStarted(task.id, requestFrom(b.requestId));
-    step(`Started agent in ${nameOf(projectId)}`, `${spec.objective}\ndone when: ${spec.acceptance}`);
+    markStarted(task.id, request);
+    copyChatAttachments(store, request, task.id, files);
+    step(`Started agent in ${nameOf(projectId)}`, `${spec.objective}\ndone when: ${spec.acceptance}${files.length ? `\nfiles: ${files.join(", ")}` : ""}`);
     return { taskId: task.id, projectId };
   });
   route("POST", "/v1/orchestrator/projects/:id/status", ["orchestrator"], (_r, b, p) => {

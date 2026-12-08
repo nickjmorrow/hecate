@@ -1,7 +1,6 @@
 import Foundation
 import SharedUI
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// The words on the iPhone's chat list (design/juice/setup-schedules-phone.html, "iPhone — Project chats"): one line
 /// of last activity per project, a short time, and the header's spend. Plain logic, so the tests can reach it.
@@ -313,6 +312,8 @@ extension HubStore {
         private var draft: Binding<String> { Binding(get: { store.drafts[HubStore.orchestratorDraftKey] ?? "" }, set: { store.drafts[HubStore.orchestratorDraftKey] = $0.isEmpty ? nil : $0 }) }
 
         private var thinking: Bool { store.chat.awaitsReply }
+        /// Files he attached to the message being written; the orchestrator can pass them on to the tasks it starts.
+        @State private var attachments: [AttachedFile] = []
 
         private var activeCount: Int { store.openTaskCount }
 
@@ -324,7 +325,7 @@ extension HubStore {
                                    emptyMessage: "Say what you want done. The orchestrator picks the projects, writes the briefs, starts the agents and tells you how it went.") {
                 ForEach(turns) { turn in
                     switch turn {
-                    case let .owner(m): PhoneBubble(text: m.text, time: m.at)
+                    case let .owner(m): PhoneBubble(text: m.text, time: m.at, files: m.attachments ?? [])
                     case let .reply(m): PhoneAgentText(text: Transcript.styled(m.text))
                     case let .work(_, tasks, steps): work(tasks, steps)
                     }
@@ -336,7 +337,7 @@ extension HubStore {
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
-                              busy: store.sending.contains("chat"), stop: nil, send: send)
+                              busy: store.sending.contains("chat"), stop: nil, send: send, attachments: $attachments)
             }
             .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy) {
                 PhoneModelMenu(label: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed),
@@ -416,7 +417,14 @@ extension HubStore {
             draft.wrappedValue = ""
             // Refused (the hub is down, or the text is too long): give the text back so nothing is lost. It goes to the
             // store's draft, so it arrives even if the chat was closed meanwhile.
-            Task { if await !store.say(text) { store.putBack(text, chat: HubStore.orchestratorDraftKey) } }
+            let files = attachments
+            attachments = []
+            Task {
+                if await !store.say(text, attachments: files) {
+                    store.putBack(text, chat: HubStore.orchestratorDraftKey)
+                    attachments = files + attachments
+                }
+            }
         }
     }
 
@@ -788,6 +796,7 @@ extension HubStore {
     private struct PhoneBubble: View {
         let text: String
         let time: Date?
+        var files: [ChatAttachment] = []
 
         var body: some View {
             VStack(alignment: .trailing, spacing: 4) {
@@ -795,11 +804,18 @@ extension HubStore {
                     .padding(.horizontal, 13).padding(.vertical, 10)
                     .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.card, style: .continuous))
                     .containerRelativeFrame(.horizontal, alignment: .trailing) { w, _ in w * 0.88 }
+                ForEach(files) { f in
+                    HStack(spacing: 5) {
+                        FeatherIcon(name: .paperclip, size: 11)
+                        Text(f.name).lookARole(.caption).lineLimit(1)
+                    }
+                    .foregroundStyle(PhoneLook.secondary)
+                }
                 if let time { Text(time.formatted(date: .omitted, time: .shortened)).lookARole(.fine).foregroundStyle(PhoneLook.time) }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("You: \(text)")
+            .accessibilityLabel("You: \(text)" + (files.isEmpty ? "" : ". Attached: " + files.map(\.name).joined(separator: ", ")))
         }
     }
 
@@ -932,29 +948,17 @@ extension HubStore {
             .tapTargets()
             .background(PhoneLook.window.opacity(0.96))
             .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
-            .fileImporter(isPresented: $picking, allowedContentTypes: Self.kinds, allowsMultipleSelection: true) { result in
+            .fileImporter(isPresented: $picking, allowedContentTypes: AttachedFile.pickerTypes, allowsMultipleSelection: true) { result in
                 if case let .success(urls) = result { add(urls) }
             }
         }
-
-        /// What the hub accepts: images, PDFs and plain text.
-        private static let kinds: [UTType] = [.png, .jpeg, .gif, .webP, .pdf, .plainText, .json, .commaSeparatedText,
-                                              UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap(\.self)
 
         /// The picked files read in (the hub checks the kinds again from their bytes); too many, too big or unreadable
         /// ones are skipped and said so.
         private func add(_ urls: [URL]) {
             guard let attachments else { return }
-            var problems: [String] = []
-            for url in urls {
-                guard attachments.wrappedValue.count < AttachedFile.limit else { problems.append("At most \(AttachedFile.limit) files"); break }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                guard let data = try? Data(contentsOf: url), !data.isEmpty else { problems.append("\(url.lastPathComponent) couldn't be read"); continue }
-                guard data.count <= AttachedFile.maxBytes else { problems.append("\(url.lastPathComponent) is over 5 MB"); continue }
-                let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                attachments.wrappedValue.append(AttachedFile(name: url.lastPathComponent, type: type, data: data))
-            }
+            let (files, problems) = AttachedFile.load(urls: urls, alreadyAttached: attachments.wrappedValue.count)
+            attachments.wrappedValue += files
             attachError = problems.isEmpty ? nil : problems.joined(separator: ". ") + "."
         }
 

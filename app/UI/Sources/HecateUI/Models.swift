@@ -284,9 +284,19 @@ public struct ChatMessage: Codable, Equatable, Sendable, Identifiable {
     public var from: String
     public var text: String
     public var detail: String?
+    /// Files he attached to this message (his messages only).
+    public var attachments: [ChatAttachment]?
 
     public var isOwner: Bool { from == "owner" }
     public var isStep: Bool { from == "step" }
+}
+
+/// A file he attached to a message to the orchestrator, as the hub lists it.
+public struct ChatAttachment: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var type: String
+    public var size: Int
 }
 
 public extension [ChatMessage] {

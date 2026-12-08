@@ -132,6 +132,49 @@ export function attachments(store: Store, taskId: string): AttachmentInfo[] {
   return (store.db.prepare("SELECT id, name, type, size, message_id, created_at FROM task_attachments WHERE task_id = ? ORDER BY created_at, rowid").all(taskId) as Row[]).map(info);
 }
 
+/** What a message to the orchestrator carries: each file's id (for GET /v1/attachments/:id), name, kind and size. */
+export interface ChatAttachmentInfo {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+}
+
+export function addChatAttachments(store: Store, messageId: string, list: NewAttachment[]): void {
+  const ins = store.db.prepare("INSERT INTO chat_attachments (id, message_id, name, type, size, data) VALUES (?, ?, ?, ?, ?, ?)");
+  for (const a of list) ins.run(randomUUID(), messageId, a.name, a.type, a.data.length, a.data);
+}
+
+/** The files of these messages of his, by message id. */
+export function chatAttachments(store: Store, messageIds: string[]): Map<string, ChatAttachmentInfo[]> {
+  const out = new Map<string, ChatAttachmentInfo[]>();
+  const q = store.db.prepare("SELECT id, name, type, size FROM chat_attachments WHERE message_id = ? ORDER BY created_at, rowid");
+  for (const m of messageIds) {
+    const rows = q.all(m) as Row[];
+    if (rows.length) out.set(m, rows.map((r) => ({ id: String(r.id), name: String(r.name), type: String(r.type), size: Number(r.size) })));
+  }
+  return out;
+}
+
+/**
+ * The files of a message of his that go with a task the orchestrator starts: `wanted` names some of them (400 for one
+ * the message doesn't have), none given means all. Copied into the task through the same table a task's own use.
+ */
+export function chooseChatFiles(store: Store, messageId: string | null, wanted: unknown): string[] {
+  const have = messageId ? (chatAttachments(store, [messageId]).get(messageId) ?? []).map((a) => a.name) : [];
+  if (wanted === undefined || wanted === null) return have;
+  if (!Array.isArray(wanted) || wanted.some((n) => typeof n !== "string")) fail(400, "attachments must be a list of file names");
+  const missing = (wanted as string[]).filter((n) => !have.includes(n));
+  if (missing.length) fail(400, `his message has no attachment named ${missing.join(", ")}`);
+  return wanted as string[];
+}
+
+export function copyChatAttachments(store: Store, messageId: string | null, taskId: string, names: string[]): void {
+  if (!messageId || !names.length) return;
+  const copy = store.db.prepare("INSERT INTO task_attachments (id, task_id, message_id, name, type, size, data) SELECT lower(hex(randomblob(16))), ?, NULL, name, type, size, data FROM chat_attachments WHERE message_id = ? AND name = ?");
+  for (const n of names) copy.run(taskId, messageId, n);
+}
+
 /** A retry starts with the same files. */
 export function copyAttachments(store: Store, fromTask: string, toTask: string): void {
   store.db
@@ -141,7 +184,7 @@ export function copyAttachments(store: Store, fromTask: string, toTask: string):
 
 /** One file's bytes, for his devices (GET /v1/attachments/:id). */
 export function attachmentBytes(store: Store, id: string): { type: string; data: Buffer } {
-  const r = (store.db.prepare("SELECT type, data FROM task_attachments WHERE id = ?").get(id) as Row | undefined) ?? fail(404, "no such attachment");
+  const r = ((store.db.prepare("SELECT type, data FROM task_attachments WHERE id = ?").get(id) ?? store.db.prepare("SELECT type, data FROM chat_attachments WHERE id = ?").get(id)) as Row | undefined) ?? fail(404, "no such attachment");
   return { type: String(r.type), data: Buffer.from(r.data as Uint8Array) };
 }
 

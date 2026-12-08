@@ -232,8 +232,8 @@ public final class HubStore {
     }
 
     /// Sends text to the orchestrator; false if the hub refused it (the text stays for him to send again).
-    public func say(_ text: String) async -> Bool {
-        await send("chat") { try await $0.say(text) }
+    public func say(_ text: String, attachments: [AttachedFile] = []) async -> Bool {
+        await send("chat") { try await $0.chat(text: text, attachments: attachments) }
     }
 
     /// A picture in a question, from the cache or the hub; nil when the hub can't give it.
