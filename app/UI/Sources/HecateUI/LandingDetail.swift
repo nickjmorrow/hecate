@@ -52,11 +52,18 @@ struct LandingDetailModel: Equatable {
     /// A name as shown: control, format and line-break characters written out, so a name can't hide what it says.
     static func plain(_ s: String) -> String {
         var out = ""
+        // Also the blanks that look like nothing (Hangul fillers, the blank Braille cell, every space but " "), and a literal
+        // backslash is doubled, so a name can't imitate an escape.
+        let blanks: Set<UInt32> = [0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800]
         for scalar in s.unicodeScalars {
+            if scalar == "\\" { out += "\\\\"; continue }
+            let hidden: Bool
             switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator: out += "\\u{" + String(scalar.value, radix: 16) + "}"
-            default: out.unicodeScalars.append(scalar)
+            case .control, .format, .lineSeparator, .paragraphSeparator: hidden = true
+            case .spaceSeparator: hidden = scalar != " "
+            default: hidden = scalar.properties.isDefaultIgnorableCodePoint || blanks.contains(scalar.value)
             }
+            if hidden { out += "\\u{" + String(scalar.value, radix: 16) + "}" } else { out.unicodeScalars.append(scalar) }
         }
         return out
     }
@@ -75,6 +82,22 @@ extension HubClient {
     func undoLanding(_ id: String) async throws {
         struct Out: Decodable { let taskId: String? }
         _ = try await send(request("POST", "/v1/landings/\(id)/undo", body: [:]), as: Out.self)
+    }
+}
+
+/// "See every file, and Undo" under a Landed row in the conversation, on the Mac and the iPhone: opens the landing's detail.
+struct LandingLink: View {
+    let landingId: String
+    @Environment(HubStore.self) private var store
+    @State private var open: LandingRef?
+
+    var body: some View {
+        Button("See every file, and Undo") { open = LandingRef(id: landingId) }
+            .buttonStyle(.plain)
+            .lookARole(.caption, .medium)
+            .foregroundStyle(ThemeColor.accent)
+            .accessibilityIdentifier("landing-link")
+            .sheet(item: $open) { LandingDetailSheetA(landingId: $0.id).environment(store) }
     }
 }
 

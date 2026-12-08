@@ -559,6 +559,7 @@ extension HubStore {
                 VStack(alignment: .leading, spacing: 4) {
                     PhoneToolRow(symbol: Self.noteSymbol(kind), title: title, detail: detail)
                     if kind == "task_done" || kind == "task_failed", let task = feed.event(id)?.taskId { openResult(task) }
+                    if let landing = feed.event(id).flatMap(Transcript.landingId) { LandingLink(landingId: landing).padding(.leading, 10) }
                 }
             }
         }
@@ -570,7 +571,7 @@ extension HubStore {
         private static func noteSymbol(_ kind: String) -> String {
             switch kind {
             case "task_stopped": "stop"
-            case "task_done": "checkmark"
+            case "task_done", "landed": "checkmark"
             case "ship_started", "ship_done": "shippingbox"
             default: "exclamationmark.triangle"
             }

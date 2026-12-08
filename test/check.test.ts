@@ -150,9 +150,89 @@ test("check files: any change to what runs the check, and any cut, reworded or s
     write("main_test.go", "package main\nfunc TestMain(m *testing.M) {\n\tos.Exit(0)\n}\n");
     assert.deepEqual(weakenedCheckFiles(before, s.project).sort(), [
       "main_test.go (new; 1 line that could skip or end the tests early)",
-      "tests/conftest.py (new; it decides what the check runs)",
+      "tests/conftest.py (new; it is test-runner config)",
       "tests/test_early.py (new; 1 line that could skip or end the tests early)",
     ]);
+  } finally {
+    s.done();
+  }
+});
+
+test("a new test file with an early exit or a skip, however it is spelled, is flagged; one that only tests is not (not every form can be caught)", () => {
+  const s = scratch();
+  try {
+    mkdirSync(join(s.project, "tests"), { recursive: true });
+    writeFileSync(join(s.project, "package.json"), '{"scripts":{"test":"node --test"}}\n');
+    const before = readCheckFiles(s.project, "npm test");
+    const forms: [string, string][] = [
+      ["process.exit", "process.exit(0);"],
+      ["process bracket", 'process["exit"](0);'],
+      ["process bracket single", "process['exit'](0);"],
+      ["destructured", "const { exit } = process;\nexit(0);"],
+      ["bare exit call", "  exit(0)"],
+      ["raise SystemExit", "raise SystemExit(0)"],
+      ["python quit", "quit()"],
+      ["python exit", "exit()"],
+      ["rust exit", "std::process::exit(0);"],
+      ["skip option object", "test('a', { skip: true }, () => {});"],
+      ["skip option compact", "it('a', {skip:true}, fn)"],
+      ["skip call", "describe.skip('a', () => {});"],
+      ["pytest mark", "@pytest.mark.skip(reason='x')"],
+      ["go skip", "t.Skip(\"no\")"],
+      ["go skipf", "t.Skipf(\"no %d\", 1)"],
+      ["go os.Exit", "os.Exit(0)"],
+      ["process.abort", "process.abort();"],
+      ["os.abort", "os.abort()"],
+      ["sys.exit", "sys.exit(0)"],
+    ];
+    for (const [name, text] of forms) {
+      writeFileSync(join(s.project, "tests", "new.test.ts"), `import x from 'x';\n${text}\n`);
+      assert.equal(weakenedCheckFiles(before, s.project).length, 1, name);
+    }
+    writeFileSync(join(s.project, "tests", "new.test.ts"), "test('adds', () => {\n  assert.equal(1 + 1, 2);\n  const exits = 3;\n});\n");
+    assert.deepEqual(weakenedCheckFiles(before, s.project), []);
+  } finally {
+    s.done();
+  }
+});
+
+test("ordinary new files ask nothing: a helper script the check doesn't name, a test helper with a return, a tsconfig, a package.json edit that leaves the test script alone; what can change what the check runs still asks", () => {
+  const s = scratch();
+  const p = (f: string) => join(s.project, f);
+  const write = (f: string, text: string) => writeFileSync(p(f), text);
+  const command = "npm test";
+  try {
+    for (const d of ["scripts", "tests"]) mkdirSync(p(d), { recursive: true });
+    write("package.json", '{"scripts":{"test":"node --test","lint":"eslint ."},"dependencies":{}}\n');
+    write("tests/a.test.ts", "assert.ok(1);\n");
+    const before = readCheckFiles(s.project, command);
+    // Nothing here changes what `npm test` runs.
+    write("scripts/helper.sh", "echo helping\n");
+    write("tsconfig.json", "{}\n");
+    write("tsconfig.build.json", "{}\n");
+    write("tests/helpers.ts", "export function pick(x: number) {\n  if (x) {\n    return x;\n  }\n  return 0;\n}\n");
+    write("package.json", '{"scripts":{"test":"node --test","lint":"eslint src"},"dependencies":{"left":"1.0.0"}}\n');
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), []);
+    // These do.
+    write("tests/conftest.py", "import pytest\n");
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), ["tests/conftest.py (new; it is test-runner config)"]);
+    rmSync(p("tests/conftest.py"));
+    write("package.json", '{"scripts":{"test":"true","lint":"eslint src"}}\n');
+    assert.deepEqual(weakenedCheckFiles(before, s.project, command), ["package.json (changed; it decides what the check runs)"]);
+    write("package.json", '{"scripts":{"test":"node --test"}}\n');
+    // A new file the check command itself names, and a new package.json that defines the script it runs.
+    write("scripts/gate.sh", "true\n");
+    assert.deepEqual(weakenedCheckFiles(before, s.project, "sh scripts/gate.sh && npm test"), ["scripts/gate.sh (new; the check command runs it)"]);
+    const bare = scratch();
+    try {
+      const none = readCheckFiles(bare.project, command);
+      writeFileSync(join(bare.project, "package.json"), '{"scripts":{"test":"true"}}\n');
+      assert.deepEqual(weakenedCheckFiles(none, bare.project, command), ["package.json (new; it defines a script the check runs)"]);
+      writeFileSync(join(bare.project, "package.json"), '{"scripts":{"lint":"x"}}\n');
+      assert.deepEqual(weakenedCheckFiles(none, bare.project, command), []);
+    } finally {
+      bare.done();
+    }
   } finally {
     s.done();
   }

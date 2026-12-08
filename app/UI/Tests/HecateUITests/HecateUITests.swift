@@ -511,7 +511,7 @@ let inboxJSON = """
 }
 
 @Test func theLandingDetailListsEveryFileAndWhyWritesOutHiddenCharactersAndOffersOneUndo() throws {
-    let json = #"{"id":"l1","title":"Pipeline","files":["a","b"],"undoneBy":null,"undoChatId":null,"note":"Landed without waiting for your OK, as your setting says. No check ran on this work; only the independent verifier read it. x","autoLanded":[{"file":".github/workflows/ci.yml","why":"runs on every push (CI workflow)"},{"file":"x‮y.sh","why":"executable\nfile"},{"file":"f3","why":"c"},{"file":"f4","why":"c"},{"file":"f5","why":"c"},{"file":"f6","why":"c"}]}"#
+    let json = #"{"id":"l1","title":"Pipeline","files":["a","b"],"undoneBy":null,"undoChatId":null,"note":"Landed without waiting for your OK, as your setting says. No check ran on this work; only the independent verifier read it. x","autoLanded":[{"file":".github/workflows/ci.yml","why":"runs on every push (CI workflow)"},{"file":"x\u202Ey.sh","why":"executable\nfile"},{"file":"f3","why":"c"},{"file":"f4","why":"c"},{"file":"f5","why":"c"},{"file":"f6","why":"c"}]}"#
     let m = LandingDetailModel(record: try HubJSON.decoder.decode(LandingRecord.self, from: Data(json.utf8)))
     #expect(m.lines.count == 6, "every file, not the first few")
     #expect(m.lines[0].file == ".github/workflows/ci.yml" && m.lines[0].why == "runs on every push (CI workflow)")
@@ -521,6 +521,31 @@ let inboxJSON = """
     #expect(m.canUndo && m.undoWords == "Undo this landing")
     let undone = LandingDetailModel(record: try HubJSON.decoder.decode(LandingRecord.self, from: Data(#"{"id":"l2","title":"T","files":[],"undoneBy":"l3","undoChatId":null,"note":null,"autoLanded":[]}"#.utf8)))
     #expect(!undone.canUndo && undone.undoWords == "Undone" && undone.noCheckLine == nil && undone.lines.isEmpty)
+}
+
+@Test func theLandingDetailWritesOutInvisibleLookAlikesAndDoublesABackslash() {
+    for (raw, written) in [("a\u{115F}b", "a\\u{115f}b"), ("a\u{1160}b", "a\\u{1160}b"), ("a\u{3164}b", "a\\u{3164}b"), ("a\u{FFA0}b", "a\\u{ffa0}b"),
+                           ("a\u{2800}b", "a\\u{2800}b"), ("a\u{00A0}b", "a\\u{a0}b"), ("a\u{200B}b", "a\\u{200b}b"), ("a\u{034F}b", "a\\u{34f}b")] {
+        #expect(LandingDetailModel.plain(raw) == written)
+    }
+    #expect(LandingDetailModel.plain("a\\u{a}b") == "a\\\\u{a}b", "a literal backslash is doubled")
+    #expect(LandingDetailModel.plain("a\\u{a}b") != LandingDetailModel.plain("a\nb"))
+    #expect(LandingDetailModel.plain("a b.yml") == "a b.yml")
+}
+
+@Test func aLandedEventIsARowInTheConversationThatOpensTheLanding() throws {
+    let landed = try HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":7,"at":"2026-12-08T10:00:00.000Z","kind":"landed","data":{"chatId":"c","landingId":"l1","note":"Landed without waiting for your OK, as your setting says. ci.yml: runs on every push (CI workflow)"}}"#.utf8))
+    let items = Transcript.items([landed])
+    #expect(items.count == 1)
+    guard case let .note(id, title, detail, kind) = items[0] else { Issue.record("not a note row"); return }
+    #expect(id == 7 && title == "Landed" && kind == "landed")
+    #expect(detail?.contains("ci.yml: runs on every push") == true && detail?.contains("Tap to see every file, and Undo.") == true)
+    #expect(Transcript.landingId(landed) == "l1", "the row opens this landing")
+    // A landed event with no landing to open has no tap line, and other events never open one.
+    let bare = try HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":8,"at":"2026-12-08T10:00:00.000Z","kind":"landed","data":{"chatId":"c"}}"#.utf8))
+    #expect(Transcript.landingId(bare) == nil)
+    guard case let .note(_, _, bareDetail, _) = Transcript.items([bare])[0] else { Issue.record("not a note row"); return }
+    #expect(bareDetail?.contains("Tap to see") != true)
 }
 
 @Test func decodesWhatWorkersWouldGetAndSaysTheFilterIsAHeuristic() throws {

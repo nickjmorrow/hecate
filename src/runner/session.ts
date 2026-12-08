@@ -1032,6 +1032,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       state.gitPrep = { base: step.base, conflicts: step.conflicts };
       if (task.gitStep.op === "catch_up") caughtUpTo = step.base;
       if (step.conflicts.length) prompt = gitStepPrompt(task.gitStep, step.base, step.conflicts, prompt);
+      // The merge (or revert) brought his own folder's files in: the check files as they now stand are the baseline, so a
+      // file that came from his folder is never taken for the agent's change (only what the agent does after this counts).
+      if (checkedBy) state.checkFiles = toPairs(readCheckFiles(project.path, checkedBy));
     }
     state.interrupted = false;
     await hub.setState(task.id, state);
@@ -1524,7 +1527,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
    */
   async function projectCheck(sessionId: string, baseline: { files: CheckFiles | null }, dir: string, notRun: string[]): Promise<{ ok: boolean; text: string; ms?: number; ran?: string } | null> {
     if (!baseline.files) return null;
-    const changed = weakenedCheckFiles(baseline.files, dir);
+    const changed = weakenedCheckFiles(baseline.files, dir, checkedBy);
     if (changed.length) {
       await hub.event({ ...base, sessionId, kind: "check_files_changed", data: { files: changed, text: changed.join("\n") } });
       const item = await hub.openItem({
@@ -1616,7 +1619,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   /** The project's check and the brief's acceptance command, as the worker tries to finish; the first failure. */
   async function doneCheck(): Promise<{ ok: boolean; text: string; ms?: number } | null> {
     // A check the worker has changed is not run here: the independent check asks him about it first.
-    if (checkBaseline.files && weakenedCheckFiles(checkBaseline.files, project.path).length) return null;
+    if (checkBaseline.files && weakenedCheckFiles(checkBaseline.files, project.path, checkedBy).length) return null;
     const from = checkStart;
     const before = new Set((from && (await changedFiles(s, project.path, from))) || []);
     try {

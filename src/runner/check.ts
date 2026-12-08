@@ -54,9 +54,9 @@ export const TEST_FILES = [
   "**/*_test.*",
   "**/test_*.py",
 ];
-/** Added test lines that would make the tests pass without testing: an early exit, a skip, a dead branch. */
+/** Added test lines that would make the tests pass without testing: an early exit (however spelled), a skip, a dead branch. Not every form can be caught. */
 const NEUTRALISES =
-  /\b(process\.exit|process\.abort|sys\.exit|os\._exit|os\.abort|os\.Exit)\b|^\s*exit\b|\.(skip|only|todo)\b|\b(xit|xdescribe|xtest)\s*\(|pytest\.mark\.(skip|xfail)|unittest\.skip|@(Skip|Disabled|Ignore)\b|\bif\s*\(?\s*(false|0|False)\s*\)?\s*[:{]|^\s*return\b/;
+  /\b(process\.exit|process\.abort|sys\.exit|os\._exit|os\.abort|os\.Exit)\b|^\s*exit\b|\.(skip|only|todo)\b|\b(xit|xdescribe|xtest)\s*\(|pytest\.mark\.(skip|xfail)|unittest\.skip|@(Skip|Disabled|Ignore)\b|\bif\s*\(?\s*(false|0|False)\s*\)?\s*[:{]|process\s*\[\s*["'`]exit["'`]\s*\]|\{[^}]*\bexit\b[^}]*\}\s*=\s*process\b|\bexit\s*\(|\bquit\s*\(|\braise\s+SystemExit\b|process::exit|\bSkip(?:f|Now)?\s*\(|\{\s*skip\s*:|\bskip\s*:\s*(?:true|["'`])/;
 const SKIP = ["node_modules", ".git", ".build", ".venv", "DerivedData"];
 const CHECK_TIMEOUT_MS = 15 * 60_000;
 const ENV_KEPT = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG"];
@@ -121,8 +121,53 @@ function insertedLines(old: string, now: string): string[] | null {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** The package.json scripts a check command runs: test and its hooks, and any `npm run x`, `yarn x`, `pnpm x`. */
+function scriptNames(command: string): string[] {
+  const names = new Set(["test", "pretest", "posttest"]);
+  for (const m of command.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:run(?:-script)?\s+)?([\w:.-]+)/g)) names.add(m[1]);
+  return [...names];
+}
+
+function scriptsOf(text: string, names: string[]): Record<string, unknown> | null {
+  try {
+    const scripts = (JSON.parse(text) as { scripts?: Record<string, unknown> })?.scripts ?? {};
+    return Object.fromEntries(names.map((n) => [n, scripts?.[n] ?? null]));
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a package.json changed in a script the check runs; one that can't be read counts as changed. */
+function packageScriptsChanged(old: string, now: string, command: string): boolean {
+  const names = scriptNames(command);
+  const a = scriptsOf(old, names);
+  const b = scriptsOf(now, names);
+  return a === null || b === null || JSON.stringify(a) !== JSON.stringify(b);
+}
+
+/** The build manifest each tool's check reads. */
+const MANIFESTS: [RegExp, RegExp][] = [
+  [/\bswift\b|\bxcodebuild\b/, /^Package\.swift$/],
+  [/\bcargo\b/, /^Cargo\.toml$/],
+  [/\bgo\b/, /^go\.mod$/],
+  [/\b(?:bundle|rake|rspec)\b/, /^Gemfile$/],
+  [/\bgradle\w*\b/, /^build\.gradle/],
+];
+
+/** Why a new file that matches RUN_FILES can change what the check runs, or null when it can't. */
+function newRunFileWhy(rel: string, text: string, command: string): string | null {
+  const base = rel.split("/").pop()!;
+  if (rel === "package.json") return scriptNames(command).some((n) => scriptsOf(text, [n])?.[n] != null) ? "it defines a script the check runs" : null;
+  if (/^(conftest\.py|pytest\.ini|\.mocharc.*|\.nycrc.*)$/.test(base) || /^(jest|vitest|playwright|cypress|karma)\.config\./.test(base)) return "it is test-runner config";
+  if (/^(pyproject\.toml|setup\.cfg|tox\.ini)$/.test(base) && /pytest/.test(text)) return "it configures pytest";
+  if (/^(Makefile|justfile)$/.test(base) && /\b(make|just)\b/.test(command)) return "the check runs it";
+  if (/^\.npmrc$/.test(base)) return "it decides how npm runs";
+  if (MANIFESTS.some(([tool, file]) => tool.test(command) && file.test(base))) return "it is the manifest of the tool the check runs";
+  return null;
+}
+
 /** Check files the worker deleted, changed, or (for tests) cut, reworded or added a skip or early exit to. */
-export function weakenedCheckFiles(before: CheckFiles, projectPath: string): string[] {
+export function weakenedCheckFiles(before: CheckFiles, projectPath: string, command = ""): string[] {
   const found: string[] = [];
   const current = (rel: string) => {
     try {
@@ -134,17 +179,32 @@ export function weakenedCheckFiles(before: CheckFiles, projectPath: string): str
   };
   for (const [rel, old] of before.run) {
     const now = current(rel);
-    if (now !== null && now !== old) found.push(`${rel} (changed; it decides what the check runs)`);
+    if (now === null || now === old) continue;
+    // package.json decides what the check runs only through the scripts the check command uses (test and the like).
+    if (rel === "package.json" && !packageScriptsChanged(old, now, command)) continue;
+    found.push(`${rel} (changed; it decides what the check runs)`);
   }
-  // Files that decide what the check runs, or tests, that weren't there before: a conftest.py or a test file that ends
-  // the run at once makes a check that "passes" with nothing tested. A new run file is flagged whatever it holds; every
-  // line of a new test file goes through the same test as lines added to an old one.
-  const newRun = [...read(projectPath, RUN_FILES).keys()].filter((rel) => !before.run.has(rel));
-  for (const rel of newRun) found.push(`${rel} (new; it decides what the check runs)`);
+  // Files that weren't there before. A new file is asked about only when it can change what the project's check command
+  // runs: a file the command names, test-runner config (conftest.py, pytest and jest-like config, .mocharc), the build
+  // manifest of the tool the command runs, a Makefile when it runs make, a package.json defining the script it runs. A new
+  // helper script the command doesn't name, a tsconfig and the like are not. A new test file is read line by line, as lines
+  // added to an old one are (an early exit, a skip), and a Go TestMain, which decides how the tests run, is flagged.
+  const nowRun = read(projectPath, RUN_FILES);
+  const newRun = [...nowRun.keys()].filter((rel) => !before.run.has(rel));
+  // Only a script the command runs counts: a path it merely names (a file it tests for, an output) is the work itself.
+  const named = namedFiles(projectPath, command).filter((f) => /\.(sh|bash|zsh|py|js|mjs|cjs|ts|mts|rb|pl|php|mk)$/i.test(f));
+  for (const rel of newRun) {
+    const why = named.includes(rel) ? "the check command runs it" : newRunFileWhy(rel, nowRun.get(rel)!, command);
+    if (why) found.push(`${rel} (new; ${why})`);
+  }
+  for (const rel of named) {
+    if (!before.run.has(rel) && !nowRun.has(rel)) found.push(`${rel} (new; the check command runs it)`);
+  }
   for (const [rel, text] of read(projectPath, TEST_FILES)) {
     if (before.tests.has(rel) || before.run.has(rel) || newRun.includes(rel)) continue;
     const suspect = text.split("\n").filter((l) => NEUTRALISES.test(l)).length;
     if (suspect) found.push(`${rel} (new; ${plural(suspect, "line")} that could skip or end the tests early)`);
+    else if (/\bfunc\s+TestMain\s*\(/.test(text)) found.push(`${rel} (new; a TestMain decides how the tests run)`);
   }
   for (const [rel, old] of before.tests) {
     const now = current(rel);

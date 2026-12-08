@@ -31,10 +31,20 @@ export function landsAutomatically(job: { riskyAuto: boolean; unrun: string | nu
   return job.riskyAuto && job.unrun === null && !fileAlwaysWaits(w);
 }
 
+/** Characters a name could hide behind: invisible or look-alike blanks. */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\u115F\u1160\u3164\uFFA0\u2800]/u;
+
 /** A file name or reason as shown in a line of text: control and format characters and line breaks written out, and cut at `max`. */
 export function plain(s: string, max: number): string {
-  // By code point: a control character outside the first plane is written out as one escape, and a cut never lands inside a surrogate pair.
-  const out = Array.from(s, (ch) => (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(ch) ? `\\u${ch.codePointAt(0)! > 0xffff ? `{${ch.codePointAt(0)!.toString(16)}}` : ch.charCodeAt(0).toString(16).padStart(4, "0")}` : ch));
+  // By code point: a character that can't be seen (control, format, line breaks, default-ignorable ones such as the
+  // Hangul fillers and the blank Braille cell, spaces other than " ") is written out as an escape, a literal backslash
+  // as two (so a name can't imitate an escape), and a cut never lands inside a surrogate pair.
+  const out = Array.from(s, (ch) => {
+    if (ch === "\\") return "\\\\";
+    if (ch === " " || !HIDDEN.test(ch)) return ch;
+    const cp = ch.codePointAt(0)!;
+    return `\\u${cp > 0xffff ? `{${cp.toString(16)}}` : cp.toString(16).padStart(4, "0")}`;
+  });
   if (out.reduce((n, p) => n + p.length, 0) <= max) return out.join("");
   let len = 0;
   const kept: string[] = [];

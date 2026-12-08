@@ -22,7 +22,7 @@ import { removeCopy } from "../src/runner/selfrepo.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { ALWAYS_WAITS, alwaysWaitsText, fileAlwaysWaits, landsAutomatically, plain, type AlwaysWaits } from "../src/runner/landwaits.ts";
 import { autoLandedNote, ensureRiskyLanding, riskyLanding } from "../src/hub/landing.ts";
-import { autoLandedUnseen, shipWarning } from "../src/hub/ship.ts";
+import { autoLandedUnseen, requestShip, shipWarning, unconfirmed } from "../src/hub/ship.ts";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
 import { DEFAULTS } from "../src/hub/config.ts";
@@ -2184,6 +2184,35 @@ test("a catch-up turn classifies its check against his new tip: a marker that ca
   }
 });
 
+test("a catch-up that brings in a file from his own folder that decides what the check runs asks nothing: the baseline is his new tip", { timeout: 900_000 }, async () => {
+  const t = await setup("catchconftest");
+  try {
+    mkdirSync(join(t.dir, "scripts"), { recursive: true });
+    writeFileSync(join(t.dir, "scripts", "guard.sh"), "test ! -f BAD.md\n");
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a guard");
+    assert.equal((await t.h.app("PUT", "/v1/projects/catchconftest", { name: "Demo catchconftest", path: t.dir, checkCommand: "sh scripts/guard.sh" })).status, 200);
+    const b = await t.chat("Waits");
+    t.setBusy("held by the test");
+    await t.build(b.id, "B", "b.md");
+    await t.waitChat(b.id, (c: any) => c.state === "ready", 300_000);
+    // Meanwhile his folder gets a conftest.py (a file that decides what a Python check runs).
+    mkdirSync(join(t.dir, "tests"), { recursive: true });
+    writeFileSync(join(t.dir, "tests", "conftest.py"), "import pytest\n");
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a conftest");
+    t.setBusy(null);
+    await t.waitState(b.id, ["landed"], 400_000);
+    const ev = await t.events();
+    assert.ok(ev.some((e) => e.kind === "task_queued" && /This is a catch-up turn/.test(e.data.brief)), "a catch-up turn ran");
+    assert.equal(ev.some((e) => e.kind === "check_files_changed"), false, "his own file was not taken for the agent's change");
+    assert.equal((await t.h.app("GET", "/v1/inbox")).body.some((i: any) => /files that check its work/.test(i.title)), false);
+    assert.equal(existsSync(join(t.dir, "b.md")), true);
+  } finally {
+    await t.stop();
+  }
+});
+
 test("a check with a part that can run: the part runs and a failure is sent back, not held; when it passes the chat is held for the part that could not run", { timeout: 900_000 }, async () => {
   const t = await swiftProject("swiftmixed", "test ! -f BAD.md && swift test", { check: true });
   try {
@@ -2579,6 +2608,13 @@ test("a landing's note is safe to show: line breaks and control characters in a 
   assert.equal(plain("a\u{e0041}b", 50), "a\\u{e0041}b");
   assert.equal(plain("\u{1f600}".repeat(5), 4), "\u{1f600}…");
   assert.doesNotMatch(plain("\u{1f600}".repeat(5), 5), /[\ud800-\udbff](?![\udc00-\udfff])/);
+  // Invisible look-alikes are written out, and a backslash is doubled so a name can't imitate an escape.
+  for (const [ch, esc] of [["\u115f", "\\u115f"], ["\u1160", "\\u1160"], ["\u3164", "\\u3164"], ["\uffa0", "\\uffa0"], ["\u2800", "\\u2800"], ["\u00a0", "\\u00a0"], ["\u200b", "\\u200b"], ["\u034f", "\\u034f"]]) {
+    assert.equal(plain(`a${ch}b`, 50), `a${esc}b`, esc);
+  }
+  assert.equal(plain("a\\u000ab", 50), "a\\\\u000ab", "a literal backslash is doubled");
+  assert.notEqual(plain("a\\u000ab", 50), plain("a\nb", 50), "an escape can't be imitated");
+  assert.equal(plain("a b", 50), "a b", "an ordinary space stays");
   // Plainly said when no check ran.
   assert.match(autoLandedNote([{ file: "ci.yml", why: "CI" }], false)!, /No check ran on this work; only the independent verifier read it\. ci\.yml: CI/);
   assert.doesNotMatch(autoLandedNote([{ file: "ci.yml", why: "CI" }], true)!, /No check ran/);
@@ -2738,13 +2774,23 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
     const row = (await t.landings()).landings[0];
     assert.deepEqual(row.autoLanded.map((x: any) => x.file).sort(), [".github/workflows/ci.yml", "scripts/release.sh"]);
     assert.match(row.note, /scripts\/release\.sh: /);
-    assert.match(row.note, /No check ran/, "a new file the check runs was let through, so the check's pass doesn't count");
+    assert.doesNotMatch(row.note, /No check ran/, "the check ran: a new script the check doesn't name asks nothing");
     const unseen = autoLandedUnseen(t.h.store, "riskyrecipe").map((w) => w.file).sort();
     assert.deepEqual(unseen, [".github/workflows/ci.yml", "scripts/release.sh"]);
     assert.ok((await shipWarning(t.h.store, task)).some((w) => w.file === "scripts/release.sh" && /ship by hand once/.test(w.why)), "Ship shows them to confirm");
-    // A ship he pressed himself after the landing is the mark: nothing is unseen after it.
-    t.h.store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan, created_at) VALUES ('s1', ?, 'riskyrecipe', 'button', '[]', strftime('%Y-%m-%dT%H:%M:%fZ','now', '+1 minute'))").run(task);
-    assert.deepEqual(autoLandedUnseen(t.h.store, "riskyrecipe"), []);
+    // He presses Ship and confirms what the warning listed. A second landing is reported between that warning and the
+    // ship's insert: it was not in what he confirmed, so it stays unseen (the mark is the landing ids, not the time).
+    const confirmedFiles = (await shipWarning(t.h.store, task)).map((w) => w.file);
+    const { why, landings } = await unconfirmed(t.h.store, task, confirmedFiles);
+    assert.equal(why, null, "everything listed was confirmed");
+    assert.equal(landings.length, 1, "the one landing he was shown");
+    const other = await t.chat("Lands during the confirmation");
+    t.h.store.db
+      .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES ('late', 'riskyrecipe', ?, ?, 'late', ?, ?, ?, 'main', '[]', ?, 1)")
+      .run(other.id, task, "e".repeat(40), "f".repeat(40), "a".repeat(40), JSON.stringify([{ file: "late.yml", why: "runs on every push (CI workflow)" }]));
+    requestShip(t.h.store, task, "button", confirmedFiles, {}, landings);
+    assert.deepEqual(autoLandedUnseen(t.h.store, "riskyrecipe").map((w) => w.file), ["late.yml"], "only the landing reported after the warning is still unseen");
+    assert.ok((await shipWarning(t.h.store, task)).some((w) => w.file === "late.yml"), "so auto-ship still refuses and Ship still shows it");
   } finally {
     await t.stop();
   }
