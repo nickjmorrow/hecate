@@ -95,7 +95,7 @@
              "files":[{"path":"src/settings/theme.ts","added":46,"removed":6,"outsideOwned":false},
                       {"path":"README.md","added":3,"removed":2,"outsideOwned":true}],
              "diff":{"base":"0a1b2c3","truncated":false,"text":"diff --git a/src/settings/theme.ts b/src/settings/theme.ts\\n--- a/src/settings/theme.ts\\n+++ b/src/settings/theme.ts\\n@@ -12,3 +12,6 @@ export type ThemeMode\\n const STORAGE_KEY = 'kiln.theme';\\n-export function loadTheme() { return 'light'; }\\n+export function loadTheme(): ThemeMode {\\n+  const saved = window.localStorage.getItem(STORAGE_KEY);\\n+  return saved === 'dark' ? 'dark' : 'light';\\n+}\\n"},
-             "screenshots":[]\(comments)}
+             "screenshots":[]\(comments)\(sent ? ",\"sentBackTo\":\"t2\"" : "")}
             """
         }
         let sentResult = try HubJSON.decoder.decode(TaskResult.self, from: Data(json(sent: true).utf8))
@@ -109,14 +109,9 @@
             else { Issue.record("no image for \(name)"); return }
             try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
         }
-        // A reload: nothing sent from this page; the sent state comes from the comments the hub holds and its graph.
-        let reloadGraph = try HubJSON.decoder.decode(Graph.self, from: Data("""
-        {"requests":[],"unprompted":[],"yours":[{"id":"t2","projectId":"kiln","project":"Kiln","objective":"Add a dark mode toggle","origin":"you",
-          "createdAt":"\(threeHoursAgo)","ended":false,"round":1,"stages":[],"costUsd":0}]}
-        """.utf8))
         for (suffix, compact, size) in [("mac", false, CGSize(width: 900, height: 1500)), ("iphone", true, CGSize(width: 393, height: 1500))] {
             // After sending.
-            let after = ResultModel(result: sentResult, ships: [], holdKey: "render", graph: reloadGraph)
+            let after = ResultModel(result: sentResult, ships: [], holdKey: "render")
             try png(TaskResultPage(taskId: "t1", compact: compact, model: after, scrolls: false), "sent-\(suffix)", size)
             // Before sending: two comments written.
             let before = ResultModel(result: freshResult, ships: [], holdKey: "render")
@@ -129,7 +124,7 @@
             try png(TaskResultPage(taskId: "t1", compact: compact, model: failed, scrolls: false), "failed-\(suffix)", size)
         }
         // The iPhone page as the app shows it (the diff scrolls sideways, which an image renderer cannot draw).
-        for (name, model) in [("sent-iphone-hosted", ResultModel(result: sentResult, ships: [], holdKey: "render", graph: reloadGraph)),
+        for (name, model) in [("sent-iphone-hosted", ResultModel(result: sentResult, ships: [], holdKey: "render")),
                               ("before-iphone-hosted", ResultModel(result: freshResult, ships: [], holdKey: "render"))] {
             if name.hasPrefix("before") {
                 model.addDraft(.line(line(14)), "Name this constant")

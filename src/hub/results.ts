@@ -4,7 +4,7 @@ import type { HubEvent } from "../shared/types.ts";
 import { derive, runnerOnline } from "./board.ts";
 import { HttpError, type Store } from "./db.ts";
 import type { Role } from "./config.ts";
-import { listComments, proofRoutes, type Screenshot } from "./proof.ts";
+import { listComments, proofRoutes, sentBackTo, type Screenshot } from "./proof.ts";
 
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
 type Row = Record<string, unknown>;
@@ -95,6 +95,8 @@ export function taskResult(store: Store, taskId: string) {
     screenshots: (result?.screenshots ?? []) as Screenshot[],
     screenshotNote: result?.screenshotNote ?? null,
     comments: listComments(store, taskId),
+    // The new task his latest send back started (for "Open it"); null when none, or sent before the hub kept the link.
+    sentBackTo: sentBackTo(store, taskId),
   };
 }
 

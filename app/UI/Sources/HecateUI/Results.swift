@@ -78,6 +78,8 @@ public struct TaskResult: Decodable, Equatable, Sendable {
     public var screenshotNote: String?
     /// What he already sent back on this task.
     public var comments: [SentComment]
+    /// The new task his latest send back started; nil when he has not sent it back, or did before the hub kept the link.
+    public var sentBackTo: String?
 
     /// A picture the hub holds, with the name it was given.
     public struct Screenshot: Decodable, Equatable, Sendable, Identifiable {
@@ -103,7 +105,7 @@ public struct TaskResult: Decodable, Equatable, Sendable {
         private enum Keys: String, CodingKey { case picture, name }
     }
 
-    enum CodingKeys: String, CodingKey { case task, verdict, checks, files, diff, screenshots, screenshotNote, comments }
+    enum CodingKeys: String, CodingKey { case task, verdict, checks, files, diff, screenshots, screenshotNote, comments, sentBackTo }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -115,6 +117,7 @@ public struct TaskResult: Decodable, Equatable, Sendable {
         screenshots = try c.decodeIfPresent([Screenshot].self, forKey: .screenshots) ?? []
         screenshotNote = try c.decodeIfPresent(String.self, forKey: .screenshotNote)
         comments = try c.decodeIfPresent([SentComment].self, forKey: .comments) ?? []
+        sentBackTo = try c.decodeIfPresent(String.self, forKey: .sentBackTo)
     }
 
     /// The totals over the files that have counts.
@@ -518,22 +521,11 @@ final class ResultModel {
     @ObservationIgnored var composerWantsFocus = false
     var composerText = "" { didSet { syncHold() } }
     private(set) var sent: SendBack.Result?
-    /// The task a send back started, found again after a reload (the hub does not store the link; see `sentTask(in:for:)`).
-    private(set) var foundSentTaskId: String?
     /// Whether this task was sent back: from this page just now, or, after a reload, because the hub holds comments he
     /// sent on it (the hub stores a comment only when a send back goes through).
     var wasSentBack: Bool { sent != nil || !(result?.comments.isEmpty ?? true) }
-    /// The new task to open, when it is known.
-    var sentTaskId: String? { sent?.taskId ?? foundSentTaskId }
-
-    /// The task a send back started: the hub writes the comments and the new task in one step, so it is the task of the
-    /// same project made within seconds of the comments, other than this one.
-    static func sentTask(in graph: Graph, for result: TaskResult) -> String? {
-        guard let at = result.comments.compactMap(\.createdAt).min() else { return nil }
-        let all = graph.requests.flatMap(\.tasks) + graph.unprompted + graph.yours
-        let near = all.filter { $0.projectId == result.task.projectId && $0.id != result.task.id && abs($0.createdAt.timeIntervalSince(at)) <= 10 }
-        return near.min { abs($0.createdAt.timeIntervalSince(at)) < abs($1.createdAt.timeIntervalSince(at)) }?.id
-    }
+    /// The new task to open: the one just started from this page, or the hub's `sentBackTo` after a reload.
+    var sentTaskId: String? { sent?.taskId ?? result?.sentBackTo }
     private(set) var sendError: String?
     private(set) var sending = false
     /// What an automatic reload is held by while any of this exists (AppActivity), so it never drops it.
@@ -542,9 +534,8 @@ final class ResultModel {
     init(holdKey: String = "result") { self.holdKey = holdKey }
 
     /// A model already holding a result, for rendering the page from fixtures.
-    init(result: TaskResult, ships: [Ship], holdKey: String = "result", sent: SendBack.Result? = nil, sendError: String? = nil, graph: Graph? = nil) {
+    init(result: TaskResult, ships: [Ship], holdKey: String = "result", sent: SendBack.Result? = nil, sendError: String? = nil) {
         self.holdKey = holdKey
-        foundSentTaskId = graph.flatMap { Self.sentTask(in: $0, for: result) }
         self.sent = sent
         self.sendError = sendError
         self.result = result
@@ -641,9 +632,6 @@ final class ResultModel {
             loadError = nil
         } catch {
             loadError = error.plainWords
-        }
-        if let r = result, !r.comments.isEmpty, sent == nil, foundSentTaskId == nil, let graph = try? await client.graph() {
-            foundSentTaskId = Self.sentTask(in: graph, for: r)
         }
         if let s = try? await client.shipsAndWarning(task: id) {
             ships = s.ships

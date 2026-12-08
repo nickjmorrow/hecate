@@ -139,6 +139,12 @@ export function storeShots(store: Store, dir: string): { screenshots: Screenshot
   }
 }
 
+/** The task his latest send back started, or null (nothing sent, or sent before the hub kept the link). */
+export function sentBackTo(store: Store, taskId: string): string | null {
+  const r = store.db.prepare("SELECT sent_task_id FROM task_comments WHERE task_id = ? AND sent_task_id IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1").get(taskId) as Row | undefined;
+  return r?.sent_task_id == null ? null : String(r.sent_task_id);
+}
+
 export function listComments(store: Store, taskId: string): Comment[] {
   const rows = store.db.prepare("SELECT * FROM task_comments WHERE task_id = ? ORDER BY created_at, rowid").all(taskId) as Row[];
   return rows.map((r) => ({
@@ -192,6 +198,9 @@ export function commentsBrief(comments: Asked[], names: Map<string, string>): st
 
 export function proofRoutes(route: RouteFn, store: Store): void {
   store.db.exec(SCHEMA);
+  // The task a send back started, kept on each comment of that send (older rows have none).
+  const cols = store.db.prepare("PRAGMA table_info(task_comments)").all() as Row[];
+  if (!cols.some((c) => c.name === "sent_task_id")) store.db.exec("ALTER TABLE task_comments ADD COLUMN sent_task_id TEXT");
 
   route("GET", "/v1/projects/:id/proof", ["app", "runner"], (_r, _b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
@@ -230,10 +239,10 @@ export function proofRoutes(route: RouteFn, store: Store): void {
     if (brief.length > BRIEF_MAX) fail(400, `the brief with these comments is over ${BRIEF_MAX} characters`);
     const round = Number((store.db.prepare("SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND kind = 'task_result'").get(task.id) as Row).n);
     return store.tx(() => {
-      const ins = store.db.prepare("INSERT INTO task_comments (id, task_id, round, on_kind, file, line, side, picture, text, sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)");
-      for (const c of asked) ins.run(randomUUID(), task.id, round, c.on, c.file, c.line, c.side, c.picture, c.text);
       // The same as a retry: the task's own model, and an orchestrator task stays its own and with its request.
       const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief, spec: task.spec, model: task.model });
+      const ins = store.db.prepare("INSERT INTO task_comments (id, task_id, round, on_kind, file, line, side, picture, text, sent, sent_task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)");
+      for (const c of asked) ins.run(randomUUID(), task.id, round, c.on, c.file, c.line, c.side, c.picture, c.text, again.id);
       store.db.prepare("UPDATE tasks SET origin = (SELECT origin FROM tasks WHERE id = ?), request_id = (SELECT request_id FROM tasks WHERE id = ?) WHERE id = ?").run(task.id, task.id, again.id);
       return { taskId: again.id, comments: asked.length };
     });
