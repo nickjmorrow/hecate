@@ -3,6 +3,7 @@
 #if os(macOS)
     import AppKit
     import Foundation
+    import SharedUI
     import SwiftUI
     import Testing
     @testable import HecateUI
@@ -54,7 +55,7 @@
         // than the card and a draft and a comment already sent.
         var wide = result
         wide.diff?.text += "+  const longLine = '" + String(repeating: "abcdefghij", count: 40) + "';\n"
-        for (name, compact, size) in [("hosted-mac", false, CGSize(width: 900, height: 2600)), ("hosted-iphone", true, CGSize(width: 393, height: 3000))] {
+        for (name, compact, size) in [("hosted-mac", false, CGSize(width: 900, height: 2600)), ("hosted-iphone", true, CGSize(width: 393, height: 1700))] {
             let model = ResultModel(result: wide, ships: shipList, holdKey: "render")
             model.addDraft(.line(LineKey(file: "src/settings/theme.ts", line: 14, side: "new")), "Name this constant")
             let h = NSHostingView(rootView: TaskResultPage(taskId: "t1", compact: compact, model: model)
@@ -145,8 +146,20 @@
         let none = ResultModel(result: freshResult, ships: [], holdKey: "render")
         let broken = ResultModel(result: freshResult, ships: [], holdKey: "render", sendError: "Couldn't send back: Kiln worker is offline.")
         broken.addDraft(.line(line(14)), "Name this constant")
-        try png(SendBackNote(model: withComments, taskId: "t1", project: "Kiln").frame(width: 400), "sendbox-comments", CGSize(width: 400, height: 220))
-        try png(SendBackNote(model: none, taskId: "t1", project: "Kiln").frame(width: 400), "sendbox-empty", CGSize(width: 400, height: 220))
-        try png(SendBackNote(model: broken, taskId: "t1", project: "Kiln").frame(width: 400), "sendbox-failed", CGSize(width: 400, height: 240))
+        try hosted(SendBackNote(model: withComments, taskId: "t1", project: "Kiln").frame(width: 776).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 776, height: 210), "sendbox-comments", dir)
+        try hosted(SendBackNote(model: none, taskId: "t1", project: "Kiln").frame(width: 776).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 776, height: 210), "sendbox-empty", dir)
+        // The page in its fresh state (Send back and Ship, nothing sent): what the Result design shows.
+        let freshModel = { ResultModel(result: freshResult, ships: [], holdKey: "render") }
+        for (suffix, compact, size) in [("mac", false, CGSize(width: 900, height: 1500)), ("iphone", true, CGSize(width: 393, height: 1500))] {
+            try png(TaskResultPage(taskId: "t1", compact: compact, model: freshModel(), scrolls: false), "fresh-\(suffix)", size)
+        }
+        let hostedFresh = NSHostingView(rootView: TaskResultPage(taskId: "t1", compact: true, model: freshModel()).environment(HubStore(board: nil, inbox: [])))
+        hostedFresh.frame = CGRect(origin: .zero, size: CGSize(width: 393, height: 1100))
+        for _ in 0..<5 { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)); hostedFresh.layoutSubtreeIfNeeded() }
+        if let rep = hostedFresh.bitmapImageRepForCachingDisplay(in: hostedFresh.bounds) {
+            hostedFresh.cacheDisplay(in: hostedFresh.bounds, to: rep)
+            if let data = rep.representation(using: .png, properties: [:]) { try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("fresh-iphone-hosted.png")) }
+        }
+        try hosted(SendBackNote(model: broken, taskId: "t1", project: "Kiln").frame(width: 776).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 776, height: 230), "sendbox-failed", dir)
     }
 #endif

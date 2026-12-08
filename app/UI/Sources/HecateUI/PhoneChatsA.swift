@@ -412,7 +412,7 @@ enum PhoneChatLine {
         @Environment(HubStore.self) private var store
         @Environment(\.tabIsVisible) private var tabIsVisible
         let projectID: String
-        @State private var feed = ConversationFeed()
+        @State private var feed: ConversationFeed
         private var draft: Binding<String> {
             Binding(get: { store.drafts[projectID] ?? "" }, set: { text in
                 store.drafts[projectID] = text.isEmpty ? nil : text
@@ -422,6 +422,12 @@ enum PhoneChatLine {
         }
         /// Set when the draft holds a message the agent never read (the task stopped first).
         private var returned: Bool { store.returnedWarnings.contains(projectID) }
+
+        /// `feed` is for the render test: a conversation already read.
+        init(projectID: String, feed: ConversationFeed = ConversationFeed()) {
+            self.projectID = projectID
+            _feed = State(initialValue: feed)
+        }
 
         var body: some View {
             Group {
