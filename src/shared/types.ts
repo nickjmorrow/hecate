@@ -268,6 +268,21 @@ export interface ShipRun {
   /** The recipe's passEnv and allowEmails. */
   passEnv?: string[];
   allowEmails?: string[];
+  /**
+   * The project's .git as he last approved it (name and hash of each setting and hook), or false when it never was.
+   * The runner reads .git again before the first step and refuses when it differs. Left out: not checked (tests).
+   */
+  gitBaseline?: [string, string][] | null | false;
+  /**
+   * The files of the Ship warning he confirmed for this ship (the warned names, as the warning listed them). A push
+   * that holds a warning-level match in a file not in this list is refused by the runner. Left out: none confirmed.
+   */
+  confirmed?: string[];
+  /**
+   * What each confirmed file held when he confirmed it, hashed, by file ("file:<sha-256>" for a changed file, a hash
+   * per warned match otherwise). The runner refuses when a file or a warning's value differs. Left out: names only.
+   */
+  confirmedDigests?: Record<string, string[]>;
 }
 
 export const SCHEDULE_REPEATS = ["once", "daily", "weekdays", "weekly", "hours"] as const;

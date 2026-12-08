@@ -2,16 +2,20 @@
 // install, deploy, push) on his Ship button, or on its own when he turned auto-ship on (off by default). Recipes are
 // data he reads and edits in the app; no worker can write one. The runner runs the steps (src/runner/ship.ts) and
 // refuses a push to a public repo when the privacy check hits; this file keeps the record of each run.
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { HttpError, type Store } from "./db.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
 import { SAFE_GIT } from "../runner/check.ts";
-import { gitMetaChanged, gitMetaSnapshot, passEnvRefused, recipeFiles, riskyChanges, scrub, type RiskyFile } from "../runner/ship.ts";
+import { hitKey } from "../runner/ship-rules.ts";
+import { gitMetaChanged, gitMetaSnapshot, passEnvRefused, recipeFiles, riskyChanges, gitLocation, scanCommit, scanLocalOutgoing, scrub, unreadableInclude, type RiskyFile } from "../runner/ship.ts";
 
 export { recipeFiles };
 import type { Role } from "./config.ts";
 import type { Ship, ShipRecipe, ShipRun, ShipState, ShipStep } from "../shared/types.ts";
+
+const run = promisify(execFile);
 
 export const MAX_STEPS = 12;
 export const MAX_COMMAND = 500;
@@ -24,7 +28,7 @@ const MAX_NOTE = 1500;
 
 /** The first recipe for Hecate's own repo: bring the task's branch in, check everything, build the Mac app. */
 export const OWN_RECIPE = [
-  'git merge-base --is-ancestor "$HECATE_COMMIT" HEAD || git merge --ff-only "$HECATE_BRANCH"',
+  'git merge-base --is-ancestor "$HECATE_COMMIT" HEAD || git merge --ff-only "$HECATE_COMMIT"',
   "npm test",
   "app/scripts/check",
   "app/scripts/build-mac.sh",
@@ -173,39 +177,114 @@ export function cannotShip(store: Store, taskId: string): string | null {
 }
 
 /** Queues a ship of the task with the project's recipe as it is now. */
-export function requestShip(store: Store, taskId: string, trigger: Ship["trigger"]): Ship {
+export function requestShip(store: Store, taskId: string, trigger: Ship["trigger"], confirmed: string[] = [], digests: Record<string, string[]> = {}): Ship {
   return store.tx(() => {
     const why = cannotShip(store, taskId);
     if (why) fail(why === "no such task" ? 404 : 409, why);
     const task = store.task(taskId)!;
     const id = randomUUID();
-    store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan) VALUES (?, ?, ?, ?, ?)").run(id, taskId, task.projectId, trigger, JSON.stringify(recipe(store, task.projectId).steps));
+    store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan, confirmed) VALUES (?, ?, ?, ?, ?, ?)").run(id, taskId, task.projectId, trigger, JSON.stringify(recipe(store, task.projectId).steps), JSON.stringify({ files: confirmed, digests }));
     return ship(store, id)!;
   });
 }
 
-/** The git mode (100644, 100755, 120000) of each file in a commit, read once; null when it can't be read. */
-function modes(path: string, commit: string, files: string[]): (file: string) => string | null {
-  if (!/^[0-9a-f]{7,64}$/.test(commit) || !files.length) return () => null;
+/** What a commit holds of some files: each one's git mode (100644, 100755, 120000) and blob name; null when it can't be read. */
+interface Tree {
+  mode: (file: string) => string | null;
+  /** The blob name of a file in the commit, "gone" when the commit doesn't have it, null when the tree wasn't read. */
+  blob: (file: string) => string | null;
+}
+
+async function modes(path: string, commit: string, files: string[]): Promise<Tree> {
+  const none: Tree = { mode: () => null, blob: () => null };
+  if (!/^[0-9a-f]{7,64}$/.test(commit) || !files.length) return none;
   let out = "";
   try {
-    out = execFileSync("git", [...SAFE_GIT, "ls-tree", "-z", commit, "--", ...files.slice(0, 500)], {
-      cwd: path,
-      encoding: "utf8",
-      timeout: 10_000,
-      maxBuffer: 4 << 20,
-      stdio: ["ignore", "pipe", "ignore"],
-      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
-    });
+    out = (
+      await run("git", [...SAFE_GIT, "ls-tree", "-z", commit, "--", ...files.slice(0, 500)], {
+        cwd: path,
+        encoding: "utf8",
+        timeout: 3000,
+        maxBuffer: 4 << 20,
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+      })
+    ).stdout;
   } catch {
-    return () => null;
+    return none;
   }
-  const map = new Map<string, string>();
+  const map = new Map<string, [string, string]>();
   for (const e of out.split("\0")) {
-    const m = e.match(/^(\d{6}) \w+ [0-9a-f]+\t(.+)$/s);
-    if (m) map.set(m[2], m[1]);
+    const m = e.match(/^(\d{6}) \w+ ([0-9a-f]+)\t(.+)$/s);
+    if (m) map.set(m[3], [m[1], m[2]]);
   }
-  return (f) => map.get(f) ?? null;
+  const listed = new Set(files.slice(0, 500));
+  return { mode: (f) => map.get(f)?.[0] ?? null, blob: (f) => map.get(f)?.[1] ?? (listed.has(f) ? "gone" : null) };
+}
+
+/** What a scan found that only warns, by what the scan covered: it changes only with the refs, the commit and the allowed addresses. */
+const scanCache = new Map<string, RiskyFile[]>();
+
+/** Auto-ships in flight (they run after the reply that started them); tests wait on them. */
+const autoShips = new Set<Promise<unknown>>();
+
+/** Runs an auto-ship after the reply that started it: errors (a button ship that got there first is a 409) are not the reply's. */
+export function trackAutoShip(p: Promise<unknown>): void {
+  const t: Promise<unknown> = p
+    .catch((e) => {
+      if (!(e instanceof HttpError)) console.error("auto-ship failed:", e instanceof Error ? e.message : e);
+    })
+    .finally(() => autoShips.delete(t));
+  autoShips.add(t);
+}
+
+/** Resolves when every auto-ship started so far has finished (tests). */
+export async function settleAutoShips(): Promise<void> {
+  while (autoShips.size) await Promise.all([...autoShips]);
+}
+
+const scanMs = () => Number(process.env.HECATE_SHIP_SCAN_MS) || undefined;
+
+/**
+ * What only warns in what a push could send, for the Ship warning: found by the scan (off the hub's thread, with a
+ * timeout) of the commits and ref names the project's remote-tracking refs say aren't pushed (the runner asks the
+ * remotes themselves). When git can't safely be run in the project (a file under .git that isn't a regular file) it is
+ * the task's commit alone, read without running git there. Anything the scan can't finish is a warning too: nothing
+ * fails open.
+ */
+async function outgoingWarning(path: string, commit: string, allowEmails: string[], blocked: boolean): Promise<RiskyFile[]> {
+  if (!/^[0-9a-f]{7,64}$/.test(commit)) return [];
+  const loc = gitLocation(path);
+  if (loc === null) return [];
+  const couldnt = (why: string): RiskyFile[] => [{ file: ".git", why: `the task's commit and what would be pushed couldn't be scanned (${why.split("\n")[0].slice(0, 100)})` }];
+  if (loc === "unreadable") return couldnt("a file under .git isn't a regular file");
+  let key = `${path}\n${commit}\n${allowEmails.join(",")}\n${blocked ? "commit" : ""}`;
+  if (!blocked) {
+    try {
+      const refs = (await run("git", [...SAFE_GIT, "for-each-ref", "--format=%(objectname) %(refname)"], { cwd: path, encoding: "utf8", timeout: 3000, maxBuffer: 16 << 20, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } })).stdout;
+      key += `\n${refs}`;
+    } catch (e) {
+      return couldnt(`git didn't answer: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+  const cached = scanCache.get(key);
+  if (cached) return cached;
+  let found;
+  try {
+    found = blocked ? await scanCommit(path, commit, undefined, { allowEmails }, scanMs()) : await scanLocalOutgoing(path, commit, undefined, { allowEmails }, scanMs());
+  } catch (e) {
+    return couldnt(e instanceof Error ? e.message : String(e));
+  }
+  const byFile = new Map<string, { rules: Set<string>; keys: Set<string> }>();
+  for (const h of found.warnings) {
+    const e = byFile.get(h.file ?? "(commit)") ?? { rules: new Set<string>(), keys: new Set<string>() };
+    e.rules.add(h.rule);
+    e.keys.add(hitKey(h));
+    byFile.set(h.file ?? "(commit)", e);
+  }
+  const out = [...byFile].map(([file, e]) => ({ file, why: `may be private: ${[...e.rules].join(", ")}`, digests: [...e.keys] }));
+  if (scanCache.size > 200) scanCache.clear();
+  scanCache.set(key, out);
+  return out;
 }
 
 type GitMeta = [string, string][] | null;
@@ -229,7 +308,7 @@ export function approveGitMeta(store: Store, projectId: string, meta: GitMeta, o
  * project's .git settings and hooks since he last approved them: auto-ship refuses on any; the Ship button shows them
  * before he runs it. `now` is a snapshot already taken, so a caller can approve exactly what was checked.
  */
-export function shipWarning(store: Store, taskId: string, now?: GitMeta): RiskyFile[] {
+export async function shipWarning(store: Store, taskId: string, now?: GitMeta): Promise<RiskyFile[]> {
   const task = store.task(taskId);
   if (!task) return [];
   const project = store.project(task.projectId)!;
@@ -237,25 +316,50 @@ export function shipWarning(store: Store, taskId: string, now?: GitMeta): RiskyF
   const changed = store.latestResult(taskId)?.filesChanged ?? [];
   const done = passedDone(store, taskId) ?? {};
   const commit = typeof done.commit === "string" ? done.commit : "";
-  const out = changed.length ? riskyChanges(project.path, r.steps, r.privacyCheck, changed, modes(project.path, commit, changed)) : [];
+  // A config that includes a file git would wait on for ever: nothing in the folder is read with git (the hub keeps
+  // answering), and the ship warns.
+  const blocked = unreadableInclude(project.path);
+  // What the commit holds (its blob names): a confirmation is of what was reviewed in the diff, not of whatever is in the folder now.
+  const tree = changed.length && !blocked ? await modes(project.path, commit, changed) : { mode: () => null, blob: () => null };
+  const out: RiskyFile[] = changed.length
+    ? riskyChanges(project.path, r.steps, r.privacyCheck, changed, tree.mode).map((w) => {
+        const b = tree.blob(w.file);
+        return { ...w, digests: [b === null ? "file:unverified" : `file:${b}`] };
+      })
+    : [];
+  out.push(...(await outgoingWarning(project.path, commit, r.allowEmails, blocked !== null)));
   // git's own settings and hooks never show in a diff, and a hook planted by one task would run in a later task's
-  // ship: compared with the project's baseline, the state he last approved, not with the task's start.
+  // ship: compared with the project's baseline, the state he last approved, not with the task's start. Read fresh
+  // each time, off the hub's thread, and never kept: a list he confirmed must match what the POST reads.
   const before = gitBaseline(store, project.id);
   if (before === undefined) {
     out.push({ file: ".git", why: "its settings and hooks haven't been approved yet, so a change there can't be ruled out" });
   } else {
-    for (const f of gitMetaChanged(before, now === undefined ? gitMetaSnapshot(project.path) : now)) out.push({ file: f, why: "git settings or hooks, changed since you last approved them" });
+    let current: GitMeta;
+    try {
+      current = now === undefined ? await gitMetaSnapshot(project.path) : now;
+    } catch (e) {
+      out.push({ file: ".git", why: `its settings and hooks couldn't be read (${String(e instanceof Error ? e.message : e).slice(0, 100)})` });
+      return out;
+    }
+    for (const f of gitMetaChanged(before, current)) out.push({ file: f, why: "git settings or hooks, changed since you last approved them" });
   }
   return out;
 }
 
-/** Why a button ship can't go yet: warnings he hasn't confirmed (each file must be in `confirmed`), or null. */
-export function unconfirmed(store: Store, taskId: string, confirmed: unknown, now?: GitMeta): string | null {
-  const warning = shipWarning(store, taskId, now);
+/**
+ * Why a button ship can't go yet: warnings he hasn't confirmed (each file must be in `confirmed`), or null. With it,
+ * what each confirmed file held right now (hashed), kept with the ship so the runner can tell a file changed since.
+ */
+export async function unconfirmed(store: Store, taskId: string, confirmed: unknown, now?: GitMeta): Promise<{ why: string | null; digests: Record<string, string[]> }> {
+  const warning = await shipWarning(store, taskId, now);
   const ok = new Set(Array.isArray(confirmed) ? confirmed.filter((f): f is string => typeof f === "string") : []);
   const open = warning.filter((w) => !ok.has(w.file));
-  if (!open.length) return null;
-  return `This task changed files that can change what the ship runs as you: ${warningWords(open)}. Read them in the diff, then confirm to ship.`;
+  const digests: Record<string, string[]> = {};
+  // A file can be listed twice (it changes what runs, and a scan warned about it): what he confirmed is both.
+  for (const w of warning) if (ok.has(w.file) && w.digests) digests[w.file] = [...new Set([...(digests[w.file] ?? []), ...w.digests])];
+  if (!open.length) return { why: null, digests };
+  return { why: `This task changed files that can change what the ship runs as you: ${warningWords(open)}. Read them in the diff, then confirm to ship.`, digests };
 }
 
 /** "a.sh (executable), package.json (npm scripts and dependencies)" with the rest counted. */
@@ -269,26 +373,50 @@ export function warningWords(w: RiskyFile[], max = 6): string {
  * file that can change what runs (shipWarning) is not: a worker could otherwise write what runs as him, outside the
  * sandbox. That is kept as a refused ship with the reason; his Ship button still works once he has read the diff.
  */
-export function autoShip(store: Store, taskId: string): Ship | null {
+export async function autoShip(store: Store, taskId: string): Promise<Ship | null> {
   const task = store.task(taskId);
   if (!task || !recipe(store, task.projectId).autoShip || cannotShip(store, taskId)) return null;
-  const project = store.project(task.projectId)!;
-  const steps = recipe(store, project.id).steps;
-  // A task a schedule started never ships on its own: nobody was there to ask for it.
-  const scheduled = store.db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'task_queued' AND json_extract(data, '$.schedule') IS NOT NULL").get(taskId) !== undefined;
-  const warning = scheduled ? [] : shipWarning(store, taskId).filter((w) => !w.warnOnly);
-  if (!scheduled && !warning.length) return requestShip(store, taskId, "auto");
+  try {
+    return await autoShipChecked(store, taskId, task.projectId);
+  } catch (e) {
+    // A 409 from a ship that got there first is nothing to record; any other failure is kept as a refused ship, so it
+    // is seen on the board and not only in a log.
+    if (e instanceof HttpError) throw e;
+    const note = `Auto-ship failed before it could start: ${String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200)}; press Ship after reading the diff.`;
+    console.error("auto-ship failed:", e instanceof Error ? e.message : e);
+    try {
+      return refusedShip(store, taskId, task.projectId, [], note);
+    } catch (e2) {
+      console.error("auto-ship couldn't record its failure:", e2 instanceof Error ? e2.message : e2);
+      return null;
+    }
+  }
+}
+
+/** A refused auto-ship, kept with its reason; none when a ship of the project queued or ran meanwhile, or the task shipped. */
+function refusedShip(store: Store, taskId: string, projectId: string, steps: string[], note: string): Ship | null {
   return store.tx(() => {
+    // The warning was read off the thread: a ship (his button's) may have been queued since.
+    if (cannotShip(store, taskId)) return null;
     const id = randomUUID();
-    const note = scheduled
-      ? "Auto-ship skipped: started by a schedule; press Ship after reading the diff."
-      : `Auto-ship skipped: the task changed ${warningWords(warning)}, which can change what the recipe runs; press Ship after reading the diff.`;
     store.db
       .prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, note, finished_at) VALUES (?, ?, ?, 'auto', 'refused', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
-      .run(id, taskId, project.id, JSON.stringify(steps), note);
-    store.addEvent({ projectId: project.id, taskId, kind: "ship_refused", data: { shipId: id, trigger: "auto", note } });
+      .run(id, taskId, projectId, JSON.stringify(steps), note);
+    store.addEvent({ projectId, taskId, kind: "ship_refused", data: { shipId: id, trigger: "auto", note } });
     return ship(store, id)!;
   });
+}
+
+async function autoShipChecked(store: Store, taskId: string, projectId: string): Promise<Ship | null> {
+  const steps = recipe(store, projectId).steps;
+  // A task a schedule started never ships on its own: nobody was there to ask for it.
+  const scheduled = store.db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'task_queued' AND json_extract(data, '$.schedule') IS NOT NULL").get(taskId) !== undefined;
+  const warning = scheduled ? [] : (await shipWarning(store, taskId)).filter((w) => !w.warnOnly);
+  if (!scheduled && !warning.length) return requestShip(store, taskId, "auto");
+  const note = scheduled
+    ? "Auto-ship skipped: started by a schedule; press Ship after reading the diff."
+    : `Auto-ship skipped: the task changed ${warningWords(warning)}, which can change what the recipe runs; press Ship after reading the diff.`;
+  return refusedShip(store, taskId, projectId, steps, note);
 }
 
 const KINDS: Record<"passed" | "failed" | "refused", "ship_done" | "ship_failed" | "ship_refused"> = { passed: "ship_done", failed: "ship_failed", refused: "ship_refused" };
@@ -308,6 +436,7 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
     const project = store.project(s.projectId)!;
     const done = passedDone(store, s.taskId) ?? {};
     const rec = recipe(store, s.projectId);
+    const baseline = gitBaseline(store, s.projectId);
     // Only well-formed values reach his shell's environment.
     const commit = typeof done.commit === "string" && /^[0-9a-f]{7,64}$/.test(done.commit) ? done.commit : "";
     const branch = typeof done.branch === "string" && /^hecate\/[0-9a-f-]{1,36}$/.test(done.branch) ? done.branch : "";
@@ -323,9 +452,20 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
         changed: store.latestResult(s.taskId)?.filesChanged ?? [],
         passEnv: rec.passEnv,
         allowEmails: rec.allowEmails,
+        // Read again by the runner before the first step: what changed since he approved it refuses the ship.
+        gitBaseline: baseline === undefined ? false : baseline,
+        // The files of the Ship warning he confirmed: the runner refuses a push holding a warning in any other file.
+        ...confirmation(r.confirmed),
       },
     };
   });
+}
+
+/** What a ship row kept of his confirmation: the files, and what each held (older rows: a list of names). */
+function confirmation(raw: unknown): { confirmed: string[]; confirmedDigests?: Record<string, string[]> } {
+  const v = JSON.parse(String(raw ?? "[]")) as string[] | { files?: string[]; digests?: Record<string, string[]> };
+  if (Array.isArray(v)) return { confirmed: v };
+  return { confirmed: v.files ?? [], confirmedDigests: v.digests ?? {} };
 }
 
 const running = (store: Store, id: string): Ship => {
@@ -382,36 +522,40 @@ export function shipRoutes(route: RouteFn, store: Store): void {
 
   route("GET", "/v1/projects/:id/ship", ["app", "runner"], (_r, _b, p) => view(project(p.id).id));
   // Only his app writes a recipe: a worker's session runs under the runner, whose token can't.
-  route("PUT", "/v1/projects/:id/ship", ["app"], (_r, b, p) => {
+  route("PUT", "/v1/projects/:id/ship", ["app"], async (_r, b, p) => {
     const id = project(p.id).id;
     const r = checkRecipe(b);
+    // Read before the write (off the hub's thread); one that can't be read approves nothing.
+    const meta = await gitMetaSnapshot(project(id).path).then((m) => ({ m }), () => null);
     store.tx(() => {
       setRecipe(store, id, r);
       // His first recipe approves .git as it is now; after that only a Ship he confirms moves it.
-      approveGitMeta(store, id, gitMetaSnapshot(project(id).path), true);
+      if (meta) approveGitMeta(store, id, meta.m, true);
     });
     return view(id);
   });
   // A ship of a task whose changes can change what runs needs his confirmation of those files, from the app.
-  route("POST", "/v1/tasks/:id/ship", ["app"], (_r, b, p) => {
+  route("POST", "/v1/tasks/:id/ship", ["app"], async (_r, b, p) => {
     const task = store.task(p.id);
     if (task && !cannotShip(store, p.id)) {
-      // One snapshot both checked against what he confirmed and recorded as approved.
-      const now = gitMetaSnapshot(project(task.projectId).path);
-      const why = unconfirmed(store, p.id, b?.confirmed, now);
+      // One fresh snapshot (never the one shown) both checked against what he confirmed and recorded as approved;
+      // one that can't be read refuses.
+      const now = await gitMetaSnapshot(project(task.projectId).path).catch((e) => fail(409, `The project's .git couldn't be read (${String(e instanceof Error ? e.message : e).slice(0, 100)}), so nothing was shipped.`));
+      const { why, digests } = await unconfirmed(store, p.id, b?.confirmed, now);
       if (why) fail(409, why);
       return store.tx(() => {
-        const s = requestShip(store, p.id, "button");
+        const s = requestShip(store, p.id, "button", Array.isArray(b?.confirmed) ? b.confirmed.filter((f: unknown): f is string => typeof f === "string") : [], digests);
         approveGitMeta(store, task.projectId, now);
         return new Reply(201, { ship: s });
       });
     }
     return new Reply(201, { ship: requestShip(store, p.id, "button") });
   });
-  route("GET", "/v1/tasks/:id/ships", ["app", "runner"], (_r, _b, p) => {
+  route("GET", "/v1/tasks/:id/ships", ["app", "runner"], async (_r, _b, p) => {
     if (!store.task(p.id)) fail(404, "no such task");
     // What the Ship button shows before he runs it: changed files that can change what the recipe runs.
-    return { ships: ships(store, { taskId: p.id }, 50), warning: shipWarning(store, p.id) };
+    // (The content hashes stay in the hub.)
+    return { ships: ships(store, { taskId: p.id }, 50), warning: (await shipWarning(store, p.id)).map(({ digests: _d, ...w }) => w) };
   });
 
   // The runner's side: take the next ship, report each step, end it.

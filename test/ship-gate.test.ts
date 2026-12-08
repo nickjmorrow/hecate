@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RUNNER, startHub } from "./helpers.ts";
+import { RUNNER, startHub, taskCommit } from "./helpers.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
 import { META_TRUNCATED, emailAllowed, gitLsRemote, gitMetaChanged, gitMetaSnapshot, recipeFiles, riskyChanges, runShip, scanLine, scanOutgoing, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
 import { decide, trustedState, type GuardState } from "../src/runner/ship-guard.ts";
@@ -18,12 +18,12 @@ process.env.HECATE_HOME = join(scratch, "home");
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 // Made-up values in the shapes the scan looks for, put together here so this file holds none of them whole.
-const RANDOM = "q8Zr2LmX9vT4kP7nW1sY6bH3dF5jC0gA";
+const RANDOM = "q8Zr2LmX9vT4kP7n" + "W1sY6bH3dF5jC0gA";
 const AWS = "AK" + "IA" + "Q7XZ2M4K9P3R8T6W";
 const SLACK = "xo" + "xb-" + "1234567890-abcdefghij";
 const STRIPE = "sk" + "_live_" + "a1B2c3D4e5F6g7H8i9J0";
 const GOOGLE = "AI" + "za" + "Sy" + RANDOM + "x";
-const OPENAI = "sk" + "-proj-" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1";
+const OPENAI = "sk" + "-proj-" + "Ab1Cd2Ef3Gh4Ij5K" + "l6Mn7Op8Qr9St0Uv1";
 const HOME = "/" + "Users" + "/orchardkeeper/";
 const MAIL = "kiln.potter" + "@" + "gmail" + ".com";
 const WORK = "ada" + "@" + "acme-pottery" + ".org";
@@ -35,7 +35,7 @@ function repo(files: Record<string, string> = { "README.md": "Kiln\n" }) {
   const git = (...a: string[]) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Kiln Bot");
-  git("config", "user.email", "kiln@example.com");
+  git("config", "user.email", "1+kiln@users.noreply.github.com");
   for (const [f, text] of Object.entries(files)) {
     mkdirSync(join(dir, f, ".."), { recursive: true });
     writeFileSync(join(dir, f), text);
@@ -69,7 +69,7 @@ async function doneTask(h: H, id: string, path: string, x: { commit?: string; ch
   const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: id, taskId: task.id, kind, data });
   await ev("task_result", { status: "passed", summary: "", filesChanged: x.changed ?? [], outsideOwned: [], checks: [], verdict: null });
   await ev("verdict", { result: "pass", text: "ok" });
-  await ev("task_done", { summary: "Done.", commit: x.commit ?? "abcdef1234567" });
+  await ev("task_done", { summary: "Done.", commit: x.commit ?? taskCommit(path) });
   return task.id as string;
 }
 const setRecipe = (h: H, id: string, steps: string[], more: { autoShip?: boolean; privacyCheck?: string | null; passEnv?: string[]; allowEmails?: string[] } = {}) =>
@@ -96,7 +96,7 @@ async function shipNow(h: H, taskId: string, lookup: Lookup = never) {
 }
 
 test("built-in patterns: keys, addresses, private hosts and random strings are hits; examples, hashes and file names aren't", () => {
-  const rules = (s: string, file?: string, allowEmails?: string[]) => scanLine(s, "x", { file, allowEmails }).map((h) => h.rule);
+  const rules = (s: string, file?: string, allowEmails?: string[]) => scanLine(s, "x", { file, allowEmails }).filter((h) => !h.warn).map((h) => h.rule);
   const hits: [string, string][] = [
     [`aws ${AWS}`, "an AWS access key"],
     [`slack ${SLACK}`, "a Slack token"],
@@ -105,13 +105,13 @@ test("built-in patterns: keys, addresses, private hosts and random strings are h
     [`openai ${OPENAI}`, "an OpenAI API key"],
     [`gho_${RANDOM}`, "a GitHub token"],
     [`const apiKey = "${RANDOM.slice(0, 12)}"`, "a secret in an assignment"],
-    [`"password": "hunter2-Orchard"`, "a secret in an assignment"],
+    [`"password": "hunter2-${"Orchard"}"`, "a secret in an assignment"],
     [`write to ${WORK}`, "an email address"],
     [`ask ${MAIL}`, "a Gmail address"],
-    ["ssh kiln.local", "a private host name"],
-    ["http://nas.lan:8080/", "a private host name"],
-    ["db.internal:5432", "a private host name"],
-    ["printer.home.arpa", "a private host name"],
+    ["ssh vault.local", "a private host name"],
+    ["http://vault.lan:8080/", "a private host name"],
+    ["abacus.internal:5432", "a private host name"],
+    ["den.home.arpa", "a private host name"],
     ["the server is 10.0.0.7.", "an IP address"],
     ["192.168.1.20:443", "an IP address"],
     ["at 52.14.200.9", "an IP address"],
@@ -146,8 +146,8 @@ test("built-in patterns: keys, addresses, private hosts and random strings are h
   assert.ok(emailAllowed("kiln@example.com") && !emailAllowed(WORK) && emailAllowed(WORK, ["@acme-pottery.org"]));
 
   // The same rules mask a step's output.
-  const out = scrub(`key ${AWS} host kiln.local ip 10.0.0.7 mail ${WORK} blob ${RANDOM} ok t@example.com`);
-  for (const v of [AWS, "kiln.local", "10.0.0.7", "ada@", RANDOM]) assert.ok(!out.includes(v), `${v} masked in ${out}`);
+  const out = scrub(`key ${AWS} host vault.local ip 10.0.0.7 mail ${WORK} blob ${RANDOM} ok t@example.com`);
+  for (const v of [AWS, "vault.local", "10.0.0.7", "ada@", RANDOM]) assert.ok(!out.includes(v), `${v} masked in ${out}`);
   assert.match(out, /ok t@example\.com$/);
 });
 
@@ -361,7 +361,7 @@ test("steps get an allow-listed environment: no runner secrets unless the recipe
   const h = await startHub();
   const r = repo();
   const saved = { secret: process.env.SHIP_GATE_SECRET, sock: process.env.SSH_AUTH_SOCK };
-  process.env.SHIP_GATE_SECRET = "orchard-only";
+  process.env.SHIP_GATE_SECRET = "orchard" + "-only";
   process.env.SSH_AUTH_SOCK = "/tmp/kiln-agent.sock";
   try {
     const step = 'echo "[$SHIP_GATE_SECRET][$SSH_AUTH_SOCK][${HOME:+home}][$HECATE_PROJECT][$GIT_CONFIG_KEY_0]" > env.txt';
@@ -467,7 +467,7 @@ test("a change to git's own settings and hooks is warned about and holds auto-sh
       const ev = (kind: string, data: Record<string, unknown>) => h.runner("POST", "/v1/events", { projectId: "kiln", taskId: task, kind, data });
       await ev("task_result", { status: "passed", summary: "", filesChanged: ["src/a.ts"], outsideOwned: [], checks: [], verdict: null });
       await ev("verdict", { result: "pass", text: "ok" });
-      await ev("task_done", { summary: "Done.", commit: "abcdef1234567" });
+      await ev("task_done", { summary: "Done.", commit: r.head });
       return { task, got: (await h.app("GET", `/v1/tasks/${task}/ships`)).body };
     };
     const planted = [".git/config", ".git/hooks/post-commit", ".git/info/exclude"];
@@ -544,7 +544,7 @@ test("a recipe can't pass Hecate's, git's or Claude's variables to steps; the gu
   assert.equal(trustedState(forged), null, "not in a ship-guard folder");
 });
 
-test("git's settings and hooks are read through links, included files and submodules, and a .git too big to read always warns", () => {
+test("git's settings and hooks are read through links, included files and submodules, and a .git too big to read always warns", async () => {
   const hook = (path: string, body = "#!/bin/sh\n") => {
     mkdirSync(join(path, ".."), { recursive: true });
     writeFileSync(path, body);
@@ -555,34 +555,34 @@ test("git's settings and hooks are read through links, included files and submod
   hook(join(linked.dir, "real-hooks/post-commit"));
   rmSync(join(linked.dir, ".git/hooks"), { recursive: true });
   symlinkSync(join(linked.dir, "real-hooks"), join(linked.dir, ".git/hooks"));
-  let before = gitMetaSnapshot(linked.dir);
+  let before = (await gitMetaSnapshot(linked.dir));
   hook(join(linked.dir, "real-hooks/post-commit"), "#!/bin/sh\necho planted\n");
   hook(join(linked.dir, "real-hooks/pre-push"));
-  assert.deepEqual(gitMetaChanged(before, gitMetaSnapshot(linked.dir)), [".git/hooks/post-commit", ".git/hooks/pre-push"]);
+  assert.deepEqual(gitMetaChanged(before, (await gitMetaSnapshot(linked.dir))), [".git/hooks/post-commit", ".git/hooks/pre-push"]);
 
   // A file the config includes, outside .git: named before it exists, and read once it does.
   const inc = repo();
   writeFileSync(join(inc.dir, ".git/config"), readFileSync(join(inc.dir, ".git/config"), "utf8") + "[include]\n\tpath = ../extra.cfg\n");
-  before = gitMetaSnapshot(inc.dir);
+  before = (await gitMetaSnapshot(inc.dir));
   writeFileSync(join(inc.dir, "extra.cfg"), "[core]\n\thooksPath = elsewhere\n");
-  assert.deepEqual(gitMetaChanged(before, gitMetaSnapshot(inc.dir)), ["core.hooksPath", "extra.cfg"]);
+  assert.deepEqual(gitMetaChanged(before, (await gitMetaSnapshot(inc.dir))), ["core.hooksPath", "extra.cfg"]);
 
   // A submodule's own config and hooks.
   const sub = repo();
   mkdirSync(join(sub.dir, ".git/modules/lib/hooks"), { recursive: true });
-  before = gitMetaSnapshot(sub.dir);
+  before = (await gitMetaSnapshot(sub.dir));
   hook(join(sub.dir, ".git/modules/lib/hooks/post-checkout"));
   writeFileSync(join(sub.dir, ".git/modules/lib/config"), "[alias]\n\tx = !sh\n");
-  assert.deepEqual(gitMetaChanged(before, gitMetaSnapshot(sub.dir)), [".git/modules/lib/config", ".git/modules/lib/hooks/post-checkout"]);
+  assert.deepEqual(gitMetaChanged(before, (await gitMetaSnapshot(sub.dir))), [".git/modules/lib/config", ".git/modules/lib/hooks/post-checkout"]);
 
   // Filling .git/info past what is read: the hooks are still read first, and the snapshot never matches itself.
   const flood = repo();
   mkdirSync(join(flood.dir, ".git/info/z"), { recursive: true });
   for (let i = 0; i < 2100; i++) writeFileSync(join(flood.dir, ".git/info/z", `f${i}`), "x");
-  before = gitMetaSnapshot(flood.dir);
+  before = (await gitMetaSnapshot(flood.dir));
   assert.ok(before!.some(([k]) => k === META_TRUNCATED));
   hook(join(flood.dir, ".git/hooks/post-commit"));
-  const changed = gitMetaChanged(before, gitMetaSnapshot(flood.dir));
+  const changed = gitMetaChanged(before, (await gitMetaSnapshot(flood.dir)));
   assert.ok(changed.includes(".git/hooks/post-commit") && changed.includes(META_TRUNCATED), changed.join(", "));
-  assert.deepEqual(gitMetaChanged(gitMetaSnapshot(flood.dir), gitMetaSnapshot(flood.dir)), [META_TRUNCATED], "never approved as read");
+  assert.deepEqual(gitMetaChanged((await gitMetaSnapshot(flood.dir)), (await gitMetaSnapshot(flood.dir))), [META_TRUNCATED], "never approved as read");
 });

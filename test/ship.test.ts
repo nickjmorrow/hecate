@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { RUNNER, startHub, until } from "./helpers.ts";
+import { RUNNER, startHub, taskCommit, until } from "./helpers.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
 import { gitLsRemote, pushTarget, pushes, pushesElsewhere, retry, runShip, runStep, scanDiff, scrub, type Lookup, type LsRemote } from "../src/runner/ship.ts";
 import { OWN_RECIPE, seedOwnRecipe } from "../src/hub/ship.ts";
@@ -33,7 +33,7 @@ let n = 0;
 function repo(files: Record<string, string> = { "README.md": "Kiln\n" }) {
   const dir = join(scratch, `repo-${++n}`);
   mkdirSync(dir, { recursive: true });
-  const git = (...a: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
+  const git = (...a: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=1+t@users.noreply.github.com", ...a], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
   for (const [f, text] of Object.entries(files)) writeFileSync(join(dir, f), text);
   git("add", ".");
@@ -54,7 +54,7 @@ async function doneTask(h: H, id: string, path: string, x: { pass?: boolean; com
   await ev("task_result", { status, summary: "", filesChanged: x.changed ?? [], outsideOwned: [], checks: [], verdict: null });
   await ev("verdict", { result: x.pass === false ? "fail" : "pass", text: "ok" });
   if (x.pass === false) await ev("task_failed", { reason: "no" });
-  else await ev("task_done", { summary: "Done.", commit: x.commit ?? "abcdef1234567", ...(x.branch ? { branch: x.branch } : {}) });
+  else await ev("task_done", { summary: "Done.", commit: x.commit ?? taskCommit(path), ...(x.branch ? { branch: x.branch } : {}) });
   return task.id as string;
 }
 
@@ -759,7 +759,7 @@ test("the live remote is asked from outside the repo, so settings a worker plant
     sh(root, "init", "-q", "-b", "main", work);
     writeFileSync(join(work, "a.txt"), "a\n");
     sh(work, "add", ".");
-    sh(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "a");
+    sh(work, "-c", "user.name=t", "-c", "user.email=1+t@users.noreply.github.com", "commit", "-qm", "a");
     sh(work, "push", "-q", bare, "main");
     // Read from inside the repo, this would make every file-path remote unreadable (and stand in for worse settings).
     sh(work, "config", "protocol.file.allow", "never");
