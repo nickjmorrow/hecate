@@ -66,11 +66,10 @@
 
         private func header(_ p: ProjectRow) -> some View {
             // The status pill says where it stands; the task's own state shows beside it only when the pill can't say it.
-            // orch-a.html's subtitle: "working · 3 min · $0.31", "queued · waits for Kiln", "waiting on you", "done", "failed". The
+            // orch-a.html's subtitle: "working · 3 min · $0.31", "waiting on you", "done", "failed". The
             // pill already says the word when it follows the task, so then the subtitle gives the rest.
             let working = p.state == .working || p.state == .checking
-            let rest = [working ? p.stateAt.map { Self.elapsed($0) } : nil, working ? Money.usd(p.costUsd) : nil,
-                        p.state == .queued ? store.graph?.waitsFor(projectId: p.id).map { "waits for \($0)" } : nil].compactMap { $0 }
+            let rest = [working ? p.stateAt.map { Self.elapsed($0) } : nil, working ? Money.usd(p.costUsd) : nil].compactMap { $0 }
             let extra = [.stuck, .stopped].contains(p.state) ? p.state.label.lowercased() : nil
             let subtitle = ([extra] + rest).compactMap { $0 }.joined(separator: " · ")
             return HeaderA(title: p.name, subtitle: subtitle.isEmpty ? nil : subtitle, live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p))) {

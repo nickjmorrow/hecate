@@ -246,14 +246,12 @@
             case (.work?, .active?): ("working", LookA.working, true)
             default: ("queued", LookA.stopped, false)
             }
-            // orch-a.html: "working · 3 min · $0.31" and "queued · waits for Kiln" (a queued task has no cost yet).
+            // orch-a.html: "working · 3 min · $0.31" and "queued" (a queued task has no cost yet).
             var meta = [word]
             if t.round > 1 { meta.append("round \(t.round)") }
-            if word == "queued" {
-                if let on = store.graph?.waitsFor(projectId: t.projectId) { meta.append("waits for \(on)") }
-            } else if !t.ended {
-                meta.append(ConversationPane.elapsed(t.createdAt))
-            }
+            // Counted from when the runner took the task up (the hub's claimedAt); an older hub that doesn't say falls back to
+            // when the task was made.
+            if word != "queued", !t.ended { meta.append(ConversationPane.elapsed(t.claimedAt ?? t.createdAt)) }
             if t.costUsd > 0 || word != "queued" { meta.append(Money.usd(t.costUsd)) }
             return .init(id: t.id, dot: color, live: live, project: t.project, what: t.objective,
                          meta: meta.joined(separator: " · "), quiet: word == "queued")

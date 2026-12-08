@@ -22,6 +22,8 @@ export interface GraphTask {
   objective: string;
   origin: "owner" | "orchestrator";
   createdAt: string;
+  /** When the runner took it up (null while it still waits its turn): the clock for "working for 3 min". */
+  claimedAt: string | null;
   ended: boolean;
   /** Which round of the work it is on (a send-back starts the next). */
   round: number;
@@ -153,6 +155,7 @@ export function graphView(store: Store): Graph {
       objective: line(spec?.objective ?? r.brief, 200),
       origin: r.origin === "orchestrator" ? "orchestrator" : "owner",
       createdAt: String(r.created_at),
+      claimedAt: r.claimed_at ? String(r.claimed_at) : null,
       ended: events.some((e) => TASK_ENDS.includes(e.kind)),
       ...stagesFor(events),
       costUsd: store.spent({ taskId: id }),

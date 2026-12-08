@@ -356,8 +356,8 @@
 
     /// The toast above the message box after a status change: what changed, and Undo. It goes after 8 seconds.
     struct StatusToastA: View {
-        /// How far above the window's foot it sits over a message box, so it clears the box with a gap (status.html).
-        static let aboveBox: CGFloat = 170
+        /// The gap between the toast and the message box under it (status.html).
+        static let gap: CGFloat = 12
         @Environment(HubStore.self) private var store
         /// The change whose toast has had its time (⌘Z still undoes it).
         @State private var expired: UUID?
@@ -559,3 +559,21 @@ enum SidebarOrder {
         return (rest.filter { !$0.shownStatus.resting } + rest.filter { $0.shownStatus.resting }, archived)
     }
 }
+
+#if os(macOS)
+    /// The height of the message box with its hint line and the space under it, reported by `ComposerA`, so the toast
+    /// sits a fixed gap above the box however tall it is (attachment chips, several lines, a warning).
+    struct ComposerHeightKey: PreferenceKey {
+        static let defaultValue: CGFloat = 0
+        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+    }
+
+    extension View {
+        /// The undo notice over the window's foot: above the message box when the page has one, else 16 pt from the bottom.
+        func statusToastOverBox() -> some View {
+            overlayPreferenceValue(ComposerHeightKey.self, alignment: .bottom) { height in
+                StatusToastA().padding(.bottom, height > 0 ? height + StatusToastA.gap : 16)
+            }
+        }
+    }
+#endif

@@ -94,8 +94,8 @@ func fxOrchestratorChat() throws -> [ChatMessage] {
 func fxMacOrchestratorChat() throws -> [ChatMessage] {
     try [
         fxChatMessage("r1", "owner", "Get the parser tests green in Kiln, then update Atlas's README with the new test count.", 4),
-        fxChatMessage("m2", "step", "Started agent in Kiln", 3, detail: "session: kiln-04 · branch: fix/parser-edge-cases · model: sonnet-5.5"),
-        fxChatMessage("m3", "step", "Read Kiln's progress: 2 failing → 0 failing", 3, detail: "pytest tests/parser — 48 passed in 1.42s (patched tokenizer.py:118)"),
+        fxChatMessage("m2", "step", "Started agent in Kiln", 3, detail: "Fix failing parser tests; done when npm test -- --filter parser passes"),
+        fxChatMessage("m3", "step", "Read Kiln's progress", 3, detail: "working: Fix failing parser tests"),
         fxChatMessage("m4", "orchestrator", "I'll start two agents: Kiln fixes the parser tests, then Atlas updates its README once Kiln's check passes.", 2),
     ]
 }
@@ -163,8 +163,8 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         let graph = try fixtureGraph()
         // Orch-a.html's two approvals (Kiln's push, Orchard's migration); Inbox counts them, as the design's sidebar does.
         let push = try fxApproval("a9", "kiln", "Push to origin/main?", "git push origin main")
-        // orch-a.html's Orchard view draws a plain "Deny"; Kiln's push (in the orchestrator view) is "Deny (suggested)".
-        let migrate = try fxApproval("a2", "orchard", "Run database migration?", "npm run db:migrate -- --env=local", suggested: false)
+        // The hub always names a suggested answer, so Orchard's shows "Deny (suggested)" where orch-a.html's has a plain "Deny".
+        let migrate = try fxApproval("a2", "orchard", "Run database migration?", "npm run db:migrate -- --env=local")
         let ask = try fxApproval("a1", "kiln", "Run npm test", "npm test -- --filter parser")
         let store = fxStore(board: board, inbox: [ask, try question("q1", "orchard", "Which parser should the importer use?", "Found both tree-sitter and the lexer.")],
                              chat: try fxMacOrchestratorChat(), graph: graph)
@@ -172,7 +172,8 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         runningBoard.orchestrator = .init(running: true)  // orch-a.html opens mid-turn, with Stop showing
         runningBoard.projects[0].stateAt = Date.now.addingTimeInterval(-180)  // "working · 3 min"
         var macGraph = graph
-        macGraph.requests[0].tasks[0].createdAt = Date.now.addingTimeInterval(-180)
+        macGraph.requests[0].tasks[0].createdAt = Date.now.addingTimeInterval(-200)
+        macGraph.requests[0].tasks[0].claimedAt = Date.now.addingTimeInterval(-180)
         let orchStore = fxStore(board: runningBoard, inbox: [push, migrate], chat: try fxMacOrchestratorChat(), graph: macGraph)
         let size = CGSize(width: 1216, height: 800)
         func window(_ main: some View, pick: MacPick) -> some View {
@@ -236,7 +237,11 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
             fxProject("harbor", "Harbor", "idle", last: "Bumped dependencies", suggestion: ("inactive", "Nothing since 3 November")),
             fxProject("lantern", "Lantern", "idle", status: "archived"),
         ])
-        let statusStore = fxStore(board: statusBoard, inbox: [], chat: try fxMacOrchestratorChat(), graph: graph)
+        // Kiln's task was taken up 3 minutes ago, as the design's rows say.
+        var statusGraph = graph
+        statusGraph.requests[0].tasks[0].createdAt = Date.now.addingTimeInterval(-200)
+        statusGraph.requests[0].tasks[0].claimedAt = Date.now.addingTimeInterval(-180)
+        let statusStore = fxStore(board: statusBoard, inbox: [], chat: try fxMacOrchestratorChat(), graph: statusGraph)
         let statusWindow = HStack(spacing: 0) {
             SidebarA(pick: .constant(.tab(.orchestrator)), selection: .constant([]), onNew: {})
             OrchestratorA(pick: .constant(.tab(.orchestrator)), draft: .constant(""))
@@ -262,7 +267,7 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         let reactWindow = HStack(spacing: 0) {
             SidebarA(pick: .constant(.project("lantern")), selection: .constant(["orchard", "demo"]), onNew: {})
             ConversationPane(projectID: "lantern", feed: lanternFeed)
-                .overlay(alignment: .bottom) { StatusToastA().padding(.bottom, StatusToastA.aboveBox) }
+                .statusToastOverBox()
         }
         .environment(reactStore).background(LookA.window)
         try hosted(reactWindow, size, "status-states-mac", dir)

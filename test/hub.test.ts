@@ -915,8 +915,12 @@ test("the graph: his requests with the tasks the orchestrator started for each, 
     const mine = (await h.app("POST", `/v1/tasks/${ta.taskId}/retry`, {})).body;
     const his = (await h.app("POST", "/v1/projects/b/tasks", { brief: "his own" })).body;
 
+    // The runner took the first task up; the retried one still waits its turn.
+    h.store.db.prepare("UPDATE tasks SET claimed_at = ? WHERE id = ?").run("2026-12-07T12:00:00.000Z", ta.taskId);
     const g = (await h.app("GET", "/v1/graph")).body;
     const asked = g.requests.find((r: any) => r.id === m.id);
+    assert.equal(asked.tasks[0].claimedAt, "2026-12-07T12:00:00.000Z");
+    assert.equal(asked.tasks[3].claimedAt, null);
     assert.equal(asked.text, "Add footers to a and b.");
     assert.deepEqual(g.requests.find((r: any) => r.id === later.id).tasks, []);
     assert.deepEqual(

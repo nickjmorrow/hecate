@@ -38,7 +38,7 @@
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(LookA.window)
                 // Above the message box where there is one (as Juice drew it), else at the foot.
-                .overlay(alignment: .bottom) { StatusToastA().padding(.bottom, hasBox ? StatusToastA.aboveBox : 16) }
+                .statusToastOverBox()
             }
             .ignoresSafeArea()
             .background(LookA.window)

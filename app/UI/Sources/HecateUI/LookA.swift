@@ -491,6 +491,7 @@ struct ComposerA: View {
         .frame(maxWidth: LookA.column)
         .padding(.horizontal, 28).padding(.bottom, 22)
         .frame(maxWidth: .infinity)
+        .background(GeometryReader { Color.clear.preference(key: ComposerHeightKey.self, value: $0.size.height) })
         .pushToTalk(dictation, draft: $draft)
         .dropDestination(for: URL.self) { urls, _ in
             guard case let .files(files) = attach else { return false }
