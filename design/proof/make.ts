@@ -199,7 +199,7 @@ const known: string[] = [
   "Missing from the Status design in the app: the Reactivate banner, the bulk bar and the undo notice (not drawn by these renders).",
   "iPhone Orchestrator: the model name (\"Automatic\") in the navigation bar is dark on dark, the title is centred where the design has it left-aligned, and there is no model picker or attach button.",
   "Talk (a project's conversation): the header and the message box differ from the design (the design has a model name, a mode picker and an attach button; the app has Chats, Ship recipe, a status pill and a microphone).",
-  "Sidebar: the Orchestrator row's title is cut to \"Orchestra…\" by the time beside it, and Costs shows $25.00 where the design says $25.",
+  "Sidebar: Costs shows $25.00 where the design says $25. (The Orchestrator title was cut to \"Orchestra…\" only when the time beside it read \"14 hours ago\"; it fits with a short time.)",
   "Inbox: \"Use all suggestions\" is added and the design's \"Snooze 1h\" is gone.",
   "iPhone Chats: the tab bar has 4 tabs where the design shows 3, and the rows carry no times.",
   "iPhone panes (Costs, Board, Work and the rest) are drawn without the design's header and tab bar.",
