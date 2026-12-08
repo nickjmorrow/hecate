@@ -41,9 +41,10 @@ public final class HubStore {
     }
 
     /// For previews and tests.
-    public init(board: Board?, inbox: [InboxItem], schedules: [Schedule] = []) {
+    public init(board: Board?, inbox: [InboxItem], answered: [InboxItem] = [], schedules: [Schedule] = []) {
         self.board = board
         self.inbox = inbox
+        self.answered = answered
         self.schedules = schedules
     }
 
