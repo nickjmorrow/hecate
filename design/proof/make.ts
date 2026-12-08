@@ -42,17 +42,21 @@ const screens: Screen[] = [
   { id: "mac-inbox", title: "Inbox", app: "Mac", design: { file: "updates.html", target: ".app-window" }, built: "inbox-mac", test: "RenderInboxTests", note: "the design also shows update notes (see Updates); the render is the centred column only" },
   { id: "mac-updates", title: "Updates (notes in the Inbox)", app: "Mac", design: { file: "updates.html", target: ".app-window" }, built: "updates-mac", test: "RenderScreensTests" },
   { id: "mac-settings", title: "Settings", app: "Mac", design: { file: "updates.html", target: ".settings-window" }, built: "settings-mac", test: "RenderScreensTests" },
-  { id: "mac-result", title: "Result / ship", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Task result page", ".app-window") }, built: "result-mac", test: "RenderResultTests", note: "the render is the page only, without the sidebar" },
+  { id: "mac-result", title: "Result / ship", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Task result page", ".result-column") }, built: "result-mac", test: "RenderResultTests", note: "the result page only" },
   { id: "mac-ship-recipe", title: "Ship recipe (project settings)", app: "Mac", design: { file: "result-ship.html", target: sec("Mac: Project settings — Ship recipe", ".settings-window") }, test: "none", note: "no render test: the sheet needs the hub" },
-  { id: "mac-sent-back", title: "Sent back", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Task result page after sending back", ".app-window") }, built: "sent-mac", test: "RenderResultTests", note: "the render is the page only, without the sidebar" },
-  { id: "mac-before-send", title: "Before sending (comments, Send back box)", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", ".settings-window") }, built: "before-mac", test: "RenderResultTests", note: "the render is the page only; the same test also draws the Send back box and a failed send" },
-  { id: "mac-schedules", title: "Schedules", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Schedules screen and New schedule sheet", ".app-window") }, built: "schedules-mac", test: "RenderSchedulesTests", note: "the render is the list only" },
+  { id: "mac-sent-back", title: "Sent back", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Task result page after sending back", ".result-column") }, built: "sent-mac", test: "RenderResultTests", note: "the result page only" },
+  { id: "mac-before-send", title: "Before sending (comments, Send back box)", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", ".settings-window") }, built: "before-mac", test: "RenderResultTests", note: "the render is the page only, not the window around it" },
+  { id: "mac-send-box", title: "Send back box", app: "Mac", design: { file: "sent-back.html", target: sec("Mac: Before sending — comments, Send back box and failure state", "#send-back-box") }, built: "sendbox-comments", test: "RenderResultTests" },
+  { id: "mac-schedules", title: "Schedules", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Schedules screen and New schedule sheet", ".main-col") }, built: "schedules-mac", test: "RenderSchedulesTests", note: "the main pane only" },
   { id: "mac-schedule-sheet", title: "New schedule sheet", app: "Mac", design: { file: "setup-schedules-phone.html", target: "#new-schedule-form" }, built: "schedules-sheet", test: "RenderSchedulesTests" },
   { id: "mac-talk", title: "Talk: a project's conversation", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="kiln"]' }, built: "talk-mac", test: "RenderScreensTests" },
   { id: "mac-talk-done", title: "Talk: a finished task", app: "Mac", design: { file: "orch-a.html", target: ".app-window", click: '[data-view="demo"]' }, built: "talk-done-mac", test: "RenderScreensTests" },
   { id: "mac-orchestrator", title: "Orchestrator chat", app: "Mac", design: { file: "orch-a.html", target: ".app-window" }, built: "orchestrator-mac", test: "RenderScreensTests" },
   { id: "mac-status", title: "Status (suggested statuses, filters, archived)", app: "Mac", design: { file: "status.html", target: ".app-window" }, built: "status-mac", test: "RenderScreensTests" },
   { id: "mac-sidebar", title: "Sidebar", app: "Mac", design: { file: "orch-a.html", target: ".sidebar" }, built: "sidebar-mac", test: "RenderScreensTests" },
+  { id: "mac-picture-question", title: "Question with a picture for each answer", app: "Mac", built: "picture-question-mac", test: "RenderScreensTests" },
+  { id: "mac-composer-attach", title: "Message box with attachments", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Message composer with attachments", ".settings-window") }, test: "none", note: "not built: the app has no attachments yet" },
+  { id: "mac-tools-rules", title: "Connected tools and Your rules and skills", app: "Mac", design: { file: "setup-schedules-phone.html", target: sec("Mac: Connected tools and Your rules and skills", ".pair-row") }, test: "none", note: "not built: the app has no such screens yet" },
   { id: "mac-chats-list", title: "Claude Code chats: list", app: "Mac", built: "chats-list-mac", test: "RenderScreensTests" },
   { id: "mac-chat-sheet", title: "Claude Code chats: one chat", app: "Mac", built: "chat-sheet-mac", test: "RenderScreensTests" },
   // iPhone
@@ -64,8 +68,9 @@ const screens: Screen[] = [
   { id: "iphone-how", title: "How it works", app: "iPhone", design: { file: WBC, target: phone("iPhone: How it works") }, built: "how-iphone", test: "RenderWorkBoardTests" },
   { id: "iphone-chats", title: "Chats", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Project chat list") }, built: "chats-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
   { id: "iphone-orchestrator", title: "Orchestrator chat", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Orchestrator chat") }, built: "orchestrator-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
-  { id: "iphone-result", title: "Result", app: "iPhone", design: { file: "result-ship.html", target: phone("iPhone: Task result page") }, built: "result-iphone", test: "RenderResultTests" },
-  { id: "iphone-sent-back", title: "Result: sent back", app: "iPhone", design: { file: "sent-back.html", target: phone("iPhone: Task result page after sending back") }, built: "sent-iphone", test: "RenderResultTests" },
+  { id: "iphone-project-chat", title: "Project chat", app: "iPhone", built: "project-chat-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
+  { id: "iphone-result", title: "Result", app: "iPhone", design: { file: "result-ship.html", target: phone("iPhone: Task result page") }, built: "hosted-iphone", test: "RenderResultTests", note: "the page as the app shows it" },
+  { id: "iphone-sent-back", title: "Result: sent back", app: "iPhone", design: { file: "sent-back.html", target: phone("iPhone: Task result page after sending back") }, built: "sent-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it" },
   { id: "iphone-schedules", title: "Schedules", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Schedules list") }, built: "schedules-iphone", test: "RenderSchedulesTests" },
   { id: "iphone-settings", title: "Settings (notifications switch, push off)", app: "iPhone", built: "phone-more-off", test: "RenderPhoneShellTests", note: "the iPhone has no settings screen of its own: the switch sits on More" },
   { id: "iphone-lock", title: "Lock-screen notification", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Lock-screen notification") }, test: "none", note: "system UI: not renderable from the app" },
@@ -142,8 +147,15 @@ addEventListener("load", async () => {
 });
 </script>`;
 
+// Headless Chrome sometimes exits non-zero (a display-link warning) after doing its work: its output is used all the same.
 async function chrome(extra: string[], profile: string) {
-  return run(CHROME, ["--headless=new", "--disable-gpu", "--hide-scrollbars", `--user-data-dir=${profile}`, "--virtual-time-budget=6000", ...extra], { maxBuffer: 1 << 26 });
+  const args = ["--headless=new", "--disable-gpu", "--hide-scrollbars", `--user-data-dir=${profile}`, "--virtual-time-budget=6000", ...extra];
+  try {
+    return await run(CHROME, args, { maxBuffer: 1 << 26 });
+  } catch (e) {
+    const { stdout = "", stderr = "" } = e as { stdout?: string; stderr?: string };
+    return { stdout, stderr };
+  }
 }
 
 async function shootDesign(s: Screen, scratch: string) {
@@ -162,6 +174,7 @@ async function shootDesign(s: Screen, scratch: string) {
   if (!title.startsWith("[")) throw new Error(`${s.id}: target not found in ${d.file}`);
   const [w, h] = JSON.parse(title) as [number, number];
   await chrome([`--screenshot=${join(designDir, `${s.id}.png`)}`, "--force-device-scale-factor=1", `--window-size=${w},${h}`, page("shoot", w, h)], profile);
+  if (!existsSync(join(designDir, `${s.id}.png`))) throw new Error(`${s.id}: Chrome wrote no screenshot`);
   toJpeg(join(designDir, `${s.id}.png`));
 }
 
@@ -179,6 +192,24 @@ async function renderDesigns() {
 }
 
 // 3. The page.
+// What still differs, biggest first (from the independent check of the first version, and what was read in the code).
+// Edit this list when a lane fixes one.
+const known: string[] = [
+  "Mac Status: in the render, the suggestions card has an empty gap under its two rows. Inferred from the code, not fixed here: its list is a ScrollView with a maximum height of 228 pt, which a ScrollView fills when it can, so the real app likely has the same gap. The transcript passing under the card is ordinary scrolling, not an overlap.",
+  "Missing from the Status design in the app: the Reactivate banner, the bulk bar and the undo notice (not drawn by these renders).",
+  "iPhone Orchestrator: the model name (\"Automatic\") in the navigation bar is dark on dark, the title is centred where the design has it left-aligned, and there is no model picker or attach button.",
+  "Talk (a project's conversation): the header and the message box differ from the design (the design has a model name, a mode picker and an attach button; the app has Chats, Ship recipe, a status pill and a microphone).",
+  "Sidebar: the Orchestrator row's title is cut to \"Orchestra…\" by the time beside it, and Costs shows $25.00 where the design says $25.",
+  "Inbox: \"Use all suggestions\" is added and the design's \"Snooze 1h\" is gone.",
+  "iPhone Chats: the tab bar has 4 tabs where the design shows 3, and the rows carry no times.",
+  "iPhone panes (Costs, Board, Work and the rest) are drawn without the design's header and tab bar.",
+  "Type weight: the built text can look heavier than the design's. The mapping is right in the code (regular text uses Inter Regular, a test checks the faces register), so the weight is not mislabelled; the extra heaviness is probably the Mac's text smoothing and the 2x-to-1x downscale of the renders. Not verified further.",
+  "iPhone Project chat render: the first message bubble draws over the title row. Inferred to be an artifact of drawing a scrolling view in the simulator render, not checked in the running app.",
+  "Not built at all: the message box with attachments, Connected tools, Your rules and skills (all in setup-schedules-phone.html), the Ship recipe sheet and the lock-screen notification (system UI).",
+  "No design for: the Claude Code chats list and chat, the question with pictures, the iPhone project chat, and the iPhone Settings (the switch sits on More).",
+];
+
+
 const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 function page() {
   const body = (app: Screen["app"]) => screens.filter((s) => s.app === app).map((s) => {
@@ -201,10 +232,11 @@ nav{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px}a{color:#8ab4f8;text
 figure{margin:0}figcaption{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8b8f8d;margin-bottom:6px}
 img{width:100%;height:auto;display:block;border:1px solid #2a2c2b;border-radius:8px;background:#111}
 .none{border:1px dashed #3a3d3c;border-radius:8px;padding:48px 16px;text-align:center;color:#8b8f8d}
+ol{font-size:13px;max-width:1100px;padding-left:22px}li{margin:6px 0}
 p{font-size:12px;color:#8b8f8d;margin:8px 0 0}
 </style></head><body>
 <header><h1>Hecate design proof</h1><p>Juice design on the left, the built app on the right. Rebuilt by <code>node design/proof/make.ts</code>.</p><nav>${nav}</nav></header>
-<main><h2>Mac</h2>${body("Mac")}<h2>iPhone</h2>${body("iPhone")}</main></body></html>
+<main><h2>Known differences</h2><ol>${known.map((k) => `<li>${esc(k)}</li>`).join("")}</ol><h2>Mac</h2>${body("Mac")}<h2>iPhone</h2>${body("iPhone")}</main></body></html>
 `);
 }
 

@@ -1,4 +1,5 @@
-// Trims the blank rows under a render (the test frames are taller than the screens) and halves it to 1x, in place.
+// Flattens a render onto the window colour, trims the blank rows under it (the test frames are taller than the screens)
+// and halves it to 1x, in place.
 // Usage: swift design/proof/shrink.swift <file.png>...   (headless: draws into a bitmap, opens nothing)
 import CoreGraphics
 import Foundation
@@ -13,6 +14,9 @@ for path in CommandLine.arguments.dropFirst() {
     let space = CGColorSpaceCreateDeviceRGB()
     let info = CGImageAlphaInfo.premultipliedLast.rawValue
     guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space, bitmapInfo: info) else { continue }
+    // Flatten onto the window colour first: a render can be transparent where the view has no background of its own.
+    ctx.setFillColor(CGColor(red: 0x0B / 255.0, green: 0x0E / 255.0, blue: 0x0D / 255.0, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
     // The background is the bottom-left pixel; keep rows down to the last one that differs, plus a little margin.
     let bg = Array(px[((h - 1) * w) * 4 ..< ((h - 1) * w) * 4 + 4])

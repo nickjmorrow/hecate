@@ -57,7 +57,7 @@ public final class HubStore {
 
     /// For previews and tests.
     public init(board: Board?, inbox: [InboxItem], answered: [InboxItem] = [], schedules: [Schedule] = [], chat: [ChatMessage] = [],
-                graph: Graph? = nil, updates: [UpdateNote] = []) {
+                graph: Graph? = nil, updates: [UpdateNote] = [], live: Bool = false, pictures: [String: Data] = [:]) {
         self.board = board
         self.inbox = inbox
         self.answered = answered
@@ -65,6 +65,8 @@ public final class HubStore {
         self.chat = chat
         self.graph = graph
         self.updates = updates
+        self.live = live
+        self.pictures = pictures
     }
 
     /// For tests: a store talking to a stand-in hub.

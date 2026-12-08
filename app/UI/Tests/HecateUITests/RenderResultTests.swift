@@ -54,7 +54,7 @@
         // than the card and a draft and a comment already sent.
         var wide = result
         wide.diff?.text += "+  const longLine = '" + String(repeating: "abcdefghij", count: 40) + "';\n"
-        for (name, compact, size) in [("hosted-mac", false, CGSize(width: 900, height: 2600)), ("hosted-iphone", true, CGSize(width: 393, height: 3000))] {
+        for (name, compact, size) in [("hosted-mac", false, CGSize(width: 900, height: 2600)), ("hosted-iphone", true, CGSize(width: 393, height: 1700))] {
             let model = ResultModel(result: wide, ships: shipList, holdKey: "render")
             model.addDraft(.line(LineKey(file: "src/settings/theme.ts", line: 14, side: "new")), "Name this constant")
             let h = NSHostingView(rootView: TaskResultPage(taskId: "t1", compact: compact, model: model)

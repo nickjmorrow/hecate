@@ -57,7 +57,7 @@
                    \(task("t2", "atlas", "Atlas", "Update README test count", ["active", "pending", "pending", "pending"]))]}],
          "unprompted":[],"yours":[]}
         """)
-        let store = try HubStore(board: board, inbox: [fxApproval("a1", "orchard", "Run database migration", "npm run migrate")],
+        let store = try fxStore(board: board, inbox: [fxApproval("a1", "orchard", "Run database migration", "npm run migrate")],
                                  chat: fxOrchestratorChat(), graph: graph)
         let size = CGSize(width: 360, height: 694)
         let chats = VStack(spacing: 0) {
@@ -66,6 +66,8 @@
         }
         .background(LookA.window).environment(store)
         try snapshot(chats, size, "chats-iphone", dir)
+        let kiln = try fxFeed("kiln", fxKilnEvents())
+        try snapshot(NavigationStack { PhoneProjectChat(projectID: "kiln", feed: kiln) }.background(LookA.window).environment(store), size, "project-chat-iphone", dir)
         try snapshot(NavigationStack { PhoneOrchestratorChat(open: { _ in }) }.background(LookA.window).environment(store), size, "orchestrator-iphone", dir)
     }
 #endif
