@@ -325,6 +325,10 @@ differs() { # label state source installed
 }
 differs "wrapper" "$RUN_STATE" "$SRC_RUN" "$LIBEXEC/run"
 differs "sandbox profile" "$PROFILE_STATE" "$SRC_PROFILE" "$LIBEXEC/check.sb"
+# The config follows the same rule: written when missing, and replaced when it differs only with --update.
+if [ "$CONFIG_STATE" = ok ] && [ "$(/bin/cat "$LIBEXEC/config" 2>/dev/null)" != "$CONFIG_TEXT" ] && [ "$UPDATE" = 0 ]; then
+  problem "the installed config is not what this setup writes (run again with --update to replace it)"
+fi
 # SUDOERS_SAME: 0 = not installed (the listing must gain exactly the rule), 1 = installed and identical (the listing must
 # not change at all), 2 = installed but different (an update, only with --update: the listing may lose and gain only
 # lines that name the wrapper, and must show the new rule and Defaults line).
@@ -378,6 +382,14 @@ SUDOL_BEFORE=""
 if [ "$DRY" = 0 ]; then
   # BEGIN REAL-ONLY (reached only when DRY is 0)
   SUDOL_BEFORE=$(/usr/bin/sudo -l -U "$OWNER" 2>&1)
+  # A re-run or update must not start while Hecate runs a Swift check: it would replace the wrapper under it, and the
+  # self-test's cleanup must not touch someone else's run. Refused before anything is changed: any process of the checks
+  # user, or any sudo that is starting the wrapper for it.
+  _busy=$(/bin/ps -ax -o ruid=,pid= 2>/dev/null | /usr/bin/awk -v u="$ID" '$1 == u {printf "%s ", $2}')
+  _sudos=$(/usr/bin/pgrep -f "sudo -n -u $USER_NAME" 2>/dev/null | /usr/bin/tr '\n' ' ')
+  if [ -n "$_busy$_sudos" ]; then
+    problem "a Swift check is running (processes: $_busy$_sudos): stop Hecate's checks first (stop the chats that are running one), then run this again"
+  fi
   # END REAL-ONLY
 fi
 
@@ -387,6 +399,13 @@ fi
 # requires), and mkdir -m 700 so the mode is the one asked for whatever the umask.
 copy_command() { # $1: what follows the copy's setup on the command line: nothing, or " --update"
   printf '%s' "sudo /bin/sh -c 'umask 077; d=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir -m 700 \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/setup\"$1; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
+}
+# One line he runs himself: the four files as they are on origin/main (fetched first), hashed exactly the way the digest is
+# made (each file's sha256 with its name, then that list's sha256). It must print the digest above. The commit and
+# "no uncommitted changes" lines come from git in this folder and can be faked (git update-index --skip-worktree), and
+# this script vouches for itself, so THIS line is the real check.
+verify_line() {
+  printf '%s' "/usr/bin/git -C $(q "$REPO_DIR") fetch -q origin && for f in check.sb run setup uninstall; do printf '%s  %s\\n' \"\$(/usr/bin/git -C $(q "$REPO_DIR") show \"origin/main:checks-user/\$f\" | /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1)\" \"\$f\"; done | /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1"
 }
 RUN_FROM_COPY=$(copy_command "")
 RUN_UPDATE_FROM_COPY=$(copy_command " --update")
@@ -427,6 +446,15 @@ if [ -n "$PROBLEMS" ]; then
 fi
 echo "Preflight passed."
 echo
+if [ "$DRY" = 0 ] && [ "$SUDOERS_STATE" = ok ]; then
+  # BEGIN REAL-ONLY (reached only when DRY is 0)
+  # The rule is installed already (a re-run or an update): the guard is set BEFORE step 1, so an interrupt at any later
+  # point (after the wrapper was replaced, say) cannot leave a new, untested wrapper reachable through the rule. It stays
+  # until every check at the end has passed.
+  trap '/bin/rm -f "$SUDOERS_FILE"' EXIT
+  trap 'exit 1' INT TERM HUP
+  # END REAL-ONLY
+fi
 
 # ------------------------------------------------------------------ the plan
 put_file() { # destination mode text-variable-name source-file
@@ -471,12 +499,12 @@ if [ "$ROOT_STATE" = missing ]; then act /usr/bin/install -d -o root -g wheel -m
 if [ "$INBOX_STATE" = missing ]; then
   act /bin/mkdir -m 0700 "$HC_ROOT/inbox"
   act /usr/sbin/chown -h "$OWNER:$USER_NAME" "$HC_ROOT/inbox"
-  act /bin/chmod 2750 "$HC_ROOT/inbox"
+  act /bin/chmod -h 2750 "$HC_ROOT/inbox"
 else echo "  ok: ${HC_ROOT#"$P"}/inbox"; fi
 if [ "$HOME_STATE" = missing ]; then
   act /bin/mkdir -m 0700 "$HC_ROOT/home"
   act /usr/sbin/chown -h "$USER_NAME:$USER_NAME" "$HC_ROOT/home"
-  act /bin/chmod 0700 "$HC_ROOT/home"
+  act /bin/chmod -h 0700 "$HC_ROOT/home"
 else echo "  ok: ${HC_ROOT#"$P"}/home"; fi
 if [ "$HOME_ACL" = 0 ]; then
   act /bin/chmod +a "user:$OWNER allow list,search,read,readattr,readextattr,readsecurity,delete,delete_child,file_inherit,directory_inherit" "$HC_ROOT/home"
@@ -487,7 +515,7 @@ for d in results work; do
     # (made 0700 at creation; chown -h changes a link itself, never what it points at, should one appear in between)
     act /bin/mkdir -m 0700 "$HC_ROOT/home/$d"
     act /usr/sbin/chown -h "$USER_NAME:$USER_NAME" "$HC_ROOT/home/$d"
-    act /bin/chmod 0700 "$HC_ROOT/home/$d"
+    act /bin/chmod -h 0700 "$HC_ROOT/home/$d"
   else echo "  ok: ${HC_ROOT#"$P"}/home/$d"; fi
 done
 
@@ -510,12 +538,7 @@ if [ "$DRY" = 1 ]; then
   echo "     (the real run checks the file with visudo -cf before it is moved into place)"
 else
   if [ "$SUDOERS_STATE" = ok ] && [ "$(/bin/cat "$SUDOERS_FILE")" = "$SUDOERS_TEXT" ]; then
-    echo "  ok: ${SUDOERS_FILE#"$P"}"
-    # BEGIN REAL-ONLY (reached only when DRY is 0)
-    # Installed already, so it stays only if every check below passes (an interrupt or a failure removes it).
-    trap '/bin/rm -f "$SUDOERS_FILE"' EXIT
-    trap 'exit 1' INT TERM HUP
-    # END REAL-ONLY
+    echo "  ok: ${SUDOERS_FILE#"$P"} (guarded since before step 1)"
   else
     # BEGIN REAL-ONLY (reached only when DRY is 0)
     STAGE=$(/usr/bin/mktemp /private/var/root/hecate-sudoers.XXXXXX) || exit 1
@@ -586,14 +609,24 @@ else
   dropjob "$JID"
   JID2=$(/usr/bin/uuidgen | /usr/bin/tr 'A-Z' 'a-z')
   mkjob "$JID2" '"/bin/sleep 120"'
-  ( printf '%s' "$JID2" | /usr/bin/sudo -u "$OWNER" /usr/bin/sudo -n -u "$USER_NAME" -- "$WRAPPER_PATH" >/dev/null 2>&1 ) &
-  /bin/sleep 4
-  for p in $(/usr/bin/pgrep -f "^/usr/bin/sudo -n -u $USER_NAME"); do /bin/kill -TERM "$p"; done
-  /bin/sleep 5
-  left=$(/bin/ps -U "$ID" -o pid= 2>/dev/null | /usr/bin/tr -d ' ' | /usr/bin/tr '\n' ' ')
+  # The signal goes to this self-test's own sudo only (its PID is $!, the last command of the pipeline), never to a sudo found
+  # by name: Hecate's own would match too. The preflight refused to start while any check was running.
+  printf '%s' "$JID2" | /usr/bin/sudo -u "$OWNER" /usr/bin/sudo -n -u "$USER_NAME" -- "$WRAPPER_PATH" >/dev/null 2>&1 &
+  SPID=$!
+  # Wait (at most 20 s) until the job's command is really running, then send TERM, then wait (at most 30 s) for the end.
+  _t=0
+  while [ "$_t" -lt 100 ] && ! /usr/bin/pgrep -U "$ID" -f "sleep 120" >/dev/null 2>&1; do /bin/sleep 0.2; _t=$((_t + 1)); done
+  /usr/bin/pgrep -U "$ID" -f "sleep 120" >/dev/null 2>&1 || bad "the second self-test job did not start within 20 seconds"
+  /bin/kill -TERM "$SPID" 2>/dev/null
+  _t=0
+  left=$(/bin/ps -ax -o ruid=,pid= 2>/dev/null | /usr/bin/awk -v u="$ID" '$1 == u {printf "%s ", $2}')
+  while [ -n "$left" ] && [ "$_t" -lt 150 ]; do
+    /bin/sleep 0.2; _t=$((_t + 1))
+    left=$(/bin/ps -ax -o ruid=,pid= 2>/dev/null | /usr/bin/awk -v u="$ID" '$1 == u {printf "%s ", $2}')
+  done
   [ -z "$left" ] && ok "SIGTERM to sudo ended the run and left no process of $USER_NAME" || bad "processes of $USER_NAME left after SIGTERM: $left"
   dropjob "$JID2"
-  wait
+  wait "$SPID" 2>/dev/null
   if [ "$FAILED" = 1 ]; then
     # Fail closed: with the rule gone nobody can start the wrapper, whatever is wrong.
     /bin/rm -f "$SUDOERS_FILE"
@@ -608,8 +641,15 @@ fi
 echo
 if [ "$CHANGES" = 0 ]; then echo "Nothing to do: everything is already as setup makes it."; fi
 if [ "$DRY" = 1 ]; then
-  echo "Dry run only: nothing was changed. Before running anything below, compare the commit above with origin/main"
-  echo "(git -C $(q "$REPO_DIR") fetch origin && git -C $(q "$REPO_DIR") rev-parse origin/main) and make sure checks-user/ has no uncommitted changes."
+  echo "Dry run only: nothing was changed."
+  echo
+  echo "THE REAL CHECK, before running anything below. The commit line above and its 'no uncommitted changes' come from git in this"
+  echo "folder and can be faked, and this script cannot vouch for itself. Run this line yourself: it hashes the four files as they are"
+  echo "on origin/main, exactly the way the digest above is made. It must print the SAME digest (it is: $DIGEST):"
+  echo
+  printf '  %s\n' "$(verify_line)"
+  echo
+  echo "If it prints anything else, do not run the commands below: they would run files that are not origin/main's."
   echo
   if [ "$UPDATE" = 0 ]; then
     echo "To set up exactly this, run this ONE command. As root it copies check.sb, run, setup and uninstall into a fresh"
@@ -623,8 +663,9 @@ if [ "$DRY" = 1 ]; then
     echo
     echo "  $RUN_UPDATE_FROM_COPY"
   else
-    echo "To UPDATE the install as planned above (replaces the installed files that differ; the sudoers rule is never replaced in"
-    echo "place: if it differs, uninstall first), run this ONE command (the same as the setup command, with --update added):"
+    echo "To UPDATE the install as planned above (replaces the installed wrapper, profile, config and sudoers rule that differ; the"
+    echo "sudoers rule is replaced only if the sudo -l check afterwards passes, and removed if it does not), run this ONE command"
+    echo "(the same as the setup command, with --update added):"
     echo
     echo "  $RUN_UPDATE_FROM_COPY"
   fi

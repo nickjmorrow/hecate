@@ -103,6 +103,12 @@ DIGEST=$(cd "$REPO_DIR" && /usr/bin/shasum -a 256 check.sb run setup uninstall 2
 # whatever umask sudo gives the shell.)
 RUN_FROM_COPY="sudo /bin/sh -c 'umask 077; d=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir -m 700 \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/uninstall\"; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
 
+# One line he runs himself: the four files as they are on origin/main, hashed the way the digest is made. It must print
+# the digest above (the commit line and "no uncommitted changes" come from git here and can be faked).
+verify_line() {
+  printf '%s' "/usr/bin/git -C $(q "$REPO_DIR") fetch -q origin && for f in check.sb run setup uninstall; do printf '%s  %s\\n' \"\$(/usr/bin/git -C $(q "$REPO_DIR") show \"origin/main:checks-user/\$f\" | /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1)\" \"\$f\"; done | /usr/bin/shasum -a 256 | /usr/bin/cut -d' ' -f1"
+}
+
 # Which commit this folder came from and whether it has uncommitted changes (a dry run only; read-only, no hooks).
 GIT_NOTE=""; GIT_WARN=""; GIT_DIRTY=""
 rgit() { GIT_OPTIONAL_LOCKS=0 /usr/bin/git -C "$REPO_DIR" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
@@ -240,7 +246,16 @@ done
 echo
 if [ "$CHANGES" = 0 ]; then echo "Nothing to do: the checks user is not installed."; fi
 if [ "$DRY" = 1 ]; then
-  echo "Dry run only: nothing was changed. Compare the commit above with origin/main first (git -C $(q "$REPO_DIR") fetch origin && git -C $(q "$REPO_DIR") rev-parse origin/main)."
+  echo "Dry run only: nothing was changed."
+  echo
+  echo "THE REAL CHECK, before running the command below. The commit line above comes from git in this folder and can be faked."
+  echo "Run this line yourself: it hashes the four files as they are on origin/main, the way the digest above is made, and must"
+  echo "print the SAME digest (it is: $DIGEST):"
+  echo
+  printf '  %s\n' "$(verify_line)"
+  echo
+  echo "If it prints anything else, do not run the command below."
+  echo
   echo "To remove exactly this, run this ONE command. As root it copies check.sb, run, setup and"
   echo "uninstall into a fresh mode-0700 folder under /private/var/root, checks their digest (above) on the copy, only then runs the"
   echo "copy's uninstall, and removes the copy:"

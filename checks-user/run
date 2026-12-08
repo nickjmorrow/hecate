@@ -31,6 +31,7 @@ CHAIN_FROM=/
 KILL=/bin/kill
 PS=/bin/ps
 LOCK_WAIT=20
+MAXPROC=
 FIXED_T=
 FIXED_C=
 # --- END PATHS ---
@@ -103,48 +104,79 @@ J=$HC_ROOT/inbox/$ID
 W=$HC_ROOT/home/work/$ID
 RES=$HC_ROOT/home/results/$ID
 
-result() { ( set -C; printf '%s\n' "$1" > "$RES" ) 2>/dev/null; }
+# No fork (a subshell here could fail when the checks user's process limit is full): noclobber for this one write, in
+# this shell. Returns non-zero when the file could not be written or already exists.
+result() { set -C; { printf '%s\n' "$1" > "$RES"; } 2>/dev/null; _wrc=$?; set +C; return "$_wrc"; }
 refuse() { result "refused $1"; echo "hecate-check: refused: $1" >&2; exit 64; }
 cannot() { result "cannot $1"; echo "hecate-check: cannot run: $1" >&2; exit 70; }
 
 # Process sweep: every process of the checks user except this shell, its parent and grandparent (the lock holder and
 # the first stage).
-KEEP="$$"
+#
+# What is kept is proved, not remembered by number (a PID can be reused once its process is gone): this shell itself;
+# in the second stage also the lock holder (kept only while this shell's parent really is it) and the first stage (kept
+# only while it really is the lock holder's parent). A reused number that is not in that chain is swept like any other.
+#
+# The list FAILS CLOSED: ps must start, exit 0 and leave its output file; otherwise "could not list" counts as NOT clean
+# (a check can fill the checks user's process limit so that ps cannot start, and an empty list would then read as clean).
+KEEP_LOCK=""   # the lock holder (second stage only)
 _left=""
+_tbl=""
+_ppof() { _r=""; for _e in $_tbl; do case "$_e" in "$1":*) _r=${_e#*:}; break;; esac; done; }
 list_left() { # sets _left to every process of the checks user but those kept; returns 1 if the list could not be made
   _ps=$HC_ROOT/home/.ps.$$
-  $PS -U "$SWEEP_UID" -o pid= > "$_ps" 2>/dev/null &
+  _left=""
+  # (every process, filtered below by real uid: `ps -U` exits 1 when nothing matches, which is not told from a failure)
+  $PS -ax -o pid=,ppid=,ruid= > "$_ps" 2>/dev/null &
   _pp=$!
   wait "$_pp"
-  _left=""
-  while read -r _p; do
+  _rc=$?
+  if [ "$_rc" != 0 ] || [ ! -f "$_ps" ]; then /bin/rm -f "$_ps" 2>/dev/null; return 1; fi
+  _all=""; _tbl=""
+  while read -r _p _q _u; do
     case "$_p" in ''|*[!0-9]*) continue;; esac
-    [ "$_p" = "$_pp" ] && continue
-    case " $KEEP " in *" $_p "*) continue;; esac
-    _left="$_left $_p"
+    # (a line that names another user's process is not ours to list; a stand-in ps in a test may leave the column out)
+    [ -z "$_u" ] || [ "$_u" = "$SWEEP_UID" ] || continue
+    case "$_q" in *[!0-9]*) _q="";; esac
+    _tbl="$_tbl $_p:$_q"
+    _all="$_all $_p"
   done < "$_ps"
-  /bin/rm -f "$_ps"
+  /bin/rm -f "$_ps" 2>/dev/null
+  _keepl=""; _keepf=""
+  if [ -n "$KEEP_LOCK" ]; then
+    _ppof "$$"; [ "$_r" = "$KEEP_LOCK" ] && _keepl=$KEEP_LOCK
+    # (the first stage is whatever the lock holder's parent is in the list, and only while the lock holder is kept)
+    if [ -n "$_keepl" ]; then _ppof "$KEEP_LOCK"; _keepf=$_r; fi
+  fi
+  for _p in $_all; do
+    [ "$_p" = "$_pp" ] && continue
+    [ "$_p" = "$$" ] && continue
+    [ -n "$_keepl" ] && [ "$_p" = "$_keepl" ] && continue
+    [ -n "$_keepf" ] && [ "$_p" = "$_keepf" ] && continue
+    _left="$_left $_p"
+  done
   return 0
 }
 # Stop every one first (SIGSTOP, and again for whatever they started meanwhile), then SIGKILL the lot, then look again.
+# Returns 1 unless a look afterwards PROVED nothing is left (a list that could not be made is not clean).
 sweep() {
   _n=0
   while [ "$_n" -lt 8 ]; do
-    list_left
-    [ -n "$_left" ] || return 0
-    # shellcheck disable=SC2086
-    $KILL -STOP $_left 2>/dev/null
-    _first=$_left
-    list_left
-    # shellcheck disable=SC2086
-    $KILL -STOP $_left 2>/dev/null
-    # shellcheck disable=SC2086
-    $KILL -9 $_first $_left 2>/dev/null
+    if list_left; then
+      [ -n "$_left" ] || return 0
+      # shellcheck disable=SC2086
+      $KILL -STOP $_left 2>/dev/null
+      _first=$_left
+      list_left && _second=$_left || _second=""
+      # shellcheck disable=SC2086
+      [ -z "$_second" ] || $KILL -STOP $_second 2>/dev/null
+      # shellcheck disable=SC2086
+      $KILL -9 $_first $_second 2>/dev/null
+    fi
     _n=$((_n + 1))
     /bin/sleep 0.3
   done
-  list_left
-  [ -z "$_left" ]
+  list_left && [ -z "$_left" ]
 }
 
 # Everything a check could have left in a folder that only its own user can write: flags (uchg), ACLs (an "everyone deny
@@ -225,8 +257,6 @@ if [ "$STAGE" = 1 ]; then
     exit 130
   }
   trap stopped TERM INT HUP
-  _gp=$(/bin/ps -o ppid= -p "$$" 2>/dev/null | /usr/bin/tr -d ' ')
-  KEEP="$$ ${_gp:-0}"
   /usr/bin/lockf -s -k -t "$LOCK_WAIT" "$HC_ROOT/home/.lock" /bin/sh "$HC_LIBEXEC/run" --locked "$ID" < /dev/null &
   _lp=$!
   wait "$_lp"
@@ -253,8 +283,7 @@ fi
 
 # ---------------------------------------------------------------- second stage: under the lock
 [ -d "$HC_ROOT/home/results" ] || fail "the results folder is missing" 64
-_gp=$(/bin/ps -o ppid= -p "$PPID" 2>/dev/null | /usr/bin/tr -d ' ')
-KEEP="$$ $PPID ${_gp:-0}"
+KEEP_LOCK=$PPID
 trap 'sweep; result "stopped"; exit 130' TERM INT HUP
 [ ! -e "$RES" ] || refuse "this job already has a result"
 job_ok || refuse "$WHY"
@@ -346,11 +375,24 @@ _probe=$HC_ROOT/home/.canary.$$
 sbx /usr/bin/touch "$_probe" < /dev/null > /dev/null 2>&1
 if [ -e "$_probe" ]; then /bin/rm -f "$_probe"; cannot "the sandbox is not in force (a write outside the work folder succeeded)"; fi
 
+# The check and this wrapper count against the same per-user process limit (kern.maxprocperuid). A fork bomb in the check
+# could use every slot, so that ps, kill, date and sleep here could not start. The check's own processes therefore get a
+# lower limit (RLIMIT_NPROC: a fork fails once the user's process count reaches the forking process's limit): the per-user
+# limit minus a reserve of 256 slots that only the wrapper and its tools can use. (The limit is soft and hard, so the check
+# cannot raise it.) If the limit cannot be read the run is not made.
+PROC_RESERVE=256
+_max=$MAXPROC
+[ -n "$_max" ] || _max=$(/usr/sbin/sysctl -n kern.maxprocperuid 2>/dev/null)
+case "$_max" in ''|*[!0-9]*) cannot "the per-user process limit could not be read";; esac
+NPROC=$((_max - PROC_RESERVE))
+[ "$NPROC" -ge 64 ] || cannot "the per-user process limit ($_max) is too low to keep a reserve of $PROC_RESERVE for the wrapper"
+
 # Run: one argument to sh -c, inside the sandbox, in a clean environment.
 _shots=""
 [ "$SHOTS" = true ] && _shots="HECATE_SHOTS=$W/shots"
 (
   cd "$W/src" || exit 70
+  ulimit -u "$NPROC" || exit 70
   # shellcheck disable=SC2086
   exec /usr/bin/env -i "PATH=$RUN_PATH" "HOME=$W/home" "CFFIXED_USER_HOME=$W/home" "TMPDIR=$W/tmp" "USER=_hecatecheck" "LOGNAME=_hecatecheck" "SHELL=/bin/sh" "LANG=en_US.UTF-8" "HECATE_SESSION=1" $_shots \
     /usr/bin/sandbox-exec -f "$PROFILE" -D "WORK=$W" -D "TMP=$T" -D "CACHE=$C" -D "OWNER_HOME=$OWNER_HOME" -D "HCHOME=$HC_ROOT/home" -D "INBOX=$HC_ROOT/inbox" \
@@ -362,6 +404,8 @@ START=$(/bin/date +%s)
 REASON=""
 while kill -0 "$CPID" 2>/dev/null; do
   NOW=$(/bin/date +%s)
+  # (a date that could not run is not "no time has passed": it ends the run as a timeout)
+  case "$NOW$START" in ''|*[!0-9]*) REASON=timeout; break;; esac
   if [ $((NOW - START)) -ge "$TIMEOUT" ]; then REASON=timeout; break; fi
   if [ -e "$J/stop" ]; then REASON=stopped; break; fi
   /bin/sleep 1
@@ -378,9 +422,10 @@ sweep || cannot "a process of the checks user would not die after the run"
 # Readable by mode, not only by the ACL the check could strip from its own files: the owner's Hecate reads the copy
 # to compare it with the frozen commit (a file it still can't read counts as rewritten). The home folder above stays 0700.
 /bin/chmod -R -P go+rX "$W" 2>/dev/null
+# The result is written without a fork; one that could not be written is not a pass (exit 70, no "ran" file).
 case "$REASON" in
-  timeout) result "timeout"; exit 124 ;;
-  stopped) result "stopped"; exit 130 ;;
+  timeout) result "timeout" || exit 70; exit 124 ;;
+  stopped) result "stopped" || exit 70; exit 130 ;;
 esac
-result "ran $CODE"
+result "ran $CODE" || { echo "hecate-check: cannot run: the result could not be written" >&2; exit 70; }
 exit "$CODE"

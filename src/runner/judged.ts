@@ -57,6 +57,8 @@ export function judgedChanged(dir: string, tree: JudgedTree, commit: string): st
   const algo = commit.length === 64 ? "sha256" : "sha1";
   // Every folder on the way (and the checkout itself) must be a real folder: a file reached through a link anywhere on
   // its path counts as rewritten, whatever the link points at (a check could swap a folder for a link to a pristine copy).
+  // (A folder is looked at once and files are read later: a swap in between needs a process that survived the run, and the
+  // wrapper's sweep, which fails closed, has proved none is left by the time this runs.)
   const real = new Set<string>();
   const realDir = (p: string): boolean => {
     if (real.has(p)) return true;

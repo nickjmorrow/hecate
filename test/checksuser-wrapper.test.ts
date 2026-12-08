@@ -19,7 +19,7 @@ const ran = (r: { root: string }): boolean => {
 };
 
 test("the repo's wrapper holds the real values, reads nothing from the environment and sources nothing", () => {
-  for (const line of ["HC_ROOT=/private/var/hecate-check", "HC_LIBEXEC=/usr/local/libexec/hecate-check", "RUN_UID=460", "RUN_GID=460", "SWEEP_UID=460", "ROOT_UID=0", "CHAIN_FROM=/", "KILL=/bin/kill", "PS=/bin/ps", "FIXED_T=", "FIXED_C="]) {
+  for (const line of ["HC_ROOT=/private/var/hecate-check", "HC_LIBEXEC=/usr/local/libexec/hecate-check", "RUN_UID=460", "RUN_GID=460", "SWEEP_UID=460", "ROOT_UID=0", "CHAIN_FROM=/", "KILL=/bin/kill", "PS=/bin/ps", "MAXPROC=", "FIXED_T=", "FIXED_C="]) {
     assert.ok(source.split("\n").includes(line), line);
   }
   const outside = source.slice(0, source.indexOf("# --- BEGIN PATHS")) + source.slice(source.indexOf("# --- END PATHS ---"));
@@ -357,6 +357,91 @@ test("fails closed when a process of the checks user will not die", () => {
   } finally {
     r.cleanup();
   }
+});
+
+test("the sweep fails closed: a ps that fails, or cannot run at all, is not 'clean' (the run is not made)", () => {
+  const cases: [string, (r: ReturnType<typeof rig>) => string][] = [
+    ["ps exits non-zero", () => "/usr/bin/false"],
+    ["ps cannot be started", (r) => join(r.base, "no-such-ps")],
+    ["ps is a program that fails after printing nothing", (r) => { const p = join(r.base, "ps-fail"); writeFileSync(p, "#!/bin/sh\nexit 3\n", { mode: 0o755 }); return p; }],
+  ];
+  for (const [name, mk] of cases) {
+    const r = rig();
+    try {
+      const id = mkJob(r, { command: "echo x > ran.txt" });
+      reinstall(r, { ...r.values, PS: mk(r) });
+      const res = runWrapper(r, id);
+      assert.equal(res.code, 70, `${name}: ${res.err}`);
+      assert.match(res.err, /would not die/, name);
+      assert.match(resultOf(r, id) ?? "", /^cannot /, name);
+      assert.ok(!ran(r), name);
+    } finally {
+      r.cleanup();
+    }
+  }
+});
+
+test("the sweep after the run fails closed too: a ps that stops working during the run ends it as cannot, never as ran", () => {
+  const r = rig();
+  try {
+    // ps works for the first call (the sweep before the run) and fails from the second on (the sweep after it).
+    const count = join(r.base, "ps-count");
+    const ps = join(r.base, "ps-flaky");
+    writeFileSync(ps, `#!/bin/sh\nn=$(cat ${JSON.stringify(count)} 2>/dev/null || echo 0)\necho $((n+1)) > ${JSON.stringify(count)}\n[ "$n" -ge 1 ] && exit 1\nexit 0\n`, { mode: 0o755 });
+    reinstall(r, { ...r.values, PS: ps });
+    const id = mkJob(r, { command: "echo x > ran.txt" });
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 70, res.err);
+    assert.match(res.err, /would not die after the run/);
+    assert.doesNotMatch(resultOf(r, id) ?? "", /^ran /);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("the check runs with a process limit below the per-user limit, keeping a reserve for the wrapper", () => {
+  const r = rig({ values: { MAXPROC: "1000" } });
+  try {
+    const id = mkJob(r, { command: "ulimit -u > limit.txt; ulimit -H -u > hard.txt" });
+    assert.equal(runWrapper(r, id).code, 0);
+    const w = join(r.root, "home", "work", id, "src");
+    assert.equal(readFileSync(join(w, "limit.txt"), "utf8").trim(), "744", "1000 - the reserve of 256");
+    assert.equal(readFileSync(join(w, "hard.txt"), "utf8").trim(), "744", "hard as well as soft: the check cannot raise it");
+    // Read from the system when not given: the same arithmetic on this machine's value.
+    const sys = Number(spawnSync("/usr/sbin/sysctl", ["-n", "kern.maxprocperuid"], { encoding: "utf8" }).stdout.trim());
+    const r2 = rig();
+    try {
+      const id2 = mkJob(r2, { command: "ulimit -u > limit.txt" });
+      assert.equal(runWrapper(r2, id2).code, 0);
+      assert.equal(readFileSync(join(r2.root, "home", "work", id2, "src", "limit.txt"), "utf8").trim(), String(sys - 256));
+    } finally {
+      r2.cleanup();
+    }
+    // A per-user limit too low to leave a reserve: not run.
+    const r3 = rig({ values: { MAXPROC: "300" } });
+    try {
+      const id3 = mkJob(r3, { command: "echo x > ran.txt" });
+      const res = runWrapper(r3, id3);
+      assert.equal(res.code, 70, res.err);
+      assert.match(res.err, /too low/);
+      assert.ok(!ran(r3));
+    } finally {
+      r3.cleanup();
+    }
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("writing the result needs no fork, a result that cannot be written is not a pass, and the sweep keeps only what it can prove is its own chain", () => {
+  const fn = /^result\(\) \{[^\n]*$/m.exec(source)?.[0] ?? "";
+  assert.ok(fn && !/\(\s*set|\$\(|\|/.test(fn), `result() runs in this shell: ${fn}`);
+  assert.match(source, /result "ran \$CODE" \|\| \{[^}]*exit 70/);
+  // The kept processes are proved by parentage, not remembered by number.
+  assert.match(source, /_ppof "\$\$"; \[ "\$_r" = "\$KEEP_LOCK" \]/);
+  assert.doesNotMatch(source, /case " \$KEEP " in/);
+  // A date that cannot run ends the run as a timeout, not as "no time has passed".
+  assert.match(source, /case "\$NOW\$START" in ''\|\*\[!0-9\]\*\) REASON=timeout/);
 });
 
 test("the sweep kills what is left of an earlier run, then the run goes ahead", async () => {

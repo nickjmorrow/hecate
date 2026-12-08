@@ -63,6 +63,7 @@ export function rig(over: { values?: Record<string, string>; config?: Record<str
     KILL: "/bin/kill",
     PS: "/bin/ps",
     LOCK_WAIT: "5",
+    MAXPROC: "",
     FIXED_T: temp,
     FIXED_C: cache,
     ...over.values,

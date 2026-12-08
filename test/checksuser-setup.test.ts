@@ -111,7 +111,7 @@ test("the setup dry run prints the plan and the two sudoers lines verbatim, and 
       "would run: /bin/mkdir -m 0700 /private/var/hecate-check/home/results",
       "would run: /usr/sbin/chown -h _hecatecheck:_hecatecheck /private/var/hecate-check/home/results",
       "would run: /usr/sbin/chown -h _hecatecheck:_hecatecheck /private/var/hecate-check/home/work",
-      "/bin/chmod 2750 /private/var/hecate-check/inbox",
+      "/bin/chmod -h 2750 /private/var/hecate-check/inbox",
       "would run: /bin/chmod +a 'user:" + me + " allow list,search,read,readattr,readextattr,readsecurity,delete,delete_child,file_inherit,directory_inherit' /private/var/hecate-check/home",
       "OWNER_UID=" + userInfo().uid,
     ]) assert.ok(r.out.includes(s), s);
@@ -137,9 +137,12 @@ test("the setup dry run prints the plan and the two sudoers lines verbatim, and 
     const ul = up.out.split("\n").filter((l) => l.startsWith("  sudo /bin/sh -c '"));
     assert.equal(ul.length, 1, up.out);
     assert.ok(ul[0].includes('"$d/c/setup" --update; rc='));
+    assert.doesNotMatch(up.out, /never replaced in/, "the text says what the code does: the rule is replaced if the sudo -l check passes");
+    assert.match(up.out, /replaces the installed wrapper, profile, config and sudoers rule that differ/);
     // Which commit these files came from is printed (the repo's own checkout, which may or may not have changes now).
     assert.match(r.out, /from commit: {2}(?:[0-9a-f]{40}|not a git checkout)/);
-    assert.match(r.out, /compare the commit above with origin\/main/);
+    assert.match(r.out, /THE REAL CHECK/);
+    assert.match(r.out, /can be faked/);
   } finally {
     f.cleanup();
   }
@@ -355,6 +358,12 @@ test("an interrupted setup removes the sudoers rule once it is installed; passin
   // Behaviour of the guard as written: an exit, TERM, INT and HUP each remove the file; the cleared guard leaves it.
   const exitTrap = /trap '\/bin\/rm -f "\$SUDOERS_FILE"' EXIT\n\s*trap 'exit 1' INT TERM HUP/.exec(setup)?.[0] ?? "";
   assert.ok(exitTrap, "the re-run branch sets the same guard");
+  // On a re-run or update (the rule is installed already) the guard comes BEFORE step 1, not at step 4: an interrupt after
+  // the wrapper was replaced must not leave the new, untested wrapper reachable through the rule.
+  const early = setup.indexOf(exitTrap);
+  assert.ok(early > setup.indexOf('echo "Preflight passed."') && early < setup.indexOf('echo "1. The group and the user'), "set before step 1");
+  assert.match(setup.slice(setup.lastIndexOf("\nif ", early), early), /^\nif \[ "\$DRY" = 0 \] && \[ "\$SUDOERS_STATE" = ok \]; then/);
+  assert.equal(setup.indexOf(exitTrap, early + 1), -1, "and not again later");
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hecate-trap-")));
   try {
     for (const how of ["exit 1", "kill -TERM $$; sleep 1", "kill -INT $$; sleep 1", "kill -HUP $$; sleep 1"]) {
@@ -368,6 +377,100 @@ test("an interrupted setup removes the sudoers rule once it is installed; passin
     assert.ok(existsSync(join(dir, "kept")), "a cleared guard leaves it");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a re-run while Hecate runs a Swift check is refused before anything changes, and the self-test signals only its own sudo, with deadlines instead of fixed sleeps", () => {
+  const setup = readFileSync(SETUP, "utf8");
+  // The refusal: extracted and run against stand-in ps and pgrep.
+  const start = setup.indexOf("# A re-run or update must not start while Hecate runs a Swift check");
+  const end = setup.indexOf("# END REAL-ONLY", start);
+  const block = setup.slice(start, end);
+  assert.ok(end < setup.indexOf('echo "Preflight passed."') || end < setup.indexOf("if [ -n \"$PROBLEMS\" ]"), "decided with the other preflight problems, before anything is printed or changed");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hecate-busy-")));
+  try {
+    const bin = (name: string, text: string) => { const p = join(dir, name); writeFileSync(p, text, { mode: 0o755 }); return p; };
+    const attempt = (psOut: string, pgrepOut: string) => {
+      const ps = bin("ps", `#!/bin/sh\nprintf '%b' ${JSON.stringify(psOut)}\n`);
+      const pgrep = bin("pgrep", `#!/bin/sh\nprintf '%b' ${JSON.stringify(pgrepOut)}\n`);
+      const script = block.replaceAll("/bin/ps", ps).replaceAll("/usr/bin/pgrep", pgrep);
+      return spawnSync("/bin/sh", ["-c", `ID=460; USER_NAME=_hecatecheck; PROBLEMS=""\nproblem() { PROBLEMS="$PROBLEMS\n  - $1"; }\n${script}\nprintf '%s' "$PROBLEMS"`], { encoding: "utf8" }).stdout;
+    };
+    assert.equal(attempt("  501  100\n    0  1\n", ""), "", "no process of the checks user, no sudo: nothing to refuse");
+    assert.match(attempt("  501  100\n  460  4242\n", ""), /a Swift check is running \(processes: 4242 \): stop Hecate's checks first/);
+    assert.match(attempt("", "9876\n"), /a Swift check is running \(processes: 9876 \)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // The self-test's SIGTERM goes to the PID of its own sudo ($!), never to whatever pgrep finds by name.
+  const self = setup.slice(setup.indexOf("JID2=$("), setup.indexOf('dropjob "$JID2"'));
+  assert.match(self, /\/usr\/bin\/sudo -n -u "\$USER_NAME" -- "\$WRAPPER_PATH" >\/dev\/null 2>&1 &\n\s*SPID=\$!/);
+  assert.match(self, /\/bin\/kill -TERM "\$SPID"/);
+  assert.doesNotMatch(self, /pgrep -f "\^?\/usr\/bin\/sudo/);
+  assert.doesNotMatch(self, /for p in \$\(/);
+  // Deadlines: it polls until the job's command runs and until nothing is left, and has no fixed sleeps of 4 or 5 seconds.
+  assert.match(self, /while \[ "\$_t" -lt 100 \][^\n]*sleep 120/);
+  assert.match(self, /while \[ -n "\$left" \] && \[ "\$_t" -lt 150 \]/);
+  assert.doesNotMatch(self, /\/bin\/sleep [45]\b/);
+});
+
+test("the config follows the same rule as the other files: replaced only with --update", () => {
+  const setup = readFileSync(SETUP, "utf8");
+  const start = setup.indexOf("# The config follows the same rule");
+  const block = setup.slice(start, setup.indexOf("\nfi\n", start) + 4);
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hecate-cfg-")));
+  try {
+    mkdirSync(join(dir, "lib"));
+    const run = (installed: string | null, update: number) => {
+      if (installed !== null) writeFileSync(join(dir, "lib", "config"), installed + "\n");
+      return spawnSync("/bin/sh", ["-c", `LIBEXEC=${join(dir, "lib")}; CONFIG_TEXT=${JSON.stringify("OWNER_UID=501")}; CONFIG_STATE=${installed === null ? "missing" : "ok"}; UPDATE=${update}; PROBLEMS=""\nproblem() { PROBLEMS="$PROBLEMS $1"; }\n${block}\nprintf '%s' "$PROBLEMS"`], { encoding: "utf8" }).stdout;
+    };
+    assert.equal(run(null, 0), "", "missing: written");
+    assert.equal(run("OWNER_UID=501", 0), "", "the same: nothing to do");
+    assert.match(run("OWNER_UID=502", 0), /the installed config is not what this setup writes \(run again with --update to replace it\)/);
+    assert.equal(run("OWNER_UID=502", 1), "", "with --update it is replaced");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the dry run prints one line that hashes the four files from origin/main the way the digest is made, and it prints the same digest", () => {
+  const f = fix();
+  try {
+    const { repo } = gitRepo(f);
+    // The repository's own commit stands in for origin/main (and the fetch is dropped): same blobs, same arithmetic.
+    for (const which of ["setup", "uninstall"] as const) {
+      const out = run(f, join(repo, which), ["--dry-run"]).out;
+      assert.match(out, /THE REAL CHECK/);
+      assert.match(out, /can be faked/);
+      const line = out.split("\n").find((l) => l.startsWith("  /usr/bin/git -C "));
+      assert.ok(line, out);
+      assert.ok(line.includes("origin/main:checks-user/$f") && line.includes("fetch -q origin"));
+      // The test repository keeps the files at its top, not in checks-user/: nothing to compare there, so use a layout that does.
+      const top = join(f.base, `top-${which}`);
+      mkdirSync(join(top, "checks-user"), { recursive: true });
+      for (const n of ["check.sb", "run", "setup", "uninstall"]) writeFileSync(join(top, "checks-user", n), readFileSync(join(SOURCE, n)));
+      const git = (...a: string[]) => spawnSync("/usr/bin/git", ["-C", top, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-q", "-m", "x");
+      git("branch", "-M", "main");
+      git("update-ref", "refs/remotes/origin/main", "HEAD");
+      const out2 = run(f, join(top, "checks-user", which), ["--dry-run"]).out;
+      const verify = out2.split("\n").find((l) => l.startsWith("  /usr/bin/git -C "))!.trim().replace(/^\/usr\/bin\/git -C \S+ fetch -q origin && /, "");
+      const r = spawnSync("/bin/sh", ["-c", verify], { encoding: "utf8" });
+      assert.equal(r.stdout.trim(), digestOf(join(top, "checks-user")), `${which}: ${r.stdout}${r.stderr}`);
+      // Faked "clean": a skip-worktree edit hides the change from git status, but the digest line (from the blobs) differs from what is on disk.
+      writeFileSync(join(top, "checks-user", "run"), readFileSync(join(top, "checks-user", "run"), "utf8") + "# edited\n");
+      git("update-index", "--skip-worktree", "checks-user/run");
+      const faked = run(f, join(top, "checks-user", which), ["--dry-run"]).out;
+      assert.match(faked, /checks-user\/ has no uncommitted changes/, "git is fooled");
+      const shown = faked.match(/digest: {7}([0-9a-f]{64})/)?.[1];
+      const real = spawnSync("/bin/sh", ["-c", verify], { encoding: "utf8" }).stdout.trim();
+      assert.notEqual(shown, real, "the line he runs gives the origin/main digest, which differs from the digest of what is on disk");
+    }
+  } finally {
+    f.cleanup();
   }
 });
 
