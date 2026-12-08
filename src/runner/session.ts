@@ -1024,6 +1024,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     checkBaseline = baseline;
     const start = { commit: state.start.commit, dirty: new Map(state.start.dirty) };
     checkStart = start;
+    // The task as first put to the agent: a send-back after a git step that needed no agent has no session to
+    // resume, so its prompt carries this too.
+    const firstPrompt = prompt;
+    let skipped = false;
 
     for (let round = state.round; ; round++) {
       if (round !== state.round) {
@@ -1040,6 +1044,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       let spent = 0;
       // A git step that left no conflicts needs no agent in its first round: straight to the check and verifier.
       const skipWorker = round === 0 && !!state.gitPrep && state.gitPrep.conflicts.length === 0;
+      skipped = skipWorker;
       const r: SessionResult = skipWorker ? stepResult(task.gitStep!) : await runSession(s, { project, task, hubSessionId: worker.id, role: "worker", model: workerModel, fence }, prompt, {
         resume: sdkSessionId,
         budgetUsd: budget.remainingUsd,
@@ -1322,6 +1327,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       await hub.setState(task.id, state);
       await hub.event({ ...base, kind: "task_sent_back", data: { reason: verdictText } });
       prompt = `The independent check sent this back: ${verdictText}\nFix it, then end with one short sentence saying what you did.`;
+      if (skipped) prompt = `${firstPrompt}\n\n${prompt}`;
       budget = await hub.budget(project.id, task.id, task.goalId);
       if (!budget.allowed) {
         await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Sent back, but ${budget.reason} is used up.` } });

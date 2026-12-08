@@ -125,6 +125,18 @@ async function setup(name: string, opts: { check?: boolean; ownRepo?: boolean } 
       throw e;
     }
   };
+  /** Waits until the chat matches; on a timeout, prints what it and the project did. */
+  const waitChat = async (id: string, ok: (c: any) => boolean, ms = 240_000) => {
+    try {
+      return await until(async () => {
+        const c = await chatNow(id);
+        return ok(c) ? c : null;
+      }, ms, 200);
+    } catch (e) {
+      console.error(await dump(id));
+      throw e;
+    }
+  };
   const landings = async () => (await h.app("GET", `/v1/projects/${name}/landings`)).body;
   return {
     h,
@@ -135,6 +147,7 @@ async function setup(name: string, opts: { check?: boolean; ownRepo?: boolean } 
     build,
     chatNow,
     waitState,
+    waitChat,
     landings,
     dump,
     setBusy: (v: string | null) => (busy = v),
@@ -310,18 +323,21 @@ test("five chats on the same file: four catch-ups resolve the conflicts and are 
 test("a three-way conflict the agent can't resolve stops those chats and asks him; nothing of theirs lands", { timeout: 600_000 }, async () => {
   const t = await setup("three-way");
   try {
+    // All three start from the same commit; A becomes ready first, and his folder holds every landing until all are ready.
+    t.setBusy("held by the test");
     const a = await t.chat("Line A");
     await t.build(a.id, "A");
-    await t.waitState(a.id, ["landed"]);
-    const landedHead = t.git("rev-parse", "HEAD");
+    await t.waitState(a.id, ["ready"]);
     const b = await t.chat("Line B");
     const c = await t.chat("Line C");
     await Promise.all([t.build(b.id, "B", "GREETING.md", "STUB:stuck"), t.build(c.id, "C", "GREETING.md", "STUB:stuck")]);
+    await t.waitState(b.id, ["ready"]);
+    await t.waitState(c.id, ["ready"]);
+    t.setBusy(null);
+    await t.waitState(a.id, ["landed"]);
+    const landedHead = t.git("rev-parse", "HEAD");
     for (const x of [b, c]) {
-      const stopped = await until(async () => {
-        const now = await t.chatNow(x.id);
-        return now.state === "open" && now.landNote?.startsWith("Stopped:") ? now : null;
-      }, 400_000);
+      const stopped = await t.waitChat(x.id, (now) => now.state === "open" && now.landNote?.startsWith("Stopped:"), 200_000);
       assert.match(stopped.landNote, /couldn't resolve the conflicts/);
     }
     assert.equal(t.git("rev-parse", "HEAD"), landedHead, "nothing of theirs landed");
@@ -356,14 +372,15 @@ test("a failed check never lands; a verifier fail after a catch-up is retried on
     // A lands; B (which fails every catch-up's verifier) needs a catch-up: fails, tries once more, fails, asks.
     const a = await t.chat("Line A");
     const b = await t.chat("Line B");
+    t.setBusy("held by the test");
     await t.build(a.id, "A", "a.md");
+    await t.waitState(a.id, ["ready"]);
+    await t.build(b.id, "B", "b.md", "STUB:fail-after-catchup");
+    await t.waitState(b.id, ["ready"]);
+    t.setBusy(null);
     await t.waitState(a.id, ["landed"]);
     const afterA = t.git("rev-parse", "HEAD");
-    await t.build(b.id, "B", "b.md", "STUB:fail-after-catchup");
-    const stopped = await until(async () => {
-      const now = await t.chatNow(b.id);
-      return now.state === "open" && now.landNote?.startsWith("Stopped:") ? now : null;
-    }, 500_000);
+    const stopped = await t.waitChat(b.id, (now) => now.state === "open" && now.landNote?.startsWith("Stopped:"), 200_000);
     assert.match(stopped.landNote, /failed 2 times in a row/);
     const ev = await t.events();
     assert.equal(ev.filter((e) => e.kind === "task_queued" && /This is a catch-up turn/.test(e.data.brief)).length, 2);
@@ -483,7 +500,9 @@ test("a crash mid-land leaves no half-merge: its merge is aborted, half-written 
 test("Hecate's own repo: a landing waits until nothing is running, then moves its HEAD like any other", { timeout: 400_000 }, async () => {
   const t = await setup("own", { ownRepo: true });
   try {
-    // Something running elsewhere: a task claimed in another project.
+    // Something running elsewhere: a task claimed in another project, marked after the runner's start (which releases
+    // whatever an earlier runner left claimed).
+    await until(async () => (t.h.store.db.prepare("SELECT 1 FROM orchestrator WHERE key = 'stop_requested'").get() ? true : null), 30_000);
     const other = join(scratch, "other-project");
     mkdirSync(other, { recursive: true });
     await t.h.app("PUT", "/v1/projects/other", { name: "Other", path: other });
@@ -492,7 +511,7 @@ test("Hecate's own repo: a landing waits until nothing is running, then moves it
     const before = t.git("rev-parse", "HEAD");
     const a = await t.chat("Self tweak");
     await t.build(a.id, "A", "tweak.md");
-    await until(async () => ((await t.chatNow(a.id)).landNote?.includes("until nothing is running") ? true : null), 200_000);
+    await t.waitChat(a.id, (c) => !!c.landNote?.includes("until nothing is running"), 120_000);
     assert.equal(t.git("rev-parse", "HEAD"), before);
     t.h.store.addEvent({ projectId: "other", taskId: busy.id, kind: "task_failed", data: { reason: "done" } });
     await t.waitState(a.id, ["landed"]);
