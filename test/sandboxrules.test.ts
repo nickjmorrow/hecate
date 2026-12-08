@@ -5,11 +5,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { checkProfile, sandboxedExec } from "../src/runner/check.ts";
-import { EXEC_DENY, MACH_ALLOW, MACH_DENY, serviceRules } from "../src/runner/sandboxrules.ts";
+import { EXEC_DENY, MACH_ALLOW, MACH_ALLOW_PREFIXES, MACH_DENY, serviceRules } from "../src/runner/sandboxrules.ts";
 
 const PROBE_C = `
 #include <stdio.h>
@@ -80,7 +80,10 @@ test("the check profile ends with the service rules: lookups default-denied, the
   assert.ok(at("(deny mach-lookup)") > at("(allow default)"));
   assert.ok(at("(allow mach-lookup") > at("(deny mach-lookup)"));
   assert.ok(at("(deny mach-lookup (global-name") > at("(allow mach-lookup"));
-  for (const rule of ["(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)", "(deny signal process-info* mach-priv-task-port)", "(allow signal process-info* mach-priv-task-port (target same-sandbox))"]) assert.ok(lines.includes(rule), rule);
+  for (const rule of ["(deny appleevent-send)", "(deny lsopen)", "(deny job-creation)", "(deny signal process-info* mach-priv-task-port mach-task-read mach-task-inspect mach-task-name)", "(allow signal process-info* mach-priv-task-port mach-task-read mach-task-inspect mach-task-name (target same-sandbox))"]) assert.ok(lines.includes(rule), rule);
+  // Chromium's rendezvous servers by prefix, and never everyday Chrome's.
+  assert.deepEqual(MACH_ALLOW_PREFIXES, ["org.chromium.Chromium.MachPortRendezvousServer."]);
+  assert.ok(!p.includes("com.google.Chrome"));
   assert.ok(!MACH_ALLOW.includes("com.apple.diagnosticd"), "diagnosticd streams other processes' logs");
   assert.ok(lines.some((l) => l.startsWith("(deny process-exec") && l.includes('"/bin/launchctl"') && l.includes('"/usr/bin/open"') && l.includes('"/usr/bin/osascript"')));
   // Nothing that launches or opens is on the allow-list.
@@ -148,7 +151,7 @@ test("other processes cannot be signalled, inspected or given a task port; the r
     const tmp = mkdtempSync(join(s.base, "t-"));
     const { full, without } = profiles(s.project, tmp);
     const ask = (profile: string | null, op: string) => parse(profile ? under(profile, [bin, "check", op], s.project).out : execFileSync(bin, ["check", op], { encoding: "utf8" }))[op];
-    for (const op of ["signal", "process-info-pidinfo", "mach-priv-task-port"]) {
+    for (const op of ["signal", "process-info-pidinfo", "mach-priv-task-port", "mach-task-read", "mach-task-inspect", "mach-task-name"]) {
       assert.equal(ask(null, op), 0, `outside: ${op}`);
       assert.equal(ask(without, op), 0, `without the rules: ${op}`);
       assert.equal(ask(full, op), 1, `with the rules: ${op}`);
@@ -219,6 +222,58 @@ test("the work a check does still runs under the rules: node, npm pack and an of
       assert.ok(r.ok, `${command}\n${r.out}`);
       assert.match(r.stdout, want, command);
     }
+  } finally {
+    s.done();
+  }
+});
+
+/** A headless Chromium already on this Mac (Playwright's chrome-headless-shell); null if there is none. */
+function headlessChromium(): string | null {
+  // The account's own home (preload points HOME at a stand-in); only the browser cache is looked at.
+  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(userInfo().homedir, "Library/Caches/ms-playwright");
+  try {
+    for (const d of readdirSync(cache).filter((n) => n.startsWith("chromium_headless_shell-")).sort().reverse()) {
+      for (const arch of ["chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64"]) {
+        const bin = join(cache, d, arch, "chrome-headless-shell");
+        if (existsSync(bin)) return bin;
+      }
+    }
+  } catch {
+    // no cache
+  }
+  return null;
+}
+const chromium = headlessChromium();
+
+test("a headless Chromium screenshot of a page still works under the rules (its children reach its rendezvous server)", { skip: !chromium && "no headless Chromium installed" }, async () => {
+  const s = scratch();
+  try {
+    const r = await sandboxedExec(
+      ["/bin/sh", "-c", `"$0" --headless --no-sandbox --no-first-run --user-data-dir="$TMPDIR/profile" --screenshot="$TMPDIR/page.png" --window-size=200,100 'data:text/html,<h1>Kiln</h1>' >/dev/null 2>&1; test -s "$TMPDIR/page.png" && echo shot`, chromium!],
+      { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 60_000, maxBuffer: 1 << 20, home: s.home },
+    );
+    assert.equal(r.stdout.trim(), "shot", r.out);
+  } finally {
+    s.done();
+  }
+});
+
+test("OrbStack's group container is closed to a check, whatever its team id", async () => {
+  const s = scratch();
+  try {
+    const box = join(s.home, "Library/Group Containers/AB12CD34EF.dev.orbstack/data");
+    const other = join(s.home, "Library/Group Containers/AB12CD34EF.example.notes");
+    for (const d of [box, other]) {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, "file"), "STAND-IN\n");
+    }
+    const run = (command: string) => sandboxedExec(["/bin/sh", "-c", command], { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: s.home });
+    const read = await run(`cat "${join(box, "file")}"`);
+    assert.equal(read.ok, false, read.out);
+    assert.match(read.out, /Operation not permitted/);
+    assert.equal((await run(`ls "${join(box, "..")}"`)).ok, false, "the folder itself is closed");
+    // Control: another app's group container next to it is still readable, so the refusal is this pattern's own.
+    assert.equal((await run(`cat "${join(other, "file")}"`)).stdout, "STAND-IN\n");
   } finally {
     s.done();
   }

@@ -194,6 +194,13 @@ export function homePrivatePaths(home: string = userHome()): string[] {
  */
 export const HOME_SECRET_PREFIXES = [".claude.json"];
 
+/**
+ * Folders closed to the check, acceptance, proof and git runs wherever they lie, as Seatbelt regexes (a folder name
+ * that changes per install). OrbStack's group container, "<team id>.dev.orbstack", holds the Linux machine's disk
+ * image with every container's data.
+ */
+export const SECRET_FOLDER_PATTERNS = ["/Library/Group Containers/[^/]+\\.dev\\.orbstack(/|$)"];
+
 /** The prefix rules for `home`, as absolute path prefixes (for a Seatbelt regex). */
 export function homePrivatePrefixes(home: string = userHome()): string[] {
   return HOME_SECRET_PREFIXES.map((p) => join(home, p));
