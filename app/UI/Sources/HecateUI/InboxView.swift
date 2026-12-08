@@ -1,231 +1,366 @@
 import SharedUI
 import SwiftUI
 
-/// One inbox for every question and approval from every project. Each has a suggested answer;
-/// "Use all suggestions" answers the questions only, never an approval. Design B1 (see Look.swift).
-public struct InboxView: View {
-    @Environment(HubStore.self) private var store
+// The Inbox in look A, built 1:1 from design/juice/work-board-costs.html ("05 iPhone — Inbox", the cards and the
+// "Recently answered" rows) and design/juice/updates.html (the Mac's question card and its divider): an amber-edged
+// card, the project with its dot and the time on the first line, the title, and the answers as small buttons with the
+// suggested one filled. One tap on an answer sends it. The cards are ApprovalCardA, the chat's approval card, with
+// the Inbox's own first line; the Mac draws the fixed sizes of updates.html, the iPhone those of the phone drawing
+// (at Dynamic Type's nearest styles).
+//
+// Deliberate differences, each because the drawing has nothing behind it in Hecate:
+// - An approval's exact command stays in the mono box under its title (the phone drawing sets it inline in the title).
+// - A card with a picture, an answer's picture, or a longer context line has those under the title.
+// - The item the Mac's Inbox keys act on has a lighter border (the drawings have no marked card).
 
+/// iPhone's Inbox screen: its own header with "Use all suggestions", then the cards.
+public struct InboxView: View {
     public init() {}
+
+    public var body: some View {
+        InboxScreen(compact: true)
+        #if !os(macOS)
+            .toolbar(.hidden, for: .navigationBar)
+        #endif
+    }
+}
+
+/// The phone's Inbox: a header (title, "Use all suggestions"), then the open cards and the answered ones.
+struct InboxScreen: View {
+    @Environment(HubStore.self) private var store
+    var compact = true
+    var now: Date = .now
+    /// False where a scroll view cannot be drawn (the render test).
+    var scrolls = true
 
     private var openQuestions: Int { store.inbox.filter { $0.kind == .question }.count }
 
-    public var body: some View {
-        ScrollView { InboxList().lookScreen() }
-        .screenSurface()
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Text("Inbox").font(LookA.text(15, .semibold)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    if openQuestions > 0 { UseAllSuggestions() }
+                }
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+                Rectangle().fill(LookA.headerRule).frame(height: 1)
+            }
+            if scrolls {
+                ScrollView { list }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .refreshable { await store.refresh() }
+            } else {
+                list
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(LookA.window)
         .overlay {
             if store.inbox.isEmpty, store.answered.isEmpty, store.board != nil {
                 EmptyState("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
             }
         }
-        .navigationTitle("Inbox")
-        .toolbar {
-            if openQuestions > 0 {
-                ToolbarItem { UseAllSuggestions() }
-            }
-        }
-        .refreshable { await store.refresh() }
+    }
+
+    private var list: some View {
+        InboxList(compact: compact, now: now)
+            .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 /// The open items, then the latest answered ones.
 struct InboxList: View {
     @Environment(HubStore.self) private var store
-    /// On the Mac, the item the Inbox keys act on, outlined.
+    /// On the Mac, the item the Inbox keys act on, marked.
     var marked: String?
+    var compact = InboxCard.phone
+    var now: Date = .now
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Look.sectionGap) {
-            VStack(spacing: Look.cardGap) {
-                ForEach(store.inbox) { InboxCard(item: $0, isMarked: $0.id == marked).id($0.id) }
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(spacing: compact ? 12 : 14) {
+                ForEach(store.inbox) { InboxCard(item: $0, isMarked: $0.id == marked, compact: compact, now: now).id($0.id) }
             }
             if !store.answered.isEmpty {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    SectionLabel("Answered")
-                    VStack(spacing: 0) {
-                        ForEach(Array(store.answered.prefix(8).enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { Divider().overlay(ThemeColor.line) }
-                            AnsweredRow(item: item)
-                        }
+                if compact {
+                    Text("Recently answered").font(LookA.text(12, .medium)).foregroundStyle(LookA.label)
+                        .padding(.top, 4).accessibilityAddTraits(.isHeader)
+                } else {
+                    HStack(spacing: 10) {
+                        Text("Recently answered").font(LookA.text(12)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                        Rectangle().fill(RGB(0x191B1A).color).frame(height: 1)
                     }
-                    .cardSurface(.rows)
+                    .padding(.top, 4)
+                }
+                VStack(spacing: 8) {
+                    ForEach(store.answered.prefix(8)) { AnsweredRow(item: $0, now: now, compact: compact) }
                 }
             }
         }
     }
 }
 
-/// "Use all suggestions": answers the open questions only, never an approval.
+/// "Use all suggestions": answers the open questions only, never an approval. A's small secondary button.
 struct UseAllSuggestions: View {
     @Environment(HubStore.self) private var store
 
     var body: some View {
         Button("Use all suggestions") { Task { await store.useAllDefaults() } }
-            .buttonStyle(.secondary(fills: false))
-            .controlSize(.small)
+            .buttonStyle(SchedButtonStyle(kind: .secondary))
             .disabled(store.sending.contains("all"))
             .accessibilityHint("Answers every open question with its suggested answer. Approvals are left for you.")
     }
 }
 
+/// How long ago, in the drawings' words: "14 min ago" on the Mac, "2m" or "14m ago" on the phone.
+enum InboxAgo {
+    static func text(_ date: Date, compact: Bool, suffix: Bool = true, now: Date = .now) -> String {
+        let s = max(0, now.timeIntervalSince(date))
+        if !compact {
+            switch s {
+            case ..<60: return "Just now"
+            case ..<3600: return "\(Int(s / 60)) min ago"
+            case ..<86400: return Int(s / 3600) == 1 ? "1 hour ago" : "\(Int(s / 3600)) hours ago"
+            case ..<172_800: return "Yesterday"
+            default: return "\(Int(s / 86400)) days ago"
+            }
+        }
+        let tail = suffix ? " ago" : ""
+        switch s {
+        case ..<60: return suffix ? "just now" : "now"
+        case ..<3600: return "\(Int(s / 60))m\(tail)"
+        case ..<86400: return "\(Int(s / 3600))h\(tail)"
+        default: return "\(Int(s / 86400))d\(tail)"
+        }
+    }
+}
+
+/// An answered item as the phone drawing's "Recently answered" row: project and kind with the time, the question,
+/// and what was answered.
 struct AnsweredRow: View {
     @Environment(HubStore.self) private var store
     let item: InboxItem
+    var now: Date = .now
+    var compact = InboxCard.phone
+
+    private var answer: String {
+        let text = item.answer ?? ""
+        let said = item.kind == .question ? "Answered: \(text)" : text
+        return item.usedDefault ? "\(said) (suggested)" : said
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(item.title).textRole(.callout).foregroundStyle(ThemeColor.text).lineLimit(2)
-            Text("\(store.project(item.projectId)?.name ?? item.projectId) · \(item.usedDefault ? "suggestion" : "you"): \(item.answer ?? "")\(item.answeredAt.map { " · \(DisplayFormat.ago($0))" } ?? "")")
-                .textRole(.fine).foregroundStyle(ThemeColor.dim)
+        let shape = RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text("\(store.project(item.projectId)?.name ?? item.projectId) · \(item.kind == .question ? "Question" : "Approval")")
+                Spacer(minLength: 8)
+                if let at = item.answeredAt { Text(InboxAgo.text(at, compact: compact, now: now)) }
+            }
+            .font(LookA.text(11.5)).frame(minHeight: 20).foregroundStyle(LookA.muted)
+            Text(item.title).font(LookA.text(12.5)).frame(minHeight: 20, alignment: .leading).foregroundStyle(LookA.secondary).lineLimit(2)
+            Text(answer).font(LookA.text(12)).frame(minHeight: 20).foregroundStyle(LookA.row)
         }
+        .padding(.horizontal, 11).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Space.l)
-        .padding(.vertical, Space.m)
+        .background(RGB(0x0E100F).color, in: shape)
+        .overlay(shape.strokeBorder(LookA.cardBorder))
         .accessibilityElement(children: .combine)
     }
 }
 
-/// A question or approval, as in B1: project and kind, the title, the exact command for an approval, the options
-/// with the suggested one picked, then Answer and Use suggestion side by side.
+/// A question or approval in the Inbox: A's approval card with the Inbox's first line (the project with its dot,
+/// "Question · 2m"), the title and context, the exact command for an approval, and the answers as buttons: the
+/// suggested one first and filled. Tapping an answer sends it.
 struct InboxCard: View {
     @Environment(HubStore.self) private var store
     let item: InboxItem
     var isMarked = false
-    @State private var choice: String?
+    var compact = InboxCard.phone
+    var now: Date = .now
+
     #if os(macOS)
-        /// An option picked but not sent yet holds an automatic reload.
-        @State private var holdKey = "answer-\(UUID().uuidString)"
+        static let phone = false
+    #else
+        static let phone = true
     #endif
 
-    private var selected: String { choice ?? item.defaultLabel }
     private var busy: Bool { store.sending.contains(item.id) }
-    private var isApproval: Bool { item.kind == .approval }
-    #if os(macOS)
-        private static let buttonWidth: CGFloat? = nil
-    #else
-        private static let buttonWidth: CGFloat? = .infinity
-    #endif
+    private var name: String { store.project(item.projectId)?.name ?? item.projectId }
+    private var ordered: [Option] {
+        item.options.filter { $0.label == item.defaultLabel } + item.options.filter { $0.label != item.defaultLabel }
+    }
+    /// When every answer has a picture, the pictures are the answers: no buttons repeating them.
+    private var buttons: [Option] { item.options.allSatisfy { $0.image != nil } ? [] : ordered }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s + Space.xxs) {
-            HStack(spacing: Space.s) {
-                Text(store.project(item.projectId)?.name ?? item.projectId).textRole(.fine, weight: .medium).foregroundStyle(ThemeColor.dim)
-                Spacer(minLength: 0)
-                Chip(isApproval ? "Approval" : "Question", tone: isApproval ? .danger : .info)
-            }
-            .accessibilityElement(children: .combine)
-
-            Text(item.title).textRole(.headline, weight: .semibold).foregroundStyle(ThemeColor.text)
-            if let image = item.image { PictureView(id: image, label: "Picture for: \(item.title)") }
-            if let detail = item.detail, !detail.isEmpty {
-                Text(detail).textRole(.secondary).foregroundStyle(ThemeColor.dim)
-            }
-            if let command = item.command {
-                Text(command)
-                    .mono(.caption)
-                    .foregroundStyle(ThemeColor.text)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .insetSurface(compact: true)
-                    // Named on a plain container element, not on the selectable text itself (see ConversationPane).
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Exact command")
-                    .accessibilityValue(command)
-            }
-
-            VStack(spacing: Space.xs + Space.xxs) {
-                ForEach(item.options, id: \.label) { option in
-                    OptionRow(option: option, isSelected: selected == option.label, isSuggested: option.label == item.defaultLabel,
-                              isRefusal: isApproval && option.label == "Deny") {
-                        choice = option.label
+        ApprovalCardA(title: item.title, source: nil, command: item.command, header: AnyView(head),
+                      titleFont: LookA.text(compact ? 13.5 : 15, compact ? .regular : .medium), titleLineSpacing: compact ? 3 : 4,
+                      inset: compact ? EdgeInsets(top: 12, leading: 13, bottom: 12, trailing: 13)
+                          : EdgeInsets(top: 15, leading: 16, bottom: 15, trailing: 16),
+                      radius: LookA.inputRadius, marked: isMarked) {
+            InboxMediaA(item: item, detailSize: compact ? 12 : 13)
+        } actions: {
+            if !buttons.isEmpty {
+                if compact {
+                    VStack(spacing: 6) { ForEach(buttons, id: \.label) { choice($0) } }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { ForEach(buttons, id: \.label) { choice($0) } }
+                        VStack(alignment: .leading, spacing: 8) { ForEach(buttons, id: \.label) { choice($0) } }
                     }
                 }
             }
+        }
+        .accessibilityAddTraits(isMarked ? .isSelected : [])
+    }
 
-            // iPhone: the two buttons share the card's width. Mac (B1 Mac): compact, at the start of the line.
-            HStack(spacing: Space.s) {
-                Button { Task { await store.answer(item, with: selected) } } label: { Text("Answer").frame(maxWidth: Self.buttonWidth) }
-                    .modifier(InboxButton(primary: true))
-                    .disabled(busy)
-                    .accessibilityHint("Sends \(selected)")
-                Button { Task { await store.useDefault(item) } } label: { Text("Use suggestion").frame(maxWidth: Self.buttonWidth) }
-                    .modifier(InboxButton(primary: false))
-                    .disabled(busy)
-                    .accessibilityHint("Sends \(item.defaultLabel)")
-                #if os(macOS)
-                    Spacer(minLength: 0)
-                #endif
+    private var head: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: compact ? 6 : 8) {
+                DotA(color: LookA.waiting)
+                Text(name).font(LookA.text(12, .medium)).foregroundStyle(compact ? LookA.ink : LookA.waiting)
+            }
+            Spacer(minLength: 8)
+            Text(compact ? "\(item.kind == .question ? "Question" : "Approval") · \(InboxAgo.text(item.createdAt, compact: true, suffix: false, now: now))"
+                : InboxAgo.text(item.createdAt, compact: false, now: now))
+                .font(LookA.text(12)).foregroundStyle(compact ? LookA.secondary : LookA.muted)
+        }
+        .frame(minHeight: compact ? 20 : 16)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func choice(_ option: Option) -> some View {
+        let suggested = option.label == item.defaultLabel
+        let send = { Task { await store.answer(item, with: option.label) } }
+        Group {
+            if compact {
+                Button { send() } label: {
+                    HStack {
+                        Text(option.label)
+                        Spacer(minLength: 8)
+                        if suggested { Text("Suggested").font(LookA.text(10.5, .medium)).opacity(0.72) }
+                    }
+                }
+                .buttonStyle(InboxChoiceA(suggested: suggested))
+            } else {
+                Button(option.label) { send() }.buttonStyle(ApprovalButtonA(suggested: suggested))
             }
         }
-        .modifier(MarkedCard(isMarked: isMarked))
-        .accessibilityAddTraits(isMarked ? .isSelected : [])
-        #if os(macOS)
-            .onChange(of: choice != nil, initial: true) { AppActivity.shared.mark(holdKey, $1) }
-            .onDisappear { AppActivity.shared.mark(holdKey, false) }
-        #endif
+        .disabled(busy)
+        .help(option.text)
+        .accessibilityHint(suggested ? "Suggested answer" : "")
     }
 }
 
-/// A card, with an accent edge when it is the one the Mac's Inbox keys act on.
-private struct MarkedCard: ViewModifier {
-    let isMarked: Bool
+/// The context line, the picture the question is about, and answers that are pictures (a tap answers with one).
+struct InboxMediaA: View {
+    @Environment(HubStore.self) private var store
+    let item: InboxItem
+    var detailSize: CGFloat = 13
+    var showsDetail = true
 
-    func body(content: Content) -> some View {
-        if isMarked { content.cardSurface(.compact, edge: ThemeColor.accent) } else { content.cardSurface(.compact) }
+    private var ordered: [Option] {
+        item.options.filter { $0.label == item.defaultLabel } + item.options.filter { $0.label != item.defaultLabel }
+    }
+
+    var body: some View {
+        if showsDetail, let detail = item.detail, !detail.isEmpty {
+            Text(detail).font(LookA.text(detailSize)).lineSpacing(4).foregroundStyle(LookA.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let image = item.image {
+            PictureView(id: image, maxHeight: 280, radius: LookA.smallRadius, label: "Picture for: \(item.title)")
+        }
+        if item.options.contains(where: { $0.image != nil }) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
+                ForEach(ordered.filter { $0.image != nil }, id: \.label) { option in
+                    PictureTileA(option: option, suggested: option.label == item.defaultLabel) {
+                        Task { await store.answer(item, with: option.label) }
+                    }
+                    .disabled(store.sending.contains(item.id))
+                }
+            }
+        }
     }
 }
 
-/// One answer as in B1: a radio mark and its label, "Suggested" in green on the default (in red when the default is
-/// to refuse), and an outline in the accent on the picked one (red when it refuses).
-struct OptionRow: View {
+/// The phone drawing's answer: full width, the suggested one light with dark text and a "Suggested" tag, the others
+/// dark with an outline. (The Mac uses ApprovalButtonA, which is updates.html's small button.)
+struct InboxChoiceA: ButtonStyle {
+    var suggested: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
+        configuration.label
+            .font(LookA.text(12.5, suggested ? .semibold : .medium))
+            .foregroundStyle(suggested ? LookA.window : LookA.ink)
+            .padding(.horizontal, 11).padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(suggested ? AnyShapeStyle(configuration.isPressed ? LookA.white : LookA.ink)
+                : AnyShapeStyle(configuration.isPressed ? SchedLook.pressed : SchedLook.buttonFill), in: shape)
+            .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(SchedLook.buttonBorder)))
+            .opacity(isEnabled ? 1 : 0.5)
+            .contentShape(shape)
+    }
+}
+
+/// An open question or approval in A's approval card: the suggested answer first and filled ("Deny (suggested)").
+struct InboxCardA: View {
+    @Environment(HubStore.self) private var store
+    let item: InboxItem
+    let source: String?
+
+    var body: some View {
+        ApprovalCardA(title: item.title, source: source, command: item.command) {
+            InboxMediaA(item: item, showsDetail: false)
+} actions: {
+            // When every answer has a picture, the pictures are the answers: no buttons repeating them.
+            ForEach(item.options.allSatisfy { $0.image != nil } ? [] : ordered, id: \.label) { option in
+                let suggested = option.label == item.defaultLabel
+                Button(suggested ? "\(option.label) (suggested)" : option.label) {
+                    Task { await store.answer(item, with: option.label) }
+                }
+                .buttonStyle(ApprovalButtonA(suggested: suggested))
+                .disabled(store.sending.contains(item.id))
+                .help(option.text)
+            }
+        }
+    }
+
+    private var ordered: [Option] {
+        item.options.filter { $0.label == item.defaultLabel } + item.options.filter { $0.label != item.defaultLabel }
+    }
+}
+
+/// One answer's picture with its label under it; the suggested one has a lighter edge. A click answers with it.
+struct PictureTileA: View {
     let option: Option
-    let isSelected: Bool
-    let isSuggested: Bool
-    var isRefusal = false
+    let suggested: Bool
     let pick: () -> Void
-
-    private var mark: ThemeColor { isRefusal ? ThemeColor.danger : ThemeColor.accent }
 
     var body: some View {
         Button(action: pick) {
-            HStack(alignment: .top, spacing: Space.s) {
-                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(isSelected ? mark : ThemeColor.faint)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text(option.label).textRole(.callout).foregroundStyle(ThemeColor.text)
-                    if !option.text.isEmpty { Text(option.text).textRole(.fine).foregroundStyle(ThemeColor.dim) }
-                    if let image = option.image { PictureView(id: image, maxHeight: 180, label: "Picture of \(option.label)") }
+            VStack(alignment: .leading, spacing: 6) {
+                if let image = option.image {
+                    PictureView(id: image, maxHeight: 160, radius: LookA.smallRadius, label: "Picture of \(option.label)")
                 }
-                Spacer(minLength: 0)
-                if isSuggested {
-                    Text("Suggested").textRole(.fine, weight: .medium).foregroundStyle(isRefusal ? ThemeColor.danger : ThemeColor.done)
-                }
+                Text(suggested ? "\(option.label) (suggested)" : option.label)
+                    .font(LookA.text(12, .medium)).foregroundStyle(suggested ? LookA.ink : LookA.secondary)
             }
-            .frame(maxWidth: .infinity, minHeight: Target.minimum - Space.s, alignment: .leading)
-            .padding(.horizontal, Space.s + Space.xxs)
-            .padding(.vertical, Space.s)
-            .background(isSelected ? AnyShapeStyle(ThemeColor.field) : AnyShapeStyle(Color.clear),
-                        in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-                .strokeBorder(isSelected ? mark : ThemeColor.line))
+            .padding(8)
+            .background(LookA.window, in: RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
+                .strokeBorder(suggested ? LookA.ink : LookA.inputBorder))
             .contentShape(.rect)
         }
-        .buttonStyle(.pressable)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityHint(isSuggested ? "Suggested answer" : "")
-    }
-}
-
-/// iPhone: SharedUI's buttons, a full touch target. Mac: B1 Mac's compact flat ones.
-private struct InboxButton: ViewModifier {
-    let primary: Bool
-
-    func body(content: Content) -> some View {
-        #if os(macOS)
-            content.buttonStyle(CompactButtonStyle(primary: primary))
-        #else
-            if primary { content.buttonStyle(.primary(compact: true)) } else { content.buttonStyle(.secondary(fills: false)) }
-        #endif
+        .buttonStyle(.plain)
+        .help(option.text.isEmpty ? "Answer \(option.label)" : option.text)
+        .accessibilityLabel(option.label)
+        .accessibilityHint(suggested ? "Suggested answer. Answers with this picture." : "Answers with this picture.")
     }
 }

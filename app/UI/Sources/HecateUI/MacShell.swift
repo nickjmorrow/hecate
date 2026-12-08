@@ -198,8 +198,11 @@
     }
 
     /// Inbox as one centred column of cards, with "Use all suggestions" in the toolbar line.
-    private struct MacInbox: View {
+    struct MacInbox: View {
         @Environment(HubStore.self) private var store
+        /// False where a scroll view cannot be drawn (the render test).
+        var scrolls = true
+        var now: Date = .now
 
         /// "2 notices · 1 question", when there are notes about new versions.
         private var subtitle: String? {
@@ -215,6 +218,14 @@
             InboxCursor.marked(store.inbox.filter { $0.status == .open }.map(\.id), InboxCursor.shared.current)
         }
 
+        private var feed: some View {
+            VStack(spacing: 14) {
+                UpdateNoticesA()
+                InboxList(marked: marked, compact: false, now: now)
+            }
+            .lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l)
+        }
+
         var body: some View {
             VStack(spacing: 0) {
                 HeaderA(title: "Inbox", subtitle: subtitle) {
@@ -224,12 +235,8 @@
                     }
                 }
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(spacing: 14) {
-                            UpdateNoticesA()
-                            InboxList(marked: marked)
-                        }
-                        .lookScreen(maxWidth: Look.columnWidth).padding(.vertical, Space.l)
+                    Group {
+                        if scrolls { ScrollView { feed } } else { feed.frame(maxHeight: .infinity, alignment: .top) }
                     }
                         .onChange(of: marked) { if let marked { withAnimation { proxy.scrollTo(marked, anchor: .center) } } }
                         // The mark stays on its item: one that arrives at the top doesn't take it over.

@@ -263,22 +263,33 @@ struct ToolRowA: View {
 }
 
 /// A's approval card: a dark card with an amber left edge, the question and its project, the command in mono, and
-/// the answers as small buttons (the suggested one filled).
+/// the answers as small buttons (the suggested one filled). The Inbox draws it with its own first line (`header`),
+/// title size, padding and radius, and a lighter border on the item the Mac's Inbox keys act on.
 struct ApprovalCardA<Media: View, Actions: View>: View {
     let title: String
     let source: String?
     let command: String?
     var resolved = false
+    /// The Inbox's first line (dot, project, kind and time); the title then has no source beside it.
+    var header: AnyView?
+    var titleFont: Font?
+    var titleLineSpacing: CGFloat = 0
+    var inset = EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16)
+    var radius = LookA.buttonRadius
+    var marked = false
     /// Pictures under the title (a question's picture, its answers' pictures).
     @ViewBuilder var media: Media
     @ViewBuilder var actions: Actions
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         VStack(alignment: .leading, spacing: 10) {
+            if let header { header }
             HStack(spacing: 8) {
-                Text(title).font(LookA.text(14, .medium)).foregroundStyle(LookA.ink).fixedSize(horizontal: false, vertical: true)
+                Text(title).font(titleFont ?? LookA.text(14, .medium)).lineSpacing(titleLineSpacing).foregroundStyle(LookA.ink)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                if let source { Text(source).font(LookA.text(12)).foregroundStyle(LookA.waiting) }
+                if header == nil, let source { Text(source).font(LookA.text(12)).foregroundStyle(LookA.waiting) }
             }
             media
             if let command {
@@ -290,12 +301,12 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
             }
             HStack(spacing: 10) { actions }.padding(.top, 2)
         }
-        .padding(.horizontal, 16).padding(.vertical, 14)
+        .padding(inset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LookA.card, in: RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous).strokeBorder(LookA.inputBorder))
+        .background(LookA.card, in: shape)
+        .overlay(shape.strokeBorder(marked ? LookA.secondary : LookA.inputBorder))
         .overlay(alignment: .leading) {
-            UnevenRoundedRectangle(topLeadingRadius: LookA.buttonRadius, bottomLeadingRadius: LookA.buttonRadius)
+            UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: radius)
                 .fill(resolved ? LookA.rule : LookA.waiting).frame(width: 2)
         }
         .opacity(resolved ? 0.78 : 1)
