@@ -170,6 +170,7 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
   return {
     at: new Date(now).toISOString(),
     seq: store.lastSeq(),
+    epoch: store.setting("hubEpoch"),
     runner: { online, lastSeen: store.runnerLastSeen() },
     spend: {
       monthUsd: store.spent({ since }),

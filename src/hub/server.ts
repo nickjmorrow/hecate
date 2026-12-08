@@ -4,6 +4,7 @@
 // Only an app token can answer an inbox item, so no agent session (which runs under the runner)
 // can approve anything through the hub.
 import { AUTO, checkChoice, type ModelEntry } from "../shared/models.ts";
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Store, HttpError } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
@@ -43,6 +44,8 @@ export interface HubOptions {
   /** The time schedules are judged by, and the zone their times of day are in (tests). */
   clock?: () => Date;
   timeZone?: string;
+  /** How often the hub looks for the runner's heartbeat having timed out (default 1000 ms; 0 turns the look off). */
+  onlineCheckMs?: number;
 }
 
 type Handler = (req: IncomingMessage, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown | Promise<unknown>;
@@ -187,6 +190,20 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const line = `data: ${JSON.stringify({ seq: store.lastSeq() })}\n\n`;
     for (const res of streams) res.write(line);
   };
+  // The hub's id: made once and kept with the database, so a database started over has a new one. The app reads
+  // everything again when it sees the id change, even if the event seq happens to have come back above its saved one.
+  if (store.setting("hubEpoch") === null) store.setSetting("hubEpoch", randomUUID());
+  // Whether the runner counted as online at the last look. A heartbeat timing out is a change with no request behind it,
+  // so a timer looks for it and tells the stream.
+  let lastOnline = runnerOnline(store);
+  const onlineFlipped = (): boolean => {
+    const now = runnerOnline(store);
+    const flipped = now !== lastOnline;
+    lastOnline = now;
+    return flipped;
+  };
+  const onlineCheck = opts.onlineCheckMs === 0 ? null : setInterval(() => onlineFlipped() && notify(), opts.onlineCheckMs ?? 1_000);
+  onlineCheck?.unref();
   const wake = (itemId: string) => {
     for (const fn of waiters.get(itemId) ?? []) fn();
     waiters.delete(itemId);
@@ -784,7 +801,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       if (req.method === "GET" && url.pathname === "/v1/stream") {
         if (role !== "app" && role !== "runner") return send(res, 401, { error: "unauthorized" });
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-        res.write(`data: ${JSON.stringify({ seq: store.lastSeq() })}\n\n`);
+        res.write(`data: ${JSON.stringify({ seq: store.lastSeq(), epoch: store.setting("hubEpoch") })}\n\n`);
         streams.add(res);
         const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
         req.on("close", () => (clearInterval(ping), streams.delete(res)));
@@ -815,7 +832,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       }
       if (out instanceof Reply) send(res, out.status, out.body);
       else send(res, 200, out);
-      if (before && (store.lastSeq() !== before.seq || store.changeCount() !== before.rows || runnerOnline(store) !== before.online)) notify();
+      const flipped = onlineFlipped(); // keeps the timer's last look current, so it doesn't tell the stream again
+      if (flipped || (before && (store.lastSeq() !== before.seq || store.changeCount() !== before.rows || runnerOnline(store) !== before.online))) notify();
     } catch (e) {
       const status = e instanceof HttpError ? e.status : /constraint|ABORT|default must/i.test(String(e)) ? 400 : 500;
       if (status === 500) console.error(e);
@@ -843,6 +861,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     },
     close: () =>
       new Promise((resolve) => {
+        if (onlineCheck) clearInterval(onlineCheck);
         for (const r of streams) r.end();
         server.close(() => resolve());
         server.closeAllConnections();

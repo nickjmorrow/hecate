@@ -44,3 +44,116 @@ import Testing
     #expect(redrawn.withLock { $0 }, "the minute refresh redraws the views reading it")
     #expect(store.board?.at == later.at)
 }
+
+// MARK: Stream reconnect catch-up, against a stand-in hub (Kiln's conversation)
+
+/// A hub in memory behind URLProtocol: a board, events, and a stream held open until a test drops it.
+private final class StandInHub: URLProtocol, @unchecked Sendable {
+    struct State {
+        var seq = 21
+        var epoch = "epoch-a"
+        var events: [Int] = [20, 21]
+        var boardReads = 0
+        var connects = 0
+        var open: [StandInHub] = []
+    }
+    static let state = Mutex(State())
+
+    static func reset() { state.withLock { $0 = State() } }
+    static func dropStreams() {
+        let streams = state.withLock { s in defer { s.open = [] }; return s.open }
+        for p in streams { p.client?.urlProtocolDidFinishLoading(p) }
+    }
+
+    override class func canInit(with _: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for r: URLRequest) -> URLRequest { r }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        func reply(_ code: Int, _ body: String, stream: Bool = false) {
+            let head = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: ["Content-Type": stream ? "text/event-stream" : "application/json"])!
+            client?.urlProtocol(self, didReceive: head, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            if !stream { client?.urlProtocolDidFinishLoading(self) }
+        }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        switch url.path {
+        case "/v1/stream":
+            let s = Self.state.withLock { s in s.connects += 1; s.open.append(self); return s }
+            reply(200, "data: {\"seq\":\(s.seq),\"epoch\":\"\(s.epoch)\"}\n\n", stream: true)
+        case "/v1/board":
+            let s = Self.state.withLock { s in s.boardReads += 1; return s }
+            let json = boardJSON.replacingOccurrences(of: "\"seq\":21,", with: "\"seq\":\(s.seq),\"epoch\":\"\(s.epoch)\",")
+            reply(200, json)
+        case "/v1/inbox", "/v1/chat", "/v1/schedules": reply(200, "[]")
+        case "/v1/projects/demo/events":
+            let all = Self.state.withLock { $0.events }
+            let after = query.first { $0.name == "after" }?.value.flatMap(Int.init)
+            let sent = all.filter { after == nil || $0 > after! }
+            let rows = sent.map { #"{"seq":\#($0),"at":"2026-12-06T10:00:00Z","taskId":"t","kind":"assistant_text","data":{"text":"Kiln step \#($0)"}}"# }
+            reply(200, "[" + rows.joined(separator: ",") + "]")
+        default: reply(404, #"{"error":"not found"}"#)
+        }
+    }
+}
+
+@MainActor private func standInStore() -> (HubStore, HubClient) {
+    StandInHub.reset()
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StandInHub.self]
+    let client = HubClient(baseURL: URL(string: "http://kiln.test")!, token: "t", session: URLSession(configuration: config))
+    let store = HubStore(client: client)
+    store.reconnectDelay = .milliseconds(20)
+    return (store, client)
+}
+
+private func until(_ what: String, _ ok: @MainActor () -> Bool) async throws {
+    for _ in 0..<400 {
+        if await ok() { return }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    Issue.record("timed out waiting for \(what)")
+}
+
+/// The stream drops (sleep and wake, or the hub reloading onto a new version) and comes back with the hub changed.
+@MainActor private func reconnectCatchUp(newEpoch: String?, newSeq: Int, newEvents: [Int]) async throws {
+    let (store, client) = standInStore()
+    defer { store.stop() }
+    store.start()
+    try await until("the first connect") { StandInHub.state.withLock { $0.connects == 1 } && store.live && store.board != nil }
+    // An open conversation holds what it read at first.
+    var feed = ConversationFeed()
+    let first = try #require(await ConversationFeed.fetch(feed.plan(project: "demo", boardSeq: store.board!.seq, epoch: store.board!.epoch), client: client, project: "demo"))
+    _ = feed.apply(first.0, project: "demo", boardSeq: store.board!.seq, epoch: store.board!.epoch, events: first.1)
+    #expect(feed.events.map(\.seq) == [20, 21])
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(StandInHub.state.withLock { $0.boardReads } == 1, "the hello that repeats what was just read asks for nothing more")
+
+    StandInHub.state.withLock { s in
+        s.seq = newSeq
+        s.events = newEvents
+        if let newEpoch { s.epoch = newEpoch }
+    }
+    StandInHub.dropStreams()
+    try await until("the second connect and its board") { StandInHub.state.withLock { $0.connects == 2 } && store.board?.seq == newSeq }
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(StandInHub.state.withLock { $0.boardReads } == 2, "one refresh for the reconnect, not one for the line that follows it")
+    #expect(store.live)
+
+    let board = try #require(store.board)
+    let plan = feed.plan(project: "demo", boardSeq: board.seq, epoch: board.epoch)
+    let read = try #require(await ConversationFeed.fetch(plan, client: client, project: "demo"))
+    let changed = feed.apply(read.0, project: "demo", boardSeq: board.seq, epoch: board.epoch, events: read.1)
+    #expect(changed)
+    #expect(feed.events.last?.seq == newEvents.last, "the conversation caught up")
+}
+
+/// One test over both cases, so they run one after the other (the stand-in hub's state is shared).
+@MainActor @Test(.serialized, arguments: [
+    (newEpoch: String?.none, newSeq: 25, newEvents: [20, 21, 23, 25]), // after sleep and wake: the same hub, further on
+    (newEpoch: "epoch-b", newSeq: 24, newEvents: [22, 24]), // the hub reloaded onto a new version: a new id, and a seq that is lower now
+])
+func afterAStreamDropTheStoreRefreshesOnceAndAnOpenConversationCatchesUp(newEpoch: String?, newSeq: Int, newEvents: [Int]) async throws {
+    try await reconnectCatchUp(newEpoch: newEpoch, newSeq: newSeq, newEvents: newEvents)
+}

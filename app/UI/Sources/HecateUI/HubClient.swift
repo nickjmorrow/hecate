@@ -152,14 +152,25 @@ public struct HubClient: Sendable {
     public func setup() async throws -> Setup { try await send(request("GET", "/v1/setup"), as: Setup.self) }
     public func graph() async throws -> Graph { try await send(request("GET", "/v1/graph"), as: Graph.self) }
 
+    /// What one line of the stream says: the hub's seq and id, and whether it is the first line (the hello on connect).
+    struct StreamNotice: Equatable, Sendable {
+        var seq: Int?
+        var epoch: String?
+        var hello: Bool
+    }
+
     /// Calls `onChange` each time the hub says something changed, until the task is cancelled or the stream drops.
-    public func stream(onChange: @Sendable () async -> Void) async throws {
+    func stream(onChange: @Sendable (StreamNotice) async -> Void) async throws {
         var r = request("GET", "/v1/stream")
         r.timeoutInterval = 60 * 60
         let (bytes, response) = try await session.bytes(for: r)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.http((response as? HTTPURLResponse)?.statusCode ?? 0, "stream") }
+        var first = true
         for try await line in bytes.lines where line.hasPrefix("data:") {
-            await onChange()
+            struct Line: Decodable { var seq: Int?; var epoch: String? }
+            let parsed = try? JSONDecoder().decode(Line.self, from: Data(line.dropFirst(5).utf8))
+            await onChange(StreamNotice(seq: parsed?.seq, epoch: parsed?.epoch, hello: first))
+            first = false
         }
     }
 }

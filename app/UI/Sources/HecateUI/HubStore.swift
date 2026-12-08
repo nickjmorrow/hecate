@@ -35,6 +35,8 @@ public final class HubStore {
     /// A refresh is running / another notice came while it ran (the stream's notices are folded into one more run).
     private var refreshing = false
     private var refreshAgain = false
+    /// How long the stream waits before connecting again after it drops (the tests shorten it).
+    @ObservationIgnored var reconnectDelay: Duration = .seconds(3)
 
     public init() {
         if let (url, token) = Credentials.load() { client = HubClient(baseURL: url, token: token) }
@@ -46,6 +48,9 @@ public final class HubStore {
         self.inbox = inbox
         self.schedules = schedules
     }
+
+    /// For tests: a store talking to a stand-in hub.
+    init(client: HubClient) { self.client = client }
 
     public var isPaired: Bool { client != nil }
 
@@ -79,13 +84,13 @@ public final class HubStore {
             while !Task.isCancelled {
                 await self?.refresh()
                 do {
-                    try await client.stream { [weak self] in
+                    try await client.stream { [weak self] notice in
                         await self?.setLive(true)
-                        await self?.noticeArrived()
+                        await self?.streamNotice(notice)
                     }
                 } catch {}
                 await self?.setLive(false)
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: self?.reconnectDelay ?? .seconds(3))
             }
         }
     }
@@ -99,6 +104,13 @@ public final class HubStore {
     }
 
     private func setLive(_ value: Bool) { live = value }
+
+    /// A line from the stream. The hello on connect repeats what the refresh just before it read, so it asks for another
+    /// read only if the hub's seq or id differs from the board's (something changed in between).
+    func streamNotice(_ notice: HubClient.StreamNotice) {
+        if notice.hello, let board, notice.seq == board.seq, notice.epoch == board.epoch { return }
+        noticeArrived()
+    }
 
     /// A notice from the stream. It returns at once, so the stream keeps being read: notices that come while a refresh
     /// runs are folded into one more run when it ends (a burst costs one refresh and one trailing one).

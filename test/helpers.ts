@@ -16,12 +16,12 @@ export const APP = "app-token-for-tests";
 export const RUNNER = "runner-token-for-tests";
 export const ORCH = "orchestrator-token-for-tests";
 
-export async function startHub(config: Partial<Config> = {}) {
+export async function startHub(config: Partial<Config> = {}, hubOptions: { onlineCheckMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hecate-test-"));
   const store = new Store(join(dir, "hub.sqlite"));
   const cfg = { ...DEFAULTS, ...config };
   const auth = (t: string | undefined): Role | null => (t === APP ? "app" : t === RUNNER ? "runner" : t === ORCH ? "orchestrator" : null);
-  const hub = createHub({ store, config: cfg, auth });
+  const hub = createHub({ store, config: cfg, auth, ...hubOptions });
   await new Promise<void>((r) => hub.server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(hub.server.address() as AddressInfo).port}`;
   const call = async (token: string | null, method: string, path: string, body?: unknown) => {
