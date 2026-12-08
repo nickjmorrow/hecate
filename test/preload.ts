@@ -8,6 +8,8 @@ import { join } from "node:path";
 const standIn = mkdtempSync(join(tmpdir(), "hecate-testhome-"));
 mkdirSync(join(standIn, "home"));
 process.env.HECATE_USER_HOME ||= join(standIn, "home");
+// ~ resolves to the stand-in too (os.homedir() reads HOME), for this process and every child it starts.
+process.env.HOME = process.env.HECATE_USER_HOME;
 process.env.HECATE_HOME ||= join(standIn, "hecate");
 process.env.HECATE_CLAUDE_SOURCE ||= join(standIn, "claude");
 process.env.HECATE_CLAUDE_JSON ||= join(standIn, "claude.json");

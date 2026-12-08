@@ -155,3 +155,10 @@ test("the session sandbox's denyRead lists them all, and ~/.claude stays open on
     h.done();
   }
 });
+
+test("under npm test, ~ is a stand-in folder: nothing resolves to the real home", async () => {
+  const { homedir, tmpdir: tmp } = await import("node:os");
+  assert.equal(homedir(), process.env.HECATE_USER_HOME);
+  assert.equal(userHome(), homedir());
+  assert.ok(homedir().startsWith(tmp()) || homedir().includes("hecate-testhome"), homedir());
+});

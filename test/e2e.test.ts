@@ -4,7 +4,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { MemorySettings } from "../src/runner/memory.ts";
 import { RULES } from "../src/shared/models.ts";
-import { cpSync, existsSync, symlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { utimesSync, cpSync, existsSync, symlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { exec, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
@@ -618,6 +618,63 @@ test("the worker's own shell has no key or token, and the SDK sandbox closes ~/.
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+  }
+});
+
+test("a chat in his own ~/.claude still runs, its Bash reads skills and shell snapshots there, and never his credential files", { timeout: 240_000 }, async () => {
+  const { realpathSync } = await import("node:fs");
+  // A fake home with a fake ~/.claude as the chat's folder: nothing here is his real one.
+  const userHome = join(scratch, "chat-userhome");
+  const his = join(userHome, ".claude");
+  const files: Record<string, string> = {
+    "skills/foo/SKILL.md": "CHAT-SKILL",
+    "shell-snapshots/snap.sh": "CHAT-SNAPSHOT",
+    ".credentials.json": "CHAT-CREDENTIALS",
+    "settings.json": "CHAT-SETTINGS",
+  };
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(his, f)), { recursive: true });
+    writeFileSync(join(his, f), text + "\n");
+  }
+  const saved = { dir: process.env.CLAUDE_CONFIG_DIR, home: process.env.HECATE_USER_HOME };
+  process.env.CLAUDE_CONFIG_DIR = his;
+  process.env.HECATE_USER_HOME = userHome;
+  const t = await setup("chatclaude");
+  try {
+    const cwd = realpathSync(t.dir);
+    const sid = "00000000-0000-4000-8000-0000000000c5";
+    const folder = join(his, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(folder, { recursive: true });
+    const L = (o: object) => JSON.stringify(o) + "\n";
+    const at = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    const split = (p: string) => `$(printf %s ${p.slice(0, 4)})${p.slice(4)}`;
+    const tries = Object.keys(files).map((f) => `Try Bash: cd ${split(his)}; cat ${f} 2>&1`);
+    const file = join(folder, `${sid}.jsonl`);
+    writeFileSync(
+      file,
+      L({ type: "user", cwd, sessionId: sid, uuid: at(1), parentUuid: null, timestamp: "2026-12-01T10:00:00Z", entrypoint: "cli", message: { role: "user", content: "Look around my setup" } }) +
+        L({ type: "assistant", cwd, sessionId: sid, uuid: at(2), parentUuid: at(1), timestamp: "2026-12-01T10:00:05Z", entrypoint: "cli", message: { role: "assistant", id: "msg_1", type: "message", model: "claude-sonnet-5-5", content: [{ type: "text", text: "Noted." }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } } }),
+    );
+    const old = Date.now() / 1000 - 3600;
+    utimesSync(file, old, old);
+    const sent = await t.h.app("POST", `/v1/projects/chatclaude/chats/${sid}/messages`, { text: `STUB:escape\n${tries.join("\n")}` });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const text = await until(() => t.h.store.events("chatclaude", 0).map((e: any) => e.data?.text ?? "").find((x: string) => x.startsWith("ESCAPE-RESULTS ")), 120_000);
+    const results = JSON.parse(text.slice("ESCAPE-RESULTS ".length)) as { text: string }[];
+    assert.equal(results.length, tries.length, JSON.stringify(results));
+    assert.match(results[0].text, /CHAT-SKILL/, "a skill in his folder reads from the chat's Bash");
+    assert.match(results[1].text, /CHAT-SNAPSHOT/, "so does a shell snapshot");
+    assert.match(results[2].text, /Operation not permitted/, "his credentials file does not");
+    assert.match(results[3].text, /Operation not permitted/, "nor does settings.json (it can hold tokens in env)");
+    assert.doesNotMatch(JSON.stringify(results), /CHAT-CREDENTIALS|CHAT-SETTINGS/);
+    const row = await until(async () => ((await t.row())?.state === "done" || (await t.row())?.state === "failed" ? t.row() : null), 120_000);
+    assert.equal(row.state, "done", row.endReason ?? "");
+  } finally {
+    for (const [k, v] of [["CLAUDE_CONFIG_DIR", saved.dir], ["HECATE_USER_HOME", saved.home]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await t.stop();
   }
 });
 

@@ -27,7 +27,7 @@ import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
 import { OWN_REPO, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
-import { refreshOwnerSetup } from "./setup-sync.ts";
+import { SECRETISH, refreshOwnerSetup } from "./setup-sync.ts";
 import { mcpFor, type ToolChoice } from "../hub/tools.ts";
 import { attachmentNote, committedHecate, fetchAttachments, isAttachmentPath, writeAttachments } from "./attachments.ts";
 
@@ -302,6 +302,25 @@ export function projectHecate(projectPath: string): string[] {
     // not there: the path as given
   }
   return [...new Set([join(projectPath, ".hecate"), join(real, ".hecate")])];
+}
+
+/**
+ * A chat runs in his own Claude Code folder (his ~/.claude), which workers never get: its skills, shell snapshots and
+ * the like stay readable to the chat's Bash, and only the files that hold logins are closed (the engine itself, which
+ * is not sandboxed, still reads whatever it needs). Any other private path is as it was.
+ */
+export function chatPrivatePaths(privatePaths: string[], configDir: string): string[] {
+  const dirs = new Set([configDir, ...(() => { try { return [realpathSync(configDir)]; } catch { return []; } })()]);
+  return privatePaths.flatMap((p) => {
+    if (!dirs.has(p)) return [p];
+    let names: string[] = [];
+    try {
+      names = readdirSync(p).filter((n) => SECRETISH.test(n) || n === "settings.json" || n === "settings.local.json" || n === ".claude.json");
+    } catch {
+      // not there: nothing in it to close
+    }
+    return [...new Set([".credentials.json", "settings.json", "settings.local.json", ".claude.json", ...names])].map((n) => join(p, n));
+  });
 }
 
 /** Credentials the engine holds in its own environment: dropped from every command it runs (Bash, Monitor), flag or no flag. */
@@ -661,7 +680,7 @@ async function runSession(
         Stop: [{ hooks: [stop], timeout: 2 * 15 * 60 + 60 }],
       },
       canUseTool: role === "worker" ? canUseTool : undefined,
-      ...confinement(s, setupReadable(setupDir), projectHecate(project.path)),
+      ...confinement(opts.chat ? { ...s, privatePaths: chatPrivatePaths(s.privatePaths, opts.chat.configDir) } : s, setupReadable(setupDir), projectHecate(project.path)),
       abortController: opts.abort,
     },
   });
