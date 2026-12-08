@@ -90,6 +90,16 @@
         """)
     }
 
+    /// The hub's own /v1/setup (HECATE_SETUP_JSON, from setupView in src/hub/setup.ts) drawn too, to see the real rule list.
+    @MainActor
+    private func realSetupViews(mac: CGFloat, phone: CGFloat) -> [(String, AnyView, CGFloat)] {
+        guard let path = ProcessInfo.processInfo.environment["HECATE_SETUP_JSON"],
+              let data = FileManager.default.contents(atPath: path),
+              let real = try? JSONDecoder().decode(Setup.self, from: data) else { return [] }
+        return [("how-real-mac", AnyView(HowItWorksBody(setup: real, compact: false)), mac),
+                ("how-real-iphone", AnyView(HowItWorksBody(setup: real, compact: true)), phone)]
+    }
+
     @MainActor
     @Test func renderWorkBoardCostsHow() throws {
         guard let dir = ProcessInfo.processInfo.environment["HECATE_RENDER_DIR"] else { return }
@@ -119,7 +129,7 @@
             ("how-mac", page("How it works", "The loop every task goes round, your current settings, models, and harness rules", "",
                              HowItWorksBody(setup: setup, compact: false)), mac),
             ("how-iphone", AnyView(HowItWorksBody(setup: setup, compact: true)), phone),
-        ]
+        ] + realSetupViews(mac: mac, phone: phone)
         for (name, view, width) in views {
             let content = view.frame(width: width).fixedSize(horizontal: false, vertical: true)
                 .background(LookA.window).environment(store).environment(\.colorScheme, .dark)
@@ -185,10 +195,14 @@
         #expect(cards[0].footers == [.init(label: "Open", value: "3 of its tasks at once")])
         // Work = Work.
         #expect(cards[1].footers == [.init(label: "Limit", value: "45 min of work, 10 min silent at most")])
-        // Check = Independent check + Check at the finish: the reviewer, then the retries.
-        #expect(cards[2].footers == [.init(label: "Reviewer", value: "the worker's model, Sonnet at the least"), .init(label: "Retries", value: "turned back up to 3 times")])
-        // Done = Send back + Commit and report (which has no setting).
-        #expect(cards[3].footers == [.init(label: "Rounds", value: "3 rounds in all")])
+        // Check = Independent check + Check at the finish + Send back: the reviewer, the retries, then the rounds.
+        #expect(cards[2].footers == [.init(label: "Reviewer", value: "the worker's model, Sonnet at the least"), .init(label: "Retries", value: "turned back up to 3 times"),
+                                     .init(label: "Rounds", value: "3 rounds in all")])
+        // Done = Commit and report, which has no setting.
+        #expect(cards[3].footers.isEmpty)
+        // The iPhone row shows a labelled footer: Check's is its rounds, never a bare reviewer.
+        #expect(LoopCardA.phoneFooter(cards[2]) == .init(label: "Rounds", value: "3 rounds in all"))
+        #expect(LoopCardA.phoneFooter(cards[3]) == nil)
         #expect(!LoopCardA.labels.values.contains("Mode"))
         // Every hub step is held by exactly one card.
         #expect(LoopCardA.stages.flatMap(\.steps).count == 7)

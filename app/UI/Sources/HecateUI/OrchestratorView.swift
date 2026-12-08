@@ -37,23 +37,26 @@ struct HowItWorksBody: View {
 
     private var cards: [LoopCardA.Card] { LoopCardA.cards(from: setup.loop) }
 
-    private var models: [(String, String)] {
+    /// A row of Models in use: the hub's model, and a longer note shown on hover (Mac) or tap (iPhone).
+    private struct ModelRowSpec { let name: String; let value: String; let detail: String? }
+
+    private var models: [ModelRowSpec] {
         let m = setup.models
         let display = { (id: String?) in id.map { ModelName.display($0) } }
-        let rows: [(String, String?)]
+        let picks = (setup.automatic ?? []).joined(separator: "\n")
+        let automatic = picks.isEmpty ? nil : "Automatic picks like this:\n" + picks
+        // The hub names no model for summaries or titles: the orchestrator's summaries run on its own model, titles come from Claude Code.
+        let summaries = display(m?.orchestrator).map { ModelRowSpec(name: compact ? "Summaries" : "Summaries & titles", value: $0, detail: "Summaries run on the orchestrator's model; titles come from Claude Code.") }
+        var rows: [ModelRowSpec?]
         if compact, m?.orchestrator == m?.worker {
-            rows = [("Orchestrator & agents", display(m?.orchestrator)), ("Verdict & review", display(m?.verifier)), ("Summaries", Self.summaries)]
-        } else if compact {
-            rows = [("Orchestrator", display(m?.orchestrator)), ("Project agents", display(m?.worker)), ("Verdict & review", display(m?.verifier)), ("Summaries", Self.summaries)]
+            rows = [display(m?.orchestrator).map { ModelRowSpec(name: "Orchestrator & agents", value: $0, detail: automatic) }]
         } else {
-            rows = [("Orchestrator", display(m?.orchestrator)), ("Project agents", display(m?.worker)), ("Verdict & review", display(m?.verifier)), ("Summaries & titles", Self.summaries)]
+            rows = [display(m?.orchestrator).map { ModelRowSpec(name: "Orchestrator", value: $0, detail: nil) },
+                    display(m?.worker).map { ModelRowSpec(name: "Project agents", value: $0, detail: automatic) }]
         }
-        return rows.compactMap { name, value in value.map { (name, $0) } }
+        rows += [display(m?.verifier).map { ModelRowSpec(name: "Verdict & review", value: $0, detail: nil) }, summaries]
+        return rows.compactMap { $0 }
     }
-
-    /// The hub doesn't name a model for summaries and titles (/v1/setup has none): the orchestrator's summaries are
-    /// Claude Code's /compact on the orchestrator's own model, and chat titles are the ones Claude Code writes.
-    static let summaries = "Not set by Hecate"
 
     var body: some View {
         PageBodyA(compact: compact) {
@@ -91,13 +94,14 @@ struct HowItWorksBody: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(models.enumerated()), id: \.offset) { i, row in
                     if i > 0 { Rectangle().fill(PageA.rowRule).frame(height: 1) }
-                    HStack(spacing: 10) {
-                        Text(row.0).font(LookA.text(compact ? 12.5 : 13)).foregroundStyle(LookA.row)
-                        Spacer(minLength: 10)
-                        Text(row.1).font(LookA.mono(12)).foregroundStyle(LookA.ink)
+                    DetailRowA(compact: compact, detail: row.detail) {
+                        HStack(spacing: 10) {
+                            Text(row.name).font(LookA.text(compact ? 12.5 : 13)).foregroundStyle(LookA.row)
+                            Spacer(minLength: 10)
+                            Text(row.value).font(LookA.mono(12)).foregroundStyle(LookA.ink)
+                        }
+                        .padding(.vertical, compact ? 8 : 9)
                     }
-                    .padding(.horizontal, compact ? 12 : 14).padding(.vertical, compact ? 8 : 9)
-                    .accessibilityElement(children: .combine)
                 }
             }
             .pageCard(border: LookA.Fixed.cardBorder)
@@ -166,10 +170,10 @@ extension LoopCardA {
 
     /// The design's four cards and the hub's steps (src/hub/setup.ts) each one stands for, by title.
     static let stages: [(title: String, what: String, steps: [String])] = [
-        ("Brief", "Scopes the files, reads project rules, and plans the steps before editing.", ["You ask", "Brief"]),
+        ("Brief", "Says what to do, the command that proves it, and the files the agent may change; the agent also reads the project's rules.", ["You ask", "Brief"]),
         ("Work", "Edits code and runs commands in the project's working tree.", ["Work"]),
-        ("Check", "Runs tests, captures screenshots, flags out-of-scope edits, writes a verdict.", ["Independent check", "Check at the finish"]),
-        ("Done", "Waits for you to inspect the result and ship, or send it back with notes.", ["Send back", "Commit and report"]),
+        ("Check", "Runs the checks, flags edits outside the brief, takes screenshots if the project has a command, writes a verdict.", ["Independent check", "Check at the finish", "Send back"]),
+        ("Done", "Waits for you to inspect the result and ship, or send it back with notes.", ["Commit and report"]),
     ]
 
     /// The footer's label by the hub's step title. Brief and Commit and report have no value, so no footer.
@@ -183,7 +187,12 @@ extension LoopCardA {
         return Footer(label: labels[title], value: value.hasPrefix("claude-") ? ModelName.display(value) : value)
     }
 
-    /// The four cards from the hub's steps, each with the footers of the steps it holds (Check: the reviewer, then retries).
+    /// The footer the iPhone row shows, with its label: Check's rounds (the whole loop's limit), else the card's first.
+    static func phoneFooter(_ card: Card) -> Footer? {
+        card.footers.first { $0.label == "Rounds" } ?? card.footers.first
+    }
+
+    /// The four cards from the hub's steps, each with the footers of the steps it holds (Check: the reviewer, retries, then rounds).
     static func cards(from loop: [Setup.LoopStep]) -> [Card] {
         stages.enumerated().map { i, stage in
             let footers = stage.steps.compactMap { name in loop.first { $0.title == name }.flatMap { footer(title: $0.title, value: $0.value) } }
@@ -200,8 +209,8 @@ private struct LoopRowA: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text("\(card.number). \(card.title)").font(LookA.text(12.5, .semibold)).foregroundStyle(LookA.row)
             Spacer(minLength: 10)
-            if let value = card.footers.first?.value {
-                Text(value).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.muted).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+            if let f = LoopCardA.phoneFooter(card) {
+                LoopCardA.setting(f).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.muted).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
@@ -210,19 +219,44 @@ private struct LoopRowA: View {
     }
 }
 
-/// A harness rule: its words and an Enforced or Guidance pill.
+/// A harness rule: its words and an Enforced or Guidance pill; how it is held shows on hover (Mac) or by tapping the row (iPhone).
 private struct RuleRowA: View {
     let rule: Setup.HarnessRule
     var compact: Bool
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Text(rule.rule).font(LookA.text(compact ? 12 : 13)).lineSpacing(compact ? 2 : 3).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            PillA(text: rule.enforced ? "Enforced" : "Guidance", tone: rule.enforced ? .done : .neutral, quiet: !rule.enforced)
+        DetailRowA(compact: compact, detail: rule.how.isEmpty ? nil : rule.how) {
+            HStack(alignment: .center, spacing: 12) {
+                Text(rule.rule).font(LookA.text(compact ? 12 : 13)).lineSpacing(compact ? 2 : 3).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                PillA(text: rule.enforced ? "Enforced" : "Guidance", tone: rule.enforced ? .done : .neutral, quiet: !rule.enforced)
+            }
+            .padding(.vertical, compact ? 9 : 10)
         }
-        .padding(.horizontal, compact ? 12 : 14).padding(.vertical, compact ? 9 : 10)
+    }
+}
+
+/// A one-line row with a longer note behind it: hover help on the Mac, a tap that opens it under the row on the iPhone.
+private struct DetailRowA<Content: View>: View {
+    var compact: Bool
+    var detail: String?
+    @ViewBuilder var content: Content
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content
+            if compact, open, let detail {
+                Text(detail).font(LookA.text(11.5)).foregroundStyle(LookA.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 9)
+            }
+        }
+        .padding(.horizontal, compact ? 12 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture { if compact, detail != nil { open.toggle() } }
+        .help(compact ? "" : (detail ?? ""))
         .accessibilityElement(children: .combine)
+        .accessibilityHint(detail ?? "")
+        .accessibilityAddTraits(compact && detail != nil ? .isButton : [])
     }
 }
