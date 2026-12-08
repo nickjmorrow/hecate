@@ -159,7 +159,8 @@ enum PhoneToolsText {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(tool.name).lookAText(14, .medium, line: 18).foregroundStyle(current == nil ? PhoneLook.secondary : PhoneLook.ink).lineLimit(1)
-                    Text(PhoneToolsText.kind(tool.type)).lookAText(11, line: 14).foregroundStyle(PhoneLook.muted).lineLimit(1)
+                    Text(PhoneToolsText.kind(tool.type)).lookAText(11, line: 14).foregroundStyle(PhoneLook.muted)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true) // wraps rather than being cut by the picker
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 4)

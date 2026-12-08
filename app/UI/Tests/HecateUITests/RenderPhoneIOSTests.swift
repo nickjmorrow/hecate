@@ -113,6 +113,9 @@
         try snapshot(shell(.chats, barHidden: true, PhoneChatsTab(path: .constant([.orchestrator]))), size, "shell-orchestrator-\(device)", dir)
         let kiln = try fxFeed("kiln", fxKilnEvents())
         try snapshot(shell(.chats, barHidden: true, PushedForRender { PhoneProjectChat(projectID: "kiln", feed: kiln) }), size, "shell-project-\(device)", dir)
+        let tools = [ConnectedTool(name: "Linear", type: "http"), ConnectedTool(name: "Notebook", type: "stdio"), ConnectedTool(name: "GitHub", type: "http"), ConnectedTool(name: "Calendar", type: "stdio")]
+        let picked = [ToolChoice(name: "Linear", mode: ToolChoice.ask), ToolChoice(name: "Notebook", mode: ToolChoice.ask), ToolChoice(name: "GitHub", mode: ToolChoice.allow)]
+        try snapshot(shell(.chats, barHidden: true, PushedForRender { PhoneConnectedTools(projectID: "kiln", preloaded: (tools, picked)) }), size, "shell-tools-\(device)", dir)
         let result = try HubJSON.decoder.decode(TaskResult.self, from: Data("""
         {"task":{"id":"t1","projectId":"kiln","projectName":"Kiln","brief":"Add a dark mode toggle to Kiln's settings",
           "state":"passed","finishedAt":"2026-12-07T20:00:00Z","commit":"3f9c2ab7d1e0","branch":null,"merged":null},
