@@ -56,9 +56,19 @@ struct LookATypeTests {
         }
         for role in TextRole.allCases {
             let (size, line) = LookA.role(role)
-            #expect(size >= 11 && size <= 14 && line > size)
+            #expect(size >= 10 && size <= 26 && line > size)
         }
-        #expect(LookA.line(12) == 16 && LookA.line(13) == 18 && LookA.line(14) == 20 && LookA.line(15) == 22)
+        #expect(LookA.line(12) == 16 && LookA.line(12.5) == 17 && LookA.line(13) == 18 && LookA.line(14) == 20 && LookA.line(15) == 22)
+    }
+
+    /// The Mac keeps SharedUI's Mac sizes for its roles; the iPhone takes the drawings' sizes.
+    @Test func rolesKeepEachPlatformsSizes() {
+        #if os(macOS)
+            #expect(LookA.role(.callout).size == 12 && LookA.role(.secondary).size == 11)
+            #expect(LookA.role(.footnote).size == 10 && LookA.role(.caption).size == 10 && LookA.role(.fine).size == 10)
+        #else
+            #expect(LookA.role(.callout).size == 14 && LookA.role(.footnote).size == 13 && LookA.role(.fine).size == 11)
+        #endif
     }
 
     @Test func naturalLineHeightIsCachedAndStable() {
@@ -68,19 +78,35 @@ struct LookATypeTests {
     }
 
     /// No look-A screen takes its type from SF: the SharedUI roles and system fonts are all behind LookAType.swift.
+    /// Scans every Swift file of the UI package and both apps, comment lines aside.
     @Test func noSourceFileDrawsSystemFonts() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/HecateUI")
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let roots = ["UI/Sources/HecateUI", "App/Mac", "App/iOS"].map { app.appendingPathComponent($0) }
+        let tokens = [".textRole(", ".font(.system(", "Font.system", ".font(.footnote", ".font(.caption", ".font(.caption2", ".font(.body",
+                      ".font(.callout", ".font(.title", ".font(.headline", ".font(.subheadline", ".font(.largeTitle", ".fontWeight(", ".bold()",
+                      ".monospaced()", ".fontDesign"]
+        let exempt = ["LookAType.swift", "LookAFonts.swift"]
+        var scanned = 0
         var offenders: [String] = []
-        for file in try FileManager.default.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil) where file.pathExtension == "swift" {
-            guard !["LookAType.swift", "LookAFonts.swift"].contains(file.lastPathComponent) else { continue }
-            let text = try String(contentsOf: file, encoding: .utf8)
-            for token in [".textRole(", ".font(.system(", ".font(.footnote", ".font(.caption", ".font(.body", ".font(.callout", ".fontWeight("]
-                where text.contains(token) {
-                offenders.append("\(file.lastPathComponent): \(token)")
+        for root in roots {
+            let walker = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+            for case let file as URL in walker where file.pathExtension == "swift" && !exempt.contains(file.lastPathComponent) {
+                scanned += 1
+                let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+                for (n, line) in lines.enumerated() where !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+                    for token in tokens where line.contains(token) { offenders.append("\(file.lastPathComponent):\(n + 1) \(token)") }
+                }
             }
         }
+        #expect(scanned >= 40, "only \(scanned) files scanned")
         #expect(offenders.isEmpty, "\(offenders)")
+    }
+
+    @Test func monoWeightsPickTheirFaces() {
+        #expect(LookA.monoFace(.regular) == LookAFonts.mono)
+        #expect(LookA.monoFace(.medium) == LookAFonts.monoMedium)
+        #expect(LookAFonts.resolves(LookAFonts.monoMedium))
     }
 
     #if os(iOS)

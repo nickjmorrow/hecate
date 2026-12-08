@@ -164,7 +164,7 @@ extension HubClient {
         var body: some View {
             VStack(spacing: 0) {
                 HeaderA(title: detail?.title ?? chat.title, subtitle: "Claude Code chat") {
-                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Close") { dismiss() }.font(LookA.text(13, .medium)).keyboardShortcut(.cancelAction)
                 }
                 transcript
                 back

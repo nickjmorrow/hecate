@@ -53,7 +53,7 @@ struct WorkBody: View {
     var body: some View {
         PageBodyA(compact: compact) {
             if graph.isEmpty {
-                EmptyState("No work yet", systemImage: "point.3.connected.trianglepath.dotted",
+                EmptyStateA("No work yet", systemImage: "point.3.connected.trianglepath.dotted",
                            message: "Ask the orchestrator for something and its tasks show up here as they run.") {}
                     .frame(maxWidth: .infinity)
                     .padding(.top, Space.xxl)

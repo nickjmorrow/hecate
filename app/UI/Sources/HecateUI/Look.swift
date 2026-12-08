@@ -240,6 +240,36 @@ struct SectionHeadA: View {
     }
 }
 
+/// What a screen shows when it has nothing yet (SharedUI's EmptyState, in look A's type): a picture, a title and a
+/// sentence saying what is missing, centred, with the action under them.
+struct EmptyStateA<Actions: View>: View {
+    let title: String
+    let systemImage: String
+    var message: String?
+    @ViewBuilder var actions: Actions
+
+    init(_ title: String, systemImage: String, message: String? = nil, @ViewBuilder actions: () -> Actions) {
+        self.title = title
+        self.systemImage = systemImage
+        self.message = message
+        self.actions = actions()
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: systemImage).font(LookA.glyph(30)).foregroundStyle(LookA.muted).padding(.bottom, 6).accessibilityHidden(true)
+            Text(title).lookAText(15, .semibold, line: 22).foregroundStyle(LookA.ink)
+            if let message {
+                Text(message).lookAText(13, line: 19).foregroundStyle(LookA.secondary).multilineTextAlignment(.center)
+            }
+            actions.padding(.top, 8)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// A note in a card with a coloured edge: the runner is off, the monthly cap is near.
 struct NoteA: View {
     let title: String
@@ -247,7 +277,11 @@ struct NoteA: View {
     var tone: PageTone = .waiting
 
     var body: some View {
-        let edge: Color = tone == .failed ? LookA.Fixed.failed : LookA.Fixed.waiting
+        let edge: Color = switch tone {
+        case .failed: LookA.Fixed.failed
+        case .done: LookA.Fixed.done
+        default: LookA.Fixed.waiting
+        }
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(LookA.text(13, .medium)).foregroundStyle(LookA.ink)
             Text(message).font(LookA.text(12)).foregroundStyle(LookA.secondary).fixedSize(horizontal: false, vertical: true)

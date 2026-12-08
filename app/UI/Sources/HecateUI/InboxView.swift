@@ -59,7 +59,7 @@ struct InboxScreen: View {
         .background(LookA.window)
         .overlay {
             if store.inbox.isEmpty, store.answered.isEmpty, store.board != nil {
-                EmptyState("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
+                EmptyStateA("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
             }
         }
     }

@@ -125,7 +125,7 @@ struct CostsContent: View {
                 HStack {
                     Text("All time").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
                     Spacer()
-                    Text(Money.usd(spend.totalUsd)).font(LookA.mono(12)).monospacedDigit().foregroundStyle(LookA.ink)
+                    Text(Money.usd(spend.totalUsd)).font(LookA.mono(12, .medium)).monospacedDigit().foregroundStyle(LookA.ink)
                 }
             }
         }

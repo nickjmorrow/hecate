@@ -226,7 +226,7 @@ enum PhoneChatLine {
                         Spacer(minLength: 8)
                         if let time { Text(time).lookARole(.fine).foregroundStyle(PhoneLook.time) }
                     }
-                    Text(preview).lookARole(.footnote).foregroundStyle(PhoneLook.secondary).lineLimit(1).truncationMode(.tail)
+                    Text(preview).lookAText(12.5, line: 17).foregroundStyle(PhoneLook.secondary).lineLimit(1).truncationMode(.tail)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -422,7 +422,7 @@ enum PhoneChatLine {
                 if let p = store.project(projectID) {
                     chat(p)
                 } else {
-                    EmptyState("Project not found", systemImage: "questionmark.folder", message: "The hub no longer lists this project.") {}
+                    EmptyStateA("Project not found", systemImage: "questionmark.folder", message: "The hub no longer lists this project.") {}
                 }
             }
             .background(PhoneLook.window)
@@ -595,7 +595,7 @@ enum PhoneChatLine {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom)
-                .overlay { if empty { EmptyState(emptyTitle, systemImage: "bubble.left.and.bubble.right", message: emptyMessage) {} } }
+                .overlay { if empty { EmptyStateA(emptyTitle, systemImage: "bubble.left.and.bubble.right", message: emptyMessage) {} } }
                 .onChange(of: trailingKey) { withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) } }
                 .onAppear { proxy.scrollTo(Self.end, anchor: .bottom) }
             }
@@ -611,7 +611,7 @@ enum PhoneChatLine {
 
         var body: some View {
             VStack(alignment: .trailing, spacing: 4) {
-                Text(text).lookAText(13, line: 19).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
+                Text(text).lookAText(13.5, line: 20).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
                     .padding(.horizontal, 13).padding(.vertical, 10)
                     .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.card, style: .continuous))
                     .containerRelativeFrame(.horizontal, alignment: .trailing) { w, _ in w * 0.88 }
@@ -628,7 +628,7 @@ enum PhoneChatLine {
         let text: AttributedString
 
         var body: some View {
-            Text(text).lookAText(13, line: 19).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
+            Text(text).lookAText(13.5, line: 21).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -646,7 +646,7 @@ enum PhoneChatLine {
                     HStack(spacing: 8) {
                         HStack(spacing: 7) {
                             Image(systemName: symbol).font(LookA.icon(11)).foregroundStyle(PhoneLook.muted).frame(width: 14)
-                            Text(title).lookARole(.footnote).foregroundStyle(PhoneLook.row).multilineTextAlignment(.leading)
+                            Text(title).lookAText(12.5, line: 17).foregroundStyle(PhoneLook.row).multilineTextAlignment(.leading)
                         }
                         Spacer(minLength: 8)
                         if detail?.isEmpty == false {

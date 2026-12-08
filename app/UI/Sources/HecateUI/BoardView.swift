@@ -19,7 +19,7 @@ public struct BoardView: View {
         .scrollContentBackground(.hidden)
         .overlay {
             if store.board?.projects.isEmpty ?? false {
-                EmptyState("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
+                EmptyStateA("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
             } else if store.board == nil {
                 LoadingOrError()
             }
@@ -260,8 +260,8 @@ struct LoadingOrError: View {
 
     var body: some View {
         if let error = store.lastError {
-            EmptyState("Can't reach the hub", systemImage: "wifi.slash", message: error) {
-                Button("Try again") { Task { await store.refresh() } }.buttonStyle(.secondary)
+            EmptyStateA("Can't reach the hub", systemImage: "wifi.slash", message: error) {
+                Button("Try again") { Task { await store.refresh() } }.buttonStyle(SmallButtonA(kind: .secondary))
             }
         } else {
             ProgressView()
@@ -279,7 +279,7 @@ struct ProjectDetailView: View {
             .screenSurface()
             .navigationTitle(store.project(projectID)?.name ?? projectID)
             .toolbar {
-                if let p = store.project(projectID) { ToolbarItem { Chip(p.state.label, tone: p.state.tone) } }
+                if let p = store.project(projectID) { ToolbarItem { PillA(text: p.state.label, tone: PageTone.of(p.state)) } }
             }
     }
 }
@@ -305,9 +305,8 @@ struct ProjectPage: View {
 
                 if let v = p.verdict {
                     VStack(alignment: .leading, spacing: Space.s) {
-                        SectionLabel("Independent check")
-                        Notice(v.passed ? "Check passed" : "Check failed", message: "\u{201C}\(v.text)\u{201D}",
-                               tone: v.passed ? .done : .danger, systemImage: v.passed ? "checkmark.circle" : "xmark.circle")
+                        SectionHeadA(title: "Independent check")
+                        NoteA(title: v.passed ? "Check passed" : "Check failed", message: "\u{201C}\(v.text)\u{201D}", tone: v.passed ? .done : .failed)
                     }
                 }
             }
@@ -325,7 +324,7 @@ struct ProjectPage: View {
             #endif
             if !events.isEmpty {
                 VStack(alignment: .leading, spacing: Space.s) {
-                    SectionLabel("Activity")
+                    SectionHeadA(title: "Activity")
                     VStack(spacing: 0) {
                         ForEach(events.reversed()) { e in
                             let line = EventText.line(e)
@@ -365,7 +364,7 @@ struct Tile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
             Text(label).lookARole(.fine).foregroundStyle(ThemeColor.dim)
-            Text(value).lookARole(.figureSmall).foregroundStyle(ThemeColor.text)
+            Text(value).lookARole(.figureSmall).monospacedDigit().foregroundStyle(ThemeColor.text)
             if let detail { Text(detail).lookARole(.fine).foregroundStyle(ThemeColor.dim) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

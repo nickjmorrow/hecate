@@ -2,7 +2,7 @@ import CoreText
 import Foundation
 
 /// Look A's two typefaces, bundled in HecateUI's resources (SIL Open Font License; the licences sit beside the files):
-/// Inter Regular, Medium and SemiBold, and JetBrains Mono Regular, the only weights the Juice drawings use.
+/// Inter Regular, Medium and SemiBold, and JetBrains Mono Regular and Medium, the only weights the Juice drawings use.
 /// Registered for this process the first time a font is asked for, so the Mac app, the iPhone app and the test
 /// host all get them without an Info.plist entry. If a file is missing or registration fails, `resolves` is false
 /// for that face and look A draws SF instead. A missing resource bundle is the same: SF, not a crash.
@@ -16,7 +16,8 @@ enum LookAFonts {
     static let interMedium = Face(postScriptName: "Inter-Medium", file: "Inter-Medium")
     static let interSemiBold = Face(postScriptName: "Inter-SemiBold", file: "Inter-SemiBold")
     static let mono = Face(postScriptName: "JetBrainsMono-Regular", file: "JetBrainsMono-Regular")
-    static let all = [interRegular, interMedium, interSemiBold, mono]
+    static let monoMedium = Face(postScriptName: "JetBrainsMono-Medium", file: "JetBrainsMono-Medium")
+    static let all = [interRegular, interMedium, interSemiBold, mono, monoMedium]
 
     private final class Anchor {}
 

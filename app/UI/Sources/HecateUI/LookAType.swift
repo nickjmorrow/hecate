@@ -30,11 +30,23 @@ extension LookA {
         return custom(face, size)
     }
 
-    /// JetBrains Mono at a drawn size.
-    static func mono(_ size: CGFloat) -> Font {
-        guard LookAFonts.resolves(LookAFonts.mono) else { return fallback(size, .regular, .monospaced) }
-        return custom(LookAFonts.mono, size)
+    /// The JetBrains Mono face for a weight: the designs use 400 and 500, so anything medium or heavier is Medium.
+    static func monoFace(_ weight: Font.Weight = .regular) -> LookAFonts.Face {
+        switch weight {
+        case .medium, .semibold, .bold, .heavy, .black: LookAFonts.monoMedium
+        default: LookAFonts.mono
+        }
     }
+
+    /// JetBrains Mono at a drawn size.
+    static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        let face = monoFace(weight)
+        guard LookAFonts.resolves(face) else { return fallback(size, weight, .monospaced) }
+        return custom(face, size)
+    }
+
+    /// A large symbol (an empty state's picture), SF at a fixed size.
+    static func glyph(_ size: CGFloat) -> Font { .system(size: size, weight: .light) }
 
     /// SF when a face is missing: fixed on the Mac, the nearest text style on iPhone so it still follows Dynamic Type.
     private static func fallback(_ size: CGFloat, _ weight: Font.Weight, _ design: Font.Design) -> Font {
@@ -100,11 +112,13 @@ extension LookA {
         return height
     }
 
-    /// The line height the designs give a drawn size on a single-line element (the CSS pairs: 11-12 on 16, 12.5-13 on
-    /// 18, 13.5-14 on 20, 14.5 on 21, 15-16 on 22).
+    /// The line height the designs most often give a drawn size on a single-line element (the CSS pairs: 11-12 on 16,
+    /// 12.5 on 17, 13 on 18, 13.5-14 on 20, 14.5 on 21, 15-16 on 22). Where a design differs (13 on 19 in running
+    /// text, 12 on 18 in help text) the call site gives its own line.
     static func line(_ size: CGFloat) -> CGFloat {
         switch size {
         case ..<12.5: 16
+        case ..<13: 17
         case ..<13.5: 18
         case ..<14.5: 20
         case ..<15: 21
@@ -114,14 +128,29 @@ extension LookA {
     }
 
     /// The size and line height look A draws a SharedUI text role at, so a screen written in roles (the iPhone's chat
-    /// list, the B1 pages) shows Inter at the drawings' sizes: 14/20 rows, 13/18 notes, 12/16 meta, 11/16 fine print.
+    /// list, the B1 pages) shows Inter. On iPhone the drawings' sizes: 14/20 rows, 13/18 notes, 12/16 meta, 11/16 fine
+    /// print; on the Mac SharedUI's own (callout 12, secondary 11, the small roles 10).
     static func role(_ role: TextRole) -> (size: CGFloat, line: CGFloat) {
-        switch role {
-        case .footnote, .figureFootnote: (13, 18)
-        case .caption, .columnHeader, .figureSmall: (12, 16)
-        case .fine, .label: (11, 16)
-        default: (14, 20)
-        }
+        #if os(macOS)
+            // SharedUI's Mac sizes, in Inter: the Mac screens keep the size they had.
+            switch role.style {
+            case .largeTitle: (26, 32)
+            case .title: (22, 28)
+            case .title2: (17, 24)
+            case .title3: (15, 20)
+            case .callout: (12, 16)
+            case .subheadline: (11, 16)
+            case .footnote, .caption, .caption2: (10, 14)
+            default: (13, 18)
+            }
+        #else
+            switch role {
+            case .footnote, .figureFootnote: (13, 18)
+            case .caption, .columnHeader, .figureSmall: (12, 16)
+            case .fine, .label: (11, 16)
+            default: (14, 20)
+            }
+        #endif
     }
 
     /// The `lineSpacing` that makes lines the design's `lineHeight` apart: lineHeight - the font's own line height.
@@ -204,15 +233,20 @@ extension View {
     }
 
     /// JetBrains Mono at a drawn size on the design's line height.
-    func lookAMono(_ size: CGFloat, line: CGFloat) -> some View {
-        modifier(LookALine(face: LookAFonts.mono, size: size, lineHeight: line, font: LookA.mono(size)))
+    func lookAMono(_ size: CGFloat, _ weight: Font.Weight = .regular, line: CGFloat) -> some View {
+        modifier(LookALine(face: LookA.monoFace(weight), size: size, lineHeight: line, font: LookA.mono(size, weight)))
     }
 
     /// Inter at the size and line height look A draws a text role in (see `LookA.role`), at the role's own weight
     /// unless one is given.
+    @ViewBuilder
     func lookARole(_ role: TextRole, _ weight: Font.Weight? = nil) -> some View {
         let (size, line) = LookA.role(role)
-        return lookAText(size, weight ?? role.weight, line: line)
+        if role.isFigure {
+            lookAText(size, weight ?? role.weight, line: line).monospacedDigit()
+        } else {
+            lookAText(size, weight ?? role.weight, line: line)
+        }
     }
 
     /// JetBrains Mono at a text role's drawn size.
