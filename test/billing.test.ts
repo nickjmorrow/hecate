@@ -123,6 +123,22 @@ test("a changed API key file is picked up for the next session without a restart
   for (const k of ["sk-first", "sk-second", "sk-third", "sk-bad", "sk-later"]) assert.ok(!everything.includes(k), `${k} is not in the log`);
 });
 
+test("a new API key saved world-readable is used once he chmods it, though only ctime and mode changed", () => {
+  const dir = mkdtempSync(join(scratch, "key-"));
+  const keyFile = join(dir, "anthropic-api-key");
+  writeFileSync(keyFile, "sk-old-key-1\n", { mode: 0o600 });
+  const log: string[] = [];
+  const b = new Billing({ base: { PATH: "/usr/bin" }, apiKey: null, apiKeyFile: keyFile, tokenFile: null, log: (l) => log.push(l) });
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-old-key-1");
+  writeFileSync(keyFile, "sk-new-key-22\n");
+  chmodSync(keyFile, 0o644);
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-old-key-1", "refused while readable by others");
+  b.pick();
+  assert.equal(log.filter((l) => /readable by others/.test(l)).length, 1, "said once");
+  chmodSync(keyFile, 0o600);
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-new-key-22");
+});
+
 test("a changed plan token file is picked up for the next session, and a token readable by others is refused again", () => {
   const tokenFile = join(scratch, "rotating-token");
   writeFileSync(tokenFile, "tok-one\n", { mode: 0o600 });

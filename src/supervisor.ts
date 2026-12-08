@@ -77,11 +77,11 @@ export class Supervisor {
   private provingFailed: ((reason: string) => void) | null = null;
   private tail: string[] = [];
   private busyLogged = false;
-  /** "good:head" pairs already told about, so a blocked newest commit is mentioned once per run. */
   private stopping = () => this.phaseNow === "stopping";
+  /** "good:head" pairs already told about, so a blocked newest commit is mentioned once per run. */
   private keptTold = new Set<string>();
-  /** "running:head" pairs whose refusal was already logged, so a head that won't be moved to is said once. */
-  private refusedTold = new Set<string>();
+  /** The head whose refusal was last logged, so a head that won't be moved to is said once, not at every look. */
+  private refusedHead: string | null = null;
 
   constructor(o: SupervisorOptions) {
     this.o = { log: (s) => console.log(s), pollMs: 30_000, upMs: 30_000, provingMs: 60_000, retryMs: 600_000, hubTimeoutMs: 10_000, runnerArgs: [], exit: (c) => process.exit(c), ...o };
@@ -129,7 +129,9 @@ export class Supervisor {
     if (this.isAfter(head, running)) return "head is behind the running version (an older commit)";
     const tree = this.git("rev-parse", `${running}^{tree}`);
     if (!tree) return "the running commit is not in the checkout any more, so its files can't be compared";
-    const seen = this.git("rev-list", `--max-count=${TREE_SCAN}`, "--format=%T", head);
+    if (this.git("rev-parse", `${head}^{tree}`) === tree) return "head is the running version's files under another commit (history was rewritten), so there is nothing new to load";
+    // Only commits head has that the running one doesn't: an ancestor they share (a revert back to old files) proves nothing.
+    const seen = this.git("rev-list", `--max-count=${TREE_SCAN}`, "--format=%T", head, "--not", running);
     if (seen?.split("\n").some((l) => l === tree)) return null;
     return `head is not a descendant of the running version, and none of its last ${TREE_SCAN} commits has the running files (another branch)`;
   }
@@ -361,9 +363,11 @@ export class Supervisor {
         started = v;
         break;
       }
+      if (this.stopping()) return; // stopped while it came up: that is not the version failing
       this.o.log(`version ${sha.slice(0, 7)} didn't come up: ${why}`);
       failed ??= { v, why };
       await this.stopChildren();
+      if (this.stopping()) return;
       this.markFailed(sha);
     }
     if (!started) {
@@ -409,9 +413,8 @@ export class Supervisor {
       if (!head || head === this.current.sha || this.blocked(s, head) || s.skipped.includes(head)) return;
       const refused = this.notForward(this.current.sha, head);
       if (refused) {
-        const key = `${this.current.sha}:${head}`;
-        if (!this.refusedTold.has(key)) {
-          this.refusedTold.add(key);
+        if (this.refusedHead !== head) {
+          this.refusedHead = head;
           this.o.log(`running ${this.current.sha.slice(0, 7)}; head is ${head.slice(0, 7)} and it won't move: ${refused}`);
         }
         return;

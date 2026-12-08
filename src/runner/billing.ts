@@ -49,6 +49,7 @@ export class Billing {
   /** The API key in use, and the file's time and size it was read at ("" before any read). */
   private key: string | null;
   private keyStamp = "";
+  private refusedStamp = "";
 
   constructor(o: BillingOptions) {
     this.o = o;
@@ -69,10 +70,13 @@ export class Billing {
     } catch {
       return; // gone, or never there: what is in use stays
     }
-    const stamp = `${st.mtimeMs}:${st.size}`;
-    if (stamp === this.keyStamp) return;
-    this.keyStamp = stamp;
-    const refuse = (why: string) => this.o.log?.(`the API key file ${why}; keeping the key already in use`);
+    // Everything that can change without the content's time or size: chmod and a file swapped in only change ctime, mode or inode.
+    const stamp = `${st.mtimeMs}:${st.size}:${st.mode}:${st.ctimeMs}:${st.ino}`;
+    if (stamp === this.keyStamp || stamp === this.refusedStamp) return;
+    const refuse = (why: string) => {
+      this.refusedStamp = stamp; // said once for this state of the file; any change to it is looked at again
+      this.o.log?.(`the API key file ${why}; keeping the key already in use`);
+    };
     if ((st.mode & 0o077) !== 0) return refuse("is readable by others (chmod 600 it)");
     if (st.size > MAX_TOKEN_BYTES) return refuse("is too large to be a key");
     let k: string;
@@ -82,6 +86,7 @@ export class Billing {
       return refuse("couldn't be read");
     }
     if (!k || !/^[\x21-\x7e]+$/.test(k)) return refuse("doesn't hold a key");
+    this.keyStamp = stamp; // accepted
     if (k === this.key) return;
     this.key = k;
     if (!quiet) this.o.log?.("the API key file changed and was re-read; the next session uses the new key");

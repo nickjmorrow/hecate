@@ -35,7 +35,7 @@ appendFileSync(dir + "/attempts", process.env.HECATE_VERSION + "\\n");
 if (MODE === "flaky" && readFileSync(dir + "/attempts", "utf8").split("\\n").filter((l) => l === process.env.HECATE_VERSION).length === 1) { console.error("Error: first start"); process.exit(1); }
 if (MODE === "crash") { console.error("Error: boom at start"); console.error("Node.js v26"); process.exit(1); }
 appendFileSync(dir + "/started", process.env.HECATE_VERSION + "\\n");
-createServer((req, res) => {
+const serve = () => createServer((req, res) => {
   let body = "";
   req.on("data", (d) => (body += d));
   req.on("end", () => {
@@ -46,6 +46,8 @@ createServer((req, res) => {
     res.statusCode = 404; res.end("{}");
   });
 }).listen(Number(process.env.FAKE_PORT), "127.0.0.1");
+// "slow" takes a while to answer, so a test can stop the supervisor while it is coming up
+if (MODE === "slow") setTimeout(serve, 2000); else serve();
 if (MODE === "late-crash") setTimeout(() => { console.error("fell over"); process.exit(3); }, 300);
 `;
 const RUNNER = `
@@ -382,6 +384,58 @@ test("stopping while a reload is under way leaves no hub or runner behind", asyn
     await stopped;
     await new Promise((res) => setTimeout(res, 1500)); // a late child would be up by now
     assert.deepEqual(strays(r.fake), [], "nothing was started after stop()");
+  } finally {
+    await sup.stop(0);
+    r.done();
+  }
+});
+
+test("a revert doesn't make a stale branch look forward, and a rewritten copy with nothing new isn't reloaded", async () => {
+  const r = rig(60_000);
+  const log: string[] = [];
+  const sup = r.supervisor(60_000, { log: (l: string) => log.push(l) });
+  try {
+    const a = r.commit("ok", "First version");
+    const b = r.commit("ok", "Second version");
+    // The running commit reverts b: it has a's files, and a is its own ancestor.
+    const rv = r.git("commit-tree", `${a}^{tree}`, "-p", b, "-m", "Revert second");
+    r.git("reset", "-q", "--hard", rv);
+    await sup.start();
+    assert.equal(r.state().good, rv);
+    // A stale branch from a: a shares the running files but is behind it, so this isn't ahead.
+    r.git("reset", "-q", "--hard", a);
+    const s = r.commit("ok", "Stale branch");
+    await until(() => log.some((l) => l.includes(s.slice(0, 7)) && /won't move/.test(l)), 3000);
+    await new Promise((res) => setTimeout(res, 400));
+    assert.equal(r.state().good, rv, "not moved to the stale branch");
+    assert.deepEqual(r.lines("started"), [rv]);
+
+    // A rewritten copy of the running commit with nothing new: said once, not reloaded.
+    const copy = r.git("commit-tree", `${rv}^{tree}`, "-p", a, "-m", "Revert second, rewritten");
+    r.git("reset", "-q", "--hard", copy);
+    await until(() => log.some((l) => l.includes(copy.slice(0, 7)) && /nothing new/.test(l)), 3000);
+    await new Promise((res) => setTimeout(res, 400));
+    assert.equal(log.filter((l) => l.includes(copy.slice(0, 7)) && /nothing new/.test(l)).length, 1);
+    assert.deepEqual(r.lines("started"), [rv], "not reloaded onto the same files");
+  } finally {
+    await sup.stop(0);
+    r.done();
+  }
+});
+
+test("stopping while the first version comes up doesn't mark it failed", async () => {
+  const r = rig(60_000);
+  let sup: Supervisor;
+  let stopped: Promise<void> | null = null;
+  sup = r.supervisor(60_000, { log: (l: string) => void (/^starting version/.test(l) && (stopped ??= sup.stop(0).then(() => undefined))) });
+  try {
+    r.commit("slow", "Slow to start");
+    await sup.start();
+    await stopped;
+    const f = join(r.fake, "home/versions/state.json");
+    const st = existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : {};
+    assert.deepEqual(st.failed ?? {}, {}, "not marked failed");
+    assert.deepEqual(st.bad ?? [], []);
   } finally {
     await sup.stop(0);
     r.done();
