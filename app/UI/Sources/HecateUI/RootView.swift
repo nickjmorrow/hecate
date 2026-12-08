@@ -29,7 +29,7 @@ public struct RootView: View {
                     tabs.task { store.start() }
                 #endif
             } else {
-                EmptyState("Pair with your hub", systemImage: "link",
+                EmptyStateA("Pair with your hub", systemImage: "link",
                            message: "On the Mac that runs the hub, run `bin/hecate pair <device name>` and open the hecate:// link it prints on this device.") {}
             }
         }

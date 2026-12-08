@@ -39,7 +39,7 @@ struct InboxScreen: View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Text("Inbox").font(LookA.text(15, .semibold)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                    Text("Inbox").lookAText(15, .semibold, line: LookA.line(15)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                     if openQuestions > 0 { UseAllSuggestions() }
                 }
@@ -59,7 +59,7 @@ struct InboxScreen: View {
         .background(LookA.window)
         .overlay {
             if store.inbox.isEmpty, store.answered.isEmpty, store.board != nil {
-                EmptyState("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
+                EmptyStateA("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
             }
         }
     }
@@ -115,11 +115,11 @@ struct InboxList: View {
             .environment(lock)
             if !store.answered.isEmpty {
                 if compact {
-                    Text("Recently answered").font(LookA.text(12, .medium)).foregroundStyle(LookA.label)
+                    Text("Recently answered").lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.label)
                         .padding(.top, 4).accessibilityAddTraits(.isHeader)
                 } else {
                     HStack(spacing: 10) {
-                        Text("Recently answered").font(LookA.text(12)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                        Text("Recently answered").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
                         Rectangle().fill(RGB(0x191B1A).color).frame(height: 1)
                     }
                     .padding(.top, 4)
@@ -190,8 +190,8 @@ struct AnsweredRow: View {
                 if let at = item.answeredAt { Text(InboxAgo.text(at, compact: compact, now: now)) }
             }
             .font(LookA.text(11.5)).frame(minHeight: 20).foregroundStyle(LookA.muted)
-            Text(item.title).font(LookA.text(12.5)).frame(minHeight: 20, alignment: .leading).foregroundStyle(LookA.secondary).lineLimit(2)
-            Text(answer).font(LookA.text(12)).frame(minHeight: 20).foregroundStyle(LookA.row)
+            Text(item.title).lookAText(12.5, line: LookA.line(12.5)).frame(minHeight: 20, alignment: .leading).foregroundStyle(LookA.secondary).lineLimit(2)
+            Text(answer).lookAText(12, line: LookA.line(12)).frame(minHeight: 20).foregroundStyle(LookA.row)
         }
         .padding(.horizontal, 11).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -246,7 +246,7 @@ struct InboxCard: View {
 
     var body: some View {
         ApprovalCardA(title: title, source: nil, command: shape == .titleOnly ? nil : item.command, header: AnyView(head),
-                      titleFont: LookA.text(compact ? 13.5 : 15, compact ? .regular : .medium), titleLineSpacing: compact ? 3 : 4,
+                      titleSize: compact ? 13.5 : 15, titleWeight: compact ? .regular : .medium, titleLine: compact ? 19 : 22,
                       inset: compact ? EdgeInsets(top: 12, leading: 13, bottom: 12, trailing: 13)
                           : EdgeInsets(top: 15, leading: 16, bottom: 15, trailing: 16),
                       radius: LookA.inputRadius, marked: isMarked, inlineCommand: shape == .inline) {
@@ -270,7 +270,7 @@ struct InboxCard: View {
         HStack(spacing: 8) {
             HStack(spacing: compact ? 6 : 8) {
                 DotA(color: LookA.waiting)
-                Text(name).font(LookA.text(12, .medium)).foregroundStyle(compact ? LookA.ink : LookA.waiting)
+                Text(name).lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(compact ? LookA.ink : LookA.waiting)
             }
             Spacer(minLength: 8)
             Text(compact ? "\(item.kind == .question ? "Question" : "Approval") · \(InboxAgo.text(item.createdAt, compact: true, suffix: false, now: now))"
@@ -293,7 +293,7 @@ struct InboxCard: View {
                     HStack {
                         Text(option.label)
                         Spacer(minLength: 8)
-                        if suggested { Text("Suggested").font(LookA.text(10.5, .medium)).opacity(0.72) }
+                        if suggested { Text("Suggested").lookAText(10.5, .medium, line: LookA.line(10.5)).opacity(0.72) }
                     }
                 }
                 .buttonStyle(InboxChoiceA(suggested: suggested))
@@ -323,7 +323,7 @@ struct InboxMediaA: View {
 
     var body: some View {
         if showsDetail, let detail = detail ?? item.detail, !detail.isEmpty {
-            Text(detail).font(LookA.text(detailSize)).lineSpacing(4).foregroundStyle(LookA.secondary)
+            Text(detail).lookAText(detailSize, line: detailSize >= 13 ? 19 : 17).foregroundStyle(LookA.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         if let image = item.image {
