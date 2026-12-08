@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, matchesGlob, normalize } from "node:path";
-import { allowedSecretish, configAllow, configAllowPaths, homePrivatePaths, homePrivatePrefixes, userHome } from "./private-paths.ts";
+import { allowedSecretish, configAllow, configEntriesDenied, configAllowPaths, homePrivatePaths, homePrivatePrefixes, userHome } from "./private-paths.ts";
 
 /** Files that decide what the check runs: any change to them counts. Matched relative to the project folder. */
 export const RUN_FILES = [
@@ -164,6 +164,7 @@ export function checkProfile(x: { projectPath: string; tmp: string; privatePaths
   // lie in them are denied once more after the allowance.
   const readAllow = [...new Set((x.readAllow ?? []).flatMap((p) => [p, real(p)]))];
   const inside = (p: string) => readAllow.some((a) => p === a || p.startsWith(a + "/"));
+  const prefixDenies = [...new Set((x.privatePrefixes ?? []).flatMap((p) => [p, real(dirname(p)) + "/" + basename(p)]))].map((p) => `(deny file-read* file-write* (regex #"^${p.replace(/[^A-Za-z0-9_/-]/g, "\\$&")}"))`);
   return [
     "(version 1)",
     "(allow default)",
@@ -178,9 +179,11 @@ export function checkProfile(x: { projectPath: string; tmp: string; privatePaths
     ...[...new Set([join(x.projectPath, ".hecate"), join(real(x.projectPath), ".hecate")])].map((p) => `(deny file-write* (subpath ${quote(p)}))`),
     ...privatePaths.map((p) => `(deny file-read* file-write* (subpath ${quote(p)}))`),
     // Anything whose name starts with one of these (backups of ~/.claude.json), including files made later.
-    ...[...new Set((x.privatePrefixes ?? []).flatMap((p) => [p, real(dirname(p)) + "/" + basename(p)]))].map((p) => `(deny file-read* file-write* (regex #"^${p.replace(/[^A-Za-z0-9_/-]/g, "\\$&")}"))`),
+    ...prefixDenies,
     ...readAllow.map((p) => `(allow file-read* (subpath ${quote(p)}))`),
     ...privatePaths.filter(inside).map((p) => `(deny file-read* file-write* (subpath ${quote(p)}))`),
+    // The prefix rules once more, after the allowances.
+    ...prefixDenies,
   ].join("\n");
 }
 
@@ -216,7 +219,7 @@ export async function sandboxedExec(
   for (const k of ENV_KEPT) if (!env[k] && process.env[k]) env[k] = process.env[k]!;
   const homes = [...new Set([x.home, env.HOME, userHome()].filter((h): h is string => !!h))];
   const allow = x.configAllow ?? configAllow();
-  const profile = checkProfile({ projectPath: x.projectPath, tmp, readAllow: homes.flatMap((h) => configAllowPaths(h, allow)), privatePaths: [...x.privatePaths, ...homes.flatMap((h) => [...homePrivatePaths(h), ...allowedSecretish(h, allow)])], privatePrefixes: homes.flatMap((h) => homePrivatePrefixes(h)), hubPort: x.hubPort });
+  const profile = checkProfile({ projectPath: x.projectPath, tmp, readAllow: homes.flatMap((h) => configAllowPaths(h, allow)), privatePaths: [...x.privatePaths, ...homes.flatMap((h) => [...homePrivatePaths(h), ...allowedSecretish(h, allow), ...configEntriesDenied(h, allow)])], privatePrefixes: homes.flatMap((h) => homePrivatePrefixes(h)), hubPort: x.hubPort });
   const child = spawn("/usr/bin/sandbox-exec", ["-p", profile, ...argv], { cwd: x.projectPath, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   const killGroup = () => {
     try {

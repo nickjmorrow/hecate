@@ -29,7 +29,7 @@ import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billin
 import { OWN_REPO, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
 import { SECRETISH, refreshOwnerSetup } from "./setup-sync.ts";
-import { configEntriesDenied } from "./private-paths.ts";
+import { configConfinement } from "./private-paths.ts";
 import { mcpFor, type ToolChoice } from "../hub/tools.ts";
 import { attachmentNote, committedHecate, fetchAttachments, isAttachmentPath, writeAttachments } from "./attachments.ts";
 
@@ -328,8 +328,10 @@ export function chatPrivatePaths(privatePaths: string[], configDir: string): str
 /** Credentials the engine holds in its own environment: dropped from every command it runs (Bash, Monitor), flag or no flag. */
 export const SESSION_SECRETS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
 
-export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDomains">, readable: string[] = [], noWrite: string[] = []) {
-  const paths = [...new Set(s.privatePaths)];
+export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDomains">, readable: string[] = [], noWrite: string[] = [], config?: { dirs: string[]; allowRead: string[]; denyFiles: string[] }) {
+  // A worker's ~/.config: closed whole to the sandbox, then git's settings (and any allowed folder) allowed back, with
+  // the credential files in them denied as such. A chat is given none of this (see the call).
+  const paths = [...new Set([...s.privatePaths, ...(config?.dirs ?? [])])];
   // The project's .hecate: his attachments stay readable, but nothing in a session writes there (Bash can spell the
   // name in ways no text check sees, so the sandbox is what holds).
   const writeDeny = [...new Set([...paths, ...noWrite])];
@@ -343,9 +345,9 @@ export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDom
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
       // allowRead re-opens the readable folders inside denyRead; writes stay denied everywhere in them.
-      filesystem: { denyRead: paths, denyWrite: writeDeny, ...(readable.length ? { allowRead: readable } : {}) },
+      filesystem: { denyRead: paths, denyWrite: writeDeny, ...(readable.length || config?.allowRead.length ? { allowRead: [...readable, ...(config?.allowRead ?? [])] } : {}) },
       network: { allowedDomains: s.allowedDomains, strictAllowlist: true },
-      credentials: { envVars: SESSION_SECRETS.map((name) => ({ name, mode: "deny" as const })) },
+      credentials: { envVars: SESSION_SECRETS.map((name) => ({ name, mode: "deny" as const })), ...(config?.denyFiles.length ? { files: config.denyFiles.map((path) => ({ path, mode: "deny" as const })) } : {}) },
     },
     settings: {
       permissions: {
@@ -682,7 +684,7 @@ async function runSession(
         Stop: [{ hooks: [stop], timeout: 2 * 15 * 60 + 60 }],
       },
       canUseTool: role === "worker" ? canUseTool : undefined,
-      ...confinement({ ...s, privatePaths: [...(opts.chat ? chatPrivatePaths(s.privatePaths, opts.chat.configDir) : s.privatePaths), ...configEntriesDenied(s.home)] }, setupReadable(setupDir), projectHecate(project.path)),
+      ...confinement(opts.chat ? { ...s, privatePaths: chatPrivatePaths(s.privatePaths, opts.chat.configDir) } : s, setupReadable(setupDir), projectHecate(project.path), opts.chat ? undefined : configConfinement(s.home)),
       abortController: opts.abort,
     },
   });

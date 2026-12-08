@@ -2,12 +2,12 @@
 // session shell, check, proof and git call. All of it runs against a fake home folder, never the real one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, existsSync, symlinkSync, writeFileSync } from "node:fs";
 import { loadConfig } from "../src/hub/config.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitIn, runCheck, sandboxedExec } from "../src/runner/check.ts";
-import { HOME_SECRETS, configEntriesDenied, homePrivatePaths, validateConfigAllow, homeSecretMatches, userHome } from "../src/runner/private-paths.ts";
+import { HOME_SECRETS, configAllowPaths, configConfinement, configEntriesDenied, homePrivatePaths, validateConfigAllow, homeSecretMatches, userHome } from "../src/runner/private-paths.ts";
 import { chatPrivatePaths, confinement } from "../src/runner/session.ts";
 
 const EXPECTED = [
@@ -74,6 +74,11 @@ function fakeHome() {
   writeFileSync(join(home, ".config/git/ignore"), "*.stand-in\n");
   mkdirSync(join(home, ".config/stand-in-allowed"), { recursive: true });
   writeFileSync(join(home, ".config/stand-in-allowed/settings.json"), "ALLOWED\n");
+  // Links in ~/.config that lead out of it: to a folder holding a file, to the home folder itself (an ancestor).
+  mkdirSync(join(base, "outside"), { recursive: true });
+  writeFileSync(join(base, "outside", "linked-secret"), "FAKE-SECRET\n");
+  symlinkSync(join(base, "outside"), join(home, ".config/stand-in-link"));
+  symlinkSync(home, join(home, ".config/stand-in-up"));
   return { base, home, project, done: () => rmSync(base, { recursive: true, force: true }) };
 }
 
@@ -193,6 +198,68 @@ test("a folder named in worker.configAllow is readable (never writable), and a c
   }
 });
 
+test("a link in ~/.config that leads out of it is closed where it leads, in the check's profile and the session sandbox", async () => {
+  const h = fakeHome();
+  try {
+    const through = join(h.home, ".config/stand-in-link/linked-secret");
+    const direct = join(h.base, "outside", "linked-secret");
+    for (const allow of [undefined, ["stand-in-allowed"]]) {
+      for (const f of [through, direct]) {
+        const r = await run2(h, `cat "${f}"`, allow);
+        assert.equal(r.ok, false, r.out);
+        assert.doesNotMatch(r.out, /FAKE-SECRET/);
+      }
+      // A link to the home folder (above ~/.config) is not denied at its target, which would shut the whole home;
+      // what is read through it meets the target's own rules.
+      assert.equal((await run2(h, `cat "${join(h.home, ".config/stand-in-up/.ssh/id_ed25519")}"`, allow)).ok, false);
+      assert.equal((await run2(h, `cat "${join(h.home, "notes.txt")}"`, allow)).stdout, "plain\n", "control: the home folder still reads");
+    }
+    assert.ok(configEntriesDenied(h.home, []).includes(realpathSync(join(h.base, "outside"))));
+    const c = configConfinement(h.home, []);
+    assert.ok(c.dirs.includes(realpathSync(join(h.base, "outside"))), "the session sandbox closes where the link leads");
+    assert.ok(!c.dirs.includes(realpathSync(h.home)), "never the folder above ~/.config");
+  } finally {
+    h.done();
+  }
+});
+
+test("an allowed folder must really lie inside ~/.config, and a credential-named file at any depth in one stays closed", async () => {
+  const h = fakeHome();
+  try {
+    // Links out of ~/.config, or to it or above it, are never allowed back.
+    assert.deepEqual(configAllowPaths(h.home, ["stand-in-allowed", "stand-in-link", "stand-in-up"]).map((p) => p.slice(join(h.home, ".config").length + 1)), ["git", "stand-in-allowed"]);
+    assert.equal((await run2(h, `cat "${join(h.home, ".config/stand-in-link/linked-secret")}"`, ["stand-in-link"])).ok, false);
+    assert.equal((await run2(h, `cat "${join(h.home, ".config/stand-in-up/.ssh/id_ed25519")}"`, ["stand-in-up"])).ok, false);
+    // A credential-named file deep inside an allowed folder, and one under git.
+    for (const f of [".config/stand-in-allowed/deep/er/stand-in-secret", ".config/git/sub/stand-in-api-key"]) {
+      mkdirSync(dirname(join(h.home, f)), { recursive: true });
+      writeFileSync(join(h.home, f), "FAKE-SECRET\n");
+      const r = await run2(h, `cat "${join(h.home, f)}"`, ["stand-in-allowed"]);
+      assert.equal(r.ok, false, f);
+      assert.doesNotMatch(r.out, /FAKE-SECRET/);
+    }
+    writeFileSync(join(h.home, ".config/stand-in-allowed/deep/er/plain.txt"), "ALLOWED\n");
+    assert.equal((await run2(h, `cat "${join(h.home, ".config/stand-in-allowed/deep/er/plain.txt")}"`, ["stand-in-allowed"])).stdout, "ALLOWED\n", "control");
+    // How the session sandbox gets it: the folder closed whole (read and write), the allowed ones back, credentials as such.
+    const c = configConfinement(h.home, ["stand-in-allowed"]);
+    assert.ok(c.dirs.includes(join(h.home, ".config")));
+    assert.ok(c.allowRead.includes(join(h.home, ".config/git")) && c.allowRead.includes(join(h.home, ".config/stand-in-allowed")));
+    assert.ok(!c.allowRead.some((p) => p.includes("stand-in-link") || p.includes("stand-in-up") || p.includes("stand-in-tool")));
+    for (const f of [".config/git/credentials", ".config/stand-in-allowed/deep/er/stand-in-secret", ".config/git/sub/stand-in-api-key"]) assert.ok(c.denyFiles.includes(join(h.home, f)), f);
+    const s = confinement({ privatePaths: [], allowedDomains: [] }, [], [], c);
+    assert.ok(s.sandbox.filesystem.denyWrite.includes(join(h.home, ".config")), "~/.config itself is in denyWrite");
+    assert.ok(s.sandbox.filesystem.denyRead.includes(join(h.home, ".config")));
+    assert.ok(((s.sandbox.filesystem as any).allowRead as string[]).includes(join(h.home, ".config/git")));
+    assert.deepEqual((s.sandbox.credentials as any).files.map((f: any) => f.mode), c.denyFiles.map(() => "deny"));
+    // A chat gets none of it: confinement without it closes only what it is given.
+    const chat = confinement({ privatePaths: [], allowedDomains: [] });
+    assert.ok(!chat.sandbox.filesystem.denyRead.includes(join(h.home, ".config")));
+    assert.equal((chat.sandbox.credentials as any).files, undefined);
+  } finally {
+    h.done();
+  }
+});
+
 test("the session sandbox gets every entry of ~/.config but git's and the allowed ones, by name, and never a file's contents", () => {
   const h = fakeHome();
   try {
@@ -220,7 +287,8 @@ test("the session sandbox gets every entry of ~/.config but git's and the allowe
 test("worker.configAllow takes plain folder names only, and the config refuses the rest", () => {
   assert.deepEqual(validateConfigAllow([]), []);
   assert.deepEqual(validateConfigAllow(["stand-in-allowed", "stand-in-allowed", "other-tool"]), ["stand-in-allowed", "other-tool"]);
-  for (const bad of ["a/b", "/etc", "..", "../x", "x/..", ".", "", " x", "x ", "~/x", "a\\b", "x\0", "stand-in/", ".config/x", "git", "gh", "gcloud", "personal-agent-harness", "credentials", "my-api-key", "oauth", "auth-token", "stand-in-secret", 3, null, { a: 1 }]) {
+  assert.deepEqual(validateConfigAllow(["Stand-In-Allowed", "stand-in-allowed"]), ["Stand-In-Allowed"], "names compare in lower case");
+  for (const bad of ["a/b", "/etc", "..", "../x", "x/..", ".", "", " x", "x ", "~/x", "a\\b", "x\0", "stand-in/", ".config/x", "git", "Git", "GIT", "gh", "GH", "Gcloud", "gcloud", "personal-agent-harness", "Personal-Agent-Harness", "CREDENTIALS", "credentials", "my-api-key", "oauth", "auth-token", "stand-in-secret", 3, null, { a: 1 }]) {
     assert.throws(() => validateConfigAllow([bad]), /worker\.configAllow/, JSON.stringify(bad));
   }
   assert.throws(() => validateConfigAllow("stand-in"), /list of folder names/);
