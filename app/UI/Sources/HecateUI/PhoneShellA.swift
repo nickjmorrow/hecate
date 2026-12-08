@@ -263,8 +263,30 @@ struct PhoneTabBarA: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
         .padding(.horizontal, 8)
-        .background(LookA.window.opacity(0.96))
+        .background(LookA.window.opacity(0.96), ignoresSafeAreaEdges: .bottom)
         .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1).allowsHitTesting(false) }
+    }
+}
+
+/// The screens with the tab bar under them. The bar takes its own row (a stack, not an inset on the screens): an inset
+/// on a container does not reach a NavigationStack's pushed pages, so their message boxes and action bars sat under
+/// the bar. The bar's background runs on under the home indicator. While the keyboard is up the bar steps aside and the
+/// screens take its room.
+struct PhoneShellLayout<Content: View>: View {
+    let selection: PhoneTab
+    let inboxCount: Int
+    let barHidden: Bool
+    let select: (PhoneTab) -> Void
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if !barHidden {
+                PhoneTabBarA(selection: selection, inboxCount: inboxCount, select: select)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
     }
 }
 

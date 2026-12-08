@@ -56,16 +56,12 @@ public struct RootView: View {
         /// `.toolbarVisibility`, so the four tabs are kept alive in a ZStack and the selected one is shown. Each keeps its
         /// NavigationStack and state as before. The bar steps aside while the keyboard is up.
         private var tabs: some View {
-            ZStack {
-                keptAlive(.chats) { PhoneChatsTab(path: $chatsPath) }
-                keptAlive(.schedules) { PhoneSchedulesTab() }
-                keptAlive(.inbox) { NavigationStack { InboxView() } }
-                keptAlive(.more) { PhoneMoreTab(path: $morePath) }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !keyboardUp {
-                    PhoneTabBarA(selection: phoneTab, inboxCount: store.inbox.count, select: pick)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+            PhoneShellLayout(selection: phoneTab, inboxCount: store.inbox.count, barHidden: keyboardUp, select: pick) {
+                ZStack {
+                    keptAlive(.chats) { PhoneChatsTab(path: $chatsPath) }
+                    keptAlive(.schedules) { PhoneSchedulesTab() }
+                    keptAlive(.inbox) { NavigationStack { InboxView() } }
+                    keptAlive(.more) { PhoneMoreTab(path: $morePath) }
                 }
             }
             // A deep link can change the tab with a composer focused; its keyboard must not stay up over the new tab.

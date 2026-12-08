@@ -212,8 +212,8 @@ public final class HubStore {
     }
 
     /// Sends text to a project's agent; false if the hub refused it (the text stays for him to send again).
-    public func message(project: String, text: String, model: String? = nil) async -> Bool {
-        await send("message-\(project)") { try await $0.message(project: project, text: text, model: model) }
+    public func message(project: String, text: String, model: String? = nil, attachments: [AttachedFile] = []) async -> Bool {
+        await send("message-\(project)") { try await $0.message(project: project, text: text, model: model, attachments: attachments) }
     }
 
     /// The models to pick from and the orchestrator's choice, read when a picker or the orchestrator shows.

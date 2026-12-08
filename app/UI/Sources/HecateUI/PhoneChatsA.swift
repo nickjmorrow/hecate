@@ -1,6 +1,7 @@
 import Foundation
 import SharedUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The words on the iPhone's chat list (design/juice/setup-schedules-phone.html, "iPhone — Project chats"): one line
 /// of last activity per project, a short time, and the header's spend. Plain logic, so the tests can reach it.
@@ -63,6 +64,14 @@ enum PhoneChatLine {
     /// "1 active task", "2 active tasks", nil for none: the orchestrator header's subtitle.
     static func activeTasks(_ n: Int) -> String? {
         n == 0 ? nil : n == 1 ? "1 active task" : "\(n) active tasks"
+    }
+}
+
+extension HubStore {
+    /// Tasks the orchestrator has open (started and not ended): its header's "2 active tasks", and what makes its dot blue.
+    var openTaskCount: Int {
+        let all = (graph?.requests.flatMap(\.tasks) ?? []) + (graph?.unprompted ?? [])
+        return all.filter { !$0.ended }.count
     }
 }
 
@@ -139,13 +148,15 @@ enum PhoneChatLine {
         @Environment(HubStore.self) private var store
         /// The pushed chats, kept by the root so picking the Chats tab again can pop them.
         @Binding var path: [PhoneChatRoute]
+        @Environment(\.tabIsVisible) private var tabIsVisible
         @State private var archivedOpen = false
 
         var body: some View {
-            NavigationStack(path: $path) {
+            let busy = store.chat.awaitsReply || store.openTaskCount > 0
+            return NavigationStack(path: $path) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        row(.orchestrator, dot: store.chat.awaitsReply ? PhoneLook.working : PhoneLook.muted, live: store.chat.awaitsReply,
+                        row(.orchestrator, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy,
                             name: "Orchestrator", time: store.chat.last.map { PhoneChatLine.short($0.at) },
                             preview: PhoneChatLine.orchestratorPreview(store.chat), pinned: true)
                         Text("Projects").lookARole(.footnote).foregroundStyle(PhoneLook.label)
@@ -178,6 +189,11 @@ enum PhoneChatLine {
                 .background(PhoneLook.window)
                 .safeAreaInset(edge: .top, spacing: 0) { header }
                 .toolbar(.hidden, for: .navigationBar)
+                .task(id: tabIsVisible) {
+                    guard tabIsVisible else { return }
+                    await store.loadGraph()
+                }
+                .watchesGraph()
                 .navigationDestination(for: PhoneChatRoute.self) { route in
                     switch route {
                     case .orchestrator: PhoneOrchestratorChat(open: { path.append(.project($0)) })
@@ -298,10 +314,7 @@ enum PhoneChatLine {
 
         private var thinking: Bool { store.chat.awaitsReply }
 
-        private var activeCount: Int {
-            let all = (store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])
-            return all.filter { !$0.ended }.count
-        }
+        private var activeCount: Int { store.openTaskCount }
 
         var body: some View {
             let subtitle = PhoneChatLine.activeTasks(activeCount)
@@ -325,8 +338,13 @@ enum PhoneChatLine {
                 PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
                               busy: store.sending.contains("chat"), stop: nil, send: send)
             }
-            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy,
-                            trailing: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed))
+            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy) {
+                PhoneModelMenu(label: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed),
+                               title: "Model for the orchestrator", choice: store.models?.orchestrator ?? "auto",
+                               note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
+                    Task { await store.setOrchestratorModel(m) }
+                }
+            }
             .task(id: tabIsVisible) {
                 guard tabIsVisible else { return }
                 await store.loadGraph()
@@ -345,9 +363,7 @@ enum PhoneChatLine {
                     }
                 }
                 if !tasks.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(tasks) { t in Button { open(t.projectId) } label: { PhoneTaskRow(task: t) }.buttonStyle(.plain) }
-                    }
+                    PhoneTaskList(tasks: tasks, open: open)
                 }
                 // A project has one open task at a time, so an open item of a project whose task here is open is that task's.
                 ForEach(store.inbox.filter { item in tasks.contains { !$0.ended && $0.projectId == item.projectId } }) { InboxCard(item: $0) }
@@ -420,6 +436,8 @@ enum PhoneChatLine {
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { store.returnedWarnings.remove(projectID) }
             })
         }
+        /// Files he attached to the message being written; they go with it.
+        @State private var attachments: [AttachedFile] = []
         /// Set when the draft holds a message the agent never read (the task stopped first).
         private var returned: Bool { store.returnedWarnings.contains(projectID) }
 
@@ -475,12 +493,13 @@ enum PhoneChatLine {
                 PhoneComposer(draft: draft, placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
                               fieldName: open ? "Message to \(p.name)" : "New task for \(p.name)",
                               busy: store.sending.contains("message-\(projectID)"), stop: stop, send: send,
+                              attachments: $attachments,
                               warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
             }
-            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking,
-                            trailing: [Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · "))
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking) {
+                HStack(spacing: 4) {
+                    Text([Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · "))
+                        .lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
                     Menu {
                         NavigationLink { ProjectDetailView(projectID: p.id) } label: { Label("Project details", systemImage: "info.circle") }
                         NavigationLink { ShipRecipePage(projectId: p.id) } label: { Label("Ship recipe", systemImage: "shippingbox") }
@@ -488,8 +507,13 @@ enum PhoneChatLine {
                             Button { Task { await store.retry(task: task) } } label: { Label("Retry", systemImage: "arrow.clockwise") }
                                 .disabled(store.sending.contains("retry-\(task)"))
                         }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                        .accessibilityLabel("More for \(p.name)")
+                    } label: {
+                        Image(systemName: "ellipsis.circle").font(LookA.icon(15)).foregroundStyle(PhoneLook.secondary)
+                            .frame(width: TapTargets.minimum, height: TapTargets.minimum).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, -12)
+                    .accessibilityLabel("More for \(p.name)")
                 }
             }
         }
@@ -555,33 +579,176 @@ enum PhoneChatLine {
             draft.wrappedValue = ""
             store.returnedWarnings.remove(projectID)
             let id = projectID
-            Task { if await !store.message(project: id, text: text) { store.putBack(text, chat: id) } }
+            let files = attachments
+            attachments = []
+            Task {
+                if await !store.message(project: id, text: text, attachments: files) {
+                    store.putBack(text, chat: id)
+                    attachments = files + attachments
+                }
+            }
         }
     }
 
     // MARK: Pieces
 
     private extension View {
-        /// The chat's header: a dot, the title and a grey subtitle on the left, a fact on the right (the drawing's
-        /// header), in the navigation bar so the system's back button stays.
-        func phoneChatTitle(title: String, subtitle: String?, dot: ThemeExtra, live: Bool, trailing: String) -> some View {
-            navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        HStack(spacing: 8) {
-                            PhoneDot(color: dot, live: live)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(title).lookARole(.secondary, .semibold).foregroundStyle(PhoneLook.ink).lineLimit(1)
-                                if let subtitle { Text(subtitle).lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1) }
-                            }
-                        }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.isHeader)
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Text(trailing).lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
-                    }
+        /// The chat's header, drawn as the design's (padding 8, 16, 12 and a hairline): a back chevron (the design's chat
+        /// sits at the top of its tabs; here it is pushed), a dot, the title and a grey subtitle on the left, a fact at
+        /// the right. Drawn in the screen, not in the navigation bar: the bar gave the right-hand text a glass button
+        /// that recoloured it, and let the transcript pass under the title. The edge swipe still goes back.
+        func phoneChatTitle(title: String, subtitle: String?, dot: ThemeExtra, live: Bool, @ViewBuilder trailing: () -> some View) -> some View {
+            let trailing = trailing()
+            return toolbar(.hidden, for: .navigationBar)
+                .background(PhoneEdgeSwipeBack())
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    PhoneChatHeader(title: title, subtitle: subtitle, dot: dot, live: live) { trailing }
                 }
+        }
+    }
+
+    private struct PhoneChatHeader<Trailing: View>: View {
+        let title: String
+        let subtitle: String?
+        let dot: ThemeExtra
+        let live: Bool
+        @ViewBuilder var trailing: Trailing
+        @Environment(\.dismiss) private var dismiss
+
+        var body: some View {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button { dismiss() } label: {
+                        FeatherIcon(name: .chevron, size: 16, stroke: 1.8).rotationEffect(.degrees(180)).foregroundStyle(PhoneLook.secondary)
+                            .frame(width: TapTargets.minimum, height: TapTargets.minimum).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, -14).padding(.trailing, -14) // the 44 pt frame, without moving the dot
+                    .accessibilityLabel("Back")
+                    HStack(spacing: 8) {
+                        PhoneDot(color: dot, live: live)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(title).lookAText(15, .semibold, line: 20).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                            if let subtitle { Text(subtitle).lookAText(12, line: LookA.line(12)).foregroundStyle(PhoneLook.header).lineLimit(1) }
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 10)
+                    trailing
+                }
+                .padding(.horizontal, 16).padding(.vertical, 2)
+                .padding(.bottom, 8)
+                Rectangle().fill(PhoneLook.headerRule).frame(height: 1)
+            }
+            .background(PhoneLook.window)
+        }
+    }
+
+    /// With the navigation bar hidden UIKit turns the edge swipe off; this turns it back on for the screen it sits behind.
+    private struct PhoneEdgeSwipeBack: UIViewControllerRepresentable {
+        final class Controller: UIViewController {
+            override func viewDidAppear(_ animated: Bool) {
+                super.viewDidAppear(animated)
+                navigationController?.interactivePopGestureRecognizer?.delegate = nil
+                navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+            }
+        }
+
+        func makeUIViewController(context _: Context) -> Controller { Controller() }
+        func updateUIViewController(_: Controller, context _: Context) {}
+    }
+
+    /// The model, as the drawing's grey name at the header's right, with a menu to pick another: Automatic first, then
+    /// each model Claude Code offers with what it is for (the Mac's list, as a menu).
+    private struct PhoneModelMenu: View {
+        @Environment(HubStore.self) private var store
+        let label: String
+        let title: String
+        /// "auto" or a model id.
+        let choice: String
+        var note: String?
+        let pick: (String) -> Void
+
+        var body: some View {
+            Menu {
+                Section(title) {
+                    row("auto", "Automatic", "Hecate picks per task from the kind and size of the work")
+                    ForEach(store.models?.models ?? []) { m in row(m.value, m.displayName, m.description) }
+                    if let note { Text(note) }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(label).lookARole(.caption)
+                    Image(systemName: "chevron.down").font(LookA.icon(8, .bold))
+                }
+                .foregroundStyle(PhoneLook.header)
+                .lineLimit(1)
+                .padding(.horizontal, 8).frame(minHeight: TapTargets.minimum)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain) // the system's own button look would recolour the label
+            .accessibilityLabel("\(title): \(label)")
+            .task { await store.loadModels() }
+        }
+
+        private func row(_ value: String, _ name: String, _ about: String) -> some View {
+            let on = value == choice || store.models?.models.first(where: { $0.value == value })?.resolvedModel == choice
+            return Button { if !on { pick(value) } } label: {
+                Text(name)
+                Text(about)
+                if on { Image(systemName: "checkmark") }
+            }
+        }
+    }
+
+    /// The tasks the orchestrator started, as the drawing's one card: a row each (dot, project, what it was asked, and
+    /// where it stands at the right). A tap opens the project's chat.
+    private struct PhoneTaskList: View {
+        let tasks: [GraphTask]
+        let open: (String) -> Void
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(tasks) { t in
+                    let action = { open(t.projectId) }
+                    Button(action: action) { row(t) }
+                        .buttonStyle(.plain)
+                        .tapTarget(shareGap: true, action: action)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint("Opens the project's chat")
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PhoneLook.card, in: .rect(cornerRadius: Radius.small, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(PhoneLook.cardBorder))
+        }
+
+        private func row(_ task: GraphTask) -> some View {
+            let stage = task.current
+            let (word, color, live): (String, ThemeExtra, Bool) = switch (stage?.key, stage?.status) {
+            case (_, .waiting?): ("waiting on you", PhoneLook.waiting, false)
+            case (.done?, .done?): ("done", PhoneLook.done, false)
+            case (_, .failed?): ("failed", PhoneLook.failed, false)
+            case (_, .halted?): ("stopped", PhoneLook.muted, false)
+            case (.check?, _): ("checking", PhoneLook.working, true)
+            case (.work?, .active?): ("working", PhoneLook.working, true)
+            default: ("queued", PhoneLook.muted, false)
+            }
+            let queued = word == "queued"
+            return HStack(spacing: 12) {
+                HStack(spacing: 9) {
+                    PhoneDot(color: color, live: live)
+                    Text(task.project).lookAText(14, .medium, line: 20).foregroundStyle(queued ? PhoneLook.secondary : PhoneLook.ink).lineLimit(1)
+                        .layoutPriority(1)
+                    Text("—").lookAText(14, line: 20).foregroundStyle(PhoneLook.muted)
+                    Text(task.objective).lookAText(14, line: 20).foregroundStyle(queued ? PhoneLook.muted : PhoneLook.row).lineLimit(1).truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
+                Text(word).lookAText(12, line: 16).monospacedDigit().foregroundStyle(PhoneLook.time).lineLimit(1).fixedSize()
+            }
+            .contentShape(.rect)
         }
     }
 
@@ -698,42 +865,8 @@ enum PhoneChatLine {
         }
     }
 
-    /// A task the orchestrator started: its dot, the project and what it was asked, then where it stands.
-    private struct PhoneTaskRow: View {
-        let task: GraphTask
-
-        var body: some View {
-            let stage = task.current
-            let (word, color, live): (String, ThemeExtra, Bool) = switch (stage?.key, stage?.status) {
-            case (_, .waiting?): ("waiting on you", PhoneLook.waiting, false)
-            case (.done?, .done?): ("done", PhoneLook.done, false)
-            case (_, .failed?): ("failed", PhoneLook.failed, false)
-            case (_, .halted?): ("stopped", PhoneLook.muted, false)
-            case (.check?, _): ("checking", PhoneLook.working, true)
-            case (.work?, .active?): ("working", PhoneLook.working, true)
-            default: ("queued", PhoneLook.muted, false)
-            }
-            return VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    PhoneDot(color: color, live: live)
-                    Text(task.project).lookARole(.secondary, .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
-                    Spacer(minLength: 8)
-                    Text(word).lookARole(.fine).foregroundStyle(PhoneLook.time)
-                }
-                Text(task.objective).lookARole(.footnote).foregroundStyle(PhoneLook.secondary).lineLimit(2)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PhoneLook.card, in: .rect(cornerRadius: Radius.control, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(PhoneLook.cardBorder))
-            .contentShape(.rect)
-            .accessibilityElement(children: .combine)
-            .accessibilityHint("Opens the project's chat")
-        }
-    }
-
-    /// The message box: a field and a send button on a bar (stop beside it while a task runs). No paperclip: the
-    /// app has no attachments yet.
+    /// The message box as the drawing has it: an attach button, the field, and a send button (stop beside it while a task
+    /// runs). Attach shows where the hub takes files: a project's messages, not the orchestrator's.
     private struct PhoneComposer: View {
         @Binding var draft: String
         let placeholder: String
@@ -741,15 +874,29 @@ enum PhoneChatLine {
         let busy: Bool
         let stop: (() -> Void)?
         let send: () -> Void
+        /// The files attached to this message; nil where the hub takes none (the orchestrator's chat).
+        var attachments: Binding<[AttachedFile]>?
         var warning: String?
         @FocusState private var focused: Bool
+        @State private var picking = false
+        @State private var attachError: String?
 
         private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
         var body: some View {
             VStack(alignment: .leading, spacing: 6) {
-                if let warning { Text(warning).lookARole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, 4) }
+                if let warning = attachError ?? warning { Text(warning).lookARole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, 4) }
+                if let files = attachments?.wrappedValue, !files.isEmpty { chips(files) }
                 HStack(alignment: .bottom, spacing: 8) {
+                    if attachments != nil {
+                        Button { picking = true } label: {
+                            FeatherIcon(name: .paperclip, size: 15).foregroundStyle(PhoneLook.secondary)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .tapTarget(grow: .horizontal(leading: 10, trailing: 0)) { picking = true }
+                        .accessibilityLabel("Attach a file")
+                    }
                     TextField(fieldName, text: $draft, prompt: Text(placeholder).foregroundStyle(PhoneLook.placeholder), axis: .vertical)
                         .lookARole(.footnote).foregroundStyle(PhoneLook.ink)
                         .lineLimit(1...6)
@@ -767,7 +914,7 @@ enum PhoneChatLine {
                         .accessibilityLabel("Stop the task")
                     }
                     Button(action: send) {
-                        Image(systemName: "arrow.up").font(LookA.icon(11, .bold))
+                        FeatherIcon(name: .sendArrow, size: 14, stroke: 2.2)
                             .frame(width: 28, height: 28)
                             .foregroundStyle(PhoneLook.window)
                             .background(PhoneLook.ink, in: .rect(cornerRadius: Radius.control, style: .continuous))
@@ -785,6 +932,51 @@ enum PhoneChatLine {
             .tapTargets()
             .background(PhoneLook.window.opacity(0.96))
             .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
+            .fileImporter(isPresented: $picking, allowedContentTypes: Self.kinds, allowsMultipleSelection: true) { result in
+                if case let .success(urls) = result { add(urls) }
+            }
+        }
+
+        /// What the hub accepts: images, PDFs and plain text.
+        private static let kinds: [UTType] = [.png, .jpeg, .gif, .webP, .pdf, .plainText, .json, .commaSeparatedText,
+                                              UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap(\.self)
+
+        /// The picked files read in (the hub checks the kinds again from their bytes); too many, too big or unreadable
+        /// ones are skipped and said so.
+        private func add(_ urls: [URL]) {
+            guard let attachments else { return }
+            var problems: [String] = []
+            for url in urls {
+                guard attachments.wrappedValue.count < AttachedFile.limit else { problems.append("At most \(AttachedFile.limit) files"); break }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url), !data.isEmpty else { problems.append("\(url.lastPathComponent) couldn't be read"); continue }
+                guard data.count <= AttachedFile.maxBytes else { problems.append("\(url.lastPathComponent) is over 5 MB"); continue }
+                let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                attachments.wrappedValue.append(AttachedFile(name: url.lastPathComponent, type: type, data: data))
+            }
+            attachError = problems.isEmpty ? nil : problems.joined(separator: ". ") + "."
+        }
+
+        private func chips(_ files: [AttachedFile]) -> some View {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(files) { f in
+                        HStack(spacing: 6) {
+                            FeatherIcon(name: .paperclip, size: 11).foregroundStyle(PhoneLook.muted)
+                            Text(f.name).lookARole(.caption).foregroundStyle(PhoneLook.row).lineLimit(1)
+                            Button { attachments?.wrappedValue.removeAll { $0.id == f.id }; attachError = nil } label: {
+                                Image(systemName: "xmark").font(LookA.icon(9, .bold)).foregroundStyle(PhoneLook.muted).frame(width: 20, height: 20)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(f.name)")
+                        }
+                        .padding(.leading, 8).padding(.trailing, 2).padding(.vertical, 2)
+                        .background(PhoneLook.tool, in: .rect(cornerRadius: Radius.small, style: .continuous))
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
         }
     }
 #endif

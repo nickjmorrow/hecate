@@ -67,9 +67,15 @@ const screens: Screen[] = [
   { id: "iphone-work", title: "Work", app: "iPhone", design: { file: WBC, target: phone("iPhone: Work") }, built: "work-iphone", test: "RenderWorkBoardTests" },
   { id: "iphone-board", title: "Board", app: "iPhone", design: { file: WBC, target: phone("iPhone: Board") }, built: "board-iphone", test: "RenderWorkBoardTests" },
   { id: "iphone-how", title: "How it works", app: "iPhone", design: { file: WBC, target: phone("iPhone: How it works") }, built: "how-iphone", test: "RenderWorkBoardTests" },
-  { id: "iphone-chats", title: "Chats", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Project chat list") }, built: "chats-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
+  { id: "iphone-chats", title: "Chats", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Project chat list") }, built: "chats-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator. Tab bar: this design draws 3 tabs (Chats, Schedules, Inbox), so Schedules is in the design. The built bar has a 4th, More, which design/juice/work-board-costs.html draws" },
   { id: "iphone-orchestrator", title: "Orchestrator chat", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Orchestrator chat") }, built: "orchestrator-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
   { id: "iphone-project-chat", title: "Project chat", app: "iPhone", built: "project-chat-iphone", test: "RenderPhoneIOSTests", note: "drawn in the iOS Simulator" },
+  { id: "iphone-layout-orchestrator-17", title: "Layout check: orchestrator chat above the tab bar (iPhone 17)", app: "iPhone", built: "shell-orchestrator-iphone17", test: "RenderPhoneIOSTests", note: "no design: this checks the message box ends above the bar" },
+  { id: "iphone-layout-orchestrator-se", title: "Layout check: orchestrator chat above the tab bar (iPhone SE)", app: "iPhone", built: "shell-orchestrator-iphoneSE", test: "RenderPhoneIOSTests" },
+  { id: "iphone-layout-project-17", title: "Layout check: project chat above the tab bar (iPhone 17)", app: "iPhone", built: "shell-project-iphone17", test: "RenderPhoneIOSTests", note: "the first message no longer meets the title row" },
+  { id: "iphone-layout-project-se", title: "Layout check: project chat above the tab bar (iPhone SE)", app: "iPhone", built: "shell-project-iphoneSE", test: "RenderPhoneIOSTests" },
+  { id: "iphone-layout-result-17", title: "Layout check: Result page above the tab bar (iPhone 17)", app: "iPhone", built: "shell-result-iphone17", test: "RenderPhoneIOSTests", note: "the action bar ends above the tab bar" },
+  { id: "iphone-layout-result-se", title: "Layout check: Result page above the tab bar (iPhone SE)", app: "iPhone", built: "shell-result-iphoneSE", test: "RenderPhoneIOSTests" },
   { id: "iphone-result", title: "Result", app: "iPhone", design: { file: "result-ship.html", target: phone("iPhone: Task result page") }, built: "fresh-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it, in its fresh state" },
   { id: "iphone-sent-back", title: "Result: sent back", app: "iPhone", design: { file: "sent-back.html", target: phone("iPhone: Task result page after sending back") }, built: "sent-iphone-hosted", test: "RenderResultTests", note: "the page as the app shows it" },
   { id: "iphone-schedules", title: "Schedules", app: "iPhone", design: { file: "setup-schedules-phone.html", target: phone("iPhone: Schedules list") }, built: "schedules-iphone", test: "RenderSchedulesTests" },
@@ -97,22 +103,32 @@ function renderBuilt() {
   execFileSync("swift", ["test", "--package-path", join(root, "app", "UI"), "--filter", "Render"], {
     env: { ...process.env, HECATE_RENDER_DIR: tmp }, stdio: "inherit",
   });
-  let simId: string | undefined;
-  try {
-    console.log("iPhone renders (iOS Simulator, headless)…");
-    const list = execFileSync("xcrun", ["simctl", "list", "devices"], { encoding: "utf8" });
-    let id = list.split("\n").find((l) => l.includes(`${SIM} (`))?.match(/\(([0-9A-F-]{36})\)/)?.[1];
-    id ??= execFileSync("xcrun", ["simctl", "create", SIM, "com.apple.CoreSimulator.SimDeviceType.iPhone-17", "com.apple.CoreSimulator.SimRuntime.iOS-27-0"], { encoding: "utf8" }).trim();
-    simId = id;
-    execFileSync("xcodebuild", ["test", "-scheme", "HecateUI", "-destination", `platform=iOS Simulator,id=${id}`,
-      "-only-testing:HecateUITests/renderPhoneChatsAndOrchestrator()", "CODE_SIGNING_ALLOWED=NO"], {
-      cwd: join(root, "app", "UI"), env: { ...process.env, TEST_RUNNER_HECATE_RENDER_DIR: tmp }, stdio: "ignore",
-    });
-  } catch (e) {
-    console.warn("iPhone Simulator renders failed; keeping the PNGs already in built/:", (e as Error).message);
-  } finally {
-    // xcodebuild boots only that one device (never Simulator.app); put it back to sleep.
-    if (simId) try { execFileSync("xcrun", ["simctl", "shutdown", simId], { stdio: "ignore" }); } catch { /* already off */ }
+  // The iPhone renders run headless in an iOS Simulator (xcodebuild boots only that one device, never Simulator.app).
+  // Chats and the orchestrator come from the first device; the screens with the tab bar under them run on two device
+  // types (a tall iPhone 17 and a small iPhone SE) to show the layout holds on both.
+  const devices: [string, string, string[]][] = [
+    [SIM, "iPhone-17", ["renderPhoneChatsAndOrchestrator()", "renderPhoneShellOnDevice()"]],
+    [`${SIM}-se`, "iPhone-SE-3rd-generation", ["renderPhoneShellOnDevice()"]],
+  ];
+  console.log("iPhone renders (iOS Simulator, headless)…");
+  for (const [name, type, tests] of devices) {
+    let simId: string | undefined;
+    try {
+      const list = execFileSync("xcrun", ["simctl", "list", "devices"], { encoding: "utf8" });
+      let id = list.split("\n").find((l) => l.includes(`${name} (`))?.match(/\(([0-9A-F-]{36})\)/)?.[1];
+      id ??= execFileSync("xcrun", ["simctl", "create", name, `com.apple.CoreSimulator.SimDeviceType.${type}`, "com.apple.CoreSimulator.SimRuntime.iOS-27-0"], { encoding: "utf8" }).trim();
+      simId = id;
+      execFileSync("xcodebuild", ["test", "-scheme", "HecateUI", "-destination", `platform=iOS Simulator,id=${id}`,
+        ...tests.map((t) => `-only-testing:HecateUITests/${t}`), "CODE_SIGNING_ALLOWED=NO"], {
+        cwd: join(root, "app", "UI"), stdio: "ignore",
+        env: { ...process.env, TEST_RUNNER_HECATE_RENDER_DIR: tmp, TEST_RUNNER_HECATE_RENDER_DEVICE: type === "iPhone-17" ? "iphone17" : "iphoneSE" },
+      });
+    } catch (e) {
+      console.warn(`iPhone Simulator renders on ${name} failed; keeping the PNGs already in built/:`, (e as Error).message);
+    } finally {
+      // Only this device: other simulators may be in use by something else.
+      if (simId) try { execFileSync("xcrun", ["simctl", "shutdown", simId], { stdio: "ignore" }); } catch { /* already off */ }
+    }
   }
   const have = new Set(readdirSync(tmp));
   const wanted = new Set(screens.flatMap((s) => (s.built ? [`${s.built}.jpg`] : [])));
@@ -201,14 +217,15 @@ async function renderDesigns() {
 const known: string[] = [
   "Mac Status: in the render, the suggestions card has an empty gap under its two rows. Inferred from the code, not fixed here: its list is a ScrollView with a maximum height of 228 pt, which a ScrollView fills when it can, so the real app likely has the same gap. The transcript passing under the card is ordinary scrolling, not an overlap.",
   "Missing from the Status design in the app: the Reactivate banner, the bulk bar and the undo notice (not drawn by these renders).",
-  "iPhone Orchestrator: the model name (\"Automatic\") in the navigation bar is dark on dark, the title is centred where the design has it left-aligned, and there is no model picker or attach button.",
+  "iPhone Orchestrator: the header has a back chevron the design lacks (the design's chat is at the top of its tab; here it is pushed from the list), and the model name is the real one (\"Automatic\") with a picker chevron and menu (his later ask for model choice). The design's attach button is not on the orchestrator's box: the hub takes attachments on a project's messages and tasks (POST /v1/projects/:id/messages), not on the orchestrator's chat (POST /v1/chat takes text only). The project chat's box has it.",
+  "iPhone Orchestrator: the started tasks are one card of one-line rows as in the design; the row's right side says the state only (the design adds time and cost).",
   "Talk (a project's conversation): the header and the message box differ from the design (the design has a model name, a mode picker and an attach button; the app has Chats, Ship recipe, a status pill and a microphone).",
   "Sidebar: Costs shows $25.00 where the design says $25. (The Orchestrator title was cut to \"Orchestra…\" only when the time beside it read \"14 hours ago\"; it fits with a short time.)",
   "Inbox: \"Use all suggestions\" is added and the design's \"Snooze 1h\" is gone.",
-  "iPhone Chats: the tab bar has 4 tabs where the design shows 3, and the rows carry no times.",
+  "iPhone Chats: the tab bar has 4 tabs where this design shows 3: the extra one is More (Work, Board, Costs, How it works and the notifications switch), which work-board-costs.html draws. The Inbox tab shows an amber dot while items wait, as work-board-costs.html does. The design's rows carry times (now/2m/4m...); built ones carry the project's real last-activity time.",
   "iPhone panes (Costs, Board, Work and the rest) are drawn without the design's header and tab bar.",
   "Type weight: the built text can look heavier than the design's. The mapping is right in the code (regular text uses Inter Regular, a test checks the faces register), so the weight is not mislabelled; the extra heaviness is probably the Mac's text smoothing and the 2x-to-1x downscale of the renders. Not verified further.",
-  "iPhone Project chat render: the first message bubble draws over the title row. Inferred to be an artifact of drawing a scrolling view in the simulator render, not checked in the running app.",
+  "iPhone Project chat: no design. It uses the orchestrator header's look and the design's message box, plus a microphone-less attach button; the header also carries the project's cost and a More menu (details, Ship recipe, Retry).",
   "The design's Result has a Screenshots section with three thumbnails; the built fresh Result has none.",
   "Result content comes from test data: the design shows 5 files, a ship history (\"Shipped by you · 4 steps\") and a red \"Refused: privacy check\" card; the built side shows 2 files and \"Not shipped yet\", and the Mac adds a Close button.",
   "Mac sidebar: the app has an extra block of nav rows (Schedules, Work, Board, How it works) and the status filters; the Orchestrator dot is grey where the design's is blue; and a waiting-on-you project reads \"waiting on you\" where the design says \"failed\".",

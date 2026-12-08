@@ -1,6 +1,24 @@
 import Foundation
 import Security
 
+/// A file he attached to a message: the hub takes at most `limit` of them, each at most `maxBytes`, as base64 in the body.
+public struct AttachedFile: Equatable, Sendable, Identifiable {
+    public static let limit = 6
+    public static let maxBytes = 5 * 1024 * 1024
+    public let id = UUID()
+    public let name: String
+    public let type: String
+    public let data: Data
+
+    public init(name: String, type: String, data: Data) {
+        self.name = name
+        self.type = type
+        self.data = data
+    }
+
+    var json: [String: Any] { ["name": name, "type": type, "data": data.base64EncodedString()] }
+}
+
 /// Talks to the hub with this install's app token. The token can read the board and answer the inbox.
 public struct HubClient: Sendable {
     public let baseURL: URL
@@ -64,9 +82,11 @@ public struct HubClient: Sendable {
     }
     /// Text to a project's agent: its open task gets it, or it starts a new task.
     /// `model`: for a task this starts, the model he picked (nil: the project's default).
-    public func message(project: String, text: String, model: String? = nil) async throws -> MessageResult {
+    /// `attachments`: files he attached (the hub keeps them with the task and the runner writes them into the project).
+    public func message(project: String, text: String, model: String? = nil, attachments: [AttachedFile] = []) async throws -> MessageResult {
         var body: [String: Any] = ["text": text]
         if let model { body["model"] = model }
+        if !attachments.isEmpty { body["attachments"] = attachments.map(\.json) }
         return try await send(request("POST", "/v1/projects/\(project)/messages", body: body), as: MessageResult.self)
     }
     public func stop(task: String) async throws {

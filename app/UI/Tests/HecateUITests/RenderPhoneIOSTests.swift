@@ -30,16 +30,22 @@
         try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
     }
 
+    /// A fixture project with its state's time `minutes` ago (the shared fixture leaves it empty), so the list shows its time.
+    private func aged(_ project: String, minutes: Double) -> String {
+        let at = Date.now.addingTimeInterval(-minutes * 60).formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        return project.replacingOccurrences(of: #""stateAt":null"#, with: #""stateAt":"\#(at)""#)
+    }
+
     @MainActor
     @Test func renderPhoneChatsAndOrchestrator() throws {
         guard let dir = ProcessInfo.processInfo.environment["HECATE_RENDER_DIR"] else { return }
         SharedTheme.appDefault = .hecate
         let board = try fxBoard([
-            fxProject("kiln", "Kiln", "working", doing: "Fix failing parser tests", task: "t1"),
-            fxProject("atlas", "Atlas", "queued", doing: "Update README test count", task: "t2", cost: 0),
-            fxProject("orchard", "Orchard", "waiting", doing: "Run database migration", needsYou: true),
-            fxProject("demo", "Demo", "done", last: "Wrote GREETING.md", task: "t3"),
-            fxProject("abacus", "Abacus", "failed", task: "t4"),
+            aged(fxProject("kiln", "Kiln", "working", doing: "Fix failing parser tests", task: "t1"), minutes: 2),
+            aged(fxProject("atlas", "Atlas", "queued", doing: "Update README test count", task: "t2", cost: 0), minutes: 12),
+            aged(fxProject("orchard", "Orchard", "waiting", doing: "Run database migration", needsYou: true), minutes: 4),
+            aged(fxProject("demo", "Demo", "done", last: "Wrote GREETING.md", task: "t3"), minutes: 60),
+            aged(fxProject("abacus", "Abacus", "failed", task: "t4"), minutes: 180),
         ])
         let at = "2026-12-07T11:40:00.000Z"
         func stages(_ s: [String]) -> String {
@@ -70,5 +76,46 @@
         let kilnStore = try fxStore(board: board, inbox: [fxApproval("a1", "kiln", "Run npm test", "npm test -- --filter parser")], chat: fxOrchestratorChat(), graph: graph)
         try snapshot(NavigationStack { PhoneProjectChat(projectID: "kiln", feed: kiln) }.background(LookA.window).environment(kilnStore), size, "project-chat-iphone", dir)
         try snapshot(NavigationStack { PhoneOrchestratorChat(open: { _ in }) }.background(LookA.window).environment(store), size, "orchestrator-iphone", dir)
+    }
+
+    /// The screens with the tab bar under them (PhoneShellLayout, as the app lays them out), at the size of whichever
+    /// simulator runs this: the orchestrator's chat pushed from the Chats list, a project chat and a Result page. Each
+    /// must end above the bar. The device's name (HECATE_RENDER_DEVICE) is part of the file name.
+    @MainActor
+    @Test func renderPhoneShellOnDevice() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let dir = env["HECATE_RENDER_DIR"], let device = env["HECATE_RENDER_DEVICE"] else { return }
+        SharedTheme.appDefault = .hecate
+        let board = try fxBoard([
+            aged(fxProject("kiln", "Kiln", "working", doing: "Fix failing parser tests", task: "t1"), minutes: 2),
+            aged(fxProject("atlas", "Atlas", "queued", doing: "Update README test count", task: "t2", cost: 0), minutes: 12),
+        ])
+        let at = "2026-12-07T11:40:00.000Z"
+        let graph = try fxDecode(Graph.self, """
+        {"requests":[{"id":"r1","at":"\(at)","text":"Get the parser tests green in Kiln",
+          "tasks":[{"id":"t1","projectId":"kiln","project":"Kiln","objective":"Fix failing parser tests","origin":"orchestrator","createdAt":"\(at)","ended":false,
+                    "round":1,"stages":[{"key":"brief","status":"done","note":null},{"key":"work","status":"active","note":null},{"key":"check","status":"pending","note":null},{"key":"done","status":"pending","note":null}],
+                    "costUsd":0.2,"model":null,"modelUsed":null}]}],"unprompted":[],"yours":[]}
+        """)
+        let store = try fxStore(board: board, inbox: [fxApproval("a1", "kiln", "Run npm test", "npm test -- --filter parser")], chat: fxOrchestratorChat(), graph: graph)
+        let size = UIScreen.main.bounds.size
+        func shell(_ tab: PhoneTab, _ content: some View) -> some View {
+            PhoneShellLayout(selection: tab, inboxCount: 1, barHidden: false, select: { _ in }) { content }
+                .background(LookA.window).environment(store)
+        }
+        try snapshot(shell(.chats, PhoneChatsTab(path: .constant([.orchestrator]))), size, "shell-orchestrator-\(device)", dir)
+        let kiln = try fxFeed("kiln", fxKilnEvents())
+        try snapshot(shell(.chats, NavigationStack { PhoneProjectChat(projectID: "kiln", feed: kiln) }), size, "shell-project-\(device)", dir)
+        let result = try HubJSON.decoder.decode(TaskResult.self, from: Data("""
+        {"task":{"id":"t1","projectId":"kiln","projectName":"Kiln","brief":"Add a dark mode toggle to Kiln's settings",
+          "state":"passed","finishedAt":"2026-12-07T20:00:00Z","commit":"3f9c2ab7d1e0","branch":null,"merged":null},
+         "verdict":{"pass":true,"reasons":["The toggle is wired into the settings panel."],"checked":["Toggle switches theme"]},
+         "checks":[{"name":"project check","command":"npm test","passed":true,"tail":"ok"}],
+         "files":[{"path":"src/settings/theme.ts","added":46,"removed":6,"outsideOwned":false}],
+         "diff":{"base":"0a1b2c3","truncated":false,"text":"diff a/theme.ts b/theme.ts\\n--- a/theme.ts\\n+++ b/theme.ts\\n@@ -12,1 +12,2 @@\\n-a\\n+b\\n+c\\n"},
+         "screenshots":[]}
+        """.utf8))
+        let model = ResultModel(result: result, ships: [], holdKey: "render")
+        try snapshot(shell(.chats, NavigationStack { TaskResultPage(taskId: "t1", compact: true, model: model) }), size, "shell-result-\(device)", dir)
     }
 #endif
