@@ -1,0 +1,135 @@
+// His credential files in the home folder (MCP tokens in ~/.claude.json, keys in ~/.ssh ...) are closed to every
+// session shell, check, proof and git call. All of it runs against a fake home folder, never the real one.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { gitIn, runCheck, sandboxedExec } from "../src/runner/check.ts";
+import { HOME_SECRETS, homePrivatePaths, userHome } from "../src/runner/private-paths.ts";
+import { confinement } from "../src/runner/session.ts";
+
+const EXPECTED = [".claude.json", ".claude", ".ssh", ".aws", ".config/gh", ".netrc", ".gnupg", "Library/Keychains", ".zshrc.local", ".npmrc", ".pypirc", ".docker/config.json"];
+// A file to read inside each private path (a folder gets one inside; a file is the path itself).
+const FILES: Record<string, string> = {
+  ".claude.json": ".claude.json",
+  ".claude": ".claude/settings.json",
+  ".ssh": ".ssh/id_ed25519",
+  ".aws": ".aws/credentials",
+  ".config/gh": ".config/gh/hosts.yml",
+  ".netrc": ".netrc",
+  ".gnupg": ".gnupg/secring.gpg",
+  "Library/Keychains": "Library/Keychains/login.keychain-db",
+  ".zshrc.local": ".zshrc.local",
+  ".npmrc": ".npmrc",
+  ".pypirc": ".pypirc",
+  ".docker/config.json": ".docker/config.json",
+};
+
+function fakeHome() {
+  const base = mkdtempSync(join(tmpdir(), "hecate-fakehome-"));
+  const home = join(base, "home");
+  const project = join(base, "project");
+  mkdirSync(project, { recursive: true });
+  for (const f of Object.values(FILES)) {
+    mkdirSync(dirname(join(home, f)), { recursive: true });
+    writeFileSync(join(home, f), "FAKE-SECRET\n");
+  }
+  writeFileSync(join(home, "notes.txt"), "plain\n");
+  return { base, home, project, done: () => rmSync(base, { recursive: true, force: true }) };
+}
+
+const run = (h: ReturnType<typeof fakeHome>, command: string) =>
+  sandboxedExec(["/bin/sh", "-c", command], { projectPath: h.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: h.home });
+
+test("the private path list names every credential file in the home folder", () => {
+  assert.deepEqual(HOME_SECRETS, EXPECTED);
+  assert.deepEqual(homePrivatePaths("/Users/me"), EXPECTED.map((p) => join("/Users/me", p)));
+});
+
+test("a passed HOME is kept, and the home to protect is injectable", async () => {
+  const h = fakeHome();
+  const was = process.env.HECATE_USER_HOME;
+  try {
+    const r = await run(h, 'echo "$HOME"');
+    assert.equal(r.stdout.trim(), h.home, "sandboxedExec no longer swaps in the real HOME");
+    process.env.HECATE_USER_HOME = h.home;
+    assert.equal(userHome(), h.home);
+  } finally {
+    if (was === undefined) delete process.env.HECATE_USER_HOME;
+    else process.env.HECATE_USER_HOME = was;
+    h.done();
+  }
+});
+
+for (const secret of EXPECTED) {
+  test(`a sandboxed shell cannot read or write ~/${secret}, whatever privatePaths holds`, async () => {
+    const h = fakeHome();
+    try {
+      const file = join(h.home, FILES[secret]);
+      const read = await run(h, `cat "${file}"`);
+      assert.equal(read.ok, false, read.out);
+      assert.match(read.out, /Operation not permitted/);
+      assert.doesNotMatch(read.out, /FAKE-SECRET/);
+      const write = await run(h, `echo planted > "${file}"`);
+      assert.equal(write.ok, false, "never written");
+      assert.equal(readFileSync(file, "utf8"), "FAKE-SECRET\n");
+      // A folder is closed whole: a new file in it is refused too.
+      if (FILES[secret] !== secret) assert.equal((await run(h, `echo x > "${join(h.home, secret, "new")}"`)).ok, false);
+      // Control: the rest of the home folder is not blocked, so the refusal above is this path's own.
+      const other = await run(h, `cat "${join(h.home, "notes.txt")}"`);
+      assert.equal(other.stdout, "plain\n");
+    } finally {
+      h.done();
+    }
+  });
+}
+
+test("the project check, and the git calls Hecate makes, run under the same refusals", async () => {
+  const h = fakeHome();
+  const was = process.env.HECATE_USER_HOME;
+  process.env.HECATE_USER_HOME = h.home;
+  try {
+    writeFileSync(join(h.project, "check.sh"), EXPECTED.map((p) => `cat "${join(h.home, FILES[p])}" >/dev/null 2>&1 && echo "${p}=ESCAPED" || echo "${p}=blocked"`).join("\n") + "\n");
+    const r = await runCheck({ command: "sh check.sh > out.txt; cat out.txt", projectPath: h.project, privatePaths: [], hubPort: 1, home: h.home });
+    assert.equal(r.ok, true);
+    const out = readFileSync(join(h.project, "out.txt"), "utf8");
+    assert.doesNotMatch(out, /ESCAPED/, out);
+    assert.equal(out.trim().split("\n").length, EXPECTED.length);
+    // git reads files too (hash-object): its profile is the check's.
+    const git = gitIn({ privatePaths: [], hubPort: 1 }, h.project);
+    for (const p of [".ssh", ".claude.json", ".aws"]) {
+      const hashed = await git(["hash-object", join(h.home, FILES[p])]);
+      assert.equal(hashed.ok, false, p);
+    }
+    assert.equal((await git(["hash-object", join(h.home, "notes.txt")])).ok, true, "control: other files are readable");
+    assert.ok(existsSync(join(h.home, ".ssh", "id_ed25519")));
+  } finally {
+    if (was === undefined) delete process.env.HECATE_USER_HOME;
+    else process.env.HECATE_USER_HOME = was;
+    h.done();
+  }
+});
+
+test("the session sandbox's denyRead lists them all, and ~/.claude stays open only where his copies are", () => {
+  const h = fakeHome();
+  try {
+    const priv = homePrivatePaths(h.home);
+    const c = confinement({ privatePaths: priv, allowedDomains: [] });
+    for (const p of priv) {
+      assert.ok(c.sandbox.filesystem.denyRead.includes(p), p);
+      assert.ok(c.sandbox.filesystem.denyWrite.includes(p), p);
+      assert.ok(c.disallowedTools.includes(`Read(/${p}/**)`), p);
+    }
+    // The copied folders inside a private folder are the only holes; everything around them is still refused.
+    const copies = [join(h.home, ".claude", "skills")];
+    mkdirSync(copies[0], { recursive: true });
+    const c2 = confinement({ privatePaths: priv, allowedDomains: [] }, copies);
+    assert.deepEqual((c2.sandbox.filesystem as any).allowRead, copies);
+    assert.ok(c2.disallowedTools.includes(`Read(/${join(h.home, ".claude", "settings.json")})`));
+    assert.ok(!c2.disallowedTools.some((d) => d.includes(`${join(h.home, ".claude", "skills")}`)));
+    assert.ok(c2.sandbox.filesystem.denyRead.includes(join(h.home, ".ssh")));
+  } finally {
+    h.done();
+  }
+});

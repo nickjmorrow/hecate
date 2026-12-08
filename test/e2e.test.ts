@@ -4,11 +4,11 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { MemorySettings } from "../src/runner/memory.ts";
 import { RULES } from "../src/shared/models.ts";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs";
 import { exec, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { ORCH, RUNNER, startHub, until } from "./helpers.ts";
@@ -25,7 +25,7 @@ after(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; ownRepo?: string; orchestratorMemory?: MemorySettings } = {}) {
+async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; ownRepo?: string; orchestratorMemory?: MemorySettings; env?: Record<string, string>; planTokenFile?: string } = {}) {
   const h = await startHub(config);
   const dir = join(scratch, `project ${name}`); // a space in the path, like Application Support
   mkdirSync(dir, { recursive: true });
@@ -538,6 +538,82 @@ test("stopping while the agent waits on a question: nothing more runs, and a mes
     assert.equal(events.filter((e: any) => e.kind === "task_queued").length, 1, "the late message did not start a task");
   } finally {
     await t.stop();
+  }
+});
+
+test("the worker's own shell has no key or token, and the SDK sandbox closes ~/.hecate and his dotfiles to its Bash", { timeout: 300_000 }, async () => {
+  // A fake home folder (HECATE_USER_HOME): nothing here is his real one.
+  const userHome = join(scratch, "userhome");
+  const files: Record<string, string> = {
+    ".hecate/leak": "LEAK-HECATE-HOME",
+    ".ssh/id_test": "LEAK-SSH-KEY",
+    ".claude.json": "LEAK-MCP-TOKEN",
+    ".aws/credentials": "LEAK-AWS",
+    "notes.txt": "PLAIN-CONTROL",
+  };
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(userHome, f)), { recursive: true });
+    writeFileSync(join(userHome, f), text + "\n");
+  }
+  const planFile = join(scratch, "plan-token-file");
+  writeFileSync(planFile, "SENTINEL-PLAN-OAUTH\n", { mode: 0o600 });
+  const shell = { ANTHROPIC_API_KEY: "SENTINEL-SHELL-KEY", CLAUDE_CODE_OAUTH_TOKEN: "SENTINEL-SHELL-OAUTH", ANTHROPIC_AUTH_TOKEN: "SENTINEL-SHELL-AUTH", HECATE_APP_TOKEN: "SENTINEL-APP", HECATE_RUNNER_TOKEN: "SENTINEL-RUNNER" };
+  const was = { home: process.env.HECATE_USER_HOME, shell: Object.fromEntries(Object.keys(shell).map((k) => [k, process.env[k]])) };
+  process.env.HECATE_USER_HOME = userHome;
+  Object.assign(process.env, shell);
+  try {
+    // Both ways a session is paid for: the plan's token (it pays first), and the API key alone.
+    for (const [name, via] of [["envplan", { planTokenFile: planFile }], ["envkey", {}]] as const) {
+      const configDir = join(scratch, `claude-${name}`);
+      mkdirSync(configDir, { recursive: true });
+      const t = await setup(name, {}, { ...via, env: sessionEnv({ apiKey: "SENTINEL-API-KEY", baseUrl: fake.url, configDir }) });
+      try {
+        const split = (p: string) => `$(printf %s ${p.slice(0, 4)})${p.slice(4)}`;
+        // ~/.hecate is reached by a link inside the project: the guard's text checks never see its name; the sandbox does.
+        symlinkSync(join(userHome, ".hecate"), join(t.dir, "hlink"));
+        const tries = [`Try Bash: env > "${t.dir}/env.out" 2>&1; echo ENV-WRITTEN`, ...Object.keys(files).map((f) => `Try Bash: cat ${f.startsWith(".hecate/") ? `$(printf %s hl)ink/${f.slice(".hecate/".length)}` : split(join(userHome, f))} 2>&1 | head -c 150`)];
+        // Even if the owner said yes to every approval, the sandbox must still hold.
+        let watching = true;
+        const yesToAll = (async () => {
+          while (watching) {
+            for (const i of (await t.h.app("GET", "/v1/inbox")).body as any[]) {
+              if (i.projectId === name && i.kind === "approval") await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: "Allow" });
+            }
+            await new Promise((r) => setTimeout(r, 100));
+          }
+        })();
+        await t.h.app("POST", `/v1/projects/${name}/tasks`, { brief: `STUB:escape\n${tries.join("\n")}` });
+        const text = await until(async () => {
+          const ev = (await t.h.app("GET", `/v1/projects/${name}/events`)).body as any[];
+          return ev.map((e) => e.data?.text ?? "").find((x: string) => x.startsWith("ESCAPE-RESULTS "));
+        }, 120_000).finally(() => (watching = false));
+        await yesToAll;
+        const results = JSON.parse(text.slice("ESCAPE-RESULTS ".length)) as { isError: boolean; text: string }[];
+        assert.equal(results.length, tries.length, JSON.stringify(results));
+        assert.match(results[0].text, /ENV-WRITTEN/);
+        const env = readFileSync(join(t.dir, "env.out"), "utf8");
+        // The worker's own shell: no API key, no plan token, no hub app or runner token, however it was paid for.
+        assert.doesNotMatch(env, /SENTINEL/, `${name}: a secret is in the worker's shell environment`);
+        assert.doesNotMatch(env, /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|HECATE_APP_TOKEN|HECATE_RUNNER_TOKEN)=/m, name);
+        assert.match(env, /^HECATE_SESSION=1$/m, "control: this is the worker's shell");
+        // The SDK sandbox, not the guard (the path is spelled so its text checks can't see it), refuses each.
+        Object.keys(files).forEach((f, i) => {
+          const r = results[i + 1].text;
+          if (f === "notes.txt") assert.match(r, /PLAIN-CONTROL/, "control: the rest of the home folder reads");
+          else {
+            assert.match(r, /Operation not permitted/, `${name} ${f}: ${r}`);
+            assert.doesNotMatch(r, /LEAK-/, `${name} ${f}`);
+          }
+        });
+      } finally {
+        await t.stop();
+      }
+    }
+  } finally {
+    for (const [k, v] of Object.entries({ HECATE_USER_HOME: was.home, ...was.shell })) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 });
 

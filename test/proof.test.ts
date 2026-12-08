@@ -330,7 +330,7 @@ test("the proof command runs sandboxed: no network out, no writes outside the pr
   try {
     const hubPort = Number(new URL(s.h.url).port);
     const run = (command: string) =>
-      sandboxedExec(["/bin/sh", "-c", command], { projectPath: s.project, privatePaths: [join(s.base, "home")], hubPort, timeoutMs: 20_000, maxBuffer: 1 << 20 });
+      sandboxedExec(["/bin/sh", "-c", command], { projectPath: s.project, privatePaths: [join(s.base, "home")], home: join(s.base, "userhome"), hubPort, timeoutMs: 20_000, maxBuffer: 1 << 20 });
     const curl = (url: string) => `/usr/bin/curl -sS --max-time 5 -o /dev/null ${url}`;
 
     assert.equal((await run(curl(`http://127.0.0.1:${port}/`))).ok, true, "control: the loopback listener is reachable, so the failures below are the sandbox's");
