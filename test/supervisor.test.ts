@@ -11,7 +11,7 @@ import { until } from "./helpers.ts";
 // when its test ends is a leak: the test fails, and the process is killed so it doesn't outlive the run.
 const folders = new Set<string>();
 const strays = (dir: string): number[] =>
-  execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" })
+  execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
     .split("\n")
     .filter((l) => l.includes(dir))
     .map((l) => Number(l.trim().split(/\s+/)[0]));
