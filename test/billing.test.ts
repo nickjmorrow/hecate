@@ -2,7 +2,7 @@
 // recognised, the hub's record of who paid, and a task that falls back mid-run on the stand-in model.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Billing, PLAN_RETRY_MS, planLimitIn } from "../src/runner/billing.ts";
@@ -65,6 +65,107 @@ test("the plan pays first, the API key after its limit, never both at once", () 
   assert.equal(planOnly.pick().paidBy, "plan");
   assert.equal(planOnly.hasApiKey(), false);
   assert.throws(() => new Billing({ base, apiKey: null, tokenFile: join(scratch, "none") }).pick(), /no credential/);
+});
+
+test("a changed API key file is picked up for the next session without a restart, and the key never reaches a log", () => {
+  const dir = mkdtempSync(join(scratch, "key-"));
+  const keyFile = join(dir, "anthropic-api-key");
+  writeFileSync(keyFile, "sk-first-key-111\n", { mode: 0o600 });
+  const log: string[] = [];
+  const b = new Billing({ base: { PATH: "/usr/bin" }, apiKey: null, apiKeyFile: keyFile, tokenFile: null, log: (l) => log.push(l) });
+
+  // What the file held at the start is what is used, and nothing is announced for it.
+  assert.equal(b.hasApiKey(), true);
+  const first = b.pick();
+  assert.equal(first.env.ANTHROPIC_API_KEY, "sk-first-key-111");
+  assert.deepEqual(log, []);
+
+  // Unchanged file: the same key, still nothing said.
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-first-key-111");
+  assert.deepEqual(log, []);
+
+  // Replaced (a different size, and a later time): the next pick has the new key; the session already started keeps its own.
+  writeFileSync(keyFile, "sk-second-key-2222222\n", { mode: 0o600 });
+  utimesSync(keyFile, new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+  const second = b.pick();
+  assert.equal(second.env.ANTHROPIC_API_KEY, "sk-second-key-2222222");
+  assert.equal(first.env.ANTHROPIC_API_KEY, "sk-first-key-111", "a credential already handed out is not changed");
+  assert.equal(log.filter((l) => /re-read/.test(l)).length, 1, "said once that the key was re-read");
+
+  // Same size, only the time changed: still noticed.
+  writeFileSync(keyFile, "sk-third-key-3333333\n", { mode: 0o600 });
+  utimesSync(keyFile, new Date(Date.now() + 9000), new Date(Date.now() + 9000));
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-third-key-3333333");
+
+  // A file that is readable by others, empty or unprintable is not used: the key before stays, and the log says why.
+  writeFileSync(keyFile, "sk-bad-mode-key-4\n", { mode: 0o644 });
+  chmodSync(keyFile, 0o644);
+  utimesSync(keyFile, new Date(Date.now() + 12000), new Date(Date.now() + 12000));
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-third-key-3333333");
+  chmodSync(keyFile, 0o600);
+  writeFileSync(keyFile, "\n", { mode: 0o600 });
+  utimesSync(keyFile, new Date(Date.now() + 15000), new Date(Date.now() + 15000));
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-third-key-3333333");
+  // Removed: the key it has stays.
+  rmSync(keyFile);
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-third-key-3333333");
+  assert.ok(log.some((l) => /readable by others/.test(l)));
+
+  // A key saved where there was none is picked up too.
+  const late = new Billing({ base: { PATH: "/usr/bin" }, apiKey: null, apiKeyFile: join(dir, "later"), tokenFile: null });
+  assert.equal(late.hasApiKey(), false);
+  assert.throws(() => late.pick(), /no credential/);
+  writeFileSync(join(dir, "later"), "sk-later-key-5\n", { mode: 0o600 });
+  utimesSync(join(dir, "later"), new Date(Date.now() - 5000), new Date(Date.now() - 5000));
+  assert.equal(late.hasApiKey(), true);
+  assert.equal(late.pick().env.ANTHROPIC_API_KEY, "sk-later-key-5");
+
+  const everything = log.join("\n");
+  for (const k of ["sk-first", "sk-second", "sk-third", "sk-bad", "sk-later"]) assert.ok(!everything.includes(k), `${k} is not in the log`);
+});
+
+test("a new API key saved world-readable is used once he chmods it, though only ctime and mode changed", () => {
+  const dir = mkdtempSync(join(scratch, "key-"));
+  const keyFile = join(dir, "anthropic-api-key");
+  writeFileSync(keyFile, "sk-old-key-1\n", { mode: 0o600 });
+  const log: string[] = [];
+  const b = new Billing({ base: { PATH: "/usr/bin" }, apiKey: null, apiKeyFile: keyFile, tokenFile: null, log: (l) => log.push(l) });
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-old-key-1");
+  writeFileSync(keyFile, "sk-new-key-22\n");
+  utimesSync(keyFile, new Date(Date.now() - 5000), new Date(Date.now() - 5000));
+  chmodSync(keyFile, 0o644);
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-old-key-1", "refused while readable by others");
+  b.pick();
+  assert.equal(log.filter((l) => /readable by others/.test(l)).length, 1, "said once");
+  chmodSync(keyFile, 0o600);
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-new-key-22");
+});
+
+test("a key file caught mid-save is not used until it has stood still a moment", () => {
+  const dir = mkdtempSync(join(scratch, "key-"));
+  const keyFile = join(dir, "anthropic-api-key");
+  writeFileSync(keyFile, "sk-old-key-1\n", { mode: 0o600 });
+  const b = new Billing({ base: { PATH: "/usr/bin" }, apiKey: null, apiKeyFile: keyFile, tokenFile: null });
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-old-key-1");
+  // A paste is truncate-then-write: caught halfway, the file holds part of the new key and was written just now.
+  writeFileSync(keyFile, "sk-new-ha", { mode: 0o600 });
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-old-key-1", "a file written this instant is not taken");
+  writeFileSync(keyFile, "sk-new-half-and-rest-333\n", { mode: 0o600 });
+  utimesSync(keyFile, new Date(Date.now() - 5000), new Date(Date.now() - 5000));
+  assert.equal(b.pick().env.ANTHROPIC_API_KEY, "sk-new-half-and-rest-333", "once still, the whole key is used");
+});
+
+test("a changed plan token file is picked up for the next session, and a token readable by others is refused again", () => {
+  const tokenFile = join(scratch, "rotating-token");
+  writeFileSync(tokenFile, "tok-one\n", { mode: 0o600 });
+  const b = new Billing({ base: { PATH: "/usr/bin" }, apiKey: "key-1", tokenFile });
+  assert.equal(b.pick().env.CLAUDE_CODE_OAUTH_TOKEN, "tok-one");
+  writeFileSync(tokenFile, "tok-two-longer\n", { mode: 0o600 });
+  assert.equal(b.pick().env.CLAUDE_CODE_OAUTH_TOKEN, "tok-two-longer");
+  chmodSync(tokenFile, 0o644);
+  const c = b.pick();
+  assert.equal(c.paidBy, "api");
+  assert.equal(c.env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
 });
 
 test("the plan's limit is recognised in what Claude Code reports, and nothing else is", () => {
