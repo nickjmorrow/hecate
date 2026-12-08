@@ -1,6 +1,6 @@
 // Where the owner's own credentials live in his home folder. No session shell, check, proof or git call may read or
 // write them: ~/.claude.json holds MCP servers' env and headers (tokens), ~/.ssh and friends hold keys.
-import { readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { SECRETISH } from "./setup-sync.ts";
@@ -101,6 +101,8 @@ export function configAllowPaths(home: string = userHome(), names: string[] = ex
   const dir = join(home, CONFIG);
   const realDir = realOf(dir);
   return ["git", ...names].map((n) => join(dir, n)).filter((p) => {
+    // A link is never allowed back, even to a sibling: allowRead beats denyRead, so it would open what the sibling holds.
+    if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
     const r = realOf(p);
     return r === null || (realDir !== null && r.startsWith(realDir + "/"));
   });

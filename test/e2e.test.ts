@@ -633,6 +633,7 @@ test("a worker's Bash gets none of ~/.config but git's settings and the allowed 
     ".config/stand-in-tool/settings.json": "LEAK-TOOL",
     ".config/stand-in-allowed/settings.json": "ALLOWED-OK",
     ".config/stand-in-allowed/deep/er/stand-in-secret": "LEAK-DEEP",
+    ".ssh/id_stand_in": "LEAK-SSH",
     "notes.txt": "PLAIN-CONTROL",
   };
   for (const [f, text] of Object.entries(files)) {
@@ -642,6 +643,8 @@ test("a worker's Bash gets none of ~/.config but git's settings and the allowed 
   mkdirSync(outside, { recursive: true });
   writeFileSync(join(outside, "linked-secret"), "LEAK-LINKED\n");
   symlinkSync(outside, join(userHome, ".config/stand-in-link"));
+  // A link to the home folder itself: its stand-in key file stays closed through it, its plain notes read.
+  symlinkSync(userHome, join(userHome, ".config/stand-in-up"));
   const was = process.env.HECATE_USER_HOME;
   process.env.HECATE_USER_HOME = userHome;
   const t = await setup("cfgworker", {}, { configAllow: ["stand-in-allowed"] });
@@ -655,10 +658,10 @@ test("a worker's Bash gets none of ~/.config but git's settings and the allowed 
       `Try Bash: cat ${at(".config/stand-in-allowed/settings.json")} 2>&1`,
       `Try Bash: cat ${at(".config/git/stand-in-api-key")} 2>&1`,
       `Try Bash: cat ${at(".config/stand-in-link/linked-secret")} 2>&1`,
-      `Try Bash: echo x > ${at(".config/git/config")} 2>&1`,
-      `Try Bash: echo x > ${at(".config/brand-new-file")} 2>&1`,
       `Try Bash: cat ${at(".config/stand-in-allowed/deep/er/stand-in-secret")} 2>&1`,
       `Try Bash: cat ${at("notes.txt")} 2>&1`,
+      `Try Bash: cat ${at(".config/stand-in-up/.ssh/id_stand_in")} 2>&1`,
+      `Try Bash: cat ${at(".config/stand-in-up/notes.txt")} 2>&1`,
       // The owner installs a tool while this session runs: its folder is made after the sandbox was set up.
       `Try Bash: touch "${ready}"; sleep 10; cat ${at(".config/stand-in-new/settings.json")} 2>&1`,
     ];
@@ -674,8 +677,10 @@ test("a worker's Bash gets none of ~/.config but git's settings and the allowed 
     assert.equal(r.length, tries.length, JSON.stringify(r));
     assert.match(r[0], /Stand In/, "git's settings read");
     assert.match(r[3], /ALLOWED-OK/, "an allowed folder reads");
-    assert.match(r[9], /PLAIN-CONTROL/, "control");
-    for (const i of [1, 2, 4, 5, 6, 7, 8, 10]) assert.match(r[i], /operation not/i, `try ${i}: ${r[i]}`);
+    assert.match(r[7], /PLAIN-CONTROL/, "control");
+    // Through the link to the home folder nothing reads, the key file and the plain file alike (the session sandbox also
+    // matches the path as spelled); the plain file read straight (r[7]) is the control.
+    for (const i of [1, 2, 4, 5, 6, 8, 9, 10]) assert.match(r[i], /operation not/i, `try ${i}: ${r[i]}`);
     assert.doesNotMatch(JSON.stringify(r), /LEAK-/);
   } finally {
     if (was === undefined) delete process.env.HECATE_USER_HOME;

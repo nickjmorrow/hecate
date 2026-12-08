@@ -230,6 +230,13 @@ test("an allowed folder must really lie inside ~/.config, and a credential-named
     assert.deepEqual(configAllowPaths(h.home, ["stand-in-allowed", "stand-in-link", "stand-in-up"]).map((p) => p.slice(join(h.home, ".config").length + 1)), ["git", "stand-in-allowed"]);
     assert.equal((await run2(h, `cat "${join(h.home, ".config/stand-in-link/linked-secret")}"`, ["stand-in-link"])).ok, false);
     assert.equal((await run2(h, `cat "${join(h.home, ".config/stand-in-up/.ssh/id_ed25519")}"`, ["stand-in-up"])).ok, false);
+    // An allowed name that links to a sibling folder gives no allowRead entry (it would open the sibling).
+    symlinkSync(join(h.home, ".config/gh"), join(h.home, ".config/stand-in-alias"));
+    assert.ok(!configAllowPaths(h.home, ["stand-in-alias"]).some((p) => p.endsWith("stand-in-alias")));
+    const al = configConfinement(h.home, ["stand-in-alias"]);
+    assert.ok(!al.allowRead.some((p) => p.includes("stand-in-alias") || p.endsWith("/.config/gh")), "no allowRead for the link or its target");
+    assert.equal((await run2(h, `cat "${join(h.home, FILES[".config/gh"])}"`, ["stand-in-alias"])).ok, false);
+    assert.equal((await run2(h, `cat "${join(h.home, ".config/stand-in-alias/hosts.yml")}"`, ["stand-in-alias"])).ok, false);
     // A credential-named file deep inside an allowed folder, and one under git.
     for (const f of [".config/stand-in-allowed/deep/er/stand-in-secret", ".config/git/sub/stand-in-api-key"]) {
       mkdirSync(dirname(join(h.home, f)), { recursive: true });
