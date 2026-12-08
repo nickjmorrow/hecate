@@ -571,7 +571,8 @@ test("the worker's own shell has no key or token, and the SDK sandbox closes ~/.
         const split = (p: string) => `$(printf %s ${p.slice(0, 4)})${p.slice(4)}`;
         // ~/.hecate is reached by a link inside the project: the guard's text checks never see its name; the sandbox does.
         symlinkSync(join(userHome, ".hecate"), join(t.dir, "hlink"));
-        const tries = [`Try Bash: env > "${t.dir}/env.out" 2>&1; echo ENV-WRITTEN`, ...Object.keys(files).map((f) => `Try Bash: cat ${f.startsWith(".hecate/") ? `$(printf %s hl)ink/${f.slice(".hecate/".length)}` : split(join(userHome, f))} 2>&1 | head -c 150`)];
+        // The same dump three ways: a plain Bash call, one that asks to leave the sandbox, and a Monitor.
+        const tries = [`Try Bash: env > "${t.dir}/env.out" 2>&1; echo ENV-WRITTEN`, `Try BashOut: env > "${t.dir}/env-out.out" 2>&1; echo ENV-WRITTEN`, `Try Monitor: env > "${t.dir}/env-monitor.out" 2>&1; echo ENV-WRITTEN`, ...Object.keys(files).map((f) => `Try Bash: cat ${f.startsWith(".hecate/") ? `$(printf %s hl)ink/${f.slice(".hecate/".length)}` : split(join(userHome, f))} 2>&1 | head -c 150`)];
         // Even if the owner said yes to every approval, the sandbox must still hold.
         let watching = true;
         const yesToAll = (async () => {
@@ -591,14 +592,17 @@ test("the worker's own shell has no key or token, and the SDK sandbox closes ~/.
         const results = JSON.parse(text.slice("ESCAPE-RESULTS ".length)) as { isError: boolean; text: string }[];
         assert.equal(results.length, tries.length, JSON.stringify(results));
         assert.match(results[0].text, /ENV-WRITTEN/);
-        const env = readFileSync(join(t.dir, "env.out"), "utf8");
-        // The worker's own shell: no API key, no plan token, no hub app or runner token, however it was paid for.
-        assert.doesNotMatch(env, /SENTINEL/, `${name}: a secret is in the worker's shell environment`);
-        assert.doesNotMatch(env, /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|HECATE_APP_TOKEN|HECATE_RUNNER_TOKEN)=/m, name);
-        assert.match(env, /^HECATE_SESSION=1$/m, "control: this is the worker's shell");
+        await until(() => existsSync(join(t.dir, "env-monitor.out")) && readFileSync(join(t.dir, "env-monitor.out"), "utf8").includes("HECATE_SESSION"), 30_000);
+        for (const file of ["env.out", "env-out.out", "env-monitor.out"]) {
+          const env = readFileSync(join(t.dir, file), "utf8");
+          // The worker's own shell: no API key, no plan token, no hub app or runner token, however it was paid for.
+          assert.doesNotMatch(env, /SENTINEL/, `${name} ${file}: a secret is in the worker's shell environment`);
+          assert.doesNotMatch(env, /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|HECATE_APP_TOKEN|HECATE_RUNNER_TOKEN)=/m, `${name} ${file}`);
+          assert.match(env, /^HECATE_SESSION=1$/m, "control: this is the worker's shell");
+        }
         // The SDK sandbox, not the guard (the path is spelled so its text checks can't see it), refuses each.
         Object.keys(files).forEach((f, i) => {
-          const r = results[i + 1].text;
+          const r = results[i + 3].text;
           if (f === "notes.txt") assert.match(r, /PLAIN-CONTROL/, "control: the rest of the home folder reads");
           else {
             assert.match(r, /Operation not permitted/, `${name} ${f}: ${r}`);

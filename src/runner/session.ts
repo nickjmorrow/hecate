@@ -304,6 +304,9 @@ export function projectHecate(projectPath: string): string[] {
   return [...new Set([join(projectPath, ".hecate"), join(real, ".hecate")])];
 }
 
+/** Credentials the engine holds in its own environment: dropped from every command it runs (Bash, Monitor), flag or no flag. */
+export const SESSION_SECRETS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+
 export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDomains">, readable: string[] = [], noWrite: string[] = []) {
   const paths = [...new Set(s.privatePaths)];
   // The project's .hecate: his attachments stay readable, but nothing in a session writes there (Bash can spell the
@@ -321,6 +324,7 @@ export function confinement(s: Pick<RunnerSettings, "privatePaths" | "allowedDom
       // allowRead re-opens the readable folders inside denyRead; writes stay denied everywhere in them.
       filesystem: { denyRead: paths, denyWrite: writeDeny, ...(readable.length ? { allowRead: readable } : {}) },
       network: { allowedDomains: s.allowedDomains, strictAllowlist: true },
+      credentials: { envVars: SESSION_SECRETS.map((name) => ({ name, mode: "deny" as const })) },
     },
     settings: {
       permissions: {
@@ -365,16 +369,6 @@ interface Turn {
   /** What this turn alone cost, as Claude Code reports it (a resumed chat's total includes its earlier turns). */
   turnCostUsd: number | null;
 }
-
-/**
- * The engine keeps its credential in its own environment (the plan's token is already kept from the shell, an API key
- * is not), so each shell command it starts begins by dropping them: the worker's own shell never holds a key or token.
- */
-export const SCRUB_ENV = "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; ";
-export const scrubbed = (input: Record<string, unknown>): Record<string, unknown> =>
-  typeof input.command === "string" && !input.command.startsWith(SCRUB_ENV) ? { ...input, command: SCRUB_ENV + input.command } : input;
-const unscrubbed = (input: Record<string, unknown>): Record<string, unknown> =>
-  typeof input.command === "string" && input.command.startsWith(SCRUB_ENV) ? { ...input, command: input.command.slice(SCRUB_ENV.length) } : input;
 
 const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: reason } });
 
@@ -573,17 +567,12 @@ async function runSession(
       if (role !== "worker") return deny("The reviewer cannot ask the owner for anything: judge from what you can read.");
       const { title, command } = describeCall(i.tool_name, toolInput);
       if (await isGranted(i.tool_name, toolInput, toolUseID)) {
-        return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "Approved by the owner in the inbox.", ...(i.tool_name === "Bash" ? { updatedInput: scrubbed(toolInput) } : {}) } };
+        return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "Approved by the owner in the inbox." } };
       }
       await askApproval(i.tool_name, toolInput, title, command, g.reason, toolUseID ?? hubSessionId);
       return deny(PARKED);
     }
-    // A changed command would be sent through the permission flow again, which asks about commands it can't check
-    // (a `${var}`); the sandbox already holds for them, as it did before the change, so the hook says yes itself.
-    // A command that asks to leave the sandbox is left as it was: that one is the engine's to put to the owner.
-    return i.tool_name === "Bash" && !toolInput.dangerouslyDisableSandbox
-      ? { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "Runs in the sandbox.", updatedInput: scrubbed(toolInput) } }
-      : {};
+    return {};
   };
 
   // An agent changing one file over and over is usually stuck on a fix that does not work: told so, every EDIT_NUDGE.
@@ -626,7 +615,7 @@ async function runSession(
     if (opts.isStopped?.()) return { behavior: "deny", message: STOPPED };
     if (parked) return { behavior: "deny", message: PARKED };
     if (role === "verifier") return { behavior: "deny", message: "The verifier is read-only." };
-    const { title, command } = describeCall(toolName, unscrubbed(input));
+    const { title, command } = describeCall(toolName, input);
     if (await isGranted(toolName, input, toolUseID)) return { behavior: "allow", updatedInput: input };
     await askApproval(toolName, input, title, command, decisionReason ?? "This tool needs a yes.", toolUseID);
     return { behavior: "deny", message: PARKED };
