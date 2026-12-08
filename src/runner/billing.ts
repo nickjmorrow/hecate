@@ -26,6 +26,8 @@ export interface BillingState {
 export const PLAN_RETRY_MS = 60 * 60_000;
 /** A token or key file larger than this is not one. */
 const MAX_TOKEN_BYTES = 4096;
+/** A key file written within this long is still being saved (a paste is truncate-then-write); it is looked at again next time. */
+const KEY_SETTLE_MS = 1000;
 
 export interface BillingOptions {
   /** The session environment without a credential. */
@@ -86,6 +88,15 @@ export class Billing {
       return refuse("couldn't be read");
     }
     if (!k || !/^[\x21-\x7e]+$/.test(k)) return refuse("doesn't hold a key");
+    // A half-written file must not be taken: after start, only a file that has stood still a moment and didn't change while read.
+    const age = this.now() - st.mtimeMs;
+    if (!quiet && Math.abs(age) < KEY_SETTLE_MS) return; // abs: the file clock can run a hair ahead of Date.now()
+    try {
+      const after = statSync(f);
+      if (`${after.mtimeMs}:${after.size}:${after.mode}:${after.ctimeMs}:${after.ino}` !== stamp) return;
+    } catch {
+      return;
+    }
     this.keyStamp = stamp; // accepted
     if (k === this.key) return;
     this.key = k;
