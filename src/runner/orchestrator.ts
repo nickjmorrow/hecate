@@ -163,6 +163,9 @@ export function orchestratorTools(hub: HubClient, requestId: string | null = nul
   });
 }
 
+/** How often a running turn looks for his Stop. */
+const STOP_LOOK_MS = 1000;
+
 /** The most a compaction or re-orient turn may spend on the API key. */
 const SIDE_TURN_CAP_USD = 1;
 
@@ -197,6 +200,11 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
   // Seen: the plan said it reached its limit. planLimited: the session was cut short by it and needs carrying on.
   let planSeen = false;
   let planLimited = false;
+  // This turn's own abort: the runner stopping ends it, and so does his Stop (the hub says so on the next look).
+  const turnAbort = new AbortController();
+  const onRunnerStop = () => turnAbort.abort();
+  abort.signal.addEventListener("abort", onRunnerStop);
+  let stoppedByOwner = false;
   const q = query({
     prompt: wakePrompt(p),
     options: {
@@ -215,7 +223,7 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
       // own limit.
       maxBudgetUsd: cred.paidBy === "api" ? budget.remainingUsd : undefined,
       systemPrompt: ORCHESTRATOR_PROMPT,
-      abortController: abort,
+      abortController: turnAbort,
     },
   });
   let sdkSessionId = p.sdkSessionId;
@@ -228,6 +236,19 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
   let inputTokens = 0;
   let outputTokens = 0;
   let failed: string | null = null;
+  // The hub shows Stop only while this is on; it hears a stop request on the next look.
+  await o.hub.orchestratorRun(true).catch(() => {});
+  const watch = setInterval(() => {
+    o.hub
+      .orchestratorStopAsked()
+      .then((r) => {
+        if (r.stopRequested && !turnAbort.signal.aborted) {
+          stoppedByOwner = true;
+          turnAbort.abort();
+        }
+      })
+      .catch(() => {});
+  }, STOP_LOOK_MS);
   try {
     for await (const m of q as AsyncIterable<SDKMessage>) {
       const x = m as any;
@@ -256,16 +277,19 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
       }
     }
   } catch (e) {
-    failed = abort.signal.aborted ? null : `Something went wrong on my side: ${e instanceof Error ? e.message.slice(0, 200) : e}`;
+    failed = turnAbort.signal.aborted ? null : `Something went wrong on my side: ${e instanceof Error ? e.message.slice(0, 200) : e}`;
     o.log(`orchestrator turn failed: ${e instanceof Error ? e.stack : e}`);
   }
+  clearInterval(watch);
+  abort.signal.removeEventListener("abort", onRunnerStop);
+  await o.hub.orchestratorRun(false).catch(() => {});
   // Its spend is counted whatever happened; failing to record it must not lose the turn.
   await o.hub
     .cost({ projectId: null, taskId: null, sessionId: null, role: "orchestrator", usd: cost, inputTokens, outputTokens, model: usedModel ?? pick.model, paidBy: cred.paidBy })
     .catch((e) => o.log(`orchestrator cost not recorded: ${e}`));
   // The plan ran out mid-turn: the session is kept (it remembers what it did) and the same messages wake it again at
   // once, on the API key.
-  if (planLimited && !abort.signal.aborted && o.billing.hasApiKey()) {
+  if (planLimited && !abort.signal.aborted && !stoppedByOwner && o.billing.hasApiKey()) {
     o.log("orchestrator: the Claude plan reached its limit; the turn carries on with the API key");
     await o.hub.orchestratorTurn({ messages: [], answers: [], cursor: 0, reply: "", sdkSessionId }).catch(() => {});
     return true;
@@ -275,9 +299,9 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
     await o.hub.orchestratorTurn({ messages: [], answers: [], cursor: 0, reply: "", sdkSessionId }).catch(() => {});
     return true;
   }
-  const text = failed ? [reply, failed].filter(Boolean).join("\n\n") : reply || "Nothing to report.";
+  const text = stoppedByOwner ? "Stopped." : failed ? [reply, failed].filter(Boolean).join("\n\n") : reply || "Nothing to report.";
   await o.hub.orchestratorTurn({ ...handled, reply: text, sdkSessionId });
-  if (!failed && sdkSessionId) {
+  if (!failed && !stoppedByOwner && sdkSessionId) {
     await keepMemory(o, { sdkSessionId, model: usedModel ?? pick.model, context, boundary, summary, reply: text, inARow: p.compactions ?? 0 }, abort).catch((e) =>
       o.log(`orchestrator memory step failed: ${e instanceof Error ? e.message : e}`),
     );

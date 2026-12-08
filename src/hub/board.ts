@@ -172,6 +172,8 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
     seq: store.lastSeq(),
     epoch: store.setting("hubEpoch"),
     runner: { online, lastSeen: store.runnerLastSeen() },
+    /** Whether the orchestrator is in a turn now (the Stop button shows only then). */
+    orchestrator: { running: store.orchestratorRunning() },
     spend: {
       monthUsd: store.spent({ since }),
       monthCapUsd: monthlyCapUsd,

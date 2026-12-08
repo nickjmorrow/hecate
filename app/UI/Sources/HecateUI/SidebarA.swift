@@ -72,17 +72,17 @@
                             .accessibilityAddTraits(.isHeader)
                         projects
                         VStack(alignment: .leading, spacing: 2) {
-                            iconRow(.schedules, "Schedules", "clock") {
-                                if !store.schedules.isEmpty {
-                                    Text("\(store.schedules.count)").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
-                                }
-                            }
                             iconRow(.inbox, "Inbox", "tray") {
                                 if !store.inbox.isEmpty {
                                     Text("\(store.inbox.count)").lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.waiting)
                                         .padding(.horizontal, 7).padding(.vertical, 1)
                                         .background(LookA.waiting.opacity(0.12), in: Capsule())
                                         .accessibilityLabel("\(store.inbox.count) waiting")
+                                }
+                            }
+                            iconRow(.schedules, "Schedules", "clock") {
+                                if !store.schedules.isEmpty {
+                                    Text("\(store.schedules.count)").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
                                 }
                             }
                             iconRow(.graph, "Work", "flowchart") { EmptyView() }

@@ -1102,8 +1102,23 @@ export class Store {
     return this.item(id)!;
   }
 
-  openCount(projectId: string): number {
-    const r = this.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE project_id = ? AND status = 'open'").get(projectId) as Row;
+  /** Open items a project has waiting for him: a snoozed question isn't one until its time. */
+  openCount(projectId: string, now = new Date().toISOString()): number {
+    const r = this.db
+      .prepare("SELECT COUNT(*) AS n FROM inbox WHERE project_id = ? AND status = 'open' AND (snoozed_until IS NULL OR snoozed_until <= ?)")
+      .get(projectId, now) as Row;
+    return Number(r.n);
+  }
+
+  /** Whether the runner says the orchestrator is in a turn. */
+  orchestratorRunning(): boolean {
+    const r = this.db.prepare("SELECT value FROM orchestrator WHERE key = 'running'").get() as Row | undefined;
+    return r?.value === "1";
+  }
+
+  /** Every open item waiting for him, snoozed questions left out. */
+  waitingCount(now = new Date().toISOString()): number {
+    const r = this.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE status = 'open' AND (snoozed_until IS NULL OR snoozed_until <= ?)").get(now) as Row;
     return Number(r.n);
   }
 

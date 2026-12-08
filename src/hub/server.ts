@@ -688,6 +688,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   });
   route("POST", "/v1/runner/started", ["runner"], () => {
     store.clearHolds();
+    // A turn the old runner was in the middle of is over.
+    store.db.prepare("INSERT INTO orchestrator (key, value) VALUES ('running', '0'), ('stop_requested', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
     abandonRunning(store);
     return { released: store.releaseOrphans() };
   });

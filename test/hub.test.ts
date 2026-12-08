@@ -152,6 +152,67 @@ test("snooze hides a question from his list for an hour, never an approval, and 
   }
 });
 
+test("snooze: only he can, at most a day, and a snoozed question is not waiting for him in the board, the status or the orchestrator's count", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/demo", { name: "Demo", path: "/tmp/demo" });
+    const opts = [
+      { label: "Allow", text: "" },
+      { label: "Deny", text: "" },
+    ];
+    const q = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "question", title: "Q", options: opts, defaultLabel: "Allow" })).body;
+    // The runner and the orchestrator can't snooze for him.
+    assert.equal((await h.runner("POST", `/v1/inbox/${q.id}/snooze`, {})).status, 403);
+    assert.equal((await h.orch("POST", `/v1/inbox/${q.id}/snooze`, {})).status, 403);
+    // A day is the most.
+    assert.equal((await h.app("POST", `/v1/inbox/${q.id}/snooze`, { minutes: 1441 })).status, 400);
+    assert.equal((await h.app("POST", `/v1/inbox/${q.id}/snooze`, { minutes: 1.5 })).status, 400);
+    const day = (await h.app("POST", `/v1/inbox/${q.id}/snooze`, { minutes: 1440 })).body;
+    assert.ok(Date.parse(day.snoozedUntil) > Date.now() + 1439 * 60_000);
+    // Waiting for him: the project's row, and the orchestrator's count.
+    const row = () => h.app("GET", "/v1/board").then((r: any) => r.body.projects.find((p: any) => p.id === "demo"));
+    assert.equal((await row()).openItems, 0);
+    assert.equal((await row()).needsYou, false);
+    assert.equal((await h.orch("GET", "/v1/orchestrator/board")).body.waitingForOwner, 0);
+    // Its time passes: waiting again.
+    h.store.snooze(q.id, new Date(Date.now() - 1000).toISOString());
+    assert.equal((await row()).openItems, 1);
+    assert.equal((await h.orch("GET", "/v1/orchestrator/board")).body.waitingForOwner, 1);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("stopping the orchestrator: only while a turn runs, only he can ask, the runner reports the turn and sees the request", async () => {
+  const h = await startHub();
+  try {
+    const run = () => h.runner("GET", "/v1/orchestrator/run").then((r: any) => r.body);
+    assert.equal((await h.app("GET", "/v1/board")).body.orchestrator.running, false);
+    // Nothing running: nothing to stop.
+    assert.equal((await h.app("POST", "/v1/orchestrator/stop", {})).status, 409);
+    // Only the runner says a turn started; only he can stop it.
+    assert.equal((await h.app("PUT", "/v1/orchestrator/run", { running: true })).status, 403);
+    assert.equal((await h.runner("PUT", "/v1/orchestrator/run", { running: "yes" })).status, 400);
+    await h.runner("PUT", "/v1/orchestrator/run", { running: true });
+    assert.equal((await h.app("GET", "/v1/board")).body.orchestrator.running, true);
+    assert.equal((await h.runner("POST", "/v1/orchestrator/stop", {})).status, 403);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/stop", {})).status, 403);
+    assert.deepEqual(await run(), { running: true, stopRequested: false });
+    assert.equal((await h.app("POST", "/v1/orchestrator/stop", {})).status, 200);
+    assert.deepEqual(await run(), { running: true, stopRequested: true });
+    // The turn ends: the request goes with it.
+    await h.runner("PUT", "/v1/orchestrator/run", { running: false });
+    assert.deepEqual(await run(), { running: false, stopRequested: false });
+    assert.equal((await h.app("GET", "/v1/board")).body.orchestrator.running, false);
+    // A restarted runner clears a turn the old one left open.
+    await h.runner("PUT", "/v1/orchestrator/run", { running: true });
+    await h.runner("POST", "/v1/runner/started", {});
+    assert.equal((await h.app("GET", "/v1/board")).body.orchestrator.running, false);
+  } finally {
+    await h.stop();
+  }
+});
+
 test("board is derived from events, and the spend caps are computed by the hub", async () => {
   const h = await startHub({ monthlyCapUsd: 5, perTaskCapUsd: 1 });
   try {

@@ -26,7 +26,7 @@
                 Group {
                     switch pick {
                     case .tab(.orchestrator): OrchestratorA(pick: $pick, draft: $draft)
-                    case let .project(id): ConversationPane(projectID: id).id(id)
+                    case let .project(id): ConversationPane(projectID: id, back: { pick = .tab(.orchestrator) }).id(id)
                     case .tab(.graph): MacGraph()
                     case .tab(.board): MacBoard(pick: $pick)
                     case .tab(.inbox): MacInbox()
@@ -38,7 +38,7 @@
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(LookA.window)
                 // Above the message box where there is one (as Juice drew it), else at the foot.
-                .overlay(alignment: .bottom) { StatusToastA().padding(.bottom, hasBox ? 128 : 16) }
+                .overlay(alignment: .bottom) { StatusToastA().padding(.bottom, hasBox ? StatusToastA.aboveBox : 16) }
             }
             .ignoresSafeArea()
             .background(LookA.window)

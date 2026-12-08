@@ -124,6 +124,11 @@ public struct HubClient: Sendable {
     public func useDefault(_ id: String) async throws -> InboxItem {
         try await send(request("POST", "/v1/inbox/\(id)/answer", body: ["useDefault": true]), as: InboxItem.self)
     }
+    /// Stops the orchestrator's current turn (the hub refuses, 409, when none is running).
+    public func stopOrchestrator() async throws {
+        struct OK: Decodable { let ok: Bool }
+        _ = try await send(request("POST", "/v1/orchestrator/stop", body: [:]), as: OK.self)
+    }
     /// "Snooze 1h": the question leaves the list for an hour (questions only).
     public func snooze(_ id: String, minutes: Int = 60) async throws -> InboxItem {
         try await send(request("POST", "/v1/inbox/\(id)/snooze", body: ["minutes": minutes]), as: InboxItem.self)

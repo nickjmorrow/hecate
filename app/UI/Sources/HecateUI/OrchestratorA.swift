@@ -41,12 +41,12 @@
                                               note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
                               Task { await store.setOrchestratorModel(m) }
                           },
-                          stop: stopAll,
+                          stop: stop,
                           busy: store.sending.contains("chat"), hints: "Hold right ⌥ to talk · ⇧↩ new line", send: send,
                           onEscape: { Speaker.shared.stop() },
                           warning: files.isEmpty ? nil : "Files can't be sent to the orchestrator yet. Remove them to send the message.",
                           attach: .files($files),
-                          stopLabel: "Stop running agents")
+                          stopLabel: "Stop the orchestrator")
             }
             .background(LookA.window)
             .task {
@@ -60,11 +60,11 @@
             .onDisappear { store.graphWatchers -= 1 }
         }
 
-        /// Stop, as orch-a.html shows it while agents run: ends every task still open (the ones counted in the header).
-        private var stopAll: (() -> Void)? {
-            let open = ((store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])).filter { !$0.ended }.map(\.id)
-            guard !open.isEmpty else { return nil }
-            return { for id in open { Task { await store.stop(task: id) } } }
+        /// Stop, as orch-a.html shows it: it ends the orchestrator's own turn, and shows only while the hub says a turn is
+        /// running (not the moment he sends, so a quick second click can't land on it).
+        private var stop: (() -> Void)? {
+            guard store.board?.orchestrator?.running == true, !store.sending.contains("stop-orchestrator") else { return nil }
+            return { Task { await store.stopOrchestrator() } }
         }
 
         /// Statuses Hecate suggests (first run, quiet projects, ones set aside that came back), pinned above the chat

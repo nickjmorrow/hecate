@@ -168,7 +168,9 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         let ask = try fxApproval("a1", "kiln", "Run npm test", "npm test -- --filter parser")
         let store = fxStore(board: board, inbox: [ask, try question("q1", "orchard", "Which parser should the importer use?", "Found both tree-sitter and the lexer.")],
                              chat: try fxOrchestratorChat(), graph: graph)
-        let orchStore = fxStore(board: board, inbox: [push, migrate], chat: try fxMacOrchestratorChat(), graph: graph)
+        var runningBoard = board
+        runningBoard.orchestrator = .init(running: true)  // orch-a.html opens mid-turn, with Stop showing
+        let orchStore = fxStore(board: runningBoard, inbox: [push, migrate], chat: try fxMacOrchestratorChat(), graph: graph)
         let size = CGSize(width: 1216, height: 800)
         func window(_ main: some View, pick: MacPick) -> some View {
             HStack(spacing: 0) {
@@ -187,23 +189,23 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
             }
             .environment(orchStore).background(LookA.window)
         }
-        try hosted(orchWindow(ConversationPane(projectID: "kiln", feed: working), pick: .project("kiln")), size, "talk-mac", dir)
+        try hosted(orchWindow(ConversationPane(projectID: "kiln", feed: working, back: {}), pick: .project("kiln")), size, "talk-mac", dir)
 
         // The other project views orch-a.html draws: Atlas queued, Orchard waiting on an approval, Abacus failed.
         let atlas = fxFeed("atlas", try [fxEvent(1, "task_queued", #"{"brief":"Update README test count"}"#, task: "t2")])
-        try hosted(orchWindow(ConversationPane(projectID: "atlas", feed: atlas), pick: .project("atlas")), size, "talk-atlas-mac", dir)
+        try hosted(orchWindow(ConversationPane(projectID: "atlas", feed: atlas, back: {}), pick: .project("atlas")), size, "talk-atlas-mac", dir)
         let orchard = fxFeed("orchard", try [
             fxEvent(1, "task_queued", #"{"brief":"Run the database migration"}"#, task: "t5"),
             fxEvent(2, "assistant_text", #"{"role":"worker","text":"Migration script is ready. Waiting for your approval to run it against the local database."}"#, task: "t5"),
             fxEvent(3, "inbox_opened", #"{"itemId":"a2","kind":"approval","title":"Run database migration?"}"#, task: "t5"),
         ])
-        try hosted(orchWindow(ConversationPane(projectID: "orchard", feed: orchard), pick: .project("orchard")), size, "talk-orchard-mac", dir)
+        try hosted(orchWindow(ConversationPane(projectID: "orchard", feed: orchard, back: {}), pick: .project("orchard")), size, "talk-orchard-mac", dir)
         let abacus = fxFeed("abacus", try [
             fxEvent(1, "task_queued", #"{"brief":"Run the Stripe webhook tests"}"#, task: "t4"),
             fxEvent(2, "assistant_text", #"{"role":"worker","text":"Stopped with an error: `stripe_webhook_test.go` failed due to a missing local signing secret."}"#, task: "t4"),
             fxEvent(3, "task_failed", #"{"reason":"stripe_webhook_test.go failed: missing local signing secret"}"#, task: "t4"),
         ])
-        try hosted(orchWindow(ConversationPane(projectID: "abacus", feed: abacus), pick: .project("abacus")), size, "talk-abacus-mac", dir)
+        try hosted(orchWindow(ConversationPane(projectID: "abacus", feed: abacus, back: {}), pick: .project("abacus")), size, "talk-abacus-mac", dir)
 
         // The design's Inbox view in the orchestrator window: the two approvals waiting.
         try hosted(orchWindow(MacInbox(now: HubJSON.parse("2026-12-07T12:00:00.000Z") ?? .now), pick: .tab(.inbox)), size, "orch-inbox-mac", dir)

@@ -112,13 +112,18 @@
 
         var body: some View {
             let shown = projects.filter { $0.shownStatus != .archived }
-            FlowLayout(spacing: 4, itemSpacing: 4) {
-                pill("All", shown.count, filter == nil) { filter = nil }
-                ForEach(ProjectStatus.allCases.filter { $0 != .archived }) { s in
-                    let n = shown.filter { $0.shownStatus == s }.count
-                    if n > 0 || filter == s { pill(s.short, n, filter == s) { filter = filter == s ? nil : s } }
+            // One line, as the sidebar draws it: with more filters than the sidebar is wide they scroll sideways.
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    pill("All", shown.count, filter == nil) { filter = nil }
+                    ForEach(ProjectStatus.allCases.filter { $0 != .archived }) { s in
+                        let n = shown.filter { $0.shownStatus == s }.count
+                        if n > 0 || filter == s { pill(s.short, n, filter == s) { filter = filter == s ? nil : s } }
+                    }
                 }
+                .fixedSize()
             }
+            .scrollIndicators(.never)
             .padding(.horizontal, 4).padding(.top, 4).padding(.bottom, 8)
         }
 
@@ -173,7 +178,11 @@
         var body: some View {
             HStack(spacing: 8) {
                 HStack(spacing: 9) {
-                    if hovering || selected { checkbox } else { StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color).frame(width: 13) }
+                    // status.html: a selected row keeps its status mark beside the checkbox.
+                    if hovering || selected { checkbox }
+                    if selected || !hovering {
+                        StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color).frame(width: selected ? 7 : 13)
+                    }
                     Text(project.name).lookAText(14, line: LookA.line(14)).lineLimit(1).truncationMode(.tail)
                         .foregroundStyle(selected ? AnyShapeStyle(LookA.white) : picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
                 }
@@ -223,8 +232,18 @@
 
         /// The status word, or for a resting project how long since anything happened.
         @ViewBuilder private var meta: some View {
-            let text = status == .inactive ? (project.status.map { DisplayFormat.ago($0.at) } ?? "inactive") : status.resting ? status.label.lowercased() : project.sidebarMark.word
+            let text = status == .inactive ? (project.status.map { Self.quiet($0.at) } ?? "inactive") : status.resting ? status.label.lowercased() : project.sidebarMark.word
             Text(text).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
+        }
+
+        /// How long it has been quiet, as status.html writes it: "14d ago".
+        static func quiet(_ date: Date, now: Date = .now) -> String {
+            let s = max(0, now.timeIntervalSince(date))
+            switch s {
+            case ..<3600: return "\(max(1, Int(s / 60)))m ago"
+            case ..<86400: return "\(Int(s / 3600))h ago"
+            default: return "\(Int(s / 86400))d ago"
+            }
         }
 
         private var control: some View {
@@ -331,6 +350,8 @@
 
     /// The toast above the message box after a status change: what changed, and Undo. It goes after 8 seconds.
     struct StatusToastA: View {
+        /// How far above the window's foot it sits over a message box, so it clears the box with a gap (status.html).
+        static let aboveBox: CGFloat = 170
         @Environment(HubStore.self) private var store
         /// The change whose toast has had its time (⌘Z still undoes it).
         @State private var expired: UUID?
@@ -366,14 +387,16 @@
 
         var body: some View {
             let status = project.shownStatus
+            // A project that follows its tasks says what the sidebar says (Failed, Queued, Waiting), not the status they map to.
+            let word = status.resting ? status.label : project.sidebarMark.word.capitalized
             let who = project.status.map { "\($0.who), \(DisplayFormat.ago($0.at))" }
             Menu {
                 StatusMenuItems(ids: [project.id], current: project.status?.status)
                 if let why = project.status?.why { Divider(); Text(why) }
             } label: {
                 HStack(spacing: 6) {
-                    StatusDotA(status: status)
-                    Text([status.label, who].compactMap { $0 }.joined(separator: " · ")).lookAText(12, line: LookA.line(12)).lineLimit(1)
+                    StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color)
+                    Text([word, who].compactMap { $0 }.joined(separator: " · ")).lookAText(12, line: LookA.line(12)).lineLimit(1)
                     Image(systemName: "chevron.down").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
                 }
                 .foregroundStyle(hovering ? LookA.white : LookA.row)
@@ -384,7 +407,7 @@
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .onHover { hovering = $0 }
             .help("Change \(project.name)'s status")
-            .accessibilityLabel("Status: \(status.label)\(who.map { ", \($0)" } ?? "")")
+            .accessibilityLabel("Status: \(word)\(who.map { ", \($0)" } ?? "")")
         }
     }
 

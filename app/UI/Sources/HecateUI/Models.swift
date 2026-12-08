@@ -10,6 +10,12 @@ public struct Board: Codable, Equatable, Sendable {
     public var spend: Spend
     public var projects: [ProjectRow]
     public var goals: [GoalRow]
+    /// Whether the orchestrator is in a turn now (missing from an older hub).
+    public var orchestrator: OrchestratorRun?
+
+    public struct OrchestratorRun: Codable, Equatable, Sendable {
+        public var running: Bool
+    }
 
     public struct Runner: Codable, Equatable, Sendable {
         public var online: Bool

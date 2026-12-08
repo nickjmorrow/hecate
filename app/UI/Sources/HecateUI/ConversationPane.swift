@@ -28,9 +28,13 @@
 
         private static let shown = 300
 
+        /// "← Back to Orchestrator" at the top of the page (orch-a.html's back link).
+        var back: (() -> Void)?
+
         /// `feed` is for the render test: a conversation already read.
-        init(projectID: String, feed: ConversationFeed = ConversationFeed()) {
+        init(projectID: String, feed: ConversationFeed = ConversationFeed(), back: (() -> Void)? = nil) {
             self.projectID = projectID
+            self.back = back
             _feed = State(initialValue: feed)
         }
 
@@ -62,7 +66,7 @@
 
         private func header(_ p: ProjectRow) -> some View {
             // The status pill says where it stands; the task's own state shows beside it only when the pill can't say it.
-            let detail: ProjectState? = [.failed, .stuck, .stopped, .queued].contains(p.state) ? p.state : nil
+            let detail: ProjectState? = [.stuck, .stopped].contains(p.state) ? p.state : nil
             return HeaderA(title: p.name, subtitle: detail?.label.lowercased(), live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p))) {
                 HStack(spacing: 14) {
                     Text([Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
@@ -131,6 +135,7 @@
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
+                        if let back { BackLinkA(action: back) }
                         ForEach(items) { item in
                             TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), styled: feed.styled[item.id])
                                 .onScrollVisibilityChange(threshold: 0.3) { seen in
@@ -237,6 +242,21 @@
                     files = sending + files
                 } else { nextModel = nil }
             }
+        }
+    }
+
+    /// orch-a.html's `.back-link`: 12 pt muted text, ink on hover.
+    private struct BackLinkA: View {
+        let action: () -> Void
+        @State private var hovering = false
+
+        var body: some View {
+            Button(action: action) {
+                Text("← Back to Orchestrator").lookAText(12, line: LookA.line(12)).foregroundStyle(hovering ? LookA.ink : LookA.muted)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .accessibilityLabel("Back to the orchestrator")
         }
     }
 

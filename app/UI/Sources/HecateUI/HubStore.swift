@@ -347,6 +347,11 @@ public final class HubStore {
         await refresh()
     }
 
+    /// Stop on the orchestrator's box: ends its current turn, which then says "Stopped.".
+    public func stopOrchestrator() async {
+        await send("stop-orchestrator") { try await $0.stopOrchestrator() }
+    }
+
     public func snooze(_ item: InboxItem) async {
         await send(item.id) { try await $0.snooze(item.id) }
     }
