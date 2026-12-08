@@ -167,25 +167,25 @@ struct ScheduleDraft: Equatable {
 
 /// The drawing's colours (the .hecate theme's look A extras) and its sizes, on both platforms.
 enum SchedLook {
-    static let window = ThemeExtra("aWindow")
-    static let card = ThemeExtra("aTaskCard")
-    static let cardBorder = ThemeExtra("aTaskCardBorder")
-    static let rule = ThemeExtra("aHeaderRule")
-    static let fieldBorder = ThemeExtra("aInputBorder")
-    static let buttonFill = ThemeExtra("aInput")
-    static let buttonBorder = ThemeExtra("aInputFocus")
-    static let pressed = ThemeExtra("aPressed")
-    static let white = ThemeExtra("aWhite")
-    static let ink = ThemeExtra("aInk")
-    static let secondary = ThemeExtra("aSecondary")
-    static let label = ThemeExtra("aLabel")
-    static let header = ThemeExtra("aHeader")
-    static let placeholder = ThemeExtra("aPlaceholder")
-    static let muted = ThemeExtra("aMuted")
-    static let working = ThemeExtra("aWorking")
-    static let waiting = ThemeExtra("aWaiting")
-    static let done = ThemeExtra("aDone")
-    static let failed = ThemeExtra("aFailed")
+    static let window = LookA.window
+    static let card = LookA.card
+    static let cardBorder = LookA.cardBorder
+    static let rule = LookA.headerRule
+    static let fieldBorder = LookA.inputBorder
+    static let buttonFill = LookA.input
+    static let buttonBorder = LookA.inputFocus
+    static let pressed = LookA.pressed
+    static let white = LookA.white
+    static let ink = LookA.ink
+    static let secondary = LookA.secondary
+    static let label = LookA.label
+    static let header = LookA.header
+    static let placeholder = LookA.placeholder
+    static let muted = LookA.muted
+    static let working = LookA.working
+    static let waiting = LookA.waiting
+    static let done = LookA.done
+    static let failed = LookA.failed
 
     static let cardRadius: CGFloat = 10
     static let fieldRadius: CGFloat = 8
