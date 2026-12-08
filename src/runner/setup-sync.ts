@@ -110,11 +110,11 @@ function leftOutFor(name: string): string | null {
  */
 const SECRET_TEXT = new RegExp(
   [
-    "-{4,}\\s*BEGIN\\s+(?![A-Z ]*PUBLIC KEY|\\s*CERTIFICATE)[A-Z0-9 ]*-{4,}",
-    "sk-ant-[\\w-]{20,}", "sk-(proj|live|test)-[\\w-]{10,}", "sk_(live|test)_[\\w]{10,}",
-    "\\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}", "github_pat_[\\w]{20,}", "glpat-[\\w-]{20,}",
-    "\\bAKIA(?![0-9A-Z]*EXAMPLE)[0-9A-Z]{16}\\b", "\\bAIza[0-9A-Za-z_-]{30,}", "\\bhf_[A-Za-z]{30,}", "\\bnpm_[A-Za-z0-9]{30,}",
-    "\\bxox[abpre]-[A-Za-z0-9-]{10,}", "\\beyJ[\\w-]{10,}\\.eyJ[\\w-]{10,}\\.",
+    "-{4}\\s{0,8}BEGIN\\s{1,8}(?![A-Z ]{0,60}PUBLIC KEY|\\s{0,8}CERTIFICATE)[A-Z0-9 ]{0,60}-{4}",
+    "sk-ant-[\\w-]{20}", "sk-(proj|live|test)-[\\w-]{10}", "sk_(live|test)_[\\w]{10}",
+    "\\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20}", "github_pat_[\\w]{20}", "glpat-[\\w-]{20}",
+    "\\bAKIA(?![0-9A-Z]{0,40}EXAMPLE)[0-9A-Z]{16}\\b", "\\bAIza[0-9A-Za-z_-]{30}", "\\bhf_[A-Za-z]{30}", "\\bnpm_[A-Za-z0-9]{30}",
+    "\\bxox[abpre]-[A-Za-z0-9-]{10}", "\\beyJ[\\w-]{10,300}\\.eyJ[\\w-]{10}",
   ].join("|"),
   "i",
 );
@@ -122,7 +122,34 @@ const SECRET_TEXT = new RegExp(
  * A line that sets a key, token, secret or password to a real value (`API_KEY=…`, `aws_secret = …`): quoted, or bare
  * with a digit in it, 8+ characters; never `$VAR`, `${VAR}` or `<placeholder>`, and not code (`tokenCount = count(x)`).
  */
-const SECRET_ASSIGNMENT = /(^|[^A-Za-z0-9_])(export\s+)?[A-Za-z0-9_]*(key|token|secret|pass(word)?)[A-Za-z0-9_]*\s*[=:]\s*(?![$<{])(['"](?![$<{])[^\s'"]{8,}['"]|(?=[^\s'"]*\d)[\w\-./+=:]{8,}(?=[\s;,]|$))/im;
+const SECRET_ASSIGNMENT = /(?<![A-Za-z0-9_])(export[ \t]+)?[A-Za-z0-9_]{0,40}(key|token|secret|pass(word)?)[A-Za-z0-9_]{0,40}\s{0,8}[=:]\s{0,8}(?![$<{])(['"](?![$<{])[^\s'"]{8}|(?=[^\s'"]{0,200}\d)[\w\-./+=:]{8}(?![\w\-./+=:]{0,192}[()]))/i;
+/** A password in a URL (`scheme://user:pass@host`, `redis://:pass@host`); not `<placeholder>` or `$VAR`. */
+const URL_CREDENTIALS = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,20}:\/\/[^\s/:@<>{}$'"]{0,100}:[^\s/@<>{}$'"]{1,100}@[^\s/]/i;
+/** A Bearer line with a token's length, letters only or not; `Bearer $TOKEN`, `Bearer <token>` and prose are kept. */
+const BEARER = /\bBearer[ \t]{1,8}(?![$<{])[A-Za-z0-9._~+/=-]{20}/;
+/**
+ * `pass=`, `password=`, `PGPASSWORD=`, `db_pass =` set to a word of 3+ characters (any word, no digit needed): not a
+ * `$VAR`, `<placeholder>`, a call (`input()`), a boolean or `ask`.
+ */
+const PASSWORD_ASSIGNMENT = /(?<![A-Za-z0-9])(export[ \t]+)?(?:[A-Za-z0-9_]{0,40}(?:password|passwd|pwd)|(?:[A-Za-z0-9]{1,40}_)?pass)[ \t]{0,8}=[ \t]{0,8}(?![$<{(\s])(?!(?:true|false|null|none|nil|yes|no|ask|prompt|input|getpass|required|env)\b)['"]?[^\s'"$<{()]{3}(?![^\s'"$<{()]{0,100}\()/i;
+/** An api key, secret or token set to a long value, letters only or not (20+ characters, not a call). */
+const LONG_KEY_ASSIGNMENT = /(?<![A-Za-z0-9])(export[ \t]+)?[A-Za-z0-9_]{0,40}(?:api[_-]?key|secret|token)[A-Za-z0-9_]{0,40}[ \t]{0,8}=[ \t]{0,8}['"]?(?![$<{])[A-Za-z0-9+/_=.-]{20}(?![A-Za-z0-9+/_=.-]{0,60}\()/i;
+/** A base64 blob: 80+ base64 characters in a row holding capitals, lower case and digits. Checked run by run. */
+function hasBase64Blob(text: string): boolean {
+  for (const m of text.matchAll(/[A-Za-z0-9+/]{80,}={0,2}/g)) if (/[A-Z]/.test(m[0]) && /[a-z]/.test(m[0]) && /\d/.test(m[0])) return true;
+  return false;
+}
+
+/** Whether bytes are not text: a NUL byte, or not valid UTF-8. A heuristic on content, whatever the file is called. */
+export function looksBinary(data: Buffer): boolean {
+  if (data.includes(0)) return true;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(data);
+    return false;
+  } catch {
+    return true;
+  }
+}
 /** YAML and TOML: any password set to something. */
 const CONFIG_PASSWORD = /(^|\s)['"]?password['"]?\s*[:=]\s*\S/im;
 /** JSON keys that hold a login whatever their value: cookies and browser storage, refresh and id tokens, seeds. */
@@ -167,9 +194,24 @@ function parseJsonish(text: string): unknown {
 export function holdsSecret(name: string, data: Buffer | string): boolean {
   const ext = extname(name).toLowerCase();
   if (PICTURES.has(ext)) return false;
+  if (typeof data !== "string" && looksBinary(data)) return true;
   const text = typeof data === "string" ? data : data.toString("utf8");
-  if (SECRET_TEXT.test(text) || SECRET_ASSIGNMENT.test(text)) return true;
-  if ([".yaml", ".yml", ".toml"].includes(ext) && CONFIG_PASSWORD.test(text)) return true;
+  // Line by line; a line past LINE_LIMIT is read in overlapping pieces, so nothing is skipped and the patterns' work
+  // stays bounded by the text's size (each character is read about 1.2 times).
+  const config = [".yaml", ".yml", ".toml"].includes(ext);
+  const piece = (l: string) =>
+    SECRET_TEXT.test(l) || SECRET_ASSIGNMENT.test(l) || URL_CREDENTIALS.test(l) || BEARER.test(l) || PASSWORD_ASSIGNMENT.test(l) || LONG_KEY_ASSIGNMENT.test(l) || (config && CONFIG_PASSWORD.test(l));
+  for (const line of text.split("\n")) {
+    if (line.length <= LINE_LIMIT) {
+      if (piece(line)) return true;
+      continue;
+    }
+    for (let i = 0; i < line.length; i += LINE_LIMIT - LINE_OVERLAP) {
+      if (piece(line.slice(i, i + LINE_LIMIT))) return true;
+      if (i + LINE_LIMIT >= line.length) break;
+    }
+  }
+  if (hasBase64Blob(text)) return true;
   if (ext === ".json") {
     const parsed = parseJsonish(text);
     // Unreadable JSON: its keys are looked at as text.
@@ -177,7 +219,12 @@ export function holdsSecret(name: string, data: Buffer | string): boolean {
   }
   return false;
 }
+/** The most of a line the content patterns read. */
+const LINE_LIMIT = 2000;
+/** How much consecutive pieces of a longer line share, so a token on a boundary is whole in one of them. */
+const LINE_OVERLAP = 300;
 const SECRET_INSIDE = "looks like it holds a secret";
+const NOT_TEXT = "not text (binary content)";
 
 /** Left out without a mention: tooling clutter, not anything of his. */
 const quietSkip = (name: string) => name === ".DS_Store" || name === ".git" || name.toLowerCase() === "node_modules";
@@ -231,6 +278,30 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
   };
   writeFileSync(join(x.dest, MANIFEST), JSON.stringify({ files }, null, 2), { mode: 0o600 });
   return summary;
+}
+
+/**
+ * What would be copied, and what left out and why, from `source`: the same check the copy makes, writing nothing.
+ * Paths and reasons only, never contents. For the app to show before the switch is turned on.
+ */
+export function previewOwnerSetup(source: string, limitMs = 2000): Pick<SetupSummary, "skipped" | "skills" | "rules" | "claudeMd"> & { files: string[] } {
+  const skipped: Skipped[] = [];
+  // The hub runs this on its own thread: past the limit the rest of the files are listed as not checked.
+  deadline = Date.now() + limitMs;
+  let planned: Planned[];
+  try {
+    planned = plan(source, skipped);
+  } finally {
+    deadline = Infinity;
+  }
+  const files = [...new Set(planned.map((p) => p.dest))].sort();
+  return {
+    files,
+    skipped: skipped.slice(0, 200),
+    skills: [...new Set(files.filter((f) => /^skills\/[^/]+\/SKILL\.md$/i.test(f)).map((f) => f.split("/")[1]))].sort(),
+    rules: files.filter((f) => f.startsWith("rules/") && f.toLowerCase().endsWith(".md")).length,
+    claudeMd: files.includes("CLAUDE.md"),
+  };
 }
 
 /** Asks the hub whether his setup is on, syncs it into `configDir`, and tells the hub what is there. */
@@ -320,8 +391,15 @@ function plan(source: string, skipped: Skipped[]): Planned[] {
   return out;
 }
 
+/** When a dry run stops reading files (Infinity: never; the real copy always reads them all). */
+let deadline = Infinity;
+
 /** A file in his rules or skills: planned for copying, or listed with why not. */
 function considerFile(real: string, name: string, size: number, dest: string, add: (p: Planned, size: number) => void, skipped: Skipped[]): void {
+  if (Date.now() > deadline) {
+    skipped.push({ path: dest, reason: "not checked (time limit)" });
+    return;
+  }
   const why = size > MAX_FILE_BYTES ? "over 1 MB" : leftOutFor(name);
   if (why) {
     skipped.push({ path: dest, reason: why });
@@ -333,7 +411,8 @@ function considerFile(real: string, name: string, size: number, dest: string, ad
   } catch {
     return;
   }
-  if (holdsSecret(name, data)) skipped.push({ path: dest, reason: SECRET_INSIDE });
+  if (!PICTURES.has(extname(name).toLowerCase()) && looksBinary(data)) skipped.push({ path: dest, reason: NOT_TEXT });
+  else if (holdsSecret(name, data)) skipped.push({ path: dest, reason: SECRET_INSIDE });
   else add({ dest, src: real }, size);
 }
 
@@ -382,8 +461,8 @@ function readSmall(p: string): { text: string; real: string } | null {
   const real = realOrNull(p);
   const st = real ? statOrNull(real) : null;
   if (!real || !st?.isFile() || st.size > MAX_FILE_BYTES) return null;
-  const text = readFileSync(real, "utf8");
-  return text.includes("\0") ? null : { text, real };
+  const data = readFileSync(real);
+  return looksBinary(data) ? null : { text: data.toString("utf8"), real };
 }
 
 /**

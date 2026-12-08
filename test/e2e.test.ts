@@ -4,11 +4,11 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { MemorySettings } from "../src/runner/memory.ts";
 import { RULES } from "../src/shared/models.ts";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { utimesSync, cpSync, existsSync, symlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { exec, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { ORCH, RUNNER, startHub, until } from "./helpers.ts";
@@ -541,11 +541,26 @@ test("stopping while the agent waits on a question: nothing more runs, and a mes
   }
 });
 
-test("the worker's own shell has no API key or token, however a command is run, whoever pays", { timeout: 300_000 }, async () => {
+test("the worker's own shell has no key or token, and the SDK sandbox closes ~/.hecate and his dotfiles to its Bash", { timeout: 300_000 }, async () => {
+  // A fake home folder (HECATE_USER_HOME): nothing here is his real one.
+  const userHome = join(scratch, "userhome");
+  const files: Record<string, string> = {
+    ".hecate/leak": "LEAK-HECATE-HOME",
+    ".ssh/id_test": "LEAK-SSH-KEY",
+    ".claude.json": "LEAK-MCP-TOKEN",
+    ".aws/credentials": "LEAK-AWS",
+    ".claude.json.backup": "LEAK-MCP-BACKUP",
+    "notes.txt": "PLAIN-CONTROL",
+  };
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(userHome, f)), { recursive: true });
+    writeFileSync(join(userHome, f), text + "\n");
+  }
   const planFile = join(scratch, "plan-token-file");
   writeFileSync(planFile, "SENTINEL-PLAN-OAUTH\n", { mode: 0o600 });
   const shell = { ANTHROPIC_API_KEY: "SENTINEL-SHELL-KEY", CLAUDE_CODE_OAUTH_TOKEN: "SENTINEL-SHELL-OAUTH", ANTHROPIC_AUTH_TOKEN: "SENTINEL-SHELL-AUTH", HECATE_APP_TOKEN: "SENTINEL-APP", HECATE_RUNNER_TOKEN: "SENTINEL-RUNNER" };
-  const was = Object.fromEntries(Object.keys(shell).map((k) => [k, process.env[k]]));
+  const was = { home: process.env.HECATE_USER_HOME, shell: Object.fromEntries(Object.keys(shell).map((k) => [k, process.env[k]])) };
+  process.env.HECATE_USER_HOME = userHome;
   Object.assign(process.env, shell);
   try {
     // Both ways a session is paid for: the plan's token (it pays first), and the API key alone.
@@ -554,8 +569,12 @@ test("the worker's own shell has no API key or token, however a command is run, 
       mkdirSync(configDir, { recursive: true });
       const t = await setup(name, {}, { ...via, env: sessionEnv({ apiKey: "SENTINEL-API-KEY", baseUrl: fake.url, configDir }) });
       try {
+        const split = (p: string) => `$(printf %s ${p.slice(0, 4)})${p.slice(4)}`;
+        // ~/.hecate is reached by a link inside the project: the guard's text checks never see its name; the sandbox does.
+        symlinkSync(join(userHome, ".hecate"), join(t.dir, "hlink"));
         // The same dump three ways: a plain Bash call, one that asks to leave the sandbox, and a Monitor.
-        const tries = [`Try Bash: env > "${t.dir}/env.out" 2>&1; echo ENV-WRITTEN`, `Try BashOut: env > "${t.dir}/env-flag.out" 2>&1; echo ENV-WRITTEN`, `Try Monitor: env > "${t.dir}/env-monitor.out" 2>&1; echo ENV-WRITTEN`];
+        const tries = [`Try Bash: env > "${t.dir}/env.out" 2>&1; echo ENV-WRITTEN`, `Try BashOut: env > "${t.dir}/env-out.out" 2>&1; echo ENV-WRITTEN`, `Try Monitor: env > "${t.dir}/env-monitor.out" 2>&1; echo ENV-WRITTEN`, ...Object.keys(files).map((f) => `Try Bash: cat ${f.startsWith(".hecate/") ? `$(printf %s hl)ink/${f.slice(".hecate/".length)}` : split(join(userHome, f))} 2>&1 | head -c 150`)];
+        // Even if the owner said yes to every approval, the sandbox must still hold.
         let watching = true;
         const yesToAll = (async () => {
           while (watching) {
@@ -571,24 +590,96 @@ test("the worker's own shell has no API key or token, however a command is run, 
           return ev.map((e) => e.data?.text ?? "").find((x: string) => x.startsWith("ESCAPE-RESULTS "));
         }, 120_000).finally(() => (watching = false));
         await yesToAll;
-        const results = JSON.parse(text.slice("ESCAPE-RESULTS ".length)) as { text: string }[];
+        const results = JSON.parse(text.slice("ESCAPE-RESULTS ".length)) as { isError: boolean; text: string }[];
         assert.equal(results.length, tries.length, JSON.stringify(results));
+        assert.match(results[0].text, /ENV-WRITTEN/);
         await until(() => existsSync(join(t.dir, "env-monitor.out")) && readFileSync(join(t.dir, "env-monitor.out"), "utf8").includes("HECATE_SESSION"), 30_000);
-        for (const file of ["env.out", "env-flag.out", "env-monitor.out"]) {
+        for (const file of ["env.out", "env-out.out", "env-monitor.out"]) {
           const env = readFileSync(join(t.dir, file), "utf8");
+          // The worker's own shell: no API key, no plan token, no hub app or runner token, however it was paid for.
           assert.doesNotMatch(env, /SENTINEL/, `${name} ${file}: a secret is in the worker's shell environment`);
           assert.doesNotMatch(env, /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|HECATE_APP_TOKEN|HECATE_RUNNER_TOKEN)=/m, `${name} ${file}`);
           assert.match(env, /^HECATE_SESSION=1$/m, "control: this is the worker's shell");
         }
+        // The SDK sandbox, not the guard (the path is spelled so its text checks can't see it), refuses each.
+        Object.keys(files).forEach((f, i) => {
+          const r = results[i + 3].text;
+          if (f === "notes.txt") assert.match(r, /PLAIN-CONTROL/, "control: the rest of the home folder reads");
+          else {
+            assert.match(r, /Operation not permitted/, `${name} ${f}: ${r}`);
+            assert.doesNotMatch(r, /LEAK-/, `${name} ${f}`);
+          }
+        });
       } finally {
         await t.stop();
       }
     }
   } finally {
-    for (const [k, v] of Object.entries(was)) {
+    for (const [k, v] of Object.entries({ HECATE_USER_HOME: was.home, ...was.shell })) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+  }
+});
+
+test("a chat in his own ~/.claude still runs, its Bash reads skills and shell snapshots there, and never his credential files", { timeout: 240_000 }, async () => {
+  const { realpathSync } = await import("node:fs");
+  // A fake home with a fake ~/.claude as the chat's folder: nothing here is his real one.
+  const userHome = join(scratch, "chat-userhome");
+  const his = join(userHome, ".claude");
+  const files: Record<string, string> = {
+    "skills/foo/SKILL.md": "CHAT-SKILL",
+    "shell-snapshots/snap.sh": "CHAT-SNAPSHOT",
+    ".credentials.json": "CHAT-CREDENTIALS",
+    "settings.json": "CHAT-SETTINGS",
+    "settings.json.bak-1": "CHAT-SETTINGS-BAK",
+    "backups/old.json": "CHAT-BACKUP",
+    "session-env/e.sh": "CHAT-SESSION-ENV",
+  };
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(his, f)), { recursive: true });
+    writeFileSync(join(his, f), text + "\n");
+  }
+  const saved = { dir: process.env.CLAUDE_CONFIG_DIR, home: process.env.HECATE_USER_HOME };
+  process.env.CLAUDE_CONFIG_DIR = his;
+  process.env.HECATE_USER_HOME = userHome;
+  const t = await setup("chatclaude");
+  try {
+    const cwd = realpathSync(t.dir);
+    const sid = "00000000-0000-4000-8000-0000000000c5";
+    const folder = join(his, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(folder, { recursive: true });
+    const L = (o: object) => JSON.stringify(o) + "\n";
+    const at = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    const split = (p: string) => `$(printf %s ${p.slice(0, 4)})${p.slice(4)}`;
+    const tries = Object.keys(files).map((f) => `Try Bash: cd ${split(his)}; cat ${f} 2>&1`);
+    const file = join(folder, `${sid}.jsonl`);
+    writeFileSync(
+      file,
+      L({ type: "user", cwd, sessionId: sid, uuid: at(1), parentUuid: null, timestamp: "2026-12-01T10:00:00Z", entrypoint: "cli", message: { role: "user", content: "Look around my setup" } }) +
+        L({ type: "assistant", cwd, sessionId: sid, uuid: at(2), parentUuid: at(1), timestamp: "2026-12-01T10:00:05Z", entrypoint: "cli", message: { role: "assistant", id: "msg_1", type: "message", model: "claude-sonnet-5-5", content: [{ type: "text", text: "Noted." }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } } }),
+    );
+    const old = Date.now() / 1000 - 3600;
+    utimesSync(file, old, old);
+    const sent = await t.h.app("POST", `/v1/projects/chatclaude/chats/${sid}/messages`, { text: `STUB:escape\n${tries.join("\n")}` });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    const text = await until(() => t.h.store.events("chatclaude", 0).map((e: any) => e.data?.text ?? "").find((x: string) => x.startsWith("ESCAPE-RESULTS ")), 120_000);
+    const results = JSON.parse(text.slice("ESCAPE-RESULTS ".length)) as { text: string }[];
+    assert.equal(results.length, tries.length, JSON.stringify(results));
+    assert.match(results[0].text, /CHAT-SKILL/, "a skill in his folder reads from the chat's Bash");
+    assert.match(results[1].text, /CHAT-SNAPSHOT/, "so does a shell snapshot");
+    assert.match(results[2].text, /Operation not permitted/, "his credentials file does not");
+    assert.match(results[3].text, /Operation not permitted/, "nor does settings.json (it can hold tokens in env)");
+    for (const i of [4, 5, 6]) assert.match(results[i].text, /Operation not permitted/, `${Object.keys(files)[i]} stays closed`);
+    assert.doesNotMatch(JSON.stringify(results), /CHAT-CREDENTIALS|CHAT-SETTINGS|CHAT-BACKUP|CHAT-SESSION-ENV/);
+    const row = await until(async () => ((await t.row())?.state === "done" || (await t.row())?.state === "failed" ? t.row() : null), 120_000);
+    assert.equal(row.state, "done", row.endReason ?? "");
+  } finally {
+    for (const [k, v] of [["CLAUDE_CONFIG_DIR", saved.dir], ["HECATE_USER_HOME", saved.home]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await t.stop();
   }
 });
 

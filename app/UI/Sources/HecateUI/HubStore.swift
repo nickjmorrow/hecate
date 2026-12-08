@@ -19,6 +19,9 @@ public final class HubStore {
     /// Notes about new versions (newest first) and whether Hecate reloads on its own (Updates.swift).
     public internal(set) var updates: [UpdateNote] = []
     public internal(set) var autoReload = true
+    /// Whether workers get his Claude Code setup, and what that would be (OwnerSetup.swift).
+    public internal(set) var ownerSetupOn = false
+    public internal(set) var ownerSetupPreview: OwnerSetupPreview?
     /// How many screens showing the graph are open: while any is, it is refreshed with everything else.
     var graphWatchers = 0
     /// The task whose result page is open as a sheet on the Mac (Results.swift).
@@ -68,8 +71,20 @@ public final class HubStore {
 
     public var isPaired: Bool { client != nil }
 
+    /// Why the last pairing was not kept (the token could not be saved); nil when it was, or none was tried.
+    public private(set) var pairError: String?
+    /// Keeps the token; the tests answer it.
+    @ObservationIgnored var saveCredentials: (Pairing) -> Result<Void, CredentialsError> = Credentials.save
+
+    public func dismissPairError() { pairError = nil }
+
+    /// Pairs only once the token is kept: a pairing that would be lost at the next launch is not claimed as done.
     public func pair(_ p: Pairing) {
-        Credentials.save(p)
+        if case let .failure(error) = saveCredentials(p) {
+            pairError = error.message
+            return
+        }
+        pairError = nil
         client = HubClient(baseURL: p.hub, token: p.token)
         start()
     }
