@@ -176,4 +176,4 @@ See [LICENSE](LICENSE).
 The apps bundle two typefaces, both under the SIL Open Font License 1.1 (the licence files sit beside the fonts in `app/UI/Sources/HecateUI/Resources/Fonts/`):
 
 - [Inter](https://github.com/rsms/inter) 4.1 (Regular, Medium, SemiBold), copyright 2016 The Inter Project Authors: [Inter-OFL.txt](app/UI/Sources/HecateUI/Resources/Fonts/Inter-OFL.txt)
-- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304 (Regular), copyright 2020 The JetBrains Mono Project Authors: [JetBrainsMono-OFL.txt](app/UI/Sources/HecateUI/Resources/Fonts/JetBrainsMono-OFL.txt)
+- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304 (Regular, Medium), copyright 2020 The JetBrains Mono Project Authors: [JetBrainsMono-OFL.txt](app/UI/Sources/HecateUI/Resources/Fonts/JetBrainsMono-OFL.txt)
