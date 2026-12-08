@@ -1,4 +1,6 @@
 import Foundation
+import SharedUI
+import SwiftUI
 
 /// The words on the iPhone's chat list (design/juice/setup-schedules-phone.html, "iPhone — Project chats"): one line
 /// of last activity per project, a short time, and the header's spend. Plain logic, so the tests can reach it.
@@ -65,8 +67,6 @@ enum PhoneChatLine {
 }
 
 #if !os(macOS)
-    import SharedUI
-    import SwiftUI
 
     // MARK: Look
 
@@ -123,24 +123,6 @@ enum PhoneChatLine {
                     withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { dim = true }
                 }
                 .accessibilityHidden(true)
-        }
-    }
-
-    // MARK: Tabs
-
-    /// The iPhone's tabs, as the drawing's tab bar: Chats, Schedules, Inbox; and More for the screens the drawing's bar
-    /// has no room for (Work, Board, Costs, How it works).
-    enum PhoneTab: Hashable {
-        case chats, schedules, inbox, more
-
-        /// The tab a `hecate://open?tab=` link opens, and the screen inside More it pushes, if any.
-        static func opening(_ tab: AppTab) -> (PhoneTab, AppTab?) {
-            switch tab {
-            case .orchestrator: (.chats, nil)
-            case .inbox: (.inbox, nil)
-            case .schedules: (.schedules, nil)
-            case .graph, .board, .costs, .how: (.more, tab)
-            }
         }
     }
 
@@ -206,7 +188,7 @@ enum PhoneChatLine {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
-                        Image(systemName: "h.square")
+                        BrandMarkA()
                         Text("Hecate").textRole(.secondary, weight: .semibold)
                     }
                     .foregroundStyle(PhoneLook.ink)
@@ -258,34 +240,44 @@ enum PhoneChatLine {
 
     // MARK: More
 
-    /// The screens the three-tab bar has no room for.
+    /// The screens the four-tab bar's first three have no room for. The list is `PhoneMoreScreen`; this wires it to the
+    /// hub's numbers, the push switch and the pushed pages.
     struct PhoneMoreTab: View {
-        @Binding var path: [AppTab]
+        @Environment(HubStore.self) private var store
+        @Binding var path: NavigationPath
+        private var push = Push.shared
+
+        init(path: Binding<NavigationPath>) { _path = path }
 
         var body: some View {
             NavigationStack(path: $path) {
-                List {
-                    link(.graph, "Work", "flowchart")
-                    link(.board, "Board", "square.grid.2x2")
-                    link(.costs, "Costs", "dollarsign.circle")
-                    link(.how, "How it works", "point.3.connected.trianglepath.dotted")
-                    Section("Notifications") { PhoneNotificationsRow() }
-                }
-                .navigationTitle("More")
-                .navigationDestination(for: AppTab.self) { tab in
-                    switch tab {
-                    case .graph: GraphView()
-                    case .board: BoardView()
-                    case .costs: CostsView()
-                    case .how: HowItWorksView()
-                    case .orchestrator, .inbox, .schedules: EmptyView()
+                PhoneMoreScreen(summary: PhoneMoreSummary(store: store),
+                                notifications: Binding(get: { push.enabled }, set: { on in Task { await push.set(on) } }),
+                                note: push.note)
+                    .toolbar(.hidden, for: .navigationBar)
+                    .task {
+                        store.graphWatchers += 1
+                        await store.loadGraph()
                     }
-                }
+                    .onDisappear { store.graphWatchers -= 1 }
+                    .navigationDestination(for: AppTab.self) { tab in
+                        switch tab {
+                        case .graph: GraphView()
+                        case .board: BoardView(open: { id in open(project: id) })
+                        case .costs: CostsView()
+                        case .how: HowItWorksView()
+                        case .orchestrator, .inbox, .schedules: EmptyView()
+                        }
+                    }
+                    .navigationDestination(for: PhoneChatRoute.self) { route in
+                        if case let .project(id) = route { PhoneProjectChat(projectID: id) }
+                    }
             }
         }
 
-        private func link(_ tab: AppTab, _ title: String, _ symbol: String) -> some View {
-            NavigationLink(value: tab) { Label(title, systemImage: symbol) }
+        /// A project picked on Board opens its chat, the same one the Chats tab opens, not a second project page.
+        private func open(project id: String) {
+            path.append(PhoneChatRoute.project(id))
         }
     }
 

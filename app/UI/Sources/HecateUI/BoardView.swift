@@ -5,12 +5,16 @@ import SwiftUI
 /// (design/juice/work-board-costs.html, 08); the Mac draws the same cards in its window (MacShell's MacBoard).
 public struct BoardView: View {
     @Environment(HubStore.self) private var store
+    /// When set (the iPhone's More tab), picking a project calls this with its id: it opens the project's chat.
+    private let open: ((String) -> Void)?
 
-    public init() {}
+    public init(open: ((String) -> Void)? = nil) { self.open = open }
 
     public var body: some View {
         ScrollView {
-            if let board = store.board { BoardSections(board: board, compact: true) }
+            if let board = store.board {
+                BoardSections(board: board, selection: open.map { open in Binding(get: { nil }, set: { if let id = $0 { open(id) } }) }, compact: true)
+            }
         }
         .scrollContentBackground(.hidden)
         .overlay {
@@ -69,14 +73,8 @@ struct BoardSections: View {
         }
     }
 
-    @ViewBuilder private func card(_ p: ProjectRow) -> some View {
-        if let selection {
-            ProjectCardA(project: p, compact: compact, picked: selection.wrappedValue == p.id) { selection.wrappedValue = p.id }
-        } else {
-            // iPhone: the card pushes the project's page (another change moves this to the project's chat).
-            NavigationLink(value: p.id) { ProjectCardA(project: p, compact: compact, picked: false, open: nil) }
-                .buttonStyle(.plain)
-        }
+    private func card(_ p: ProjectRow) -> some View {
+        ProjectCardA(project: p, compact: compact, picked: selection?.wrappedValue == p.id) { selection?.wrappedValue = p.id }
     }
 }
 
@@ -87,7 +85,7 @@ struct ProjectCardA: View {
     let project: ProjectRow
     var compact: Bool
     var picked: Bool
-    /// Opens the project's chat from the Mac's card; nil where the card is a link.
+    /// Opens the project's chat (the Mac's pick, the iPhone's open hook).
     var open: (() -> Void)?
     @Environment(HubStore.self) private var store
 
@@ -109,12 +107,28 @@ struct ProjectCardA: View {
 
     private var retry: String? { project.state.canRetry ? project.taskId : nil }
 
+    /// "Working", "Waiting on you"...: the state word, which the pill or the dot carries on screen.
+    private var stateWord: String { project.state.label.lowercased() }
+
+    /// What a live card says it is doing, in its state's colour (the old card's "Running" / "Checking").
+    private var liveWord: Text? {
+        guard project.state == .working || project.state == .checking, !project.needsYou else { return nil }
+        return Text(project.state == .checking ? "Checking" : "Running").foregroundStyle(LookA.working)
+    }
+
+    /// The whole card as one VoiceOver element: name, state, what it is doing, what it needs, cost.
+    private var spoken: String {
+        var parts = [project.name, stateWord]
+        if let line { parts.append("\(line.label.replacingOccurrences(of: ":", with: "")) \(line.text)") }
+        if project.needsYou { parts.append(project.openItems == 1 ? "1 item for you" : "\(project.openItems) items for you") }
+        parts.append("Cost \(Money.usd(project.costUsd))")
+        return parts.joined(separator: ", ")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-            Group {
-                if let open { Button(action: open) { top }.buttonStyle(.plain) } else { top }
-            }
-            if let line { bodyLine(line, extra: compact && project.needsYou ? attention : nil) }
+            top
+            if let line { bodyLine(line, extra: compact ? (project.needsYou ? attention : liveWord) : nil) }
             if compact {
                 if let task = retry { retryButton(task).padding(.top, 4) }
             } else {
@@ -126,26 +140,32 @@ struct ProjectCardA: View {
         .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity, alignment: .topLeading)
         .pageCard(border: picked ? LookA.Fixed.denyBorder : LookA.Fixed.cardBorder)
         .pageEdge(edge)
+        // The whole card opens the chat. A tap gesture, not a Button: Retry is a Button of its own inside, and takes
+        // its own tap first.
         .contentShape(.rect)
-        .accessibilityElement(children: compact ? .combine : .contain)
+        .onTapGesture { open?() }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityAddTraits(.isButton)
         .accessibilityAddTraits(picked ? .isSelected : [])
+        .accessibilityAction { open?() }
+        .accessibilityAction(named: "Retry") { if let task = retry, !store.sending.contains("retry-\(task)") { Task { await store.retry(task: task) } } }
     }
 
     private var top: some View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
                 DotA(color: LookA.color(project.state), live: project.state == .working || project.state == .checking)
-                Text(project.name).font(LookA.text(compact ? 13.5 : 14, .semibold)).foregroundStyle(LookA.ink).lineLimit(1)
+                Text(project.name).font(LookA.text(compact ? 13.5 : 14, .semibold)).foregroundStyle(LookA.ink).lineLimit(2).layoutPriority(1)
             }
             Spacer(minLength: 10)
             if compact {
-                if tone == .neutral { PillA(text: project.state.label.lowercased()) }
+                if tone == .neutral { PillA(text: stateWord) }
                 cost.font(LookA.mono(11.5))
             } else {
-                PillA(text: project.state.label.lowercased(), tone: tone)
+                PillA(text: stateWord, tone: tone)
             }
         }
-        .contentShape(.rect)
     }
 
     private func bodyLine(_ line: (label: String, text: String), extra: Text? = nil) -> some View {
@@ -161,7 +181,7 @@ struct ProjectCardA: View {
     }
 
     private var cost: some View {
-        Text(Money.usd(project.costUsd)).monospacedDigit().foregroundStyle(LookA.secondary).accessibilityLabel("Cost \(Money.usd(project.costUsd))")
+        Text(Money.usd(project.costUsd)).monospacedDigit().foregroundStyle(LookA.secondary)
     }
 
     private var foot: some View {
@@ -170,11 +190,11 @@ struct ProjectCardA: View {
                 retryButton(task)
             } else if project.needsYou {
                 attention.font(LookA.text(12))
-            } else if let open {
-                Button(action: open) { Text("Open chat →").font(LookA.text(12)).foregroundStyle(LookA.secondary) }.buttonStyle(.plain)
-                    .accessibilityHint("Opens the project's chat")
             } else {
-                Text("Open chat →").font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                HStack(spacing: 6) {
+                    if let liveWord { liveWord.font(LookA.text(12)); Text("·").font(LookA.text(12)).foregroundStyle(PageA.metaSep) }
+                    Text("Open chat →").font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                }
             }
             Spacer(minLength: 10)
             cost.font(LookA.mono(12))
