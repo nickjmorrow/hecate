@@ -358,7 +358,7 @@ extension View {
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(.hidden, for: .navigationBar)
-                .toolbar(.visible, for: .navigationBar)
+                .toolbar(removing: .title)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         HStack(spacing: 10) {

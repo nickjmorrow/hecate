@@ -12,6 +12,7 @@
 
     @MainActor
     func snapshot(_ view: some View, _ size: CGSize, _ name: String, _ dir: String) throws {
+        PhoneDot.still = true
         let host = UIHostingController(rootView: view.environment(\.colorScheme, .dark))
         host.overrideUserInterfaceStyle = .dark
         let window = UIWindow(frame: CGRect(origin: .zero, size: size))

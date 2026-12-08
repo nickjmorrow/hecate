@@ -121,11 +121,13 @@ extension HubStore {
         let color: ThemeExtra
         var live = false
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        /// Set by the render tests: a still frame is drawn (a pulsing layer renders at the wrong place in a snapshot).
+        @MainActor static var still = false
         private var dot: some View { Circle().fill(color).frame(width: Look.dot, height: Look.dot) }
 
         var body: some View {
             Group {
-                if live && !reduceMotion {
+                if live && !reduceMotion && !Self.still {
                     // The pulse changes the dot's opacity and nothing else: a repeating animation put on the view itself
                     // also took the header's layout settling and left the dot drifting.
                     dot.phaseAnimator([1.0, 0.45]) { content, phase in content.opacity(phase) } animation: { _ in .easeInOut(duration: 1.1) }
