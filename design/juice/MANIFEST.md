@@ -29,4 +29,13 @@ Files a, b and c and the b1/b2 pair share a prompt with other generations, so th
 
 ## Differences from the design
 
-How it works: see below once lane H lands
+How it works (work-board-costs.html), built with the hub's real values:
+
+1. Brief and Check card copy is reworded to say what Hecate does: there is no planning phase, and screenshots are taken only when the project has a screenshot command. Work and Done keep the design's text.
+2. The design's card footers (Rules & skills, Mode, Reviewer, Auto-ship) have no hub data. They are replaced by the hub's settings: Brief shows Open (the open-task limit), Work shows Limit, Check shows Reviewer, Retries and Rounds (three lines where the design has one), and Done has none.
+3. On iPhone each loop row shows one labelled setting: Open, Limit, Rounds, and none for Done.
+4. Summaries & titles shows the orchestrator's model, because Hecate runs summaries on it and titles come from Claude Code. The design's "Haiku 4.5" is gone.
+5. The Models card's "API key" sub-label is dropped, because setup doesn't report who pays.
+6. On iPhone, "Orchestrator & agents" is one row only when both use the same model.
+7. Harness rules: the hub's full list is shown (28 on the default config, against the design's 6), and each rule's "how" line opens on hover (Mac) or tap (iPhone).
+8. The rules for how Automatic picks a model are a note on the Project agents row, not a block.
