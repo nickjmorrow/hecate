@@ -14,11 +14,17 @@ import { cloneRepo, removeCopy } from "./selfrepo.ts";
 /** A chat's branch, in its clone (and, once landing exists, the name its work is known by). */
 export const chatBranch = (chatId: string) => `hecate/${chatId}`;
 
-/** Where a chat's clone lives: one folder per project, one per chat in it. */
-export const chatCopyFor = (root: string, projectId: string, chatId: string) => join(root, projectId, chatId);
+/** A project's or chat's id as it may name a folder: letters, digits and dashes, never `.`, `..` or a separator. */
+export const safeId = (id: string) => /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(id);
+
+/** Where a chat's clone lives: one folder per project, one per chat in it, by real path. */
+export const chatCopyFor = (root: string, projectId: string, chatId: string) => {
+  if (!safeId(projectId) || !safeId(chatId)) throw new Error("a project's or chat's id can't name a folder");
+  return join(real(root), projectId, chatId);
+};
 
 /** The real path, through the deepest part of it that exists (a clone not made yet still compares by its parent's real path). */
-const real = (p: string): string => {
+export const real = (p: string): string => {
   const abs = resolve(p);
   try {
     return realpathSync(abs);
@@ -54,8 +60,9 @@ export interface CloneChat {
 export function openClone(root: string, project: { id: string; path: string }, chat: { id: string; workDir: string | null }): { path: string; branch: string } {
   // By its real path: the session's working folder is compared with the paths its file tools name, which Claude Code
   // resolves, so a clone reached through a link (/var is /private/var) would have every write in it asked about.
-  const dest = real(chat.workDir ?? chatCopyFor(root, project.id, chat.id));
-  if (!within(dest, root)) throw new Error(`the chat's folder (${dest}) isn't in Hecate's clones folder`);
+  // Only ever the chat's own place in the clones folder; a folder recorded anywhere else is refused, not used.
+  const dest = chatCopyFor(root, project.id, chat.id);
+  if (chat.workDir !== null && chat.workDir !== dest) throw new Error(`the chat's recorded folder (${chat.workDir}) isn't its place in Hecate's clones folder`);
   if (within(dest, project.path) || within(project.path, dest)) throw new Error("the chat's folder would lie in the project's own folder");
   try {
     execFileSync("/usr/bin/git", ["-C", project.path, "rev-parse", "--verify", "-q", "HEAD"], { timeout: 10_000, stdio: "ignore" });
@@ -115,9 +122,11 @@ export function cloneFence(projectPath: string, root: string, own: string): stri
  * the clones folder is ever removed.
  */
 export async function retireClone(hub: HubClient, root: string, chat: Pick<CloneChat, "id" | "projectId" | "workDir">): Promise<boolean> {
-  if (!chat.workDir) return false;
-  const rel = relative(real(root), real(chat.workDir)).split(sep);
-  if (rel.length !== 2 || rel[0] !== chat.projectId || rel[1] !== chat.id || basename(chat.workDir) !== chat.id) return false;
+  if (!chat.workDir || !safeId(chat.projectId) || !safeId(chat.id)) return false;
+  // Exactly <clonesDir>/<project>/<chat>, by real path, as spelled and once resolved (so no link leads out of it).
+  const place = chatCopyFor(root, chat.projectId, chat.id);
+  if (chat.workDir !== place || real(chat.workDir) !== place || !within(chat.workDir, root)) return false;
+  if (lstatSync(place, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
   removeCopy(chat.workDir);
   if (existsSync(chat.workDir)) return false; // made hard to remove by the agent: left, and kept on the chat
   await hub.call("PUT", `/v1/chats/${encodeURIComponent(chat.id)}/clone`, { workDir: null });

@@ -14,6 +14,7 @@ import { detectCheck, idFor, orchestratorRoutes } from "./orchestrator.ts";
 import { busyReason, chatInfo, claudeDir, listChats, newestChat, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
 import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf, sweep, type Status } from "./status.ts";
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
+import { chatCopyFor, safeId } from "../runner/chatclone.ts";
 import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { resultRoutes } from "./results.ts";
 import { pushRoutes, type PushOptions } from "./push.ts";
@@ -315,7 +316,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("PUT", "/v1/chats/:id/clone", ["runner"], (_r, b, p) => {
     if (b.workDir !== null && typeof b.workDir !== "string") fail(400, "workDir must be a path or null");
     if (b.branch != null && (typeof b.branch !== "string" || !/^hecate\/[0-9a-z-]{1,64}$/.test(b.branch))) fail(400, "branch must be hecate/<chat id>");
-    return store.setChatClone(p.id, b.workDir, b.branch ?? null);
+    return store.setChatClone(p.id, b.workDir, b.branch ?? null, (projectId, chatId) => chatCopyFor(expand(config.clonesDir), projectId, chatId));
   });
   /** He closes a chat with a folder of its own; the runner removes its clone once nothing in it can land. */
   route("POST", "/v1/chats/:id/close", ["app"], (_r, _b, p) => store.closeChat(p.id));
@@ -420,7 +421,11 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("POST", "/v1/projects/suggestions/refresh", ["app"], async () => ({ made: await sweep(store, config.inactiveAfterDays, chatAt) }));
 
   route("GET", "/v1/projects/:id", ["app", "runner"], (_r, _b, p) => store.project(p.id) ?? fail(404, "no such project"));
-  route("PUT", "/v1/projects/:id", ["app"], (_r, b, p) => store.upsertProject({ ...b, id: p.id }));
+  route("PUT", "/v1/projects/:id", ["app"], (_r, b, p) => {
+    // An id names folders (a chat's clone lives under it): lower-case letters, digits and dashes only, never `..`.
+    if (!safeId(p.id) || !/^[a-z0-9][a-z0-9-]*$/.test(p.id)) fail(400, "a project's id is lower-case letters, digits and dashes");
+    return store.upsertProject({ ...b, id: p.id });
+  });
   route("GET", "/v1/projects/:id/events", ["app", "runner"], (_r, _b, p, url) => {
     const latest = url.searchParams.get("latest");
     if (latest === null) return store.events(p.id, Number(url.searchParams.get("after") ?? 0));

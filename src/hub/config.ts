@@ -1,9 +1,9 @@
 // Hub and runner settings, kept in ~/.hecate (outside any repo). Tests point HECATE_HOME elsewhere.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { validateConfigAllow } from "../runner/private-paths.ts";
+import { basename, join, resolve } from "node:path";
+import { homePrivatePaths, userHome, validateConfigAllow } from "../runner/private-paths.ts";
 
 export interface PushConfig {
   enabled: boolean;
@@ -176,6 +176,17 @@ export const DEFAULTS: Config = {
   clonesDir: "~/Library/Application Support/Hecate/clones",
 };
 
+/** The real path, through the deepest part of it that exists (a folder not made yet compares by its parent's). */
+function realThrough(p: string): string {
+  const abs = resolve(p);
+  try {
+    return realpathSync(abs);
+  } catch {
+    const up = resolve(abs, "..");
+    return up === abs ? abs : join(realThrough(up), basename(abs));
+  }
+}
+
 export function home(): string {
   return process.env.HECATE_HOME ?? join(homedir(), ".hecate");
 }
@@ -238,10 +249,18 @@ export function loadConfig(): Config {
     throw new Error(`${file}: agentCommitIdentity must be null or { "name": "…", "email": "…@…" }`);
   }
   if (typeof config.ownerSetup !== "boolean") throw new Error(`${file}: ownerSetup must be true or false`);
-  const clones = typeof config.clonesDir === "string" && expand(config.clonesDir).startsWith("/") ? resolve(expand(config.clonesDir)) : "";
-  const inside = (p: string, dir: string) => p === dir || p.startsWith(dir + "/") || dir.startsWith(p + "/");
-  if (!clones.startsWith("/") || clones.toLowerCase().includes(".hecate") || inside(clones, resolve(home())) || inside(clones, resolve(expand(config.projectsDir)))) {
-    throw new Error(`${file}: clonesDir must be a folder outside Hecate's home and the projects folder, with no .hecate in its path`);
+  // By real path: a link can't bring the clones folder (whose subfolders the runner removes, and which workers write)
+  // into his home folder's top, a private folder, a project or Hecate's home. Neither may hold the other.
+  const clones = typeof config.clonesDir === "string" && expand(config.clonesDir).startsWith("/") ? realThrough(expand(config.clonesDir)) : "";
+  const overlaps = (p: string, dir: string) => p === dir || p.startsWith(dir + "/") || dir.startsWith(p + "/");
+  const homes = [...new Set([homedir(), userHome()].map(realThrough))];
+  const closed = [
+    realThrough(home()),
+    realThrough(expand(config.projectsDir)),
+    ...[homedir(), userHome()].flatMap((h) => [join(h, ".hecate"), ...homePrivatePaths(h)]).map(realThrough),
+  ];
+  if (!clones.startsWith("/") || clones === "/" || clones.toLowerCase().includes(".hecate") || homes.some((h) => h.startsWith(clones + "/") || h === clones) || closed.some((c) => overlaps(clones, c))) {
+    throw new Error(`${file}: clonesDir must be a folder of its own outside Hecate's home, the projects folder and the private folders, not the home folder or above it, with no .hecate in its path`);
   }
   const push = config.push;
   if (typeof push.enabled !== "boolean" || ["keyFile", "keyId", "teamId", "topic"].some((k) => typeof (push as any)[k] !== "string")) {

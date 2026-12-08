@@ -6,7 +6,7 @@ import type { UpdateNote } from "./updates.ts";
 import { DEFAULTS, type ChatLimits } from "./config.ts";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, existsSync, linkSync, openSync, readdirSync, renameSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, linkSync, lstatSync, openSync, readdirSync, renameSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   CHAT_ENDS,
@@ -1133,20 +1133,29 @@ export class Store {
    * keeps one folder: a different one while it has a folder is refused, and so is one that lies in the project's own
    * folder (or holds it), where the chat's work would be his.
    */
-  setChatClone(id: string, workDir: string | null, branch: string | null): ProjectChat {
+  setChatClone(id: string, workDir: string | null, branch: string | null, place: (projectId: string, chatId: string) => string): ProjectChat {
     return this.tx(() => {
       const c = this.chat(id) ?? fail(404, "no such chat");
       if (c.inPlace) fail(409, "this chat works in the project's own folder");
       if (workDir === null) {
+        // Forgotten only once it is gone from the disk: a clone the hub no longer names would be one nothing removes.
+        if (c.workDir !== null && lstatSync(c.workDir, { throwIfNoEntry: false })) fail(409, "the chat's clone is still there: remove it first");
         this.db.prepare("UPDATE chats SET work_dir = NULL WHERE id = ?").run(id);
         return this.chat(id)!;
       }
+      // Exactly the chat's own place in the clones folder (by real path), spelled the same: nothing else.
+      let expected: string;
+      try {
+        expected = place(c.projectId, c.id);
+      } catch {
+        return fail(409, "this chat's project can't have a clone");
+      }
+      if (workDir !== expected) fail(409, "workDir must be the chat's own place in the clones folder");
+      if (branch !== null && branch !== `hecate/${c.id}`) fail(409, "branch must be hecate/<chat id>");
       if (c.workDir !== null && c.workDir !== workDir) fail(409, "the chat already has its folder");
       const project = this.project(c.projectId)!.path.replace(/\/+$/, "");
-      const dir = workDir.replace(/\/+$/, "");
-      if (!dir.startsWith("/") || dir.split("/").includes("..")) fail(400, "workDir must be an absolute path");
-      if (dir === project || dir.startsWith(project + "/") || project.startsWith(dir + "/")) fail(409, "a chat's folder can't lie in the project's own folder");
-      this.db.prepare("UPDATE chats SET work_dir = ?, branch = ? WHERE id = ?").run(dir, branch, id);
+      if (workDir === project || workDir.startsWith(project + "/") || project.startsWith(workDir + "/")) fail(409, "a chat's folder can't lie in the project's own folder");
+      this.db.prepare("UPDATE chats SET work_dir = ?, branch = ? WHERE id = ?").run(workDir, branch, id);
       return this.chat(id)!;
     });
   }

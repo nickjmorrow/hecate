@@ -6,7 +6,7 @@
 // .git (which the agent can write) is never read by git running outside the sandbox.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { SAFE_GIT, sandboxedExec } from "./check.ts";
 
@@ -87,6 +87,34 @@ export function cloneRepo(source: string, dest: string, branch: string, prepare?
     removeCopy(temp); // gone after the rename; what a failed try left otherwise
   }
   return dest;
+}
+
+/**
+ * Refuses (throws) unless a clone's git folder is its own: `.git` a real folder (not a link, not a `.git` file naming
+ * another repository's folder) that lies inside the clone, with no `commondir` or `info` leading elsewhere. The agent
+ * may write anything in its clone, `.git` included, so this is checked before every step the runner takes there
+ * outside the sandbox (his attachments' exclude line, reading the commit identity): a swapped `.git` would otherwise
+ * point those steps at his own repository or another clone.
+ */
+export function assertOwnGit(copy: string): void {
+  const top = real(copy);
+  const git = join(copy, ".git");
+  const st = lstatSync(git, { throwIfNoEntry: false });
+  if (!st?.isDirectory() || st.isSymbolicLink()) throw new Error("the copy's .git is not a folder of its own (replaced by a file or a link)");
+  const inside = (p: string) => {
+    const r = real(p);
+    return r.startsWith(top + "/");
+  };
+  if (!inside(git)) throw new Error("the copy's .git leads outside it");
+  if (lstatSync(join(git, "commondir"), { throwIfNoEntry: false })) throw new Error("the copy's .git names another git folder (commondir)");
+  const info = join(git, "info");
+  const ist = lstatSync(info, { throwIfNoEntry: false });
+  if (ist && (!ist.isDirectory() || !inside(info))) throw new Error("the copy's .git/info leads outside it");
+  const exclude = join(info, "exclude");
+  const est = lstatSync(exclude, { throwIfNoEntry: false });
+  if (est && !est.isFile()) throw new Error("the copy's .git/info/exclude is not a plain file");
+  const config = lstatSync(join(git, "config"), { throwIfNoEntry: false });
+  if (config && !config.isFile()) throw new Error("the copy's .git/config is not a plain file");
 }
 
 /** Temporary clones beside `dest` whose maker has exited (a runner killed mid-clone): removed, never one still being made. */

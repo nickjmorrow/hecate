@@ -6,15 +6,17 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { writeAttachments } from "../src/runner/attachments.ts";
+import { taskDiff } from "../src/runner/diff.ts";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
 import { chatBranch, chatCopyFor, nothingToLand, openClone, retireClone, sweepClones } from "../src/runner/chatclone.ts";
-import { runCheck } from "../src/runner/check.ts";
-import { cloneRepo } from "../src/runner/selfrepo.ts";
+import { changedFiles, commitTask, gitSummary, repoIdentity, runCheck, startPoint } from "../src/runner/check.ts";
+import { assertOwnGit, cloneRepo, workCopy } from "../src/runner/selfrepo.ts";
 import { Store } from "../src/hub/db.ts";
 import { DEFAULTS, loadConfig } from "../src/hub/config.ts";
 import { RULES } from "../src/shared/models.ts";
@@ -71,9 +73,9 @@ function snapshot(dir: string): Map<string, string> {
 }
 
 async function setup(name: string) {
-  const h = await startHub();
-  const p = project(name);
   const clonesDir = join(scratch, `clones-${name}`);
+  const h = await startHub({ clonesDir });
+  const p = project(name);
   const configDir = join(scratch, `claude-${name}`);
   mkdirSync(configDir, { recursive: true });
   const launch = () =>
@@ -252,9 +254,9 @@ test("a worker in one chat can't write into another chat's clone or into his pro
 });
 
 test("clones: a closed chat's goes once nothing can land, one with work stays until landing retires it, open ones stay, and a killed clone blocks nothing", async () => {
-  const h = await startHub();
-  const p = project("orchard");
   const root = join(scratch, "clones-orchard");
+  const h = await startHub({ clonesDir: root });
+  const p = project("orchard");
   const hub = new HubClient(h.url, RUNNER);
   const s = { clonesDir: root, privatePaths: [], hubPort: 1, log: () => {} };
   try {
@@ -333,6 +335,144 @@ test("clones: a closed chat's goes once nothing can land, one with work stays un
     assert.equal((await h.runner("PUT", `/v1/chats/${late.id}/clone`, { workDir: join(p.dir, "inside") })).status, 409);
     assert.equal((await h.app("PUT", `/v1/chats/${late.id}/clone`, { workDir: null })).status, 403);
     assert.deepEqual(snapshot(p.dir), before, "his folder is as it was");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a worker that swaps its clone's .git for a file naming his repository stops the next turn before Hecate writes anything through it", { timeout: 300_000 }, async () => {
+  const t = await setup("ember");
+  try {
+    const a = await t.chat("Bank the coals");
+    assert.equal((await t.ended(await t.task(a.id, "Warm up. STUB:quick Target: cwd"))).kind, "task_done");
+    const clone = chatCopyFor(t.clonesDir, "ember", a.id);
+    const before = snapshot(t.dir);
+    // What a worker can do in its own clone: move its .git away and leave a .git file pointing at his.
+    renameSync(join(clone, ".git"), join(clone, "old-git"));
+    writeFileSync(join(clone, ".git"), `gitdir: ${join(t.dir, ".git")}\n`);
+    const r = await t.h.app("POST", "/v1/projects/ember/tasks", { brief: "Read the notes. STUB:quick Target: cwd", chatId: a.id, attachments: [{ name: "notes.txt", type: "text/plain", data: Buffer.from("embers\n").toString("base64") }] });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const end = await t.ended(r.body.id);
+    assert.equal(end.kind, "task_failed");
+    assert.match(end.data.reason, /\.git/);
+    assert.deepEqual(snapshot(t.dir), before, "his folder, .git/info/exclude included, is as it was");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a copy's .git must be its own folder: a file, a link or a commondir naming another is refused, for chat clones and Hecate's own task clones", () => {
+  const p = project("forge");
+  const root = join(scratch, "clones-forge");
+  const a = openClone(root, { id: "forge", path: p.dir }, { id: "chat-a", workDir: null }).path;
+  const b = openClone(root, { id: "forge", path: p.dir }, { id: "chat-b", workDir: null }).path;
+  assert.doesNotThrow(() => assertOwnGit(a));
+  const swap = (to: () => void) => {
+    renameSync(join(a, ".git"), join(a, "kept-git"));
+    to();
+    try {
+      assert.throws(() => assertOwnGit(a), /\.git/);
+    } finally {
+      rmSync(join(a, ".git"), { recursive: true, force: true });
+      renameSync(join(a, "kept-git"), join(a, ".git"));
+    }
+  };
+  swap(() => writeFileSync(join(a, ".git"), `gitdir: ${join(b, ".git")}\n`));
+  swap(() => symlinkSync(join(p.dir, ".git"), join(a, ".git")));
+  writeFileSync(join(a, ".git", "commondir"), `${join(p.dir, ".git")}\n`);
+  assert.throws(() => assertOwnGit(a), /commondir/);
+  rmSync(join(a, ".git", "commondir"));
+  rmSync(join(a, ".git", "info"), { recursive: true, force: true });
+  symlinkSync(join(p.dir, ".git", "info"), join(a, ".git", "info"));
+  assert.throws(() => assertOwnGit(a), /info/);
+  // Hecate's own repo's task clones are held to the same rule.
+  const own = workCopy(p.dir, "cccccccc-task");
+  assert.doesNotThrow(() => assertOwnGit(own));
+  rmSync(join(own, ".git"), { recursive: true, force: true });
+  writeFileSync(join(own, ".git"), `gitdir: ${join(p.dir, ".git")}\n`);
+  assert.throws(() => assertOwnGit(own), /\.git/);
+});
+
+test("links planted in one clone, into another clone and his folder, change nothing outside it through the diff, the commit, the sweep or retiring it", async () => {
+  const root = join(scratch, "clones-mill");
+  const h = await startHub({ clonesDir: root });
+  const p = project("mill");
+  const hub = new HubClient(h.url, RUNNER);
+  const s = { clonesDir: root, privatePaths: [], hubPort: 1, log: () => {} };
+  try {
+    await h.app("PUT", "/v1/projects/mill", { name: "Mill", path: p.dir });
+    const make = async (title: string) => {
+      const c = (await h.app("POST", "/v1/projects/mill/chats", { kind: "build", title })).body;
+      const made = openClone(root, { id: "mill", path: p.dir }, c);
+      await hub.call("PUT", `/v1/chats/${c.id}/clone`, { workDir: made.path, branch: made.branch });
+      return { ...c, workDir: made.path as string };
+    };
+    const a = await make("Grind the wheat");
+    const b = await make("Sift the flour");
+    const his = snapshot(p.dir);
+    const other = snapshot(b.workDir);
+    const start = await startPoint(s, a.workDir);
+    symlinkSync(join(b.workDir, "README.md"), join(a.workDir, "to-other"));
+    symlinkSync(p.dir, join(a.workDir, "to-his"));
+    symlinkSync(join(p.dir, "README.md"), join(a.workDir, "his-readme"));
+    // His attachments' folder swapped for a link to his project: nothing is written through it.
+    symlinkSync(p.dir, join(a.workDir, ".hecate"));
+    assert.deepEqual(writeAttachments(a.workDir, "dddddddd-task", [{ name: "notes.txt", data: Buffer.from("x").toString("base64") }]), []);
+    rmSync(join(a.workDir, ".hecate"));
+    const changed = (await changedFiles(s, a.workDir, start))!;
+    assert.deepEqual(changed, ["his-readme", "to-his", "to-other"]);
+    assert.ok(await taskDiff(s, a.workDir, start.commit, changed, null));
+    assert.match(await gitSummary(s, a.workDir), /to-other/);
+    const made = await commitTask(s, a.workDir, changed, start.commit, "links", repoIdentity(a.workDir));
+    assert.ok(made.commit, made.problem);
+    assert.equal(execFileSync("git", ["-C", a.workDir, "ls-tree", "HEAD", "to-his"], { encoding: "utf8" }).split(" ")[0], "120000", "committed as a link, not followed");
+    // Closed with a commit of its own: the sweep keeps it; landing's hook removes it, and only it.
+    assert.equal((await h.app("POST", `/v1/chats/${a.id}/close`)).body.state, "closed");
+    await sweepClones(hub, s);
+    assert.equal(existsSync(a.workDir), true);
+    assert.equal(await retireClone(hub, root, a), true);
+    assert.equal(existsSync(a.workDir), false);
+    assert.deepEqual(snapshot(b.workDir), other, "the other clone is as it was");
+    assert.deepEqual(snapshot(p.dir), his, "his folder is as it was");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the hub records a chat's clone only at its own place in the clones folder, and forgets it only once it is gone", async () => {
+  const root = join(scratch, "clones-quay");
+  mkdirSync(root, { recursive: true });
+  const h = await startHub({ clonesDir: root });
+  const hub = new HubClient(h.url, RUNNER);
+  try {
+    const p = project("quay");
+    const q = project("pier");
+    await h.app("PUT", "/v1/projects/quay", { name: "Quay", path: p.dir });
+    await h.app("PUT", "/v1/projects/pier", { name: "Pier", path: q.dir });
+    const c = (await h.app("POST", "/v1/projects/quay/chats", { kind: "build", title: "Moor the boats" })).body;
+    const sibling = (await h.app("POST", "/v1/projects/quay/chats", { kind: "build", title: "Coil the ropes" })).body;
+    const place = join(root, "quay", c.id);
+    const put = (workDir: unknown, branch: string | null = `hecate/${c.id}`) => h.runner("PUT", `/v1/chats/${c.id}/clone`, { workDir, branch });
+    for (const bad of ["/etc", join(homedir(), ".ssh"), `${root}//quay/${c.id}`, `${root}/QUAY/${c.id}`, join(root, "pier", c.id), join(root, "quay", sibling.id), `${place}/`, join(root, "quay", c.id, ".."), join(p.dir, "inside"), "relative"]) {
+      const r = await put(bad);
+      assert.ok(r.status === 409 || r.status === 400, `${bad}: ${r.status}`);
+    }
+    assert.equal((await put(place, "hecate/main")).status, 409, "the chat's own branch only");
+    assert.equal((await put(place)).body.workDir, place);
+    // Forgotten only once the folder is gone: a clone nothing names would be one nothing removes.
+    mkdirSync(place, { recursive: true });
+    assert.equal((await put(null)).status, 409);
+    rmSync(place, { recursive: true });
+    assert.equal((await put(null)).body.workDir, null);
+    // Ids that would name other folders: refused where they are made, and by retireClone.
+    // (An escaped `..` is taken as a path step by the URL parser and reaches no route; a `\`, a `.` or a slash is refused.)
+    assert.equal((await h.app("PUT", "/v1/projects/%2E%2E", { name: "Up", path: q.dir })).status, 404);
+    for (const id of ["a%2Fb", "a%5Cb", "%2Ehidden", "Up"]) assert.equal((await h.app("PUT", `/v1/projects/${id}`, { name: "Bad", path: q.dir })).status, 400, id);
+    assert.deepEqual(h.store.projects().map((x) => x.id).sort(), ["pier", "quay"]);
+    assert.equal(await retireClone(hub, root, { id: "..", projectId: "quay", workDir: join(root, "quay", "..") }), false);
+    assert.equal(await retireClone(hub, root, { id: c.id, projectId: "..", workDir: join(root, "..", c.id) }), false);
+    assert.throws(() => chatCopyFor(root, "..", c.id), /can't name a folder/);
+    assert.equal(existsSync(root), true);
   } finally {
     await h.stop();
   }
@@ -426,10 +566,18 @@ test("clonesDir must lie outside Hecate's home and the projects folder, and neve
   process.env.HECATE_HOME = dir;
   try {
     const write = (v: unknown) => writeFileSync(join(dir, "config.json"), JSON.stringify({ clonesDir: v }));
-    for (const bad of [join(dir, "clones"), "/tmp/x/.hecate-clones", "~/Projects/clones", "relative/clones", 5]) {
-      write(bad);
-      assert.throws(() => loadConfig(), /clonesDir must be a folder outside/, String(bad));
+    // A link that leads into a private folder is judged by where it leads.
+    const home = homedir();
+    mkdirSync(join(home, ".ssh"), { recursive: true });
+    const link = join(dir, "to-ssh");
+    symlinkSync(join(home, ".ssh"), link);
+    const bad = [join(dir, "clones"), "/tmp/x/.hecate-clones", "~/Projects/clones", "~/Projects", "relative/clones", 5, "/", "~", dirname(home), "~/.ssh", "~/.ssh/clones", "~/.config/clones", "~/.hecate/clones", "~/Library/Keychains/clones", join(link, "clones")];
+    for (const b of bad) {
+      write(b);
+      assert.throws(() => loadConfig(), /clonesDir must be a folder of its own/, String(b));
     }
+    write("~/Library/Application Support/Hecate/clones");
+    assert.equal(loadConfig().clonesDir, "~/Library/Application Support/Hecate/clones");
     write(join(scratch, "elsewhere", "clones"));
     assert.equal(loadConfig().clonesDir, join(scratch, "elsewhere", "clones"));
   } finally {

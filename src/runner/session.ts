@@ -26,7 +26,7 @@ import { changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readC
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
-import { OWN_REPO, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
+import { OWN_REPO, assertOwnGit, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { chatBranch, cloneFence, openClone } from "./chatclone.ts";
 import { AUTO, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
 import { SECRETISH, refreshOwnerSetup } from "./setup-sync.ts";
@@ -836,6 +836,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       return;
     }
   }
+  /** In a copy (a chat's clone, or Hecate's own repo's task clone), throws unless its .git is still its own. */
+  const copyGitOwn = () => {
+    if (inClone || isSelf) assertOwnGit(project.path);
+  };
   // His MCP servers switched on for this project (none for a turn of his chat). Unknown when the hub can't say: none.
   const tools: ToolChoice[] = chat
     ? []
@@ -943,6 +947,15 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     // His attached files go into the project on every run (a resumed one finds them there); the task's own are named
     // in its first prompt, a message's when that message is handed over.
     const files = await fetchAttachments(hub, task.id).catch((e) => (s.log(`[${project.id}] could not fetch the task's files: ${e instanceof Error ? e.message : e}`), []));
+    // Writing them also adds .hecate/ to git's exclude file, outside the sandbox: in a copy, only into its own .git.
+    if (files.length) {
+      try {
+        copyGitOwn();
+      } catch (e) {
+        await hub.event({ ...base, kind: "task_failed", data: { reason: `Hecate stopped before writing into the copy: ${oneLine(String(e instanceof Error ? e.message : e))}` } });
+        return;
+      }
+    }
     const written = writeAttachments(project.path, task.id, files);
     const own = new Set(files.filter((f) => f.messageId === null).map((f) => f.name));
     const note = attachmentNote(written.filter((w) => own.has(w.name)).map((w) => w.path));
@@ -1306,6 +1319,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   async function withFiles(m: { id: string; text: string }): Promise<string> {
     try {
       const files = await fetchAttachments(hub, task.id, m.id);
+      if (files.length) copyGitOwn(); // refused: the message goes in without its files
       const note = attachmentNote(writeAttachments(project.path, task.id, files).map((w) => w.path));
       return note ? `${m.text}\n\n${note}` : m.text;
     } catch (e) {
@@ -1372,6 +1386,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   async function firstState(): Promise<TaskState> {
     const files = checkedBy ? readCheckFiles(project.path, checkedBy) : null;
     const start = await startPoint(s, project.path);
+    // The identity is read by git outside the sandbox: in a copy, only from its own .git.
+    if (start.commit !== null) copyGitOwn();
     return { start: { commit: start.commit, dirty: [...start.dirty], who: start.commit === null ? null : repoIdentity(project.path) }, checkFiles: toPairs(files), round: 0, park: null, interrupted: false, interrupts: 0 };
   }
 
