@@ -19,7 +19,7 @@ public struct BoardView: View {
         .scrollContentBackground(.hidden)
         .overlay {
             if store.board?.projects.isEmpty ?? false {
-                EmptyState("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
+                EmptyStateA("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
             } else if store.board == nil {
                 LoadingOrError()
             }
@@ -156,7 +156,7 @@ struct ProjectCardA: View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
                 DotA(color: LookA.color(project.state), live: project.state == .working || project.state == .checking)
-                Text(project.name).font(LookA.text(compact ? 13.5 : 14, .semibold)).foregroundStyle(LookA.ink).lineLimit(2).layoutPriority(1)
+                Text(project.name).lookAText(compact ? 13.5 : 14, .semibold, line: LookA.line(compact ? 13.5 : 14)).foregroundStyle(LookA.ink).lineLimit(2).layoutPriority(1)
             }
             Spacer(minLength: 10)
             if compact {
@@ -171,7 +171,7 @@ struct ProjectCardA: View {
     private func bodyLine(_ line: (label: String, text: String), extra: Text? = nil) -> some View {
         (Text(line.label).foregroundStyle(LookA.muted) + Text(" ") + Text(line.text).foregroundStyle(LookA.row)
             + (extra.map { Text(" · ").foregroundStyle(LookA.row) + $0 } ?? Text("")))
-            .font(LookA.text(compact ? 12.5 : 13)).lineSpacing(compact ? 3 : 4).lineLimit(3)
+            .lookAText(compact ? 12.5 : 13, line: compact ? 18 : 19).lineLimit(3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -192,8 +192,8 @@ struct ProjectCardA: View {
                 attention.font(LookA.text(12))
             } else {
                 HStack(spacing: 6) {
-                    if let liveWord { liveWord.font(LookA.text(12)); Text("·").font(LookA.text(12)).foregroundStyle(PageA.metaSep) }
-                    Text("Open chat →").font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                    if let liveWord { liveWord.font(LookA.text(12)); Text("·").lookAText(12, line: LookA.line(12)).foregroundStyle(PageA.metaSep) }
+                    Text("Open chat →").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
                 }
             }
             Spacer(minLength: 10)
@@ -220,11 +220,11 @@ struct GoalCardA: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             if compact {
-                Text(goal.title).font(LookA.text(13.5, .semibold)).foregroundStyle(LookA.ink)
+                Text(goal.title).lookAText(13.5, .semibold, line: LookA.line(13.5)).foregroundStyle(LookA.ink)
                 stats
             } else {
                 HStack(spacing: 12) {
-                    Text(goal.title).font(LookA.text(15, .semibold)).foregroundStyle(LookA.ink)
+                    Text(goal.title).lookAText(15, .semibold, line: LookA.line(15)).foregroundStyle(LookA.ink)
                     Spacer(minLength: 12)
                     stats
                 }
@@ -250,7 +250,7 @@ struct GoalCardA: View {
         let money = goal.budgetUsd.map { "\(Money.usd(goal.costUsd))\(compact ? " / " : " of ")\(Money.usd($0))" } ?? Money.usd(goal.costUsd)
         let line = Text("\(done) of \(goal.projects.count)\(compact ? "" : " projects") done")
             + sep + Text(money).font(LookA.mono(compact ? 11.5 : 12.5))
-        return (goal.progress.map { line + sep + Text("\(Int(($0 * 100).rounded()))%").fontWeight(.semibold).foregroundStyle(LookA.ink) } ?? line)
+        return (goal.progress.map { line + sep + Text("\(Int(($0 * 100).rounded()))%").font(LookA.text(compact ? 11.5 : 12.5, .semibold)).foregroundStyle(LookA.ink) } ?? line)
             .font(LookA.text(compact ? 11.5 : 12.5)).monospacedDigit().foregroundStyle(LookA.secondary)
     }
 }
@@ -260,8 +260,8 @@ struct LoadingOrError: View {
 
     var body: some View {
         if let error = store.lastError {
-            EmptyState("Can't reach the hub", systemImage: "wifi.slash", message: error) {
-                Button("Try again") { Task { await store.refresh() } }.buttonStyle(.secondary)
+            EmptyStateA("Can't reach the hub", systemImage: "wifi.slash", message: error) {
+                Button("Try again") { Task { await store.refresh() } }.buttonStyle(SmallButtonA(kind: .secondary))
             }
         } else {
             ProgressView()
@@ -279,7 +279,7 @@ struct ProjectDetailView: View {
             .screenSurface()
             .navigationTitle(store.project(projectID)?.name ?? projectID)
             .toolbar {
-                if let p = store.project(projectID) { ToolbarItem { Chip(p.state.label, tone: p.state.tone) } }
+                if let p = store.project(projectID) { ToolbarItem { PillA(text: p.state.label, tone: PageTone.of(p.state)) } }
             }
     }
 }
@@ -294,7 +294,7 @@ struct ProjectPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Look.sectionGap) {
             if let p = store.project(projectID) {
-                Text(subtitle(p)).textRole(.secondary).foregroundStyle(ThemeColor.dim)
+                Text(subtitle(p)).lookARole(.secondary).foregroundStyle(ThemeColor.dim)
 
                 HStack(alignment: .top, spacing: Look.cardGap) {
                     Tile(label: p.budgetUsd == nil ? "Cost" : "Cost of cap", value: Money.usd(p.costUsd),
@@ -305,9 +305,8 @@ struct ProjectPage: View {
 
                 if let v = p.verdict {
                     VStack(alignment: .leading, spacing: Space.s) {
-                        SectionLabel("Independent check")
-                        Notice(v.passed ? "Check passed" : "Check failed", message: "\u{201C}\(v.text)\u{201D}",
-                               tone: v.passed ? .done : .danger, systemImage: v.passed ? "checkmark.circle" : "xmark.circle")
+                        SectionHeadA(title: "Independent check")
+                        NoteA(title: v.passed ? "Check passed" : "Check failed", message: "\u{201C}\(v.text)\u{201D}", tone: v.passed ? .done : .failed)
                     }
                 }
             }
@@ -315,9 +314,9 @@ struct ProjectPage: View {
                 // The ship recipe: its commands, the privacy check and shipping on its own.
                 NavigationLink { ShipRecipePage(projectId: projectID) } label: {
                     HStack {
-                        Label("Ship recipe", systemImage: "shippingbox").textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
+                        Label("Ship recipe", systemImage: "shippingbox").lookARole(.callout, .medium).foregroundStyle(ThemeColor.text)
                         Spacer(minLength: Space.s)
-                        Image(systemName: "chevron.right").textRole(.fine).foregroundStyle(ThemeColor.dim)
+                        Image(systemName: "chevron.right").font(LookA.icon(11)).foregroundStyle(ThemeColor.dim)
                     }
                     .cardSurface(.compact)
                 }
@@ -325,7 +324,7 @@ struct ProjectPage: View {
             #endif
             if !events.isEmpty {
                 VStack(alignment: .leading, spacing: Space.s) {
-                    SectionLabel("Activity")
+                    SectionHeadA(title: "Activity")
                     VStack(spacing: 0) {
                         ForEach(events.reversed()) { e in
                             let line = EventText.line(e)
@@ -364,9 +363,9 @@ struct Tile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(label).textRole(.fine).foregroundStyle(ThemeColor.dim)
-            Text(value).textRole(.figureSmall).foregroundStyle(ThemeColor.text)
-            if let detail { Text(detail).textRole(.fine).foregroundStyle(ThemeColor.dim) }
+            Text(label).lookARole(.fine).foregroundStyle(ThemeColor.dim)
+            Text(value).lookARole(.figureSmall).monospacedDigit().foregroundStyle(ThemeColor.text)
+            if let detail { Text(detail).lookARole(.fine).foregroundStyle(ThemeColor.dim) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardSurface(.compact)

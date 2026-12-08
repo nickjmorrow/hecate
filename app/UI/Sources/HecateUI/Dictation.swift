@@ -229,7 +229,7 @@
                 }
             } label: {
                 Image(systemName: dictation.isActive ? "waveform" : "mic")
-                    .textRole(.callout, weight: .semibold)
+                    .lookARole(.callout, .semibold)
                     .symbolEffect(.variableColor.iterative, isActive: dictation.state == .listening)
                     .frame(width: Space.xl, height: Space.xl)
                     .foregroundStyle(dictation.isActive ? ThemeColor.accent : ThemeColor.dim)
@@ -321,11 +321,11 @@
 
         var body: some View {
             if dictation.state == .listening {
-                Label("Listening…", systemImage: "waveform").textRole(.fine).foregroundStyle(ThemeColor.accent)
+                Label("Listening…", systemImage: "waveform").lookARole(.fine).foregroundStyle(ThemeColor.accent)
             } else if let problem = dictation.problem {
-                Label(problem, systemImage: "mic.slash").textRole(.fine).foregroundStyle(ThemeColor.warning)
+                Label(problem, systemImage: "mic.slash").lookARole(.fine).foregroundStyle(ThemeColor.warning)
             } else if let notice = dictation.notice {
-                Label(notice, systemImage: "mic").textRole(.fine).foregroundStyle(ThemeColor.dim)
+                Label(notice, systemImage: "mic").lookARole(.fine).foregroundStyle(ThemeColor.dim)
             }
         }
     }

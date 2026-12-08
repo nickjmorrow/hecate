@@ -185,7 +185,7 @@
                 }
                 .overlay {
                     if store.board?.projects.isEmpty ?? false {
-                        EmptyState("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
+                        EmptyStateA("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
                     } else if store.board == nil {
                         LoadingOrError()
                     }
@@ -241,7 +241,7 @@
                 }
                     .overlay {
                         if store.inbox.isEmpty, store.answered.isEmpty, store.unseenUpdates.isEmpty, store.board != nil {
-                            EmptyState("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
+                            EmptyStateA("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
                         }
                     }
             }
@@ -287,7 +287,7 @@
                     if let spend = store.board?.spend {
                         HStack(spacing: 4) {
                             Text("All time")
-                            Text(Money.usd(spend.totalUsd)).font(LookA.mono(12)).fontWeight(.semibold).foregroundStyle(LookA.ink)
+                            Text(Money.usd(spend.totalUsd)).font(LookA.mono(12, .medium)).foregroundStyle(LookA.ink)
                         }
                     }
                 }

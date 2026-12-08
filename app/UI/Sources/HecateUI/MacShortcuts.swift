@@ -334,7 +334,7 @@
                 HStack {
                     Text("Keyboard shortcuts").font(LookA.text(15, .semibold)).foregroundStyle(LookA.ink)
                     Spacer()
-                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Done") { dismiss() }.font(LookA.text(13, .medium)).keyboardShortcut(.cancelAction)
                 }
                 .padding(.horizontal, 20).padding(.vertical, 14)
                 Rectangle().fill(LookA.rule).frame(height: 1)
