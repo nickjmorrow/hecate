@@ -24,7 +24,23 @@ function ownGit(dir: string, args: string[]): string {
   });
 }
 
-/** A commit's files: path → "<mode> <blob>" (submodule entries left out: nothing is checked out for them). */
+/**
+ * A plain file as it is in his folder's own commit (read through git's objects by Hecate's own git, never the working
+ * tree, a clone or a judged checkout), or null: no such commit, no such path, a link, a folder, over 1 MB or not text.
+ */
+export function ownerFile(folder: string, commit: string | null, rel: string): string | null {
+  if (!commit || !/^[0-9a-f]{40,64}$/.test(commit) || !rel || rel.startsWith("-") || rel.includes("\0")) return null;
+  try {
+    const m = ownGit(folder, ["ls-tree", "-z", "--full-tree", commit, "--", rel]).match(/^(\d{6}) blob ([0-9a-f]{40,64})\t([\s\S]+?)\0?$/);
+    if (!m || m[3] !== rel || (m[1] !== "100644" && m[1] !== "100755")) return null;
+    if (Number(ownGit(folder, ["cat-file", "-s", m[2]]).trim()) > 1 << 20) return null;
+    return ownGit(folder, ["cat-file", "blob", m[2]]);
+  } catch {
+    return null;
+  }
+}
+
+/** A commit's files: path → "<mode> <blob>"(submodule entries left out: nothing is checked out for them). */
 export type JudgedTree = Map<string, string>;
 
 /** The frozen commit's tree, read by Hecate's own git in the judged checkout right after making it. */

@@ -21,7 +21,7 @@ import {
 import { DONE_CHECK_TRIES, type GitStep, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { joinReasons } from "../shared/sentences.ts";
 import { commitDiff, taskDiff } from "./diff.ts";
-import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, type DependencySetup, type JudgedTree } from "./judged.ts";
+import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, ownerFile, type DependencySetup, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
 import { changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, splitCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
@@ -833,9 +833,14 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   let fence: string[] = [];
   const projectChat = task.chatId ? await hub.call<ProjectChat>("GET", `/v1/chats/${encodeURIComponent(task.chatId)}`) : null;
   const inClone = !!projectChat && !projectChat.inPlace;
+  // His folder's commit the chat stands on: what a check names is read as it is there (git objects), never from the
+  // agent's own files, so nothing the agent adds can change what part of a check is left out.
+  let ownerBase: string | null = projectChat?.baseCommit ?? null;
+  const splitOwn = (command: string) => splitCheck(command, (rel) => ownerFile(listed.path, ownerBase, rel));
   if (inClone) {
     try {
       const made = openClone(s.clonesDir, listed, projectChat!);
+      ownerBase = ownerBase ?? made.base?.commit ?? null;
       if (projectChat!.workDir !== made.path || projectChat!.branch !== made.branch || (made.base && !projectChat!.baseCommit)) {
         await hub.call("PUT", `/v1/chats/${encodeURIComponent(projectChat!.id)}/clone`, { workDir: made.path, branch: made.branch, ...(made.base ? { base: made.base } : {}) });
       }
@@ -1320,7 +1325,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           return;
         }
         if (at === null) return;
-        const split = inClone ? splitCheck(task.spec.acceptance, at) : { run: task.spec.acceptance, cannotRun: null };
+        const split = inClone ? splitOwn(task.spec.acceptance) : { run: task.spec.acceptance, cannotRun: null };
         if (split.cannotRun) notRun.push(split.cannotRun);
         const acc = split.run ? await runCheck({ command: split.run, projectPath: at, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone }) : null;
         if (acc) result.checks.push({ name: "acceptance", command: task.spec.acceptance, ok: acc.ok, output: acc.text, ...(acc.ms === undefined ? {} : { ms: acc.ms }) });
@@ -1550,7 +1555,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       await saveBaseline(baseline.files);
     }
     if (!project.checkCommand) return null;
-    const split = inClone ? splitCheck(project.checkCommand, dir) : { run: project.checkCommand, cannotRun: null };
+    const split = inClone ? splitOwn(project.checkCommand) : { run: project.checkCommand, cannotRun: null };
     if (split.cannotRun) notRun.push(split.cannotRun);
     if (!split.run) return null;
     return runCheck({ command: split.run, projectPath: dir, privatePaths: s.privatePaths, hubPort: s.hubPort, signal: abort.signal, sweep: inClone });
@@ -1611,7 +1616,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     for (const command of [project.checkCommand, task.spec?.acceptance]) {
       if (!command) continue;
       // What can't run in a chat's sandbox is left to the hold; the worker isn't sent back for it.
-      const run = inClone ? splitCheck(command, project.path).run : command;
+      const run = inClone ? splitOwn(command).run : command;
       if (!run) continue;
       // A long check is not the agent going quiet.
       const alive = setInterval(() => (lastSign = Date.now()), 5_000);

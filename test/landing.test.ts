@@ -14,7 +14,7 @@ import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { cloneRepo, assertOwnGit } from "../src/runner/selfrepo.ts";
 import { forbidden, landChat, landingTick, settle } from "../src/runner/landfolder.ts";
 import { checkCopy, hecateCommit, pinToRecorded } from "../src/runner/landing.ts";
-import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, validCheckFile } from "../src/runner/judged.ts";
+import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, ownerFile, validCheckFile } from "../src/runner/judged.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
 import { gitIn, runCheck, sandboxedExec, splitCheck } from "../src/runner/check.ts";
 import { removeCopy } from "../src/runner/selfrepo.ts";
@@ -1575,6 +1575,7 @@ test("dependencies count as changed when a lockfile or package.json's dependency
 // commit. Which part of a check can't run is decided from the command and the files it names, never by running it.
 const HOLD = "Ready to land, check cannot run here yet";
 const SWIFT_WHY = "builds Swift, which can't run inside the check's sandbox yet";
+const NONE = `none of this project's check ran: it ${SWIFT_WHY}`;
 
 /** A project with a made-up Package.swift and the given check command (nothing here ever builds it). */
 async function swiftProject(name: string, checkCommand: string, opts: { check?: boolean } = {}) {
@@ -1585,7 +1586,11 @@ async function swiftProject(name: string, checkCommand: string, opts: { check?: 
   assert.equal((await t.h.app("PUT", `/v1/projects/${name}`, { name: `Demo ${name}`, path: t.dir, checkCommand })).status, 200);
   const readyOf = (id: string) => (t.h.store.db.prepare("SELECT ready_commit FROM chats WHERE id = ?").get(id) as { ready_commit: string }).ready_commit;
   const isHeld = (c: any) => c.state === "open" && !!c.landNote?.startsWith(HOLD);
-  const ok = (id: string, commit?: string) => t.h.app("POST", `/v1/chats/${id}/land-ok`, commit === undefined ? {} : { commit });
+  // His OK names the commit and the turn he was shown (the held view's); `task` overrides, to send a stale one.
+  const ok = async (id: string, commit?: string, task?: string) => {
+    const shown = (await t.h.app("GET", `/v1/chats/${id}/held`)).body.unrun;
+    return t.h.app("POST", `/v1/chats/${id}/land-ok`, commit === undefined ? {} : { commit, ...(task ?? shown?.task ? { task: task ?? shown.task } : {}) });
+  };
   return { ...t, readyOf, isHeld, ok };
 }
 
@@ -1595,19 +1600,216 @@ test("what of a check can't run in the sandbox is decided from the command and t
   writeFileSync(join(dir, "scripts", "builds.sh"), "set -e\nnpm test\nswift build\n");
   writeFileSync(join(dir, "scripts", "plain.sh"), "set -e\nnpm test\n");
   writeFileSync(join(dir, "scripts", "gen.swift"), "print(1)\n");
-  const split = (c: string) => splitCheck(c, dir);
+  writeFileSync(join(dir, "scripts", "comment.sh"), "# not swift at all\nnpm test # swift test\n");
+  // His version of the project: only what is here is ever read for a name in the command.
+  const his = (rel: string) => (existsSync(join(dir, rel)) && lstatSync(join(dir, rel)).isFile() ? readFileSync(join(dir, rel), "utf8") : null);
+  const split = (c: string) => splitCheck(c, his);
   assert.deepEqual(split("npm test"), { run: "npm test", cannotRun: null });
   assert.deepEqual(split("make test"), { run: "make test", cannotRun: null }, "a kind it doesn't know is run (and fails if it fails)");
   assert.deepEqual(split("sh scripts/plain.sh && echo done"), { run: "sh scripts/plain.sh && echo done", cannotRun: null });
-  assert.deepEqual(split("swift test"), { run: null, cannotRun: `this project's check ${SWIFT_WHY}` });
-  assert.deepEqual(split("xcodebuild -scheme Lantern test"), { run: null, cannotRun: `this project's check ${SWIFT_WHY}` });
+  assert.deepEqual(split("swift test"), { run: null, cannotRun: NONE });
+  assert.deepEqual(split("xcodebuild -scheme Lantern test"), { run: null, cannotRun: NONE });
   assert.deepEqual(split("npm test && swift test"), { run: "npm test", cannotRun: `part of this project's check (swift test) ${SWIFT_WHY}` });
   assert.deepEqual(split("npm test; ./scripts/gen.swift"), { run: "npm test", cannotRun: `part of this project's check (./scripts/gen.swift) ${SWIFT_WHY}` });
   assert.deepEqual(split("npm test\nswift build"), { run: "npm test", cannotRun: `part of this project's check (swift build) ${SWIFT_WHY}` });
-  assert.deepEqual(split("sh scripts/builds.sh"), { run: null, cannotRun: `this project's check ${SWIFT_WHY}` }, "a script that builds Swift");
+  assert.deepEqual(split("sh scripts/builds.sh"), { run: null, cannotRun: NONE }, "a script that builds Swift");
   assert.deepEqual(split("sh scripts/plain.sh && sh scripts/builds.sh"), { run: "sh scripts/plain.sh", cannotRun: `part of this project's check (sh scripts/builds.sh) ${SWIFT_WHY}` });
-  assert.deepEqual(split("npm test | tee out && swift test"), { run: null, cannotRun: `this project's check ${SWIFT_WHY}` }, "a command it can't take apart stays whole");
-  assert.deepEqual(split("sh -c 'npm test && swift test'"), { run: null, cannotRun: `this project's check ${SWIFT_WHY}` });
+  assert.deepEqual(split("npm test | tee out && swift test"), { run: null, cannotRun: NONE }, "a command it can't take apart stays whole");
+  const same = (c: string) => assert.deepEqual(split(c), { run: c, cannotRun: null }, c);
+  // A Swift tool counts only in command position: never an argument, a quoted string or a comment.
+  same("sh -c 'npm test && swift test'");
+  same("npm test -- --grep 'swift'");
+  same(`echo "a && swift" && npm test`);
+  same("sh scripts/comment.sh");
+  same("npm test # swift test");
+  same("git log --oneline swift");
+  assert.deepEqual(split("npm test || swift test"), { run: null, cannotRun: NONE }, "whole, and none of it ran");
+  assert.deepEqual(split("FOO=1 swift test"), { run: null, cannotRun: NONE });
+  assert.deepEqual(split("env -i FOO=1 time swift test"), { run: null, cannotRun: NONE });
+  assert.deepEqual(split("xcrun swift build"), { run: null, cannotRun: NONE });
+  assert.deepEqual(split("cd app && swift build"), { run: null, cannotRun: NONE }, "a cd belongs to the part after it: no lone cd runs");
+  assert.deepEqual(split("cd app && npm test && swift test"), { run: "cd app && npm test", cannotRun: `part of this project's check (swift test) ${SWIFT_WHY}` });
+  // Separators are kept as they were.
+  assert.equal(split("npm test ; swift test ; echo done").run, "npm test ; echo done");
+  assert.equal(split("npm test && swift test ; echo done").run, "npm test ; echo done");
+  assert.equal(split("echo a ; echo b && swift test && echo c").run, "echo a ; echo b && echo c");
+  assert.equal(split("npm test\nswift build\necho done").run, "npm test\necho done");
+  // A script that builds Swift keeps its whole part out, with none of the check run when it is all there is.
+  assert.deepEqual(split("sh scripts/builds.sh && echo done"), { run: "echo done", cannotRun: `part of this project's check (sh scripts/builds.sh) ${SWIFT_WHY}` });
+});
+
+test("what a check names is read from his version only: a file the agent adds named after a word of the command (npm, make, cargo, go, pytest) can't make any part of the check 'cannot run'; links and working-tree edits are never read", () => {
+  const nothing = () => null;
+  for (const c of ["npm test", "make test", "cargo test", "pytest", "go test ./..."]) assert.deepEqual(splitCheck(c, nothing), { run: c, cannotRun: null }, c);
+  assert.deepEqual(splitCheck("npm test && swift test", nothing), { run: "npm test", cannotRun: `part of this project's check (swift test) ${SWIFT_WHY}` }, "a planted npm can't drop the Node part");
+  assert.equal(splitCheck("swift test", nothing).run, null, "a Swift check is still left out whole");
+  // His version is his folder's commit, read through git's objects.
+  const repo = join(scratch, "owner-file");
+  mkdirSync(join(repo, "scripts"), { recursive: true });
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: repo, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main");
+  g("config", "user.name", "Lantern Owner");
+  g("config", "user.email", "owner@example.com");
+  writeFileSync(join(repo, "scripts", "build.sh"), "swift build\n");
+  writeFileSync(join(repo, "scripts", "run.sh"), "echo hi\n");
+  chmodSync(join(repo, "scripts", "run.sh"), 0o755);
+  symlinkSync("scripts/build.sh", join(repo, "linked.sh"));
+  g("add", "-A");
+  g("commit", "-qm", "start");
+  const head = g("rev-parse", "HEAD");
+  writeFileSync(join(repo, "npm"), "swift\n"); // new in the working tree only
+  writeFileSync(join(repo, "scripts", "build.sh"), "echo no longer\n"); // edited in the working tree only
+  writeFileSync(join(repo, "scripts", "run.sh"), "swift test\n");
+  assert.equal(ownerFile(repo, head, "scripts/build.sh"), "swift build\n", "the committed content, not the working tree's");
+  assert.equal(ownerFile(repo, head, "scripts/run.sh"), "echo hi\n");
+  assert.equal(ownerFile(repo, head, "npm"), null, "a file that isn't in his commit");
+  assert.equal(ownerFile(repo, head, "linked.sh"), null, "a link is never read through");
+  assert.equal(ownerFile(repo, head, "scripts"), null, "a folder");
+  assert.equal(ownerFile(repo, head, "../x"), null);
+  assert.equal(ownerFile(repo, null, "scripts/build.sh"), null, "no commit");
+  assert.equal(splitCheck("sh scripts/build.sh", (r) => ownerFile(repo, head, r)).run, null, "his script that builds Swift is still left out");
+  assert.equal(splitCheck("sh linked.sh", (r) => ownerFile(repo, head, r)).cannotRun, null);
+});
+
+test("an agent's planted file named after the check's own command ('sh') can't hide a failing runnable check: the check runs, the work is sent back, nothing is held", { timeout: 600_000 }, async () => {
+  const t = await setup("planted");
+  try {
+    mkdirSync(join(t.dir, "scripts"), { recursive: true });
+    writeFileSync(join(t.dir, "scripts", "guard.sh"), "test ! -f sh\n");
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a guard");
+    assert.equal((await t.h.app("PUT", "/v1/projects/planted", { name: "Demo planted", path: t.dir, checkCommand: "sh scripts/guard.sh" })).status, 200);
+    const c = await t.chat("Plant a file");
+    // The turn writes a root file called "sh" that says swift.
+    const task = await t.build(c.id, "swift", "sh");
+    await until(async () => (await t.events()).find((e) => e.taskId === task && e.kind === "task_failed"), 300_000);
+    const ev = await t.events();
+    assert.match(ev.find((e) => e.taskId === task && e.kind === "task_sent_back")?.data.reason ?? "", /The project's check \(sh scripts\/guard\.sh\) failed/);
+    // The check as the worker tries to finish (in its own copy, where the planted file is) classified from his files too.
+    assert.ok(ev.some((e) => e.taskId === task && e.kind === "agent_nudged" && /The check fails/.test(e.data.text)), "the done-check ran and turned the worker back");
+    const now = await t.chatNow(c.id);
+    assert.equal(now.state, "open");
+    assert.ok(!now.landNote?.startsWith(HOLD), "not held");
+    assert.equal((await t.h.app("GET", "/v1/inbox")).body.some((i: any) => i.group === `land:${c.id}`), false);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a landing of an OK'd unrun commit cut short is settled after a restart (settle first, then the guard) and lands exactly the commit he OK'd; a chat nobody OK'd is untouched through it", { timeout: 600_000 }, async () => {
+  const t = await swiftProject("swiftsettle", "swift test");
+  try {
+    const a = await t.chat("OK'd");
+    const b = await t.chat("Not OK'd");
+    await t.build(a.id, "A", "a.md");
+    await t.build(b.id, "B", "b.md");
+    await t.waitChat(a.id, t.isHeld, 300_000);
+    await t.waitChat(b.id, t.isHeld, 300_000);
+    t.setBusy("held by the test");
+    assert.equal((await t.ok(a.id, t.readyOf(a.id))).status, 200);
+    await t.stopRunner();
+    t.setBusy(null);
+    await new Promise((r) => setTimeout(r, 400));
+    // As the runner would: claim it, make the merge commit, journal it, move his branch, and stop before the files.
+    const { job } = (await t.h.runner("POST", "/v1/landings/claim", {})).body;
+    assert.equal(job.chatId, a.id, "the chat nobody OK'd isn't handed out");
+    assert.ok(job.landOk.includes(job.unrunDigest));
+    const before = t.git("rev-parse", "HEAD");
+    t.git("fetch", "-q", "--no-write-fetch-head", job.workDir, "HEAD");
+    const merge = t.git("commit-tree", t.git("merge-tree", "--write-tree", before, job.readyCommit), "-p", before, "-p", job.readyCommit, "-m", "Land: OK'd");
+    assert.equal((await t.h.runner("POST", `/v1/chats/${a.id}/landing`, { outcome: "begin", before, merge, branch: "main", touched: ["a.md"], claim: job.claim })).status, 200);
+    t.git("update-ref", "refs/heads/main", merge, before);
+    t.startRunner();
+    await t.waitState(a.id, ["landed"], 300_000);
+    assert.deepEqual(parents(t.git, t.git("rev-parse", "HEAD")), [before, job.readyCommit]);
+    assert.equal(t.git("rev-parse", "HEAD"), merge);
+    assert.equal(readFileSync(join(t.dir, "a.md"), "utf8"), "Hello from Hecate\nA\n");
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.ok(t.isHeld(await t.chatNow(b.id)), "still held");
+    assert.equal(existsSync(join(t.dir, "b.md")), false);
+    assert.equal(t.git("rev-list", "--count", `${before}..HEAD`, "--merges"), "1");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a planted root file named test that says swift can't turn a failing npm test into a hold", { timeout: 600_000 }, async () => {
+  const t = await setup("plantednpm");
+  try {
+    writeFileSync(join(t.dir, "package.json"), '{"name":"lantern","scripts":{"test":"test ! -f test"}}\n');
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a package");
+    assert.equal((await t.h.app("PUT", "/v1/projects/plantednpm", { name: "Demo plantednpm", path: t.dir, checkCommand: "npm test" })).status, 200);
+    const c = await t.chat("Plant test");
+    const task = await t.build(c.id, "# swift", "test");
+    await until(async () => (await t.events()).find((e) => e.taskId === task && e.kind === "task_failed"), 300_000);
+    const ev = await t.events();
+    assert.match(ev.find((e) => e.taskId === task && e.kind === "task_sent_back")?.data.reason ?? "", /The project's check \(npm test\) failed/);
+    assert.ok(!(await t.chatNow(c.id)).landNote?.startsWith(HOLD));
+    assert.equal((await t.h.app("GET", "/v1/inbox")).body.some((i: any) => i.group === `land:${c.id}`), false);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("nothing in the chat's clone influences the split: the command is the one the hub holds, and a planted file in the clone (named after a word of it, in a mixed check too) changes nothing", { timeout: 600_000 }, async () => {
+  const t = await swiftProject("plantedmixed", "sh scripts/guard.sh && swift test");
+  try {
+    mkdirSync(join(t.dir, "scripts"), { recursive: true });
+    writeFileSync(join(t.dir, "scripts", "guard.sh"), "test ! -f sh\n");
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a guard");
+    const c = await t.chat("Plant in a mixed check");
+    const task = await t.build(c.id, "swift", "sh");
+    await until(async () => (await t.events()).find((e) => e.taskId === task && e.kind === "task_failed"), 300_000);
+    const ev = await t.events();
+    // The Node-like part ran (and failed on the planted file), so it was sent back: the planted file dropped nothing.
+    assert.match(ev.find((e) => e.taskId === task && e.kind === "task_sent_back")?.data.reason ?? "", /The project's check \(sh scripts\/guard\.sh\) failed/);
+    assert.ok(!(await t.chatNow(c.id)).landNote?.startsWith(HOLD));
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a commit's 'cannot run' is sticky: a later turn that changes nothing doesn't clear it, and only a changed check command that fully runs does; the hub hands out nothing without his OK; his answer in the inbox lands the commit the question named", { timeout: 600_000 }, async () => {
+  const t = await swiftProject("swiftsticky", "swift test");
+  try {
+    const a = await t.chat("Sticky");
+    await t.build(a.id, "A", "a.md");
+    await t.waitChat(a.id, t.isHeld, 300_000);
+    const c1 = t.readyOf(a.id);
+    const unrunOf = () => (t.h.store.db.prepare("SELECT unrun FROM chat_commits WHERE chat_id = ? AND commit_id = ?").get(a.id, c1) as { unrun: string | null }).unrun;
+    assert.ok(unrunOf());
+    const turn1 = (await t.h.app("GET", `/v1/chats/${a.id}/held`)).body.unrun.task;
+    // His OK of this hold, and then a turn that changes nothing (the file already says this): judged again by the same
+    // check, still unrun, and held again: a new turn voids the OK even though the commit is the same.
+    t.setBusy("held by the test");
+    assert.equal((await t.ok(a.id, c1)).status, 200);
+    await t.build(a.id, "A", "a.md");
+    await until(async () => ((await t.events()).filter((e) => e.kind === "task_done").length >= 2 ? true : null), 300_000);
+    await t.waitChat(a.id, t.isHeld, 60_000);
+    assert.equal(t.readyOf(a.id), c1);
+    assert.ok(unrunOf(), "not cleared");
+    const turn2 = (await t.h.app("GET", `/v1/chats/${a.id}/held`)).body.unrun.task;
+    assert.notEqual(turn2, turn1);
+    assert.equal((await t.ok(a.id, c1, turn1)).status, 409, "the OK of the earlier turn's hold is void");
+    // A new turn that fails voids it too: the chat is held again.
+    assert.equal((await t.ok(a.id, c1)).status, 200);
+    assert.equal((await t.chatNow(a.id)).state, "ready");
+    const failing = await t.build(a.id, "X", "GREETING.md", "", "ln -sf nothing.md GREETING.md");
+    await until(async () => (await t.events()).find((e) => e.taskId === failing && e.kind === "task_failed"), 300_000);
+    await t.waitChat(a.id, t.isHeld, 60_000);
+    assert.equal(t.readyOf(a.id), c1);
+    // The question names the commit and the turn; answering it lands exactly that commit.
+    const ask = (await t.h.app("GET", "/v1/inbox")).body.find((i: any) => i.group === `land:${a.id}` && i.status === "open");
+    assert.equal(ask.command, `unrun:${c1}:${turn2}`);
+    t.setBusy(null);
+    assert.equal((await t.h.app("POST", `/v1/inbox/${ask.id}/answer`, { answer: "Land it" })).status, 200);
+    await t.waitState(a.id, ["landed"], 300_000);
+    assert.equal(parents(t.git, t.git("rev-parse", "HEAD"))[1], c1);
+  } finally {
+    await t.stop();
+  }
 });
 
 test("a Swift-only project's chat ends held with the reason, its folder byte for byte unchanged; his OK binds to the commit he was shown, so an OK for an older commit is refused after a new turn; a restart or a chat made ready by mistake never lands it; his OK of the commit lands exactly it as a --no-ff merge", { timeout: 900_000 }, async () => {
@@ -1618,7 +1820,7 @@ test("a Swift-only project's chat ends held with the reason, its folder byte for
     const a = await t.chat("Hold for Swift");
     const task = await t.build(a.id, "A", "a.md");
     const held = await t.waitChat(a.id, t.isHeld, 300_000);
-    assert.equal(held.landNote, `${HOLD}: this project's check ${SWIFT_WHY}`);
+    assert.equal(held.landNote, `${HOLD}: ${NONE}`);
     const c1 = t.readyOf(a.id);
     // Judged without a check to run, but the verifier read the diff, and the check's result says nothing ran.
     const ev = await t.events();
@@ -1627,7 +1829,11 @@ test("a Swift-only project's chat ends held with the reason, its folder byte for
     const ask = (await t.h.app("GET", "/v1/inbox")).body.find((i: any) => i.group === `land:${a.id}` && i.status === "open");
     assert.match(ask.title, /its check can't run here yet/);
     assert.ok(ask.options.some((o: any) => o.label === "Land it"));
-    assert.deepEqual((await t.h.app("GET", `/v1/chats/${a.id}/held`)).body, { files: [], unrun: { commit: c1, reason: `this project's check ${SWIFT_WHY}` } });
+    const turn1 = (await t.h.app("GET", `/v1/chats/${a.id}/held`)).body.unrun.task;
+    assert.equal(turn1, task);
+    assert.deepEqual((await t.h.app("GET", `/v1/chats/${a.id}/held`)).body, { files: [], unrun: { commit: c1, task, reason: NONE } });
+    assert.match(ask.detail, /Nothing of the check ran/);
+    assert.doesNotMatch(ask.detail, /could run passed/);
     await new Promise((r) => setTimeout(r, 1500));
     assert.equal(t.git("rev-parse", "HEAD"), start);
     assert.equal(t.git("status", "--porcelain"), "");
@@ -1658,8 +1864,20 @@ test("a Swift-only project's chat ends held with the reason, its folder byte for
     t.h.store.db.prepare("UPDATE chats SET state = 'ready' WHERE id = ?").run(a.id);
     t.setBusy(null);
     const settings = { ...SANDBOX, hubPort: Number(new URL(t.h.url).port), clonesDir: t.clonesDir, log: () => {} };
-    assert.equal(await landingTick(new HubClient(t.h.url, RUNNER), settings, null), "held");
+    // The hub doesn't hand it out (it holds it again itself)...
+    assert.equal(await landingTick(new HubClient(t.h.url, RUNNER), settings, null), null);
     assert.ok(t.isHeld(await t.chatNow(a.id)));
+    // ...and the runner holds a job it is somehow given without his OK, before anything is begun; the hub refuses a begin.
+    const digest = `unrun:${c2}:${(await t.h.app("GET", `/v1/chats/${a.id}/held`)).body.unrun.task}`;
+    t.h.store.db.prepare("UPDATE chats SET state = 'ready', land_ok = ? WHERE id = ?").run(JSON.stringify({ asked: [], ok: [digest] }), a.id);
+    const hub = new HubClient(t.h.url, RUNNER);
+    const { job } = await hub.call<{ job: any }>("POST", "/v1/landings/claim", { ownRepo: null });
+    assert.equal(job.chatId, a.id);
+    assert.equal(await landChat(hub, { ...job, landOk: [] }, settings), "held");
+    assert.ok(t.isHeld(await t.chatNow(a.id)));
+    t.h.store.db.prepare("UPDATE chats SET state = 'landing', land_claim = 'x', land_ok = ? WHERE id = ?").run(JSON.stringify({ asked: [], ok: [] }), a.id);
+    await assert.rejects(hub.call("POST", `/v1/chats/${a.id}/landing`, { outcome: "begin", claim: "x", before: start, merge: start, branch: "main", touched: [] }), /409|no OK/);
+    t.h.store.db.prepare("UPDATE chats SET state = 'open', land_claim = NULL, land_ok = ? WHERE id = ?").run(JSON.stringify({ asked: [digest], ok: [] }), a.id);
     assert.equal(t.git("rev-parse", "HEAD"), start);
     assert.deepEqual(snapshot(t.dir), folder);
     assert.equal(t.h.store.db.prepare("SELECT land_before FROM chats WHERE id = ?").get(a.id)?.land_before, null, "nothing was begun");

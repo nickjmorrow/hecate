@@ -294,51 +294,10 @@ export function killEscapees(dirs: string[]): number {
   return killed;
 }
 
-/** Programs that build Swift: SwiftPM and xcodebuild need writes to shared temp and cache folders the check's sandbox refuses. */
-const SWIFT_TOOLS = new Set(["swift", "swiftc", "swift-build", "swift-test", "swift-package", "xcodebuild", "xcrun", "xcodegen"]);
-const SWIFT_WHY = "builds Swift, which can't run inside the check's sandbox yet";
+export { splitCheck } from "./splitcheck.ts";
 
-/** Whether some word of the text (a command, or a script it names) is a Swift tool or a .swift file. */
-const mentionsSwift = (text: string): boolean =>
-  text
-    .split(/[\s;&|()<>'"`$={}]+/)
-    .some((w) => {
-      const base = w.slice(w.lastIndexOf("/") + 1);
-      return SWIFT_TOOLS.has(base) || base.endsWith(".swift");
-    });
-
-/**
- * What of a check command can run in the sandbox, decided from the command and the files it names, never by running
- * it. A command made only of `&&`, `;` and line breaks is taken apart; each part that builds Swift (a Swift tool, a
- * .swift file, or a script in the project that names one) is left out, and the rest runs, joined by `&&`. Anything
- * else (pipes, subshells, `||`) stays whole: it is left out if any word of it builds Swift. `cannotRun` is why, in one
- * line, when anything was left out.
- */
-export function splitCheck(command: string, projectPath: string): { run: string | null; cannotRun: string | null } {
-  const quoted = /'[^']*'|"[^"]*"/g;
-  const compound = /[|&`(){}]|<</.test(command.replace(quoted, "").replace(/&&/g, " ")) || (command.match(quoted) ?? []).some((q) => /[;&\n]/.test(q));
-  const parts = compound ? [command] : command.split(/&&|;|\n/).map((p) => p.trim()).filter(Boolean);
-  const blocked = (part: string) => {
-    if (mentionsSwift(part)) return true;
-    if (compound) return false;
-    return namedFiles(projectPath, part).some((f) => {
-      try {
-        const st = statSync(join(projectPath, f));
-        return st.size <= 1 << 20 && mentionsSwift(readFileSync(join(projectPath, f), "utf8"));
-      } catch {
-        return false;
-      }
-    });
-  };
-  const left = parts.filter(blocked);
-  if (!left.length) return { run: command, cannotRun: null };
-  const rest = parts.filter((p) => !left.includes(p));
-  const what = rest.length ? `part of this project's check (${left.join("; ").slice(0, 100)}) ${SWIFT_WHY}` : `this project's check ${SWIFT_WHY}`;
-  return { run: rest.length ? rest.join(" && ") : null, cannotRun: what };
-}
-
-/** What his OK for a chat whose check couldn't fully run is bound to: exactly this commit. */
-export const unrunDigest = (commit: string) => `unrun:${commit}`;
+/** What his OK for a chat whose check couldn't fully run is bound to: exactly this commit, as the turn that held it judged it. */
+export const unrunDigest = (commit: string, task: string) => `unrun:${commit}:${task}`;
 
 export interface CheckRun {
   ok: boolean;
