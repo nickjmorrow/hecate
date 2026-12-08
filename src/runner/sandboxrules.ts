@@ -67,6 +67,11 @@ export function serviceRules(): string {
     "(deny appleevent-send)",
     "(deny lsopen)",
     "(deny job-creation)",
+    // Other processes' arguments and environment (sysctl KERN_PROCARGS2, what `ps -E` reads); a process's own stay readable.
+    // Both denies are needed: either alone leaves the read open (checked by probe). The allow keeps what shares the sandbox.
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    "(deny process-info-pidinfo)",
+    "(allow process-info-pidinfo (target same-sandbox))",
     `(deny process-exec ${EXEC_DENY.map((p) => `(literal ${q(p)})`).join(" ")})`,
   ].join("\n");
 }

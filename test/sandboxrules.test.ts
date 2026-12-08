@@ -4,7 +4,7 @@
 // outside. Nothing submits a job, opens anything or sends an Apple Event, with the rules or without them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,9 @@ const PROBE_C = `
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
+#include <sys/types.h>
+#include <sys/sysctl.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
 extern int sandbox_check(pid_t pid, const char *operation, int type, ...);
@@ -32,6 +35,17 @@ int main(int argc, char **argv) {
   if (argc >= 3 && strcmp(argv[1], "check") == 0) {
     int r = argc >= 5 ? sandbox_check(getpid(), argv[2], atoi(argv[3]) | 0x40000000, argv[4]) : sandbox_check(getpid(), argv[2], 0x40000000);
     printf("%s %d\\n", argv[2], r);
+    return 0;
+  }
+  if (argc >= 3 && strcmp(argv[1], "procargs") == 0) {
+    int mib[3] = { CTL_KERN, KERN_PROCARGS2, atoi(argv[2]) };
+    size_t size = 0;
+    if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0) { printf("fail %d\\n", errno); return 0; }
+    char *buf = malloc(size);
+    if (sysctl(mib, 3, buf, &size, NULL, 0) != 0) { printf("fail %d\\n", errno); return 0; }
+    printf("ok %zu\\n", size);
+    fwrite(buf, 1, size, stdout);
+    printf("\\n");
     return 0;
   }
   return 2;
@@ -176,6 +190,80 @@ test("the work a check does still runs under the rules: node, npm pack and an of
       ["id -un >/dev/null && whoami >/dev/null && ls -la | grep -c package.json && sed -n 1p package.json | grep -c kiln && awk 'END{print \"awk\"}' /dev/null && date >/dev/null && echo shok", /shok/],
     ];
     for (const [command, want] of steps) {
+      const r = await run(command);
+      assert.ok(r.ok, `${command}\n${r.out}`);
+      assert.match(r.stdout, want, command);
+    }
+  } finally {
+    s.done();
+  }
+});
+
+test("a check cannot read another process's arguments or environment (KERN_PROCARGS2, ps -E), only its own", { skip: !hasCc && "no C compiler" }, async () => {
+  const s = scratch();
+  const marker = "made-up-value-123";
+  // A throwaway process started outside the sandbox with a made-up marker in its environment and its arguments.
+  const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", `arg-${marker}`], { env: { PATH: "/usr/bin:/bin", HECATE_PROBE_MARKER: marker }, stdio: "ignore" });
+  try {
+    const pid = sleeper.pid!;
+    await new Promise((r) => setTimeout(r, 300));
+    const bin = probe(s.project);
+    const tmp = mkdtempSync(join(s.base, "t-"));
+    const { without } = profiles(s.project, tmp);
+    const run = (argv: string[]) => sandboxedExec(argv, { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: s.home });
+    const ps = ["/bin/ps", "eww", "-p", String(pid), "-o", "command"];
+    const psE = ["/bin/ps", "-E", "-p", String(pid), "-o", "command"];
+    // Outside: the probe and ps both read it (the test is real).
+    const outProbe = execFileSync(bin, ["procargs", String(pid)], { encoding: "utf8" });
+    assert.match(outProbe, /^ok /);
+    assert.ok(outProbe.includes(marker));
+    assert.ok(spawnSync(ps[0]!, ps.slice(1), { encoding: "utf8" }).stdout.includes(marker));
+    assert.ok(spawnSync(psE[0]!, psE.slice(1), { encoding: "utf8" }).stdout.includes(marker));
+    // Without the new rule, inside the profile, they read it too.
+    const noRule = without + "\n" + serviceRules().split("\n").filter((l) => !l.includes("kern.procargs") && !l.includes("process-info-pidinfo")).join("\n");
+    assert.ok(!noRule.includes("kern.procargs"));
+    assert.ok(under(noRule, [bin, "procargs", String(pid)], s.project).out.includes(marker));
+    // (/bin/ps itself is already refused exec by the base profile, so the probe is the real check; ps is asserted below as well.)
+    assert.match(under(noRule, ps, s.project).out, /Operation not permitted/);
+    // Each line alone leaves the read open: both are needed.
+    const lines = serviceRules().split("\n");
+    const without1 = (drop: (l: string) => boolean) => without + "\n" + lines.filter((l) => !drop(l)).join("\n");
+    const onlyPidinfo = without1((l) => l.includes("kern.procargs"));
+    const onlyPrefix = without1((l) => l.includes("process-info-pidinfo"));
+    assert.ok(onlyPidinfo.includes("(deny process-info-pidinfo)") && !onlyPidinfo.includes("kern.procargs"));
+    assert.ok(onlyPrefix.includes("kern.procargs") && !onlyPrefix.includes("process-info-pidinfo"));
+    assert.ok(under(onlyPidinfo, [bin, "procargs", String(pid)], s.project).out.includes(marker), "pidinfo deny alone");
+    assert.ok(under(onlyPrefix, [bin, "procargs", String(pid)], s.project).out.includes(marker), "prefix deny alone");
+    // Inside, through the runner's own sandboxedExec: refused (EPERM = 1), and no marker anywhere.
+    const p = await run([bin, "procargs", String(pid)]);
+    assert.match(p.stdout, /^fail 1$/m, p.out);
+    assert.ok(!p.out.includes(marker));
+    for (const argv of [ps, psE]) {
+      const r = await run(argv);
+      assert.ok(!r.out.includes(marker), argv.join(" "));
+    }
+    // Its own arguments stay readable: exec keeps the shell's pid for the probe.
+    const own = await run(["/bin/sh", "-c", `exec ${JSON.stringify(bin)} procargs $$`]);
+    assert.match(own.stdout, /^ok \d+$/m, own.out);
+    assert.ok(own.stdout.includes("procargs"));
+    // So do its children's, and a sibling's (same sandbox): a node child it started, read by a second child.
+    const kids = await run(["/bin/sh", "-c", `${JSON.stringify(process.execPath)} -e 'setTimeout(() => {}, 5000)' sibling-arg & k=$!; sleep 0.3; ${JSON.stringify(bin)} procargs $k; kill $k`]);
+    assert.match(kids.stdout, /^ok \d+$/m, kids.out);
+    assert.ok(kids.stdout.includes("sibling-arg"));
+  } finally {
+    sleeper.kill("SIGKILL");
+    s.done();
+  }
+});
+
+test("node --test, npm and git still run under the profile with the procargs rule", async () => {
+  const s = scratch();
+  try {
+    writeFileSync(join(s.project, "a.test.js"), "import { test } from 'node:test'; import assert from 'node:assert'; test('adds', () => assert.equal(1 + 1, 2));\n");
+    for (const n of ["b", "c", "d"]) writeFileSync(join(s.project, `${n}.test.js`), `import { test } from 'node:test'; import assert from 'node:assert'; test('${n}', async () => { await new Promise((r) => setTimeout(r, 50)); assert.ok(true); });\n`);
+    writeFileSync(join(s.project, "package.json"), JSON.stringify({ name: "kiln", version: "1.0.0", type: "module", scripts: { test: "node --test", postversion: "node -e \"console.log('lifecycle-ran')\"" } }));
+    const run = (command: string) => sandboxedExec(["/bin/sh", "-c", command], { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 60_000, maxBuffer: 1 << 20, home: s.home });
+    for (const [command, want] of [["node --test a.test.js b.test.js c.test.js d.test.js 2>&1", /pass 4/], ["npm test 2>&1", /pass 4/], ["npm run postversion 2>&1", /lifecycle-ran/], ["node --test a.test.js 2>&1", /pass 1/], ["npm --version", /^\d+\.\d+/m], ["git --version", /git version/]] as const) {
       const r = await run(command);
       assert.ok(r.ok, `${command}\n${r.out}`);
       assert.match(r.stdout, want, command);
