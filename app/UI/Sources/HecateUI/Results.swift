@@ -28,6 +28,26 @@ public struct TaskResult: Decodable, Equatable, Sendable {
         public var pass: Bool
         public var reasons: [String]
         public var checked: [String]
+
+        /// The reasons as one paragraph. Each is a sentence, but the verifier often leaves off the full stop, so one that
+        /// lacks a closing mark gets it before the next follows, except after ":", ",", ";" or a backtick, which lead on.
+        /// A reason of several lines gets its stop at the end of the last line. The hub's `joinReasons` (src/shared/sentences.ts)
+        /// does the same for the text it stores; both are tested with the same cases.
+        public var summary: String {
+            let parts = reasons.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return parts.enumerated().map { i, r in
+                i < parts.count - 1 && !Self.endsSentence(r) ? r + "." : r
+            }.joined(separator: " ")
+        }
+
+        /// True when the text ends with ".", "!", "?", "\u{2026}", ":", ";", "," or a backtick, optionally followed by closing
+        /// brackets or quotes (the TS side's /[.!?…:;,`][)"'”’\]]*$/).
+        private static func endsSentence(_ text: String) -> Bool {
+            let closers: Set<Character> = [")", "\"", "'", "\u{201D}", "\u{2019}", "]"]
+            let enders: Set<Character> = [".", "!", "?", "\u{2026}", ":", ";", ",", "`"]
+            guard let last = text.reversed().first(where: { !closers.contains($0) }) else { return false }
+            return enders.contains(last)
+        }
     }
 
     public struct Check: Decodable, Equatable, Sendable, Identifiable {

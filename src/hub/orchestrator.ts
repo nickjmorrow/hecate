@@ -15,6 +15,7 @@ import { expand, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
 import { AUTO, checkChoice } from "../shared/models.ts";
+import { joinReasons } from "../shared/sentences.ts";
 import { TASK_ENDS, type Budget, type BriefSpec, type Option, type Task } from "../shared/types.ts";
 
 /** Tasks it started that may be open at once. */
@@ -205,7 +206,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       const data = JSON.parse(String(r.data));
       const result = store.latestResult(String(r.task_id));
       const checks = result?.checks.map((c) => `${c.name} ${c.ok ? "passed" : "failed"}`).join(", ");
-      const verdict = result?.verdict ? `verdict ${result.verdict.pass ? "pass" : "fail"}: ${result.verdict.reasons.join(" ")}` : "";
+      const verdict = result?.verdict ? `verdict ${result.verdict.pass ? "pass" : "fail"}: ${joinReasons(result.verdict.reasons)}` : "";
       const said = String(data.summary ?? data.reason ?? "").slice(0, 500);
       return {
         taskId: String(r.task_id),
