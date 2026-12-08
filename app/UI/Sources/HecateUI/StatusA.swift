@@ -290,20 +290,21 @@
         let clear: () -> Void
 
         var body: some View {
-            HStack(spacing: 6) {
+            // The design's bar runs past the sidebar and cuts "Set status…" off; here the buttons wrap onto a second line, so
+            // none is lost and the bar stays as wide as the sidebar.
+            FlowLayout(spacing: 6, itemSpacing: 4) {
                 Text("\(ids.count) selected").lookAText(11, .medium, line: LookA.line(11)).foregroundStyle(LookA.ink).fixedSize()
-                Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    button("Archive") { Task { await store.setStatus(ids, .archived); clear() } }
-                    button("Mark inactive") { Task { await store.setStatus(ids, .inactive); clear() } }
-                    Menu {
-                        StatusMenuItems(ids: ids)
-                    } label: {
-                        Text("Set status…").modifier(BulkButtonLook())
-                    }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .padding(.trailing, 2)
+                button("Archive") { Task { await store.setStatus(ids, .archived); clear() } }
+                button("Mark inactive") { Task { await store.setStatus(ids, .inactive); clear() } }
+                Menu {
+                    StatusMenuItems(ids: ids)
+                } label: {
+                    Text("Set status…").modifier(BulkButtonLook())
                 }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8).padding(.vertical, 6)
             .background(StatusLook.bulk, in: RoundedRectangle(cornerRadius: StatusLook.r7, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: StatusLook.r7, style: .continuous).strokeBorder(StatusLook.bulkBorder))

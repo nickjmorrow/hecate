@@ -60,7 +60,8 @@ public final class HubStore {
 
     /// For previews and tests.
     public init(board: Board?, inbox: [InboxItem], answered: [InboxItem] = [], schedules: [Schedule] = [], chat: [ChatMessage] = [],
-                graph: Graph? = nil, updates: [UpdateNote] = [], live: Bool = false, pictures: [String: Data] = [:]) {
+                graph: Graph? = nil, updates: [UpdateNote] = [], live: Bool = false, pictures: [String: Data] = [:], statusUndo: StatusUndo? = nil) {
+        self.statusUndo = statusUndo
         self.board = board
         self.inbox = inbox
         self.answered = answered

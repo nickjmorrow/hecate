@@ -21,10 +21,10 @@ func fxDecode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
 func fxStr(_ s: String?) -> String { s.map { "\"\($0)\"" } ?? "null" }
 
 func fxProject(_ id: String, _ name: String, _ state: String, doing: String? = nil, last: String? = nil, task: String? = nil, cost: Double = 0.3,
-                  needsYou: Bool = false, status: String? = nil, suggestion: (String, String)? = nil) -> String {
+                  needsYou: Bool = false, status: String? = nil, suggestion: (String, String)? = nil, kind: String = "inactive") -> String {
     let sixDaysAgo = Date.now.addingTimeInterval(-6 * 86400).formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     let kept = status.map { #"{"status":"\#($0)","by":"owner","rule":null,"why":null,"at":"\#(sixDaysAgo)"}"# } ?? "null"
-    let suggest = suggestion.map { #"{"id":"sg-\#(id)","projectId":"\#(id)","status":"\#($0.0)","kind":"inactive","why":"\#($0.1)"}"# } ?? "null"
+    let suggest = suggestion.map { #"{"id":"sg-\#(id)","projectId":"\#(id)","status":"\#($0.0)","kind":"\#(kind)","why":"\#($0.1)"}"# } ?? "null"
     return """
     {"id":"\(id)","name":"\(name)","state":"\(state)","stateAt":null,"doing":\(fxStr(doing)),"lastDone":\(fxStr(last)),"lastDoneAt":null,
      "verdict":null,"needsYou":\(needsYou),"openItems":\(needsYou ? 1 : 0),"costUsd":\(cost),"monthCostUsd":\(cost),"budgetUsd":null,
@@ -238,6 +238,29 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         }
         .environment(statusStore).background(LookA.window)
         try hosted(statusWindow, size, "status-mac", dir)
+
+        // The Status design's other states on one window: the Reactivate banner under a project's header, two rows selected
+        // with the bulk bar, and the undo notice (as MacShell lays it over the page).
+        let reactRows = [
+            fxProject("kiln", "Kiln", "working", doing: "Fix failing parser tests", task: "t1"),
+            fxProject("atlas", "Atlas", "queued", doing: "Update README test count", task: "t2", cost: 0),
+            fxProject("orchard", "Orchard", "waiting", doing: "Run database migration", needsYou: true),
+            fxProject("demo", "Demo", "done", last: "Wrote GREETING.md", task: "t3"),
+            fxProject("quill", "Quill", "idle", last: "Fixed the footer", status: "inactive"),
+            fxProject("lantern", "Lantern", "idle", last: "Added a lamp icon", status: "archived",
+                      suggestion: ("working", "Lantern is archived but has a new chat. Reactivate?"), kind: "reactivate"),
+            fxProject("harbor", "Harbor", "idle", status: "archived"),
+        ]
+        let reactStore = HubStore(board: try fxBoard(reactRows), inbox: [], chat: try fxMacOrchestratorChat(), graph: graph, live: true,
+                                  statusUndo: .init(text: "Archived Orchard and Demo.", before: []))
+        let lanternFeed = fxFeed("lantern", try [fxEvent(1, "task_queued", #"{"brief":"Add a lamp icon"}"#, task: "t6")])
+        let reactWindow = HStack(spacing: 0) {
+            SidebarA(pick: .constant(.project("lantern")), selection: .constant(["orchard", "demo"]), onNew: {})
+            ConversationPane(projectID: "lantern", feed: lanternFeed)
+                .overlay(alignment: .bottom) { StatusToastA().padding(.bottom, 128) }
+        }
+        .environment(reactStore).background(LookA.window)
+        try hosted(reactWindow, size, "status-states-mac", dir)
 
         // The sidebar alone.
         try hosted(SidebarA(pick: .constant(.tab(.orchestrator)), selection: .constant([]), onNew: {}).environment(orchStore).background(LookA.window),
