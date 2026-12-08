@@ -82,6 +82,17 @@ export function serviceRules(): string {
     "(deny appleevent-send)",
     "(deny lsopen)",
     "(deny job-creation)",
+    // Other processes' arguments and environment (sysctl KERN_PROCARGS2, what `ps -E` reads); a process's own stay readable.
+    // Both denies are needed together on this macOS version: either alone leaves the read open (checked by probe). The
+    // allow keeps what shares the sandbox. The process-info* pair below covers process-info-pidinfo as well; these two
+    // lines stay so the procargs rule reads whole on its own.
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    "(deny process-info-pidinfo)",
+    "(allow process-info-pidinfo (target same-sandbox))",
+    // The process list: KERN_PROC_ALL (and the per-pid entry of a process outside the sandbox) refused; a process's
+    // own entry and its children's stay readable (the kernel lets KERN_PROC_PID through for those). proc_listallpids
+    // is refused by the process-info* deny below. Together they hide the hub, the runner and everything else running.
+    '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
     `(deny process-exec ${EXEC_DENY.map((p) => `(literal ${q(p)})`).join(" ")})`,
     // Other processes: no signal (the hub and runner cannot be killed), no reading their state, no task port (with
     // Developer Mode on, that would be control of the runner's node). The run's own processes keep all three.

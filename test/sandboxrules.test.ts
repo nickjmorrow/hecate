@@ -16,6 +16,10 @@ const PROBE_C = `
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <libproc.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
 extern int sandbox_check(pid_t pid, const char *operation, int type, ...);
@@ -32,6 +36,40 @@ int main(int argc, char **argv) {
   if (argc >= 3 && strcmp(argv[1], "check") == 0) {
     int r = argc >= 5 ? sandbox_check(getpid(), argv[2], atoi(argv[3]) | 0x40000000, argv[4]) : sandbox_check(getpid(), argv[2], 0x40000000);
     printf("%s %d\\n", argv[2], r);
+    return 0;
+  }
+  if (argc >= 3 && strcmp(argv[1], "procargs") == 0) {
+    int mib[3] = { CTL_KERN, KERN_PROCARGS2, atoi(argv[2]) };
+    size_t size = 0;
+    if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0) { printf("fail %d\\n", errno); return 0; }
+    char *buf = malloc(size);
+    if (sysctl(mib, 3, buf, &size, NULL, 0) != 0) { printf("fail %d\\n", errno); return 0; }
+    printf("ok %zu\\n", size);
+    fwrite(buf, 1, size, stdout);
+    printf("\\n");
+    return 0;
+  }
+  if (argc >= 3 && strcmp(argv[1], "plist") == 0) {
+    // Whether a pid shows in the process list (KERN_PROC_ALL, proc_listallpids) and whether its entry reads (KERN_PROC_PID).
+    pid_t want = atoi(argv[2]);
+    int all[3] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL };
+    size_t len = 0;
+    int listed = 0;
+    if (sysctl(all, 3, NULL, &len, NULL, 0) == 0) {
+      len += 64 * sizeof(struct kinfo_proc);
+      struct kinfo_proc *kp = malloc(len);
+      if (sysctl(all, 3, kp, &len, NULL, 0) == 0)
+        for (size_t i = 0; i < len / sizeof(struct kinfo_proc); i++) if (kp[i].kp_proc.p_pid == want) listed = 1;
+    }
+    pid_t pids[16384];
+    int n = proc_listallpids(pids, sizeof pids);
+    for (int i = 0; i < n; i++) if (pids[i] == want) listed = 1;
+    int one[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, want };
+    struct kinfo_proc kp1;
+    size_t l1 = sizeof kp1;
+    memset(&kp1, 0, sizeof kp1);
+    int entry = sysctl(one, 4, &kp1, &l1, NULL, 0) == 0 && kp1.kp_proc.p_pid == want;
+    printf("listed %d\\nentry %d\\n", listed, entry);
     return 0;
   }
   return 2;
@@ -258,6 +296,92 @@ test("a headless Chromium screenshot of a page still works under the rules (its 
   }
 });
 
+test("a check cannot read another process's arguments or environment (KERN_PROCARGS2, ps -E), only its own", { skip: !hasCc && "no C compiler" }, async () => {
+  const s = scratch();
+  const marker = "made-up-value-123";
+  // A throwaway process started outside the sandbox with a made-up marker in its environment and its arguments.
+  const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", `arg-${marker}`], { env: { PATH: "/usr/bin:/bin", HECATE_PROBE_MARKER: marker }, stdio: "ignore" });
+  try {
+    const pid = sleeper.pid!;
+    await new Promise((r) => setTimeout(r, 300));
+    const bin = probe(s.project);
+    const tmp = mkdtempSync(join(s.base, "t-"));
+    const { without } = profiles(s.project, tmp);
+    const run = (argv: string[]) => sandboxedExec(argv, { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: s.home });
+    const ps = ["/bin/ps", "eww", "-p", String(pid), "-o", "command"];
+    const psE = ["/bin/ps", "-E", "-p", String(pid), "-o", "command"];
+    // Outside: the probe and ps both read it (the test is real).
+    const outProbe = execFileSync(bin, ["procargs", String(pid)], { encoding: "utf8" });
+    assert.match(outProbe, /^ok /);
+    assert.ok(outProbe.includes(marker));
+    assert.ok(spawnSync(ps[0]!, ps.slice(1), { encoding: "utf8" }).stdout.includes(marker));
+    assert.ok(spawnSync(psE[0]!, psE.slice(1), { encoding: "utf8" }).stdout.includes(marker));
+    // The rules in two halves. The sysctl half: both prefix lines ("kern.procargs" and the wider process-list
+    // "kern.proc"). The pidinfo half: the procargs rule's own pidinfo lines and the process-info* in the
+    // other-processes pair, which covers pidinfo too (so it is taken out here, the rest of that pair kept).
+    const lines = serviceRules().split("\n");
+    const isPrefix = (l: string) => l.includes('"kern.proc');
+    const noPidinfo = (ls: string[]) => ls.filter((l) => !l.includes("process-info-pidinfo")).map((l) => l.replace("process-info* ", ""));
+    const withLines = (ls: string[]) => without + "\n" + ls.join("\n");
+    // Without either half, inside the profile, they read it too.
+    const noRule = withLines(noPidinfo(lines.filter((l) => !isPrefix(l))));
+    assert.ok(!noRule.includes("kern.proc") && !noRule.includes("process-info"));
+    assert.ok(under(noRule, [bin, "procargs", String(pid)], s.project).out.includes(marker));
+    // (/bin/ps itself is already refused exec by the base profile, so the probe is the real check; ps is asserted below as well.)
+    assert.match(under(noRule, ps, s.project).out, /Operation not permitted/);
+    // Each half alone leaves the read open: both are needed.
+    const onlyPidinfo = withLines(lines.filter((l) => !isPrefix(l)));
+    const onlyPrefix = withLines(noPidinfo(lines));
+    assert.ok(onlyPidinfo.includes("(deny process-info-pidinfo)") && onlyPidinfo.includes("(deny signal process-info* ") && !onlyPidinfo.includes("kern.proc"));
+    assert.ok(onlyPrefix.includes("kern.procargs") && onlyPrefix.includes('"kern.proc"') && !onlyPrefix.includes("process-info"));
+    assert.ok(under(onlyPidinfo, [bin, "procargs", String(pid)], s.project).out.includes(marker), "pidinfo deny alone");
+    assert.ok(under(onlyPrefix, [bin, "procargs", String(pid)], s.project).out.includes(marker), "prefix deny alone");
+    // Inside, through the runner's own sandboxedExec: refused (EPERM = 1), and no marker anywhere.
+    const p = await run([bin, "procargs", String(pid)]);
+    assert.match(p.stdout, /^fail 1$/m, p.out);
+    assert.ok(!p.out.includes(marker));
+    for (const argv of [ps, psE]) {
+      const r = await run(argv);
+      assert.ok(!r.out.includes(marker), argv.join(" "));
+    }
+    // Its own arguments stay readable: exec keeps the shell's pid for the probe.
+    const own = await run(["/bin/sh", "-c", `exec ${JSON.stringify(bin)} procargs $$`]);
+    assert.match(own.stdout, /^ok \d+$/m, own.out);
+    assert.ok(own.stdout.includes("procargs"));
+    // So do its children's, and a sibling's (same sandbox): a node child it started, read by a second child.
+    const kids = await run(["/bin/sh", "-c", `${JSON.stringify(process.execPath)} -e 'setTimeout(() => {}, 5000)' sibling-arg & k=$!; sleep 0.3; ${JSON.stringify(bin)} procargs $k; kill $k`]);
+    assert.match(kids.stdout, /^ok \d+$/m, kids.out);
+    assert.ok(kids.stdout.includes("sibling-arg"));
+  } finally {
+    sleeper.kill("SIGKILL");
+    s.done();
+  }
+});
+
+test("the process list is hidden: a process outside is neither listed nor readable, the check's own children still are readable", { skip: !hasCc && "no C compiler" }, async () => {
+  const s = scratch();
+  const outside = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+  try {
+    const bin = probe(s.project);
+    const tmp = mkdtempSync(join(s.base, "t-"));
+    const { without } = profiles(s.project, tmp);
+    const pid = String(outside.pid);
+    // Outside, and inside without the rules: listed and readable.
+    assert.deepEqual(parse(execFileSync(bin, ["plist", pid], { encoding: "utf8" })), { listed: 1, entry: 1 });
+    assert.deepEqual(parse(under(without, [bin, "plist", pid], s.project).out), { listed: 1, entry: 1 });
+    // Inside, through the runner's own sandboxedExec: neither.
+    const run = (command: string) => sandboxedExec(["/bin/sh", "-c", command], { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 20_000, maxBuffer: 1 << 20, home: s.home });
+    const r = await run(`${JSON.stringify(bin)} plist ${pid}`);
+    assert.deepEqual(parse(r.stdout), { listed: 0, entry: 0 }, r.out);
+    // Its own child: the entry reads. (The whole list is refused, so even its own children are not listed.)
+    const own = await run(`sleep 5 & k=$!; ${JSON.stringify(bin)} plist $k; kill $k`);
+    assert.deepEqual(parse(own.stdout), { listed: 0, entry: 1 }, own.out);
+  } finally {
+    outside.kill();
+    s.done();
+  }
+});
+
 test("OrbStack's group container is closed to a check, whatever its team id", async () => {
   const s = scratch();
   try {
@@ -274,6 +398,23 @@ test("OrbStack's group container is closed to a check, whatever its team id", as
     assert.equal((await run(`ls "${join(box, "..")}"`)).ok, false, "the folder itself is closed");
     // Control: another app's group container next to it is still readable, so the refusal is this pattern's own.
     assert.equal((await run(`cat "${join(other, "file")}"`)).stdout, "STAND-IN\n");
+  } finally {
+    s.done();
+  }
+});
+
+test("node --test, npm and git still run under the profile with the procargs rule", async () => {
+  const s = scratch();
+  try {
+    writeFileSync(join(s.project, "a.test.js"), "import { test } from 'node:test'; import assert from 'node:assert'; test('adds', () => assert.equal(1 + 1, 2));\n");
+    for (const n of ["b", "c", "d"]) writeFileSync(join(s.project, `${n}.test.js`), `import { test } from 'node:test'; import assert from 'node:assert'; test('${n}', async () => { await new Promise((r) => setTimeout(r, 50)); assert.ok(true); });\n`);
+    writeFileSync(join(s.project, "package.json"), JSON.stringify({ name: "kiln", version: "1.0.0", type: "module", scripts: { test: "node --test", postversion: "node -e \"console.log('lifecycle-ran')\"" } }));
+    const run = (command: string) => sandboxedExec(["/bin/sh", "-c", command], { projectPath: s.project, privatePaths: [], hubPort: 1, timeoutMs: 60_000, maxBuffer: 1 << 20, home: s.home });
+    for (const [command, want] of [["node --test a.test.js b.test.js c.test.js d.test.js 2>&1", /pass 4/], ["npm test 2>&1", /pass 4/], ["npm run postversion 2>&1", /lifecycle-ran/], ["node --test a.test.js 2>&1", /pass 1/], ["npm --version", /^\d+\.\d+/m], ["git --version", /git version/]] as const) {
+      const r = await run(command);
+      assert.ok(r.ok, `${command}\n${r.out}`);
+      assert.match(r.stdout, want, command);
+    }
   } finally {
     s.done();
   }
