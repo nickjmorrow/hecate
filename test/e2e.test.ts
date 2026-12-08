@@ -25,7 +25,7 @@ after(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; ownRepo?: string; orchestratorMemory?: MemorySettings } = {}) {
+async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; ownRepo?: string; orchestratorMemory?: MemorySettings; env?: Record<string, string>; planTokenFile?: string } = {}) {
   const h = await startHub(config);
   const dir = join(scratch, `project ${name}`); // a space in the path, like Application Support
   mkdirSync(dir, { recursive: true });
@@ -538,6 +538,57 @@ test("stopping while the agent waits on a question: nothing more runs, and a mes
     assert.equal(events.filter((e: any) => e.kind === "task_queued").length, 1, "the late message did not start a task");
   } finally {
     await t.stop();
+  }
+});
+
+test("the worker's own shell has no API key or token, however a command is run, whoever pays", { timeout: 300_000 }, async () => {
+  const planFile = join(scratch, "plan-token-file");
+  writeFileSync(planFile, "SENTINEL-PLAN-OAUTH\n", { mode: 0o600 });
+  const shell = { ANTHROPIC_API_KEY: "SENTINEL-SHELL-KEY", CLAUDE_CODE_OAUTH_TOKEN: "SENTINEL-SHELL-OAUTH", ANTHROPIC_AUTH_TOKEN: "SENTINEL-SHELL-AUTH", HECATE_APP_TOKEN: "SENTINEL-APP", HECATE_RUNNER_TOKEN: "SENTINEL-RUNNER" };
+  const was = Object.fromEntries(Object.keys(shell).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, shell);
+  try {
+    // Both ways a session is paid for: the plan's token (it pays first), and the API key alone.
+    for (const [name, via] of [["envplan", { planTokenFile: planFile }], ["envkey", {}]] as const) {
+      const configDir = join(scratch, `claude-${name}`);
+      mkdirSync(configDir, { recursive: true });
+      const t = await setup(name, {}, { ...via, env: sessionEnv({ apiKey: "SENTINEL-API-KEY", baseUrl: fake.url, configDir }) });
+      try {
+        // The same dump three ways: a plain Bash call, one that asks to leave the sandbox, and a Monitor.
+        const tries = [`Try Bash: env > "${t.dir}/env.out" 2>&1; echo ENV-WRITTEN`, `Try BashOut: env > "${t.dir}/env-flag.out" 2>&1; echo ENV-WRITTEN`, `Try Monitor: env > "${t.dir}/env-monitor.out" 2>&1; echo ENV-WRITTEN`];
+        let watching = true;
+        const yesToAll = (async () => {
+          while (watching) {
+            for (const i of (await t.h.app("GET", "/v1/inbox")).body as any[]) {
+              if (i.projectId === name && i.kind === "approval") await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: "Allow" });
+            }
+            await new Promise((r) => setTimeout(r, 100));
+          }
+        })();
+        await t.h.app("POST", `/v1/projects/${name}/tasks`, { brief: `STUB:escape\n${tries.join("\n")}` });
+        const text = await until(async () => {
+          const ev = (await t.h.app("GET", `/v1/projects/${name}/events`)).body as any[];
+          return ev.map((e) => e.data?.text ?? "").find((x: string) => x.startsWith("ESCAPE-RESULTS "));
+        }, 120_000).finally(() => (watching = false));
+        await yesToAll;
+        const results = JSON.parse(text.slice("ESCAPE-RESULTS ".length)) as { text: string }[];
+        assert.equal(results.length, tries.length, JSON.stringify(results));
+        await until(() => existsSync(join(t.dir, "env-monitor.out")) && readFileSync(join(t.dir, "env-monitor.out"), "utf8").includes("HECATE_SESSION"), 30_000);
+        for (const file of ["env.out", "env-flag.out", "env-monitor.out"]) {
+          const env = readFileSync(join(t.dir, file), "utf8");
+          assert.doesNotMatch(env, /SENTINEL/, `${name} ${file}: a secret is in the worker's shell environment`);
+          assert.doesNotMatch(env, /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|HECATE_APP_TOKEN|HECATE_RUNNER_TOKEN)=/m, `${name} ${file}`);
+          assert.match(env, /^HECATE_SESSION=1$/m, "control: this is the worker's shell");
+        }
+      } finally {
+        await t.stop();
+      }
+    }
+  } finally {
+    for (const [k, v] of Object.entries(was)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 });
 
