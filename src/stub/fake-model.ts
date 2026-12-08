@@ -90,6 +90,46 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     return orchestratorTurn(wake, result, calledName, tool);
   }
 
+  // STUB:land: a build chat's work for the landing tests ("File: <path>", "Line: <text>" in the brief). Its turn writes
+  // the file as "Hello from Hecate" and its line; a catch-up or Undo turn (Hecate's marks) reads the file git left and
+  // writes back every line that isn't a conflict marker, once each (an Undo also drops the undone chat's line);
+  // STUB:stuck leaves the markers and says it can't. The verifier passes a file with "from Hecate" and no markers;
+  // STUB:fail-after-catchup fails every catch-up.
+  if (/STUB:land/.test(allText)) {
+    const file = `${target}/${/^File: (\S+)$/m.exec(allText)?.[1] ?? "GREETING.md"}`;
+    const line = /^Line: (.+)$/m.exec(allText)?.[1]?.trim() ?? "";
+    // At a line's start: Hecate's note about the project's last task quotes that task's brief mid-line.
+    const catchUp = /^This is a catch-up turn\./m.test(allText);
+    const undo = /^This is an undo turn\./m.test(allText);
+    if (verifier) {
+      if (!result) return { kind: "verifier", step: "land-read", content: [tool("Read", { file_path: file })] };
+      if (calledName === "StructuredOutput") return { kind: "verifier", step: "after-verdict", content: [{ type: "text", text: "Verdict given." }] };
+      const text = result.is_error ? "" : textOf(result.content);
+      const bad = catchUp && /STUB:fail-after-catchup/.test(allText) ? "the catch-up lost the chat's work (stand-in verdict)" : /<<<<<<<|>>>>>>>/.test(text) ? "conflict markers are left" : !(undo && result.is_error) && !/from Hecate/.test(text) ? "the file is missing or wrong" : null;
+      const verdict = bad ? { pass: false, reasons: [bad], checked: [file] } : { pass: true, reasons: ["the file holds the work"], checked: [file] };
+      return { kind: "verifier", step: "land-verdict", content: [{ type: "text", text: "Read it." }, tool("StructuredOutput", verdict)] };
+    }
+    if (catchUp || undo) {
+      if (/STUB:stuck/.test(allText)) return { kind: "worker", step: "land-stuck", content: [{ type: "text", text: "I can't resolve this: both sides rewrote the same lines differently." }] };
+      if (/sent this back/i.test(lastUserText)) return { kind: "worker", step: "land-nothing-more", content: [{ type: "text", text: "Nothing more to change." }] };
+      if (!result) return { kind: "worker", step: "land-read-conflict", content: [tool("Read", { file_path: file })] };
+      if (calledName === "Read") {
+        const seen = new Set<string>();
+        const kept = textOf(result.content)
+          .split("\n")
+          .map((l) => l.replace(/^\s*\d+[→\t]/, ""))
+          .filter((l) => l.trim() && !/^(<{7}|={7}|>{7})( |$)/.test(l) && !(undo && l.trim() === line) && !seen.has(l) && (seen.add(l), true));
+        return { kind: "worker", step: "land-resolve", content: [tool("Write", { file_path: file, content: kept.join("\n") + "\n" })] };
+      }
+      return { kind: "worker", step: "land-resolved", content: [{ type: "text", text: "Resolved the conflict, keeping both sides' lines." }] };
+    }
+    if (!result || /sent this back/i.test(lastUserText)) return { kind: "worker", step: "land-write", content: [tool("Write", { file_path: file, content: `Hello from Hecate\n${line}\n` })] };
+    // "Run: <command>" (a chmod, a link) runs in the folder after the file is written.
+    const run = /^Run: (.+)$/m.exec(allText)?.[1]?.trim();
+    if (run && calledName === "Write") return { kind: "worker", step: "land-run", content: [tool("Bash", { command: `cd "${target}" && ${run}`, description: "Finish the change" })] };
+    return { kind: "worker", step: "land-done", content: [{ type: "text", text: `Wrote ${file.split("/").pop()}.` }] };
+  }
+
   if (verifier) {
     if (!result) return { kind: "verifier", step: "read", content: [tool("Read", { file_path: `${target}/GREETING.md` })] };
     if (calledName === "StructuredOutput") return { kind: "verifier", step: "after-verdict", content: [{ type: "text", text: "Verdict given." }] };

@@ -32,6 +32,40 @@ export function countLines(diff: string): { added: number; removed: number } {
 }
 
 /**
+ * A chat turn's diff for its result page: between two commits (the turn's start and the commit Hecate froze), read
+ * in a judged checkout Hecate made (never the chat's clone, where a process the turn left behind can still write).
+ */
+export async function commitDiff(
+  s: { privatePaths: string[]; hubPort: number },
+  dir: string,
+  base: string,
+  commit: string | null,
+  files: string[],
+  owns: string[] | null,
+): Promise<TaskDiff | null> {
+  const out: TaskDiff = { base, text: "", truncated: false, files: [] };
+  if (!commit) return out;
+  try {
+    const git = gitIn(s, dir);
+    const outside = new Set(owns ? outsideOwned(files, owns) : []);
+    for (const f of files.slice(0, MAX_FILES)) {
+      const r = await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, commit, "--", `:(literal)${f}`]);
+      if (!r.ok) return null;
+      out.files.push({ path: f, ...countLines(r.stdout), outsideOwned: outside.has(f), hadOwnerEdits: false });
+      if (out.text.length <= MAX_DIFF_CHARS) out.text += r.stdout;
+    }
+    for (const f of files.slice(MAX_FILES, 1000)) out.files.push({ path: f, added: 0, removed: 0, outsideOwned: outside.has(f), hadOwnerEdits: false });
+    if (out.text.length > MAX_DIFF_CHARS || files.length > MAX_FILES) {
+      out.text = out.text.slice(0, MAX_DIFF_CHARS);
+      out.truncated = true;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The diff of `files` (what the task changed) against `base`, new untracked files shown as added. Null when it
  * cannot be worked out (not a git repository, git failed): the result page then has no diff, and nothing fails.
  */

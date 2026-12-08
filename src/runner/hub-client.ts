@@ -69,6 +69,10 @@ export class HubClient {
   proof(projectId: string): Promise<{ command: string | null }> {
     return this.call("GET", `/v1/projects/${encodeURIComponent(projectId)}/proof`);
   }
+  /** How the project's chats are judged: his ignored files copied into the judged checkout, and its install command. */
+  judging(projectId: string): Promise<{ checkFiles: string[]; installCommand: string | null }> {
+    return this.call("GET", `/v1/projects/${encodeURIComponent(projectId)}/judging`);
+  }
   /** Has the hub keep the images in a check run's shots folder; the ids come back with the names. */
   shots(taskId: string, dir: string): Promise<{ screenshots: { picture: string; name: string }[]; skipped: number }> {
     return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/shots`, { dir });

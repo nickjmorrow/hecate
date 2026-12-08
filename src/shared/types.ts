@@ -43,6 +43,10 @@ export const EVENT_KINDS = [
   "ship_done",
   "ship_failed",
   "ship_refused",
+  // A build chat's work and his folder (landing): waiting for his folder, landed, stopped to ask him.
+  "land_waiting",
+  "landed",
+  "land_stopped",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -112,7 +116,17 @@ export interface Task {
   chat: string | null;
   /** The project chat this run is a turn of (chats.id); null only for a task an older hub wrote, until the next start links it. */
   chatId: string | null;
+  /**
+   * A git step the runner takes in the chat's clone before the agent: a catch-up merges his folder's branch in, an
+   * Undo reverts a landing. Null for ordinary work.
+   */
+  gitStep: GitStep | null;
 }
+
+/** catch_up: merge his branch's tip into the chat's branch. undo: revert a landing's merge commit (`git revert -m 1`). */
+export type GitStep =
+  | { op: "catch_up"; builder: string | null }
+  | { op: "undo"; commit: string; landingId: string; builder: string | null };
 
 /** build: changes and lands work; ask: questions only; artifact: makes a file to publish; folder: one of his Claude Code chats. */
 export type ChatKind = "build" | "ask" | "artifact" | "folder";
@@ -140,6 +154,44 @@ export interface ProjectChat {
   lastActiveAt: string;
   /** Path globs it owns, compared with other chats' before it starts. */
   owns: string[];
+  /** The branch of his folder its clone was taken from: it lands only there. */
+  baseBranch: string | null;
+  /** The commit of his folder its work is on: its clone's start, moved on by each catch-up. */
+  baseCommit: string | null;
+  /** When it became ready to land (its place in the project's landing queue). */
+  readyAt: string | null;
+  /** The commit it lands: its branch's tip when its last turn passed. */
+  readyCommit: string | null;
+  /** Why it is waiting to land, or why it stopped, in words; null when nothing holds it. */
+  landNote: string | null;
+  /** A live chat that owns some of the same paths: this one's turns wait until that one lands or closes. */
+  waitingOn: string | null;
+  /** For an Undo chat: the landing it undoes. */
+  undoOf: string | null;
+  /** The last commit Hecate made on its branch (its clone's start until then): where each turn starts. */
+  headCommit: string | null;
+}
+
+/** A chat's work brought into his folder: one merge commit. */
+export interface Landing {
+  id: string;
+  projectId: string;
+  chatId: string;
+  /** The chat's turn whose pass made it ready, and its result page. */
+  taskId: string;
+  title: string;
+  /** The merge commit in his folder, its first parent (his branch before) and the chat's tip it merged. */
+  mergeCommit: string;
+  before: string;
+  chatCommit: string;
+  branch: string;
+  files: string[];
+  landedAt: string;
+  /** The Undo chat started for it, and the landing that undid it. */
+  undoChatId: string | null;
+  undoneBy: string | null;
+  /** For an Undo's own landing: the landing it undid. */
+  undoes: string | null;
 }
 
 /** Who a task's commit is by, and how it is signed: the repo's own settings, read before the agent ran. */
@@ -177,6 +229,8 @@ export interface TaskState {
   failures?: { hash: string; text: string }[];
   /** The model Automatic picked for the task, kept so every run of it uses the same one. */
   pick?: { model: string; why: string | null; engine: string };
+  /** A git step's outcome in the clone (Task.gitStep): what it brought in, and whether git stopped on conflicts. */
+  gitPrep?: { base: string; conflicts: string[] } | null;
 }
 
 export interface Park {

@@ -209,7 +209,7 @@ export interface Sandboxed {
  */
 export async function sandboxedExec(
   argv: string[],
-  x: Sandboxed & { timeoutMs: number; maxBuffer: number; env?: Record<string, string>; collectShots?: (dir: string) => Promise<void> },
+  x: Sandboxed & { timeoutMs: number; maxBuffer: number; env?: Record<string, string>; collectShots?: (dir: string) => Promise<void>; sweep?: boolean },
 ): Promise<{ ok: boolean; code: number | null; out: string; stdout: string }> {
   const tmp = mkdtempSync(join(tmpdir(), "hecate-check-"));
   // Screenshots: an empty folder in the writable temp area, named in HECATE_SHOTS and read before the area is removed.
@@ -256,8 +256,42 @@ export async function sandboxedExec(
   } finally {
     clearTimeout(timer);
     x.signal?.removeEventListener("abort", killGroup);
+    if (x.sweep) killEscapees([x.projectPath, tmp]);
     rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/**
+ * Defence in depth only: a process the run started that left its process group (setsid) survives the group kill.
+ * Any process of this user whose working folder lies in the run's folders is killed (found with lsof, no sudo). One
+ * that moved its working folder elsewhere isn't found; what lands never depends on this (a chat's turn is judged on a
+ * fresh checkout of a commit Hecate froze first).
+ */
+export function killEscapees(dirs: string[]): number {
+  const roots = [...new Set(dirs.flatMap((d) => [d, real(d)]))];
+  let listing: string;
+  try {
+    listing = execFileSync("/usr/sbin/lsof", ["-n", "-P", "-w", "-d", "cwd", "-a", "-u", String(process.getuid?.() ?? ""), "-F", "pn"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 16 << 20 });
+  } catch (e) {
+    listing = String((e as { stdout?: string }).stdout ?? "");
+  }
+  let pid = 0;
+  let killed = 0;
+  for (const l of listing.split("\n")) {
+    if (l.startsWith("p")) pid = Number(l.slice(1));
+    else if (l.startsWith("n") && pid && pid !== process.pid) {
+      const cwd = l.slice(1);
+      if (roots.some((r) => cwd === r || cwd.startsWith(r + "/"))) {
+        try {
+          process.kill(pid, "SIGKILL");
+          killed++;
+        } catch {
+          // gone already
+        }
+      }
+    }
+  }
+  return killed;
 }
 
 export interface CheckRun {
@@ -268,8 +302,12 @@ export interface CheckRun {
   ms?: number;
 }
 
-/** The project's check command, in the sandbox. */
-export async function runCheck(x: Sandboxed & { command: string }): Promise<CheckRun> {
+/**
+ * The project's check command, in the sandbox. `sweep`: the folder is a judged copy only this run works in, so any
+ * process still working in it afterwards is the run's escapee and is killed (never in his own folder, where his own
+ * shells and servers work, nor in a clone, where the agent's session works).
+ */
+export async function runCheck(x: Sandboxed & { command: string; sweep?: boolean }): Promise<CheckRun> {
   const t0 = Date.now();
   const r = await sandboxedExec(["/bin/sh", "-c", x.command], { ...x, timeoutMs: CHECK_TIMEOUT_MS, maxBuffer: 16 << 20 });
   const ms = Date.now() - t0;
@@ -286,10 +324,15 @@ export const SAFE_GIT = [
   "-c", "core.attributesFile=/dev/null",
   "-c", "diff.external=",
   "-c", "log.showSignature=false",
+  // What a commit holds is read from the objects themselves: never from replace refs, the commit-graph or the
+  // multi-pack index, caches an agent can write in its copy's .git (alternates, grafts and shallow: assertOwnGit).
+  "-c", "core.commitGraph=false",
+  "-c", "core.multiPackIndex=false",
+  "--no-replace-objects",
   "--no-pager",
 ]; // prettier-ignore
-/** Only the repo's own config: no system or global file. */
-const GIT_ENV = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+/** Only the repo's own config: no system or global file; replace refs off whatever the config says. */
+const GIT_ENV = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" };
 
 /**
  * What the worker changed, for the reviewer. Git runs in the sandbox with the repo's hooks, pager, fsmonitor,
@@ -306,6 +349,20 @@ export async function gitSummary(s: { privatePaths: string[]; hubPort: number },
   const diff = await git([...blank, "diff", "--no-ext-diff", "--no-textconv", "HEAD"], 8 << 20);
   const log = await git(["log", "--no-show-signature", "--oneline", "-5"], 1 << 20);
   return `git status --short:\n${status.stdout || "(clean)"}\n\nrecent commits:\n${log.stdout}\n\ngit diff HEAD (cut at 20,000 characters):\n${diff.stdout.slice(0, 20_000)}`;
+}
+
+/**
+ * What the verifier of a chat's turn is shown about git: the commit Hecate froze against the turn's start, read in a
+ * judged checkout Hecate made before anything ran in it (never the chat's clone).
+ */
+export async function commitSummary(s: { privatePaths: string[]; hubPort: number }, dir: string, base: string, commit: string | null): Promise<string> {
+  if (!commit) return "The turn changed no files (Hecate made no commit).";
+  const git = gitIn(s, dir);
+  const names = await git(["diff", "--name-status", "--no-renames", base, commit], 1 << 20);
+  const log = await git(["log", "--no-show-signature", "--oneline", "-5", commit], 1 << 20);
+  const diff = await git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, commit], 8 << 20);
+  if (!names.ok || !diff.ok) return "(git couldn't read the turn's commit)";
+  return `The turn's commit ${commit.slice(0, 12)} against where it started (${base.slice(0, 12)}):\n${names.stdout || "(no files)"}\n\nrecent commits:\n${log.stdout}\n\ngit diff (cut at 20,000 characters):\n${diff.stdout.slice(0, 20_000)}`;
 }
 
 /** `-c` settings that turn off every filter driver the repo's config names (a filter runs code on add and diff). */

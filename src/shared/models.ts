@@ -113,6 +113,18 @@ export function checkChoice(v: unknown, known: ModelEntry[]): string {
   return v;
 }
 
+/**
+ * Pure: the verifier of a build chat's work, which lands in his folder on its own once this passes it: Sonnet, or Opus
+ * when the work was built on Opus (`builder`: the model the chat's work was built on). His own choice of verifier
+ * model stands, unless it is Haiku: never the last judgement before his folder.
+ */
+export function pickForLandingVerifier(builder: string, choice: string | null | undefined): ModelPick {
+  if (choice && choice !== AUTO && !/haiku/i.test(choice)) return { model: choice, why: null, engine: "you" };
+  return /opus/i.test(builder)
+    ? { model: builder, why: "Opus: the chat's work was built on Opus, and it lands once this passes it", engine: "rules" }
+    : { model: "sonnet", why: "Sonnet: the chat's work lands once this passes it", engine: "rules" };
+}
+
 /** Pure: what its reviewer runs on. Automatic: the worker's model, Sonnet at the least. */
 export function pickForVerifier(worker: ModelPick, choice: string | null | undefined): ModelPick {
   if (choice && choice !== AUTO) return { model: choice, why: null, engine: "you" };

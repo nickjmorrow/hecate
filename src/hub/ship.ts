@@ -161,6 +161,18 @@ function passedDone(store: Store, taskId: string): Record<string, unknown> | nul
   return JSON.parse(String(done.data));
 }
 
+/**
+ * For a turn of a build chat with a folder of its own: its chat's landing in his folder (the merge commit, and every
+ * file that merge brought in), or null when it hasn't landed. A ship of it ships that merge: the Ship warning and the
+ * privacy scan read the whole merge, not the one turn's commit in the clone (which his folder may not even name).
+ */
+export function landedSubject(store: Store, taskId: string): { commit: string; files: string[] } | null {
+  const r = store.db
+    .prepare("SELECT l.merge_commit, l.files FROM landings l JOIN tasks t ON t.chat_id = l.chat_id JOIN chats c ON c.id = t.chat_id WHERE t.id = ? AND c.in_place = 0")
+    .get(taskId) as Row | undefined;
+  return r ? { commit: String(r.merge_commit), files: JSON.parse(String(r.files)) } : null;
+}
+
 /** Why the task can't be shipped now, in words; null when it can. */
 export function cannotShip(store: Store, taskId: string): string | null {
   const task = store.task(taskId);
@@ -169,8 +181,9 @@ export function cannotShip(store: Store, taskId: string): string | null {
   if (task.chat || !passedDone(store, taskId)) return "This task didn't finish with a pass, so there is nothing to ship.";
   // A chat with a folder of its own committed in its clone, not in his folder, which is where every ship runs and what
   // the Ship scan reads: its work ships only once it has landed there.
+  // Once landed, it ships as its landing: the merge commit in his folder, and everything that merge brought in.
   const chat = task.chatId ? store.chat(task.chatId) : null;
-  if (chat && !chat.inPlace) return "This task's work is in its chat's own copy of the project, not in your folder: it can be shipped once it lands there.";
+  if (chat && !chat.inPlace && !landedSubject(store, taskId)) return "This task's work is in its chat's own copy of the project, not in your folder: it can be shipped once it lands there.";
   if (!recipe(store, project.id).steps.length) return `${project.name} has no ship recipe yet: add its steps first.`;
   if (store.db.prepare("SELECT 1 FROM ships WHERE project_id = ? AND state IN ('queued','running')").get(project.id)) {
     return `A ship is already queued or running for ${project.name}: wait for it to finish.`;
@@ -317,9 +330,10 @@ export async function shipWarning(store: Store, taskId: string, now?: GitMeta): 
   if (!task) return [];
   const project = store.project(task.projectId)!;
   const r = recipe(store, project.id);
-  const changed = store.latestResult(taskId)?.filesChanged ?? [];
+  const landed = landedSubject(store, taskId);
+  const changed = landed?.files ?? store.latestResult(taskId)?.filesChanged ?? [];
   const done = passedDone(store, taskId) ?? {};
-  const commit = typeof done.commit === "string" ? done.commit : "";
+  const commit = landed?.commit ?? (typeof done.commit === "string" ? done.commit : "");
   // A config that includes a file git would wait on for ever: nothing in the folder is read with git (the hub keeps
   // answering), and the ship warns.
   const blocked = unreadableInclude(project.path);
@@ -441,8 +455,10 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
     const done = passedDone(store, s.taskId) ?? {};
     const rec = recipe(store, s.projectId);
     const baseline = gitBaseline(store, s.projectId);
-    // Only well-formed values reach his shell's environment.
-    const commit = typeof done.commit === "string" && /^[0-9a-f]{7,64}$/.test(done.commit) ? done.commit : "";
+    // Only well-formed values reach his shell's environment. A landed chat's turn ships as its landing's merge commit.
+    const landed = landedSubject(store, s.taskId);
+    const raw = landed?.commit ?? done.commit;
+    const commit = typeof raw === "string" && /^[0-9a-f]{7,64}$/.test(raw) ? raw : "";
     const branch = typeof done.branch === "string" && /^hecate\/[0-9a-f-]{1,36}$/.test(done.branch) ? done.branch : "";
     store.db.prepare("UPDATE ships SET state = 'running', started_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(s.id);
     store.addEvent({ projectId: s.projectId, taskId: s.taskId, kind: "ship_started", data: { shipId: s.id, trigger: s.trigger } });
@@ -453,7 +469,7 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
         steps: s.plan,
         privacyCheck: rec.privacyCheck,
         env: { HECATE_TASK: s.taskId, HECATE_COMMIT: commit, HECATE_BRANCH: branch, HECATE_PROJECT: s.projectId },
-        changed: store.latestResult(s.taskId)?.filesChanged ?? [],
+        changed: landed?.files ?? store.latestResult(s.taskId)?.filesChanged ?? [],
         passEnv: rec.passEnv,
         allowEmails: rec.allowEmails,
         // Read again by the runner before the first step: what changed since he approved it refuses the ship.
