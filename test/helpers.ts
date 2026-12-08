@@ -10,6 +10,7 @@ import { DEFAULTS, type Config, type Role } from "../src/hub/config.ts";
 const standIn = mkdtempSync(join(tmpdir(), "hecate-claude-"));
 process.env.HECATE_CLAUDE_SOURCE ??= join(standIn, "claude");
 process.env.HECATE_CLAUDE_JSON ??= join(standIn, "claude.json");
+process.env.HECATE_USER_HOME ||= join(standIn, "home"); // never his real home folder
 process.on("exit", () => rmSync(standIn, { recursive: true, force: true }));
 
 export const APP = "app-token-for-tests";

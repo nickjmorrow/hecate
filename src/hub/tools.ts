@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { HttpError, type Store } from "./db.ts";
 import type { Config, Role } from "./config.ts";
+import { claudeSource, previewOwnerSetup } from "../runner/setup-sync.ts";
 
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
 
@@ -125,6 +126,8 @@ export function toolRoutes(route: RouteFn, store: Store, config: Config): void {
     store.setSetting("ownerSetup", String(b.ownerSetup));
     return ownerSetupView(store, config);
   });
+  // What would be copied from his Claude Code setup, and what would be left out: a dry run, for before he turns it on.
+  route("GET", "/v1/setup/preview", ["app"], () => previewOwnerSetup(claudeSource()));
   // What the runner copied, as names and counts.
   route("PUT", "/v1/runner/setup", ["runner"], (_r, b) => {
     const skills = Array.isArray(b.skills) ? b.skills.filter((s: unknown): s is string => typeof s === "string").slice(0, 500).map((s: string) => s.slice(0, 100)) : [];
