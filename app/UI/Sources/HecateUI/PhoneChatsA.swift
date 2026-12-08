@@ -73,28 +73,28 @@ enum PhoneChatLine {
     /// The iPhone's look for chats: the Mac's look A grounds, lines and status colors (the .hecate theme's extras),
     /// at the sizes of the drawing's phone frames, with text as Dynamic Type styles.
     enum PhoneLook {
-        static let window = ThemeExtra("aWindow")
-        static let bubble = ThemeExtra("aBubble")
-        static let input = ThemeExtra("aInput")
-        static let tool = ThemeExtra("aSidebar")
-        static let card = ThemeExtra("aTaskCard")
-        static let pinned = ThemeExtra("aNewButton")
-        static let cardBorder = ThemeExtra("aTaskCardBorder")
-        static let pinnedBorder = ThemeExtra("aRule")
-        static let headerRule = ThemeExtra("aHeaderRule")
-        static let inputBorder = ThemeExtra("aInputBorder")
-        static let ink = ThemeExtra("aInk")
-        static let row = ThemeExtra("aRowText")
-        static let secondary = ThemeExtra("aSecondary")
-        static let header = ThemeExtra("aHeader")
-        static let label = ThemeExtra("aLabel")
-        static let placeholder = ThemeExtra("aPlaceholder")
-        static let time = ThemeExtra("aTime")
-        static let muted = ThemeExtra("aMuted")
-        static let working = ThemeExtra("aWorking")
-        static let waiting = ThemeExtra("aWaiting")
-        static let done = ThemeExtra("aDone")
-        static let failed = ThemeExtra("aFailed")
+        static let window = LookA.window
+        static let bubble = LookA.bubble
+        static let input = LookA.input
+        static let tool = LookA.tool
+        static let card = LookA.card
+        static let pinned = LookA.newButton
+        static let cardBorder = LookA.cardBorder
+        static let pinnedBorder = LookA.rule
+        static let headerRule = LookA.headerRule
+        static let inputBorder = LookA.inputBorder
+        static let ink = LookA.ink
+        static let row = LookA.row
+        static let secondary = LookA.secondary
+        static let header = LookA.header
+        static let label = LookA.label
+        static let placeholder = LookA.placeholder
+        static let time = LookA.time
+        static let muted = LookA.muted
+        static let working = LookA.working
+        static let waiting = LookA.waiting
+        static let done = LookA.done
+        static let failed = LookA.failed
 
         /// A project's dot: working blue, waiting amber, done green, failed red, else grey.
         static func color(_ state: ProjectState) -> ThemeExtra {
