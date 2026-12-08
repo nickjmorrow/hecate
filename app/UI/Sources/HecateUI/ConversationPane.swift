@@ -12,6 +12,8 @@
         let projectID: String
         @State private var feed = ConversationFeed()
         @State private var draft = ""
+        /// The files picked for the next message (or the new task it starts).
+        @State private var files: [PendingFile] = []
         /// Set when the draft holds a message the agent never read (the task stopped first).
         @State private var returned = false
         /// The model he picked in the box for the next task or a retry; nil: the project's default (a retry keeps its own).
@@ -26,9 +28,13 @@
 
         private static let shown = 300
 
+        /// "← Back to Orchestrator" at the top of the page (orch-a.html's back link).
+        var back: (() -> Void)?
+
         /// `feed` is for the render test: a conversation already read.
-        init(projectID: String, feed: ConversationFeed = ConversationFeed()) {
+        init(projectID: String, feed: ConversationFeed = ConversationFeed(), back: (() -> Void)? = nil) {
             self.projectID = projectID
+            self.back = back
             _feed = State(initialValue: feed)
         }
 
@@ -60,10 +66,15 @@
 
         private func header(_ p: ProjectRow) -> some View {
             // The status pill says where it stands; the task's own state shows beside it only when the pill can't say it.
-            let detail: ProjectState? = [.failed, .stuck, .stopped, .queued].contains(p.state) ? p.state : nil
-            return HeaderA(title: p.name, subtitle: detail?.label.lowercased(), live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p))) {
+            // orch-a.html's subtitle: "working · 3 min · $0.31", "waiting on you", "done", "failed". The
+            // pill already says the word when it follows the task, so then the subtitle gives the rest.
+            let working = p.state == .working || p.state == .checking
+            let rest = [working ? p.stateAt.map { Self.elapsed($0) } : nil, working ? Money.usd(p.costUsd) : nil].compactMap { $0 }
+            let extra = [.stuck, .stopped].contains(p.state) ? p.state.label.lowercased() : nil
+            let subtitle = ([extra] + rest).compactMap { $0 }.joined(separator: " · ")
+            return HeaderA(title: p.name, subtitle: subtitle.isEmpty ? nil : subtitle, live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p))) {
                 HStack(spacing: 14) {
-                    Text([Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
+                    Text([working ? nil : Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
                     ChatsButtonA(projectID: p.id, open: $openChat)
                     Button { shipRecipe = true } label: {
                         HStack(spacing: 6) {
@@ -91,6 +102,20 @@
                     }
                 }
             }
+        }
+
+        /// Where a task row's clock starts. A task waiting on his answer gave up its slot (claimedAt is empty), so it counts from
+        /// when it began waiting (the project's stateAt); a running one from when the runner took it up; an older hub that sends
+        /// no claimedAt falls back to when the task was made.
+        static func clockStart(waiting: Bool, claimedAt: Date?, createdAt: Date, stateAt: Date?) -> Date {
+            if waiting, let stateAt { return stateAt }
+            return claimedAt ?? createdAt
+        }
+
+        /// "3 min", then "1h 5m": how long it has been in its state.
+        static func elapsed(_ since: Date, now: Date = .now) -> String {
+            let s = Int(max(0, now.timeIntervalSince(since)))
+            return s < 3600 ? "\(max(1, s / 60)) min" : DisplayFormat.duration(seconds: s)
         }
 
         /// The model the newest task ran on (or is chosen for), as Claude Code names it.
@@ -129,6 +154,7 @@
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
+                        if let back { BackLinkA(action: back) }
                         ForEach(items) { item in
                             TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), styled: feed.styled[item.id])
                                 .onScrollVisibilityChange(threshold: 0.3) { seen in
@@ -206,7 +232,8 @@
                              hints: open ? "Esc to stop · hold right ⌥ to talk" : "Starts a task · hold right ⌥ to talk",
                              send: send,
                              onEscape: stop,
-                             warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
+                             warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil,
+                             attach: .files($files))
         }
 
         /// A message the agent never read comes back into the box, once, ahead of anything he has typed since.
@@ -222,12 +249,33 @@
         private func send() {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
+            let sending = files
             draft = ""
+            files = []
             returned = false
             Task {
-                // Refused (the hub is down, or the text is too long): give the text back so nothing is lost.
-                if await !store.message(project: projectID, text: text, model: nextModel) { draft = text } else { nextModel = nil }
+                // Refused (the hub is down, the text is too long, a file is refused): give the text and files back so nothing is lost.
+                let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
+                if await !store.message(project: projectID, text: text, model: nextModel, files: out) {
+                    draft = text
+                    files = sending + files
+                } else { nextModel = nil }
             }
+        }
+    }
+
+    /// orch-a.html's `.back-link`: 12 pt muted text, ink on hover.
+    private struct BackLinkA: View {
+        let action: () -> Void
+        @State private var hovering = false
+
+        var body: some View {
+            Button(action: action) {
+                Text("← Back to Orchestrator").lookAText(12, line: LookA.line(12)).foregroundStyle(hovering ? LookA.ink : LookA.muted)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .accessibilityLabel("Back to the orchestrator")
         }
     }
 
@@ -260,7 +308,9 @@
             case let .agent(_, text):
                 AgentTextA(text: codeSpans(styled ?? Transcript.styled(text)))
             case let .tool(_, title, result, failed):
-                ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : Self.symbol(title), title: title, detail: result)
+                // orch-a.html's Kiln view: a finished call has the design's tick and its result open under it.
+                ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : Self.symbol(title), title: title, detail: result,
+                         feather: result != nil && !failed ? .check : nil, startOpen: true)
             case let .asked(_, itemId, approval, title, answer):
                 if answer == nil, let open = store.inbox.first(where: { $0.id == itemId }) {
                     InboxCardA(item: open, source: project)

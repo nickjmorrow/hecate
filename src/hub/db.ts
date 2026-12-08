@@ -122,6 +122,8 @@ CREATE TABLE IF NOT EXISTS inbox (
   seen INTEGER NOT NULL DEFAULT 0 CHECK (seen IN (0,1)),
   -- A picture for the whole question (pictures.id).
   image TEXT,
+  -- Snoozed: his devices don't list the item until this time (ISO); it stays open for the agent.
+  snoozed_until TEXT,
   CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
   CHECK (kind = 'question' OR command IS NOT NULL)
 );
@@ -365,6 +367,7 @@ function toItem(r: Row): InboxItem {
     usedDefault: r.used_default === 1,
     createdAt: String(r.created_at),
     answeredAt: s(r.answered_at),
+    snoozedUntil: s(r.snoozed_until),
   };
 }
 
@@ -480,6 +483,9 @@ export class Store {
     }
     if (inbox.length && !inbox.some((c) => c.name === "image")) {
       this.db.exec("ALTER TABLE inbox ADD COLUMN image TEXT");
+    }
+    if (inbox.length && !inbox.some((c) => c.name === "snoozed_until")) {
+      this.db.exec("ALTER TABLE inbox ADD COLUMN snoozed_until TEXT");
     }
     if (inbox.length && !inbox.some((c) => c.name === "asked_by")) {
       this.db.exec(`ALTER TABLE inbox ADD COLUMN asked_by TEXT CHECK (asked_by IS NULL OR asked_by = 'orchestrator');
@@ -1086,8 +1092,33 @@ export class Store {
     return (this.db.prepare(sql).all(limit) as Row[]).map(toItem);
   }
 
-  openCount(projectId: string): number {
-    const r = this.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE project_id = ? AND status = 'open'").get(projectId) as Row;
+  /** Hides an open question from his devices until `until` (an ISO time); null brings it back now. */
+  snooze(id: string, until: string | null): InboxItem {
+    const item = this.item(id);
+    if (!item) throw new HttpError(404, "no such item");
+    if (item.status !== "open") throw new HttpError(409, `item is ${item.status}`);
+    if (item.kind !== "question") throw new HttpError(400, "only a question can be snoozed");
+    this.db.prepare("UPDATE inbox SET snoozed_until = ? WHERE id = ?").run(until, id);
+    return this.item(id)!;
+  }
+
+  /** Open items a project has waiting for him: a snoozed question isn't one until its time. */
+  openCount(projectId: string, now = new Date().toISOString()): number {
+    const r = this.db
+      .prepare("SELECT COUNT(*) AS n FROM inbox WHERE project_id = ? AND status = 'open' AND (snoozed_until IS NULL OR snoozed_until <= ?)")
+      .get(projectId, now) as Row;
+    return Number(r.n);
+  }
+
+  /** Whether the runner says the orchestrator is in a turn. */
+  orchestratorRunning(): boolean {
+    const r = this.db.prepare("SELECT value FROM orchestrator WHERE key = 'running'").get() as Row | undefined;
+    return r?.value === "1";
+  }
+
+  /** Every open item waiting for him, snoozed questions left out. */
+  waitingCount(now = new Date().toISOString()): number {
+    const r = this.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE status = 'open' AND (snoozed_until IS NULL OR snoozed_until <= ?)").get(now) as Row;
     return Number(r.n);
   }
 

@@ -90,6 +90,8 @@ export interface InboxItem {
   usedDefault: boolean;
   createdAt: string;
   answeredAt: string | null;
+  /** When set and in the future, his devices don't list the item (it is still open for the agent). */
+  snoozedUntil: string | null;
 }
 
 export interface Task {

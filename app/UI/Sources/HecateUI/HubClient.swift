@@ -64,9 +64,22 @@ public struct HubClient: Sendable {
     }
     /// Text to a project's agent: its open task gets it, or it starts a new task.
     /// `model`: for a task this starts, the model he picked (nil: the project's default).
-    public func message(project: String, text: String, model: String? = nil) async throws -> MessageResult {
+    /// A file sent with a message or a new task: the hub keeps it with the task (src/hub/attachments.ts checks it).
+    public struct OutgoingFile: Sendable, Equatable {
+        public var name: String
+        public var type: String
+        public var data: Data
+        public init(name: String, type: String, data: Data) {
+            self.name = name
+            self.type = type
+            self.data = data
+        }
+    }
+
+    public func message(project: String, text: String, model: String? = nil, files: [OutgoingFile] = []) async throws -> MessageResult {
         var body: [String: Any] = ["text": text]
         if let model { body["model"] = model }
+        if !files.isEmpty { body["attachments"] = files.map { ["name": $0.name, "type": $0.type, "data": $0.data.base64EncodedString()] } }
         return try await send(request("POST", "/v1/projects/\(project)/messages", body: body), as: MessageResult.self)
     }
     public func stop(task: String) async throws {
@@ -110,6 +123,15 @@ public struct HubClient: Sendable {
     }
     public func useDefault(_ id: String) async throws -> InboxItem {
         try await send(request("POST", "/v1/inbox/\(id)/answer", body: ["useDefault": true]), as: InboxItem.self)
+    }
+    /// Stops the orchestrator's current turn (the hub refuses, 409, when none is running).
+    public func stopOrchestrator() async throws {
+        struct OK: Decodable { let ok: Bool }
+        _ = try await send(request("POST", "/v1/orchestrator/stop", body: [:]), as: OK.self)
+    }
+    /// "Snooze 1h": the question leaves the list for an hour (questions only).
+    public func snooze(_ id: String, minutes: Int = 60) async throws -> InboxItem {
+        try await send(request("POST", "/v1/inbox/\(id)/snooze", body: ["minutes": minutes]), as: InboxItem.self)
     }
     /// Questions only: the hub never grants an approval by default.
     public func useAllDefaults(project: String? = nil) async throws {

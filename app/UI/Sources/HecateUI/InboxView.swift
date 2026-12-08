@@ -110,7 +110,18 @@ struct InboxList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(spacing: compact ? 12 : 14) {
-                ForEach(lock.frozen ?? store.inbox) { InboxCard(item: $0, isMarked: $0.id == marked, compact: compact, now: now).id($0.id) }
+                let items = lock.frozen ?? store.inbox
+                let firstQuestion = items.first { $0.kind == .question }?.id
+                ForEach(items) { item in
+                    // updates.html: a "Questions" divider above the questions (the Mac; the phone drawing has none).
+                    if !compact, item.id == firstQuestion {
+                        HStack(spacing: 10) {
+                            Text("Questions").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                            Rectangle().fill(RGB(0x191B1A).color).frame(height: 1)
+                        }
+                    }
+                    InboxCard(item: item, isMarked: item.id == marked, compact: compact, now: now).id(item.id)
+                }
             }
             .environment(lock)
             if !store.answered.isEmpty {
@@ -262,6 +273,11 @@ struct InboxCard: View {
                     }
                 }
             }
+            // updates.html: "Snooze 1h" at the right of a question's answers (an approval can't wait).
+            if !compact, item.kind == .question {
+                Spacer(minLength: 8)
+                SnoozeButtonA(item: item).disabled(busy || lock?.locked == true)
+            }
         }
         .accessibilityAddTraits(isMarked ? .isSelected : [])
     }
@@ -304,6 +320,32 @@ struct InboxCard: View {
         .disabled(busy || lock?.locked == true)
         .help(option.text)
         .accessibilityHint(suggested ? "Suggested answer" : "")
+    }
+}
+
+/// updates.html's quiet "Snooze 1h": 12 pt muted text, a faint fill on hover. The hub leaves the question out of the
+/// list for an hour.
+struct SnoozeButtonA: View {
+    @Environment(HubStore.self) private var store
+    @Environment(InboxLock.self) private var lock: InboxLock?
+    let item: InboxItem
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            lock?.engage(snapshot: store.inbox)
+            Task { await store.snooze(item) }
+        } label: {
+            Text("Snooze 1h").lookAText(12, line: LookA.line(12))
+                .foregroundStyle(hovering ? LookA.ink : LookA.muted)
+                .padding(.horizontal, 6).padding(.vertical, 4)
+                .background(hovering ? Color.white.opacity(0.04) : .clear, in: RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Hide this question for an hour")
+        .accessibilityHint("Hides the question for an hour")
     }
 }
 

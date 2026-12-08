@@ -171,7 +171,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   const canStart = (projectId: string) => {
     if (store.openTask(projectId)) fail(409, "the project already has an open task: wait for it, message it, or stop it");
     if (openStarted() >= MAX_OPEN) fail(409, `${MAX_OPEN} tasks you started are still open: wait for one to end`);
-    const waiting = store.inbox("open").length;
+    const waiting = store.waitingCount();
     if (waiting >= BACKLOG_LIMIT) fail(409, `${waiting} items are waiting for the owner: start nothing new until he has caught up`);
   };
 
@@ -185,6 +185,22 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!text) fail(400, "text is required");
     if (text.length > MAX_CHAT) fail(400, `text is longer than ${MAX_CHAT} characters`);
     return say("owner", text);
+  });
+
+  // Stopping its run. The runner says when a turn starts and ends (a turn is not the same as a message waiting: it starts
+  // when the runner picks the message up); he asks it to stop only while one runs; the runner sees the request on its
+  // next look and cuts the turn off, which ends with a "Stopped." reply.
+  route("GET", "/v1/orchestrator/run", ["app", "runner"], () => ({ running: get("running") === "1", stopRequested: get("stop_requested") === "1" }));
+  route("PUT", "/v1/orchestrator/run", ["runner"], (_r, b) => {
+    if (typeof b.running !== "boolean") fail(400, "running must be true or false");
+    set("running", b.running ? "1" : "0");
+    set("stop_requested", "0");
+    return { running: b.running };
+  });
+  route("POST", "/v1/orchestrator/stop", ["app"], () => {
+    if (get("running") !== "1") fail(409, "the orchestrator is not running a turn");
+    set("stop_requested", "1");
+    return { ok: true };
   });
 
   // The runner's side: what wakes it, and its reply.
@@ -313,10 +329,10 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const shown = all ? b.projects : b.projects.filter((p) => !(p.status && RESTING.includes(p.status.status)));
     const busy = shown.filter((p) => ["queued", "working", "waiting", "checking"].includes(p.state)).length;
     const resting = b.projects.length - b.projects.filter((p) => !(p.status && RESTING.includes(p.status.status))).length;
-    step("Looked over your projects", `${shown.length} projects${all ? "" : ` (${resting} resting left out)`}, ${busy} busy, ${store.inbox("open").length} waiting for you`);
+    step("Looked over your projects", `${shown.length} projects${all ? "" : ` (${resting} resting left out)`}, ${busy} busy, ${store.waitingCount()} waiting for you`);
     return {
       spend: { monthUsd: b.spend.monthUsd, monthCapUsd: b.spend.monthCapUsd, perTaskCapUsd: config.perTaskCapUsd },
-      waitingForOwner: store.inbox("open").length,
+      waitingForOwner: store.waitingCount(),
       restingLeftOut: all ? 0 : resting,
       projects: shown.map((p) => ({
         id: p.id,
@@ -427,7 +443,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!choices.some((o) => o.label === def)) fail(400, "default must be one of the options");
     const asked = Number((db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE asked_by = 'orchestrator' AND status = 'open'").get() as Row).n);
     if (asked >= MAX_QUESTIONS) fail(409, `${asked} of your questions are still waiting for him: wait for his answers`);
-    const waiting = store.inbox("open").length;
+    const waiting = store.waitingCount();
     if (waiting >= BACKLOG_LIMIT) fail(409, `${waiting} items are waiting for the owner: ask nothing more until he has caught up`);
     const path = store.project(String(b.projectId))!.path;
     return store.tx(() => {

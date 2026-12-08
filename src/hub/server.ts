@@ -564,7 +564,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return { ok: true };
   });
 
-  route("GET", "/v1/inbox", ["app", "runner"], (_r, _b, _p, url) => {
+  route("GET", "/v1/inbox", ["app", "runner"], (_r, _b, _p, url, role) => {
     const status = url.searchParams.get("status") ?? "open";
     if (!["open", "answered", "all"].includes(status)) fail(400, "bad status");
     // `limit` caps the list (newest first for answered); without it the store's default of 200, as before.
@@ -573,7 +573,20 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 1000)) fail(400, "limit must be a whole number from 1 to 1000");
     // An item open longer than staleAfterHours is marked, so the app can raise it; it never answers itself.
     const before = Date.now() - config.staleAfterHours * 3_600_000;
-    return store.inbox(status as "open" | "answered" | "all", limit ?? undefined).map((i) => ({ ...i, stale: i.status === "open" && Date.parse(i.createdAt) < before }));
+    // A snoozed question is left out of his list until its time; the runner still sees it.
+    const now = new Date().toISOString();
+    const hidden = (i: { status: string; snoozedUntil: string | null }) => role === "app" && i.status === "open" && i.snoozedUntil !== null && i.snoozedUntil > now;
+    return store
+      .inbox(status as "open" | "answered" | "all", limit ?? undefined)
+      .filter((i) => !hidden(i))
+      .map((i) => ({ ...i, stale: i.status === "open" && Date.parse(i.createdAt) < before }));
+  });
+
+  /** "Snooze 1h": a question waits an hour (or `minutes`, up to a day) before it shows again. */
+  route("POST", "/v1/inbox/:id/snooze", ["app"], (_r, b, p) => {
+    const minutes = b.minutes === undefined ? 60 : Number(b.minutes);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) fail(400, "minutes must be a whole number from 1 to 1440");
+    return store.snooze(p.id, new Date(Date.now() + minutes * 60_000).toISOString());
   });
 
   route("POST", "/v1/inbox", ["runner"], (_r, b) => {
@@ -609,7 +622,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   /** "Use all defaults": questions only. An approval is never granted by default. */
   route("POST", "/v1/inbox/defaults", ["app"], (_r, b) => {
-    const open = store.inbox("open").filter((i) => i.kind === "question" && (!b.projectId || i.projectId === b.projectId));
+    const now = new Date().toISOString();
+    const open = store.inbox("open").filter((i) => i.kind === "question" && (!b.projectId || i.projectId === b.projectId) && !(i.snoozedUntil && i.snoozedUntil > now));
     for (const i of open) {
       store.answer(i.id, i.defaultLabel, true);
       wake(i.id);
@@ -674,6 +688,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   });
   route("POST", "/v1/runner/started", ["runner"], () => {
     store.clearHolds();
+    // A turn the old runner was in the middle of is over.
+    store.db.prepare("INSERT INTO orchestrator (key, value) VALUES ('running', '0'), ('stop_requested', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
     abandonRunning(store);
     return { released: store.releaseOrphans() };
   });
