@@ -20,3 +20,7 @@ The app's look comes from Juice (see the design rule in the top-level README).
 | `built-iphone-*.png` | The iPhone app as built from B1, on the stand-in model |
 
 Built from B1 (iPhone) and B1 Mac on SharedUI's tokens, with these deliberate differences: B1's blue selection is the `.hecate` violet accent, the primary button is SharedUI's (violet) rather than white, the greys are the system's, and the iPhone tab bar is the system one. Juice drew no Mac Costs, so the Mac's Costs is the iPhone B1 Costs in the same sidebar shell. Everything specific to B1 sits in `app/UI/Sources/HecateUI/Look.swift`, so building another direction means changing that file and the screens' bodies.
+
+## Juice generations
+
+The `juice/` HTML files and `a.html`, `b.html`, `c.html` come from Juice generations. Which generation each file came from, and how it matched (identical or edited), is in [`juice/MANIFEST.md`](juice/MANIFEST.md). Files: `a.html`, `b.html`, `c.html`, and everything in `juice/*.html`.
