@@ -23,6 +23,28 @@ extension GraphTask {
     /// Finished with the independent check passed: the loop's last step is done.
     var passed: Bool { ended && stages.last?.status == .done }
     var failedOrStopped: Bool { ended && stages.last?.status != .done }
+
+    /// How a task that ended is labelled: Passed, Failed or Stopped. The end stage says which: the hub marks any stage still
+    /// open when a task ends as halted, even when it failed. Stopped is for a task he stopped or a spend cap blocked; a
+    /// plan or time limit, a session error and a crash end it as failed. VoiceOver says "Check failed" only when the check
+    /// stage itself failed; any other failure is "Failed", with the reason when the end stage has one.
+    struct Verdict {
+        var label: String
+        var spoken: String
+        var tone: PageTone
+    }
+
+    var verdict: Verdict? {
+        guard ended else { return nil }
+        if passed { return Verdict(label: "Passed", spoken: "Check passed", tone: .done) }
+        let end = stages.first { $0.key == .done }
+        let stopped = end?.status == .halted || (end?.status != .failed && stages.contains { $0.status == .halted } && !stages.contains { $0.status == .failed })
+        if stopped { return Verdict(label: "Stopped", spoken: "Stopped", tone: .neutral) }
+        if stages.first(where: { $0.key == .check })?.status == .failed { return Verdict(label: "Failed", spoken: "Check failed", tone: .failed) }
+        let reason = end?.note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spoken = reason.flatMap { $0.isEmpty || $0 == "Failed" ? nil : "Failed. \($0)" } ?? "Failed"
+        return Verdict(label: "Failed", spoken: spoken, tone: .failed)
+    }
 }
 
 /// The graph of work: each thing he asked the orchestrator for, the tasks it started for it, and where each task is in
@@ -39,8 +61,7 @@ struct GraphContent: View {
                 LoadingOrError().frame(maxWidth: .infinity).padding(.top, Space.xxl)
             }
         }
-        .onAppear { store.graphWatchers += 1 }
-        .onDisappear { store.graphWatchers -= 1 }
+        .watchesGraph()
         .task { await store.loadGraph() }
     }
 }
@@ -261,9 +282,8 @@ private struct TaskRowA: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Passed, Failed or Stopped, said as a check result for VoiceOver.
-    private func verdictPill(_ v: (String, PageTone)) -> some View {
-        PillA(text: v.0, tone: v.1).accessibilityLabel(v.0 == "Stopped" ? "Stopped" : "Check \(v.0.lowercased())")
+        private func verdictPill(_ v: GraphTask.Verdict) -> some View {
+        PillA(text: v.label, tone: v.tone).accessibilityLabel(v.spoken)
     }
 
     private var project: some View {
@@ -277,12 +297,7 @@ private struct TaskRowA: View {
         Text(Money.usd(task.costUsd)).font(LookA.mono(12)).monospacedDigit().foregroundStyle(LookA.secondary)
     }
 
-    /// Passed, Failed or Stopped, for a task that ended.
-    private var verdict: (String, PageTone)? {
-        guard task.ended else { return nil }
-        if task.passed { return ("Passed", .done) }
-        return task.stages.contains { $0.status == .halted } ? ("Stopped", .neutral) : ("Failed", .failed)
-    }
+    private var verdict: GraphTask.Verdict? { task.verdict }
 
     @ViewBuilder private var actions: some View {
         // The result page; for a task that passed, "Ship" opens it too, where the ship button and the diff are.
