@@ -184,7 +184,8 @@ private struct LineComposer: View {
     }
 }
 
-/// A comment as the design draws it: a dark box with an amber edge, who and when above, the words below.
+/// A comment as the design draws it: a dark box with an amber edge (grey once sent), who and when above, the words below.
+/// Not sent yet: "Not sent yet" in amber and a remove x. Sent: "Sent · 3 h ago" in grey.
 struct CommentCard: View {
     let author: String
     let detail: String
@@ -204,20 +205,27 @@ struct CommentCard: View {
         "Sent" + (createdAt.map { " · \(DisplayFormat.ago($0, now: now))" } ?? "")
     }
 
+    private var isSent: Bool { sentAt != nil || detail.hasPrefix("Sent") }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: RL.r6, style: .continuous)
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(author).fontWeight(.medium).foregroundStyle(RL.row)
                 Spacer(minLength: 8)
-                if sentAt != nil {
-                    TimelineView(.everyMinute) { context in Text(Self.sentDetail(sentAt, now: context.date)) }
-                } else {
-                    Text(detail)
+                Group {
+                    if sentAt != nil {
+                        TimelineView(.everyMinute) { context in Text(Self.sentDetail(sentAt, now: context.date)) }
+                    } else {
+                        Text(detail)
+                    }
                 }
+                .fontWeight(isSent ? .regular : .medium).foregroundStyle(isSent ? RL.muted : RL.waiting)
                 if let remove {
-                    Button(action: remove) { Image(systemName: "xmark").font(RL.text(10, .semibold)) }
-                        .buttonStyle(.plain).accessibilityLabel("Remove this comment")
+                    Button(action: remove) {
+                        Image(systemName: "xmark").font(RL.text(10, .semibold)).frame(width: 18, height: 18).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Remove this comment")
                 }
             }
             .font(RL.text(11)).foregroundStyle(RL.muted)
@@ -227,8 +235,86 @@ struct CommentCard: View {
         .frame(maxWidth: 520, alignment: .leading)
         .background(RGB(0x171A19).color, in: shape)
         .overlay(shape.strokeBorder(RGB(0x2B2E2D).color))
-        .overlay(alignment: .leading) { UnevenRoundedRectangle(topLeadingRadius: RL.r6, bottomLeadingRadius: RL.r6).fill(RL.waiting).frame(width: 2) }
+        .overlay(alignment: .leading) {
+            UnevenRoundedRectangle(topLeadingRadius: RL.r6, bottomLeadingRadius: RL.r6).fill(isSent ? RL.sentEdge : RL.waiting).frame(width: 2)
+        }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The reason a send failed (or Ship was refused), in red with a small alert mark, near the button.
+struct SendErrorNote: View {
+    let text: String
+    var centered = false
+    var leading = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "exclamationmark.circle").font(RL.text(11, .medium)).accessibilityHidden(true)
+            Text(text).multilineTextAlignment(leading ? .leading : centered ? .center : .trailing).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(RL.text(12)).foregroundStyle(RL.badInk)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The "Sent back" section at the top of the page: one card with an amber edge holding the overall note ("You · Sent ·
+/// 3 h ago: ...") and, under a rule, each comment that went with it and where it sits.
+struct SentBackSection: View {
+    let comments: [SentComment]
+    let compact: Bool
+
+    var body: some View {
+        let notes = comments.filter { $0.on == "task" }
+        let attached = comments.filter { $0.on != "task" }
+        let latest = comments.compactMap(\.createdAt).max()
+        let shape = RoundedRectangle(cornerRadius: RL.r10, style: .continuous)
+        ResultSection(title: "Sent back", subView: latest.map { at in
+            TimelineView(.everyMinute) { c in Text((compact ? "" : "Sent · ") + DisplayFormat.ago(at, now: c.date)) }
+        }) {
+            VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+                ForEach(notes) { n in entry(n) }
+                if !attached.isEmpty {
+                    VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+                        if !notes.isEmpty { Rectangle().fill(RL.subtleRule).frame(height: 1).padding(.bottom, compact ? 3 : 4) }
+                        ForEach(attached) { c in
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(c.text).font(RL.text(compact ? 11.5 : 12.5)).foregroundStyle(RL.row).fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                                if let loc = location(c) {
+                                    Text(loc).font(RL.mono(compact ? 10.5 : 11.5)).foregroundStyle(RL.muted).lineLimit(1).truncationMode(.head)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, compact ? 12 : 16).padding(.vertical, compact ? 11 : 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RL.card, in: shape)
+            .overlay(shape.strokeBorder(RL.inputBorder))
+            .overlay(alignment: .leading) { UnevenRoundedRectangle(topLeadingRadius: RL.r10, bottomLeadingRadius: RL.r10).fill(RL.waiting).frame(width: 2) }
+        }
+    }
+
+    private func entry(_ n: SentComment) -> some View {
+        TimelineView(.everyMinute) { c in
+            let when = n.createdAt.map { " · \(DisplayFormat.ago($0, now: c.date))" } ?? ""
+            let prefix = Text("You").fontWeight(.medium).foregroundStyle(RL.row) + Text(" · Sent\(when):  ").foregroundStyle(RL.secondary)
+            (prefix.font(RL.text(compact ? 11.5 : 12.5)) + Text(n.text).font(RL.text(compact ? 12.5 : 13.5)).foregroundStyle(RL.ink))
+                .lineSpacing(compact ? 4 : 5).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func location(_ c: SentComment) -> String? {
+        switch c.on {
+        case "diff":
+            guard let file = c.file else { return nil }
+            let name = compact ? String(file.split(separator: "/").last ?? Substring(file)) : file
+            return c.line.map { "\(name):\($0)" } ?? name
+        case "screenshot": return "screenshot"
+        default: return nil
+        }
     }
 }
 
@@ -243,35 +329,37 @@ struct SendBackNote: View {
     var body: some View {
         let count = model.drafts.count
         let empty = model.overallNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Send back\(project.isEmpty ? "" : " to \(project)")").font(RL.text(13, .medium)).foregroundStyle(RL.ink)
-            Text(count == 0 ? "No comments yet. Say what should change." : "Your \(count) \(count == 1 ? "comment goes" : "comments go") with it. Add an overall note if you like.")
-                .font(RL.text(12)).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField(count == 0 ? "What should change?" : "Overall note (optional)", text: $model.overallNote, axis: .vertical)
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Send back\(project.isEmpty ? "" : " to \(project)")").font(RL.text(14, .semibold)).foregroundStyle(RL.ink)
+                Text(count == 0 ? "No comments yet. Say what should change." : "Your \(count) \(count == 1 ? "comment goes" : "comments go") with it. Add an overall note if you like.")
+                    .font(RL.text(12.5)).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            TextField(count == 0 ? "What should change?" : "Add an overall note…", text: $model.overallNote, axis: .vertical)
                 .textFieldStyle(.plain).font(RL.text(13)).lineLimit(3...6).foregroundStyle(RL.ink)
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
-                .background(RGB(0x1C1E1D).color, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
+                .padding(.horizontal, 11).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, minHeight: 76, alignment: .topLeading)
+                .background(RL.window, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.inputBorder))
-            if let error = model.sendError { Text(error).font(RL.text(12)).foregroundStyle(RL.badInk).fixedSize(horizontal: false, vertical: true) }
-            HStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                if let error = model.sendError { SendErrorNote(text: error, leading: true) }
                 Spacer(minLength: 0)
-                Button("Cancel") { dismiss() }.buttonStyle(ResultButtonStyle(kind: .ghost, small: true))
+                Button("Cancel") { dismiss() }.buttonStyle(ResultButtonStyle(kind: .ghost))
                 Button("Send back") {
                     Task {
                         await model.sendBack(store.client, task: taskId)
                         if model.sent != nil { dismiss() }
                     }
                 }
-                .buttonStyle(ResultButtonStyle(kind: .primary, small: true))
+                .buttonStyle(ResultButtonStyle(kind: .primary))
                 .disabled(model.sending || (count == 0 && empty))
             }
         }
         .padding(16)
         #if os(macOS)
-            .frame(width: 340)
+            .frame(width: 400)
         #endif
-        .background(RL.window)
+        .background(RL.sendBox)
         .preferredColorScheme(.dark)
     }
 }

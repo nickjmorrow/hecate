@@ -526,8 +526,10 @@ final class ResultModel {
     init(holdKey: String = "result") { self.holdKey = holdKey }
 
     /// A model already holding a result, for rendering the page from fixtures.
-    init(result: TaskResult, ships: [Ship], holdKey: String = "result") {
+    init(result: TaskResult, ships: [Ship], holdKey: String = "result", sent: SendBack.Result? = nil, sendError: String? = nil) {
         self.holdKey = holdKey
+        self.sent = sent
+        self.sendError = sendError
         self.result = result
         diffFiles = DiffParser.parse(result.diff?.text ?? "")
         sentByLine = Self.index(sent: result.comments)
@@ -611,7 +613,7 @@ final class ResultModel {
             composerText = ""
             if let r = try? await client.taskResult(id) { result = r }
         } catch {
-            sendError = error.plainWords
+            sendError = "Couldn't send back: \(error.plainWords)"
         }
     }
 
