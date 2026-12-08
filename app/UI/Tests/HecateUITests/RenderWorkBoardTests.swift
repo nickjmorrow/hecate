@@ -200,10 +200,11 @@
         let view = WorkBody(graph: g, compact: true).environment(store)
         let r = ImageRenderer(content: view.frame(width: 358).fixedSize(horizontal: false, vertical: true).environment(\.colorScheme, .dark))
         #expect(try #require(r.nsImage).size.width == 358)
-        // The line itself: a 600-wide item in a 200-wide flow measures no wider than the flow.
-        let long = Text(name).font(LookA.text(13)).lineLimit(2)
-        let flow = FlowLine(spacing: 8) { long }.frame(width: 200)
-        let h = try height(flow, width: 200)
-        #expect(h > 0 && h < 80)
+        // The line itself: offered 200 pt, a long name wraps onto its second line, so the flow is taller than with a short name.
+        // Laid out at the name's own width (the old behaviour) it would be one line, as tall as the short one.
+        func flow(_ text: String) -> some View { FlowLine(spacing: 8) { Text(text).font(LookA.text(13)).lineLimit(2) } }
+        let short = try height(flow("Kiln"), width: 200)
+        let long = try height(flow(name), width: 200)
+        #expect(long > short)
     }
 #endif
