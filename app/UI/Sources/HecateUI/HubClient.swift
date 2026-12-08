@@ -194,6 +194,37 @@ public struct Pairing: Equatable, Sendable {
     }
 }
 
+/// The Keychain calls the token store makes, so tests can answer them (and a failure can be tried without a signed build).
+struct KeychainAPI {
+    var add: ([String: Any]) -> OSStatus
+    var update: (_ query: [String: Any], _ attributes: [String: Any]) -> OSStatus
+    var copy: ([String: Any]) -> (OSStatus, Data?)
+
+    static let system = KeychainAPI(
+        add: { SecItemAdd($0 as CFDictionary, nil) },
+        update: { SecItemUpdate($0 as CFDictionary, $1 as CFDictionary) },
+        copy: { query in
+            var out: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &out)
+            return (status, out as? Data)
+        }
+    )
+}
+
+/// Why the app token could not be kept.
+public enum CredentialsError: Error, Equatable, Sendable {
+    case keychain(OSStatus)
+    case file(String)
+
+    public var message: String {
+        switch self {
+        case let .keychain(status):
+            "Hecate couldn't save the pairing token to the Keychain (error \(status)), so you would have to pair again after closing the app."
+        case let .file(why): "Hecate couldn't save the pairing token (\(why))."
+        }
+    }
+}
+
 /// Where this install keeps its hub address and app token.
 /// iPhone: the token in the Keychain. Mac: a mode-600 file in ~/.hecate, the folder the runner keeps agents out of;
 /// the Mac app is rebuilt and re-signed often, and a Keychain item would then prompt on every new build.
@@ -201,20 +232,47 @@ public enum Credentials {
     static let service = "com.nicholai.hecate.hub"
     static let hubKey = "hecate.hubURL"
 
-    public static func save(_ p: Pairing) {
-        UserDefaults.standard.set(p.hub.absoluteString, forKey: hubKey)
+    private static var tokenQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "app"]
+    }
+
+    /// Adds the token to the Keychain, or updates the item already there. Anything else that goes wrong is returned.
+    static func storeToken(_ token: String, in keychain: KeychainAPI) -> Result<Void, CredentialsError> {
+        let query = tokenQuery
+        var attributes: [String: Any] = [kSecValueData as String: Data(token.utf8), kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
+        var add = query
+        add.merge(attributes) { $1 }
+        switch keychain.add(add) {
+        case errSecSuccess: return .success(())
+        case errSecDuplicateItem:
+            attributes[kSecClass as String] = nil
+            let status = keychain.update(query, attributes)
+            return status == errSecSuccess ? .success(()) : .failure(.keychain(status))
+        case let status: return .failure(.keychain(status))
+        }
+    }
+
+    public static func save(_ p: Pairing) -> Result<Void, CredentialsError> {
         #if os(macOS)
         let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".hecate")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let file = dir.appending(path: "mac-app-token")
-        FileManager.default.createFile(atPath: file.path, contents: Data(p.token.utf8), attributes: [.posixPermissions: 0o600])
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch { return .failure(.file(error.localizedDescription)) }
+        guard FileManager.default.createFile(atPath: file.path, contents: Data(p.token.utf8), attributes: [.posixPermissions: 0o600])
+        else { return .failure(.file("could not write ~/.hecate/mac-app-token")) }
+        UserDefaults.standard.set(p.hub.absoluteString, forKey: hubKey)
+        return .success(())
         #else
-        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "app"]
-        SecItemDelete(base as CFDictionary)
-        var add = base
-        add[kSecValueData as String] = Data(p.token.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(add as CFDictionary, nil)
+        var result = storeToken(p.token, in: .system)
+        #if DEBUG && targetEnvironment(simulator)
+        // An unsigned simulator build has no keychain-access-groups entitlement, so the Keychain refuses it
+        // (errSecMissingEntitlement). For that case only, debug simulator builds keep the token in a file in the app's
+        // own sandbox. This block is compiled out of device and Release builds, which only ever use the Keychain.
+        if case .failure(.keychain(errSecMissingEntitlement)) = result { result = SimulatorTokenFile.save(p.token) }
+        #endif
+        if case .success = result { UserDefaults.standard.set(p.hub.absoluteString, forKey: hubKey) }
+        return result
         #endif
     }
 
@@ -225,14 +283,37 @@ public enum Credentials {
         guard let data = FileManager.default.contents(atPath: file.path), let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else { return nil }
         return (url, token)
         #else
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "app",
-                                    kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data, let token = String(data: data, encoding: .utf8) else { return nil }
-        return (url, token)
+        var query = tokenQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        if case let (status, data?) = KeychainAPI.system.copy(query), status == errSecSuccess, let token = String(data: data, encoding: .utf8) { return (url, token) }
+        #if DEBUG && targetEnvironment(simulator)
+        if let token = SimulatorTokenFile.load() { return (url, token) }
+        #endif
+        return nil
         #endif
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// Debug simulator builds only (see Credentials.save): the token in a mode-600 file in the app's Application Support folder.
+enum SimulatorTokenFile {
+    static var url: URL { URL.applicationSupportDirectory.appending(path: "hecate-simulator-token") }
+
+    static func save(_ token: String) -> Result<Void, CredentialsError> {
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(token.utf8).write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return .success(())
+        } catch { return .failure(.file(error.localizedDescription)) }
+    }
+
+    static func load() -> String? {
+        FileManager.default.contents(atPath: url.path).flatMap { String(data: $0, encoding: .utf8) }
+    }
+}
+#endif
 
 public struct MessageResult: Decodable, Sendable {
     public var taskId: String

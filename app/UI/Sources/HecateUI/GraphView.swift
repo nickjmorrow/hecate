@@ -23,6 +23,22 @@ extension GraphTask {
     /// Finished with the independent check passed: the loop's last step is done.
     var passed: Bool { ended && stages.last?.status == .done }
     var failedOrStopped: Bool { ended && stages.last?.status != .done }
+
+    /// How a task that ended is labelled: Passed, Failed (its check or its work failed) or Stopped (he or a limit stopped it).
+    /// The end stage says which: the hub marks any stage still open when a task ends as halted, even when it failed.
+    struct Verdict {
+        var label: String
+        var spoken: String
+        var tone: PageTone
+    }
+
+    var verdict: Verdict? {
+        guard ended else { return nil }
+        if passed { return Verdict(label: "Passed", spoken: "Check passed", tone: .done) }
+        let end = stages.first { $0.key == .done }?.status
+        let stopped = end == .halted || (end != .failed && stages.contains { $0.status == .halted } && !stages.contains { $0.status == .failed })
+        return stopped ? Verdict(label: "Stopped", spoken: "Stopped", tone: .neutral) : Verdict(label: "Failed", spoken: "Check failed", tone: .failed)
+    }
 }
 
 /// The graph of work: each thing he asked the orchestrator for, the tasks it started for it, and where each task is in
@@ -262,8 +278,8 @@ private struct TaskRowA: View {
     }
 
     /// Passed, Failed or Stopped, said as a check result for VoiceOver.
-    private func verdictPill(_ v: (String, PageTone)) -> some View {
-        PillA(text: v.0, tone: v.1).accessibilityLabel(v.0 == "Stopped" ? "Stopped" : "Check \(v.0.lowercased())")
+    private func verdictPill(_ v: GraphTask.Verdict) -> some View {
+        PillA(text: v.label, tone: v.tone).accessibilityLabel(v.spoken)
     }
 
     private var project: some View {
@@ -277,12 +293,7 @@ private struct TaskRowA: View {
         Text(Money.usd(task.costUsd)).font(LookA.mono(12)).monospacedDigit().foregroundStyle(LookA.secondary)
     }
 
-    /// Passed, Failed or Stopped, for a task that ended.
-    private var verdict: (String, PageTone)? {
-        guard task.ended else { return nil }
-        if task.passed { return ("Passed", .done) }
-        return task.stages.contains { $0.status == .halted } ? ("Stopped", .neutral) : ("Failed", .failed)
-    }
+    private var verdict: GraphTask.Verdict? { task.verdict }
 
     @ViewBuilder private var actions: some View {
         // The result page; for a task that passed, "Ship" opens it too, where the ship button and the diff are.

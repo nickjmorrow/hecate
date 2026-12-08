@@ -28,6 +28,19 @@ public struct TaskResult: Decodable, Equatable, Sendable {
         public var pass: Bool
         public var reasons: [String]
         public var checked: [String]
+
+        /// The reasons as one paragraph. Each is a sentence, but the verifier often leaves off the full stop, so one that
+        /// lacks a closing mark gets it before the next follows (the hub does the same for the text it stores).
+        public var summary: String {
+            let parts = reasons.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let closers = CharacterSet(charactersIn: ")\"'\u{201D}\u{2019}]")
+            let enders = CharacterSet(charactersIn: ".!?\u{2026}")
+            return parts.enumerated().map { i, r in
+                guard i < parts.count - 1 else { return r }
+                let core = String(r.unicodeScalars.reversed().drop { closers.contains($0) }.reversed().map(Character.init))
+                return core.unicodeScalars.last.map(enders.contains) == true ? r : r + "."
+            }.joined(separator: " ")
+        }
     }
 
     public struct Check: Decodable, Equatable, Sendable, Identifiable {

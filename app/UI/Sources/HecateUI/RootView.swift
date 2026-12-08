@@ -30,7 +30,7 @@ public struct RootView: View {
                 #endif
             } else {
                 EmptyState("Pair with your hub", systemImage: "link",
-                           message: "On the Mac that runs the hub, run `bin/hecate pair <device name>` and open the hecate:// link it prints on this device.") {}
+                           message: store.pairError ?? "On the Mac that runs the hub, run `bin/hecate pair <device name>` and open the hecate:// link it prints on this device.") {}
             }
         }
         .preferredColorScheme(.dark) // design B is a dark design (Look.swift)
@@ -47,17 +47,17 @@ public struct RootView: View {
     }
 
     #if !os(macOS)
-        /// iPhone: the drawing's tab bar (Chats, Schedules, Inbox, More; PhoneTabBarA) under the screens. The system's bar
-        /// is hidden, so each tab keeps its state as before. The bar steps aside while the keyboard is up.
+        /// iPhone: the drawing's tab bar (Chats, Schedules, Inbox, More; PhoneTabBarA) under the screens. There is no
+        /// TabView: on iOS 27 the system's bar (and its glass pill) still drew behind ours even when hidden with
+        /// `.toolbarVisibility`, so the four tabs are kept alive in a ZStack and the selected one is shown. Each keeps its
+        /// NavigationStack and state as before. The bar steps aside while the keyboard is up.
         private var tabs: some View {
-            TabView(selection: $phoneTab) {
-                // The system's bar is hidden, so these symbols are never drawn.
-                Tab("Chats", systemImage: "bubble.left", value: PhoneTab.chats) { PhoneChatsTab(path: $chatsPath) }
-                Tab("Schedules", systemImage: "clock", value: PhoneTab.schedules) { PhoneSchedulesTab() }
-                Tab("Inbox", systemImage: "tray", value: PhoneTab.inbox) { NavigationStack { InboxView() } }
-                Tab("More", systemImage: "ellipsis", value: PhoneTab.more) { PhoneMoreTab(path: $morePath) }
+            ZStack {
+                keptAlive(.chats) { PhoneChatsTab(path: $chatsPath) }
+                keptAlive(.schedules) { PhoneSchedulesTab() }
+                keptAlive(.inbox) { NavigationStack { InboxView() } }
+                keptAlive(.more) { PhoneMoreTab(path: $morePath) }
             }
-            .toolbarVisibility(.hidden, for: .tabBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !keyboardUp {
                     PhoneTabBarA(selection: phoneTab, inboxCount: store.inbox.count, select: pick)
@@ -66,6 +66,15 @@ public struct RootView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in setKeyboard(true) }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in setKeyboard(false) }
+        }
+
+        /// A tab's screens, drawn only when it is the selected one but never torn down, so its stack and drafts survive.
+        private func keptAlive(_ tab: PhoneTab, @ViewBuilder _ content: () -> some View) -> some View {
+            let selected = phoneTab == tab
+            return content()
+                .opacity(selected ? 1 : 0)
+                .allowsHitTesting(selected)
+                .accessibilityHidden(!selected)
         }
 
         /// Picking the tab that is already open pops it back to its first screen, as the system's bar does. A tab already

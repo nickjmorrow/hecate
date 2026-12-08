@@ -544,7 +544,7 @@ private struct VerdictCard: View {
                 badge(pass)
                 // One paragraph, as the design sets it.
                 if !verdict.reasons.isEmpty {
-                    Text(verdict.reasons.joined(separator: " ")).font(RL.text(compact ? 13 : 14)).lineSpacing(compact ? 6 : 8).foregroundStyle(RL.ink)
+                    Text(verdict.summary).font(RL.text(compact ? 13 : 14)).lineSpacing(compact ? 6 : 8).foregroundStyle(RL.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !verdict.checked.isEmpty { checked(verdict.checked) }
