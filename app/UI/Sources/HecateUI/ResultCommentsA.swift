@@ -211,7 +211,7 @@ struct CommentCard: View {
         let shape = RoundedRectangle(cornerRadius: RL.r6, style: .continuous)
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(author).fontWeight(.medium).foregroundStyle(RL.row)
+                Text(author).font(RL.text(11, .medium)).foregroundStyle(RL.row)
                 Spacer(minLength: 8)
                 Group {
                     if sentAt != nil {
@@ -220,7 +220,7 @@ struct CommentCard: View {
                         Text(detail)
                     }
                 }
-                .fontWeight(isSent ? .regular : .medium).foregroundStyle(isSent ? RL.muted : RL.waiting)
+                .font(RL.text(11, isSent ? .regular : .medium)).foregroundStyle(isSent ? RL.muted : RL.waiting)
                 if let remove {
                     Button(action: remove) {
                         Image(systemName: "xmark").font(LookA.icon(10, .semibold)).frame(width: 18, height: 18).contentShape(.rect)
@@ -300,7 +300,7 @@ struct SentBackSection: View {
     private func entry(_ n: SentComment) -> some View {
         TimelineView(.everyMinute) { c in
             let when = n.createdAt.map { " · \(ResultAgo.text($0, now: c.date, compact: compact))" } ?? ""
-            let prefix = Text("You").fontWeight(.medium).foregroundStyle(RL.row) + Text(" · Sent\(when):  ").foregroundStyle(RL.secondary)
+            let prefix = Text("You").font(RL.text(compact ? 11.5 : 12.5, .medium)).foregroundStyle(RL.row) + Text(" · Sent\(when):  ").foregroundStyle(RL.secondary)
             (prefix.font(RL.text(compact ? 11.5 : 12.5)) + Text(n.text).font(RL.text(compact ? 12.5 : 13.5)).foregroundStyle(RL.ink))
                 .lookALine(compact ? 12.5 : 13.5, line: compact ? 17 : 20).fixedSize(horizontal: false, vertical: true)
         }

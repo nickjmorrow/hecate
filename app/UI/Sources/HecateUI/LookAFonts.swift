@@ -5,7 +5,7 @@ import Foundation
 /// Inter Regular, Medium and SemiBold, and JetBrains Mono Regular, the only weights the Juice drawings use.
 /// Registered for this process the first time a font is asked for, so the Mac app, the iPhone app and the test
 /// host all get them without an Info.plist entry. If a file is missing or registration fails, `resolves` is false
-/// for that face and look A draws SF instead.
+/// for that face and look A draws SF instead. A missing resource bundle is the same: SF, not a crash.
 enum LookAFonts {
     struct Face: Hashable {
         let postScriptName: String
@@ -18,10 +18,25 @@ enum LookAFonts {
     static let mono = Face(postScriptName: "JetBrainsMono-Regular", file: "JetBrainsMono-Regular")
     static let all = [interRegular, interMedium, interSemiBold, mono]
 
+    private final class Anchor {}
+
+    /// HecateUI's resource bundle, found without `Bundle.module`, whose generated accessor traps when the bundle is
+    /// missing: a broken or hand-copied build then draws SF instead of crashing at launch.
+    private static let bundle: Bundle? = {
+        let name = "HecateUI_HecateUI.bundle"
+        let hosts = [Bundle.main, Bundle(for: Anchor.self)]
+        let roots = hosts.flatMap { [$0.resourceURL, $0.bundleURL, $0.executableURL?.deletingLastPathComponent()] }.compactMap { $0 }
+        for root in roots {
+            if let bundle = Bundle(url: root.appendingPathComponent(name)) { return bundle }
+        }
+        return nil
+    }()
+
     private static func url(_ face: Face) -> URL? {
-        Bundle.module.url(forResource: face.file, withExtension: "ttf", subdirectory: "Resources/Fonts")
-            ?? Bundle.module.url(forResource: face.file, withExtension: "ttf", subdirectory: "Fonts")
-            ?? Bundle.module.url(forResource: face.file, withExtension: "ttf")
+        guard let bundle else { return nil }
+        return bundle.url(forResource: face.file, withExtension: "ttf", subdirectory: "Resources/Fonts")
+            ?? bundle.url(forResource: face.file, withExtension: "ttf", subdirectory: "Fonts")
+            ?? bundle.url(forResource: face.file, withExtension: "ttf")
     }
 
     /// The faces that registered, filled once.
@@ -42,9 +57,11 @@ enum LookAFonts {
     static func register() { _ = registered }
 
     /// Whether the face is registered and CoreText finds it by its PostScript name.
-    static func resolves(_ face: Face) -> Bool {
-        guard registered.contains(face.postScriptName) else { return false }
-        let font = CTFontCreateWithName(face.postScriptName as CFString, 12, nil)
-        return CTFontCopyPostScriptName(font) as String == face.postScriptName
-    }
+    static func resolves(_ face: Face) -> Bool { resolved.contains(face.postScriptName) }
+
+    /// The registered faces CoreText finds by PostScript name, checked once.
+    private static let resolved: Set<String> = Set(all.map(\.postScriptName).filter { name in
+        guard registered.contains(name) else { return false }
+        return CTFontCopyPostScriptName(CTFontCreateWithName(name as CFString, 12, nil)) as String == name
+    })
 }

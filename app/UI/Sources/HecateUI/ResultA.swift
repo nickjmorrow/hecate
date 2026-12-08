@@ -322,7 +322,7 @@ struct TaskResultPage: View {
                         HStack(spacing: 8) {
                             HStack(spacing: 6) {
                                 ResultDot(color: RL.stateColor(state))
-                                Text(info?.projectName ?? "").fontWeight(.medium).foregroundStyle(RL.row)
+                                Text(info?.projectName ?? "").font(RL.text(12, .medium)).foregroundStyle(RL.row)
                             }
                             if let when = finished {
                                 Text("·").foregroundStyle(RL.sep)

@@ -135,9 +135,9 @@ struct HeaderA<Trailing: View>: View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 if let dot { DotA(color: dot, live: live) }
-                Text(title).font(LookA.text(14, .medium)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                Text(title).lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                 if let pill { pill }
-                if let subtitle { Text(subtitle).font(LookA.text(12)).foregroundStyle(LookA.header) }
+                if let subtitle { Text(subtitle).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.header) }
                 Spacer(minLength: 14)
                 trailing.font(LookA.text(12)).foregroundStyle(LookA.muted)
             }
@@ -159,7 +159,7 @@ struct UserBubbleA: View {
                 .padding(.horizontal, 16).padding(.vertical, 13)
                 .background(LookA.bubble, in: RoundedRectangle(cornerRadius: LookA.bubbleRadius, style: .continuous))
                 .frame(maxWidth: LookA.bubbleWidth, alignment: .trailing)
-            if let time { Text(time.formatted(date: .omitted, time: .shortened)).font(LookA.text(12)).foregroundStyle(LookA.time) }
+            if let time { Text(time.formatted(date: .omitted, time: .shortened)).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time) }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .ignore)
@@ -212,12 +212,12 @@ struct TaskListA: View {
                 HStack(spacing: 12) {
                     HStack(spacing: 9) {
                         DotA(color: r.dot, live: r.live)
-                        Text(r.project).font(LookA.text(14, .medium)).foregroundStyle(r.quiet ? LookA.secondary : LookA.ink)
-                        Text("—").font(LookA.text(14)).foregroundStyle(LookA.muted)
-                        Text(r.what).font(LookA.text(14)).foregroundStyle(r.quiet ? LookA.muted : LookA.row).lineLimit(1).truncationMode(.tail)
+                        Text(r.project).lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(r.quiet ? LookA.secondary : LookA.ink)
+                        Text("—").lookAText(14, line: LookA.line(14)).foregroundStyle(LookA.muted)
+                        Text(r.what).lookAText(14, line: LookA.line(14)).foregroundStyle(r.quiet ? LookA.muted : LookA.row).lineLimit(1).truncationMode(.tail)
                     }
                     Spacer(minLength: 12)
-                    Text(r.meta).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.time).lineLimit(1).fixedSize()
+                    Text(r.meta).lookAText(12, line: LookA.line(12)).monospacedDigit().foregroundStyle(LookA.time).lineLimit(1).fixedSize()
                 }
                 .contentShape(.rect)
                 .accessibilityElement(children: .combine)
@@ -237,7 +237,7 @@ struct ToolRowA: View {
                 HStack(spacing: 10) {
                     HStack(spacing: 8) {
                         Image(systemName: symbol).font(LookA.icon(11)).foregroundStyle(LookA.muted).frame(width: 14)
-                        Text(title).font(LookA.text(14)).foregroundStyle(LookA.row).lineLimit(open ? nil : 1)
+                        Text(title).lookAText(14, line: LookA.line(14)).foregroundStyle(LookA.row).lineLimit(open ? nil : 1)
                     }
                     Spacer(minLength: 10)
                     if detail != nil {
@@ -301,7 +301,7 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
                 titleText.lookAText(titleSize, titleWeight, line: titleLine).foregroundStyle(LookA.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                if header == nil, let source { Text(source).font(LookA.text(12)).foregroundStyle(LookA.waiting) }
+                if header == nil, let source { Text(source).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.waiting) }
             }
             media
             if let command, !inlineCommand {

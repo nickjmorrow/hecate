@@ -156,7 +156,7 @@ struct ProjectCardA: View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
                 DotA(color: LookA.color(project.state), live: project.state == .working || project.state == .checking)
-                Text(project.name).font(LookA.text(compact ? 13.5 : 14, .semibold)).foregroundStyle(LookA.ink).lineLimit(2).layoutPriority(1)
+                Text(project.name).lookAText(compact ? 13.5 : 14, .semibold, line: LookA.line(compact ? 13.5 : 14)).foregroundStyle(LookA.ink).lineLimit(2).layoutPriority(1)
             }
             Spacer(minLength: 10)
             if compact {
@@ -192,8 +192,8 @@ struct ProjectCardA: View {
                 attention.font(LookA.text(12))
             } else {
                 HStack(spacing: 6) {
-                    if let liveWord { liveWord.font(LookA.text(12)); Text("·").font(LookA.text(12)).foregroundStyle(PageA.metaSep) }
-                    Text("Open chat →").font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                    if let liveWord { liveWord.font(LookA.text(12)); Text("·").lookAText(12, line: LookA.line(12)).foregroundStyle(PageA.metaSep) }
+                    Text("Open chat →").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
                 }
             }
             Spacer(minLength: 10)
@@ -220,11 +220,11 @@ struct GoalCardA: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             if compact {
-                Text(goal.title).font(LookA.text(13.5, .semibold)).foregroundStyle(LookA.ink)
+                Text(goal.title).lookAText(13.5, .semibold, line: LookA.line(13.5)).foregroundStyle(LookA.ink)
                 stats
             } else {
                 HStack(spacing: 12) {
-                    Text(goal.title).font(LookA.text(15, .semibold)).foregroundStyle(LookA.ink)
+                    Text(goal.title).lookAText(15, .semibold, line: LookA.line(15)).foregroundStyle(LookA.ink)
                     Spacer(minLength: 12)
                     stats
                 }
@@ -250,7 +250,7 @@ struct GoalCardA: View {
         let money = goal.budgetUsd.map { "\(Money.usd(goal.costUsd))\(compact ? " / " : " of ")\(Money.usd($0))" } ?? Money.usd(goal.costUsd)
         let line = Text("\(done) of \(goal.projects.count)\(compact ? "" : " projects") done")
             + sep + Text(money).font(LookA.mono(compact ? 11.5 : 12.5))
-        return (goal.progress.map { line + sep + Text("\(Int(($0 * 100).rounded()))%").fontWeight(.semibold).foregroundStyle(LookA.ink) } ?? line)
+        return (goal.progress.map { line + sep + Text("\(Int(($0 * 100).rounded()))%").font(LookA.text(compact ? 11.5 : 12.5, .semibold)).foregroundStyle(LookA.ink) } ?? line)
             .font(LookA.text(compact ? 11.5 : 12.5)).monospacedDigit().foregroundStyle(LookA.secondary)
     }
 }
@@ -294,7 +294,7 @@ struct ProjectPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Look.sectionGap) {
             if let p = store.project(projectID) {
-                Text(subtitle(p)).textRole(.secondary).foregroundStyle(ThemeColor.dim)
+                Text(subtitle(p)).lookARole(.secondary).foregroundStyle(ThemeColor.dim)
 
                 HStack(alignment: .top, spacing: Look.cardGap) {
                     Tile(label: p.budgetUsd == nil ? "Cost" : "Cost of cap", value: Money.usd(p.costUsd),
@@ -315,9 +315,9 @@ struct ProjectPage: View {
                 // The ship recipe: its commands, the privacy check and shipping on its own.
                 NavigationLink { ShipRecipePage(projectId: projectID) } label: {
                     HStack {
-                        Label("Ship recipe", systemImage: "shippingbox").textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
+                        Label("Ship recipe", systemImage: "shippingbox").lookARole(.callout, .medium).foregroundStyle(ThemeColor.text)
                         Spacer(minLength: Space.s)
-                        Image(systemName: "chevron.right").textRole(.fine).foregroundStyle(ThemeColor.dim)
+                        Image(systemName: "chevron.right").font(LookA.icon(11)).foregroundStyle(ThemeColor.dim)
                     }
                     .cardSurface(.compact)
                 }
@@ -364,9 +364,9 @@ struct Tile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(label).textRole(.fine).foregroundStyle(ThemeColor.dim)
-            Text(value).textRole(.figureSmall).foregroundStyle(ThemeColor.text)
-            if let detail { Text(detail).textRole(.fine).foregroundStyle(ThemeColor.dim) }
+            Text(label).lookARole(.fine).foregroundStyle(ThemeColor.dim)
+            Text(value).lookARole(.figureSmall).foregroundStyle(ThemeColor.text)
+            if let detail { Text(detail).lookARole(.fine).foregroundStyle(ThemeColor.dim) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardSurface(.compact)

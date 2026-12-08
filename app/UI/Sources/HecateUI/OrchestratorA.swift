@@ -109,7 +109,7 @@
                 .overlay {
                     if store.chat.isEmpty {
                         VStack(spacing: 8) {
-                            Text("Ask for anything").font(LookA.text(15, .medium)).foregroundStyle(LookA.ink)
+                            Text("Ask for anything").lookAText(15, .medium, line: LookA.line(15)).foregroundStyle(LookA.ink)
                             Text("Say what you want done. The orchestrator picks the projects, writes the briefs, starts the agents and tells you how it went.")
                                 .font(LookA.text(14)).foregroundStyle(LookA.muted).multilineTextAlignment(.center)
                         }

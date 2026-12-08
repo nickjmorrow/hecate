@@ -122,7 +122,7 @@ public enum PushEnvironment {
                     Text("Phone notifications")
                 }
                 Text(push.note ?? "Questions and approvals reach this phone even when Hecate is closed. Needs an Apple push key on the Mac.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .lookAText(13, line: 18).foregroundStyle(.secondary)
             }
         }
     }

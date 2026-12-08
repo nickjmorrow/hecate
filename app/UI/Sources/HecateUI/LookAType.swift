@@ -1,4 +1,6 @@
 import CoreText
+import Foundation
+import SharedUI
 import SwiftUI
 
 /// Look A's type, copied 1:1 from design/juice/orch-a.html: Inter and JetBrains Mono (bundled, see LookAFonts.swift)
@@ -16,17 +18,31 @@ extension LookA {
         }
     }
 
+    /// The Inter face for a weight, or nil when it did not register (the caller then draws SF).
+    static func textFace(_ weight: Font.Weight) -> LookAFonts.Face? {
+        let face = face(weight)
+        return LookAFonts.resolves(face) ? face : nil
+    }
+
     /// Inter at a drawn size (the CSS's font-size).
     static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        let face = face(weight)
-        guard LookAFonts.resolves(face) else { return .system(size: size, weight: weight) }
+        guard let face = textFace(weight) else { return fallback(size, weight, .default) }
         return custom(face, size)
     }
 
     /// JetBrains Mono at a drawn size.
     static func mono(_ size: CGFloat) -> Font {
-        guard LookAFonts.resolves(LookAFonts.mono) else { return .system(size: size, design: .monospaced) }
+        guard LookAFonts.resolves(LookAFonts.mono) else { return fallback(size, .regular, .monospaced) }
         return custom(LookAFonts.mono, size)
+    }
+
+    /// SF when a face is missing: fixed on the Mac, the nearest text style on iPhone so it still follows Dynamic Type.
+    private static func fallback(_ size: CGFloat, _ weight: Font.Weight, _ design: Font.Design) -> Font {
+        #if os(macOS)
+            .system(size: size, weight: weight, design: design)
+        #else
+            .system(style(size), design: design, weight: weight)
+        #endif
     }
 
     private static func custom(_ face: LookAFonts.Face, _ size: CGFloat) -> Font {
@@ -61,12 +77,51 @@ extension LookA {
 
     // MARK: Line height
 
+    private struct MetricKey: Hashable {
+        let face: LookAFonts.Face
+        let size: CGFloat
+    }
+
+    private static let metricLock = NSLock()
+    private static var metrics: [MetricKey: CGFloat] = [:]
+
     /// The line height CoreText gives a face at a size, which is what SwiftUI lays a line out in before lineSpacing.
+    /// Cached per face and size: the modifier asks on every layout.
     static func naturalLineHeight(_ face: LookAFonts.Face, size: CGFloat) -> CGFloat {
+        let key = MetricKey(face: face, size: size)
+        metricLock.lock()
+        defer { metricLock.unlock() }
+        if let known = metrics[key] { return known }
         let font: CTFont = LookAFonts.resolves(face)
             ? CTFontCreateWithName(face.postScriptName as CFString, size, nil)
             : CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
-        return CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
+        let height = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
+        metrics[key] = height
+        return height
+    }
+
+    /// The line height the designs give a drawn size on a single-line element (the CSS pairs: 11-12 on 16, 12.5-13 on
+    /// 18, 13.5-14 on 20, 14.5 on 21, 15-16 on 22).
+    static func line(_ size: CGFloat) -> CGFloat {
+        switch size {
+        case ..<12.5: 16
+        case ..<13.5: 18
+        case ..<14.5: 20
+        case ..<15: 21
+        case ..<17: 22
+        default: (size * 1.4).rounded()
+        }
+    }
+
+    /// The size and line height look A draws a SharedUI text role at, so a screen written in roles (the iPhone's chat
+    /// list, the B1 pages) shows Inter at the drawings' sizes: 14/20 rows, 13/18 notes, 12/16 meta, 11/16 fine print.
+    static func role(_ role: TextRole) -> (size: CGFloat, line: CGFloat) {
+        switch role {
+        case .footnote, .figureFootnote: (13, 18)
+        case .caption, .columnHeader, .figureSmall: (12, 16)
+        case .fine, .label: (11, 16)
+        default: (14, 20)
+        }
     }
 
     /// The `lineSpacing` that makes lines the design's `lineHeight` apart: lineHeight - the font's own line height.
@@ -151,6 +206,19 @@ extension View {
     /// JetBrains Mono at a drawn size on the design's line height.
     func lookAMono(_ size: CGFloat, line: CGFloat) -> some View {
         modifier(LookALine(face: LookAFonts.mono, size: size, lineHeight: line, font: LookA.mono(size)))
+    }
+
+    /// Inter at the size and line height look A draws a text role in (see `LookA.role`), at the role's own weight
+    /// unless one is given.
+    func lookARole(_ role: TextRole, _ weight: Font.Weight? = nil) -> some View {
+        let (size, line) = LookA.role(role)
+        return lookAText(size, weight ?? role.weight, line: line)
+    }
+
+    /// JetBrains Mono at a text role's drawn size.
+    func lookARoleMono(_ role: TextRole) -> some View {
+        let (size, line) = LookA.role(role)
+        return lookAMono(size, line: line)
     }
 
     /// Only the line height, for text whose runs set their own fonts (Text pieces joined with +).

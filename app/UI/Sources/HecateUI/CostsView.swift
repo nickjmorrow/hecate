@@ -112,20 +112,20 @@ struct CostsContent: View {
     private var whoPays: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             HStack {
-                Text("Who pays").font(LookA.text(12, .medium)).foregroundStyle(LookA.label)
+                Text("Who pays").lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.label)
                 Spacer(minLength: 8)
                 if pays.limited { PillA(text: "API key", tone: .waiting) }
             }
-            if pays.limited { Text(pays.title).font(LookA.text(compact ? 12.5 : 13, .medium)).foregroundStyle(LookA.ink) }
+            if pays.limited { Text(pays.title).lookAText(compact ? 12.5 : 13, .medium, line: LookA.line(compact ? 12.5 : 13)).foregroundStyle(LookA.ink) }
             Text(pays.detail).lookAText(compact ? 12 : 13, line: compact ? 17 : 19).foregroundStyle(LookA.ink)
                 .fixedSize(horizontal: false, vertical: true)
             if !compact {
                 Spacer(minLength: 0)
                 Rectangle().fill(PageA.rowRule).frame(height: 1)
                 HStack {
-                    Text("All time").font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                    Text("All time").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
                     Spacer()
-                    Text(Money.usd(spend.totalUsd)).font(LookA.mono(12)).fontWeight(.semibold).monospacedDigit().foregroundStyle(LookA.ink)
+                    Text(Money.usd(spend.totalUsd)).font(LookA.mono(12)).monospacedDigit().foregroundStyle(LookA.ink)
                 }
             }
         }
@@ -188,7 +188,7 @@ struct BreakdownCardA: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(LookA.text(12, .medium)).foregroundStyle(LookA.label)
+            Text(title).lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.label)
                 .padding(.horizontal, compact ? 12 : 14).padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(PageA.headFill)
@@ -199,12 +199,12 @@ struct BreakdownCardA: View {
                     HStack(spacing: 10) {
                         HStack(spacing: 7) {
                             if let dot = row.dot { DotA(color: dot) }
-                            Text(row.title).font(LookA.text(compact ? 12.5 : 13)).foregroundStyle(LookA.row)
+                            Text(row.title).lookAText(compact ? 12.5 : 13, line: LookA.line(compact ? 12.5 : 13)).foregroundStyle(LookA.row)
                         }
                         Spacer(minLength: 10)
                         Text(row.value).font(LookA.mono(12)).monospacedDigit().foregroundStyle(LookA.ink)
                     }
-                    if let meta = row.meta { Text(meta).font(LookA.text(11)).foregroundStyle(LookA.muted) }
+                    if let meta = row.meta { Text(meta).lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.muted) }
                 }
                 .padding(.horizontal, compact ? 12 : 14).padding(.vertical, compact ? 8 : 9)
                 .frame(maxWidth: .infinity, alignment: .leading)

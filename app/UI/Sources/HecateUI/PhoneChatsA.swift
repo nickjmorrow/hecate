@@ -148,7 +148,7 @@ enum PhoneChatLine {
                         row(.orchestrator, dot: store.chat.awaitsReply ? PhoneLook.working : PhoneLook.muted, live: store.chat.awaitsReply,
                             name: "Orchestrator", time: store.chat.last.map { PhoneChatLine.short($0.at) },
                             preview: PhoneChatLine.orchestratorPreview(store.chat), pinned: true)
-                        Text("Projects").textRole(.footnote).foregroundStyle(PhoneLook.label)
+                        Text("Projects").lookARole(.footnote).foregroundStyle(PhoneLook.label)
                             .padding(.horizontal, 2).padding(.top, 4)
                             .accessibilityAddTraits(.isHeader)
                         let (shown, archived) = SidebarOrder.split(store.board?.projects ?? [], filter: nil)
@@ -156,9 +156,9 @@ enum PhoneChatLine {
                         if !archived.isEmpty {
                             Button { withAnimation(.easeOut(duration: 0.15)) { archivedOpen.toggle() } } label: {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "chevron.right").textRole(.fine, weight: .semibold)
+                                    Image(systemName: "chevron.right").font(LookA.icon(11, .semibold))
                                         .rotationEffect(.degrees(archivedOpen ? 90 : 0))
-                                    Text("Archived (\(archived.count))").textRole(.footnote)
+                                    Text("Archived (\(archived.count))").lookARole(.footnote)
                                     Spacer(minLength: 0)
                                 }
                                 .foregroundStyle(PhoneLook.label)
@@ -190,14 +190,14 @@ enum PhoneChatLine {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         BrandMarkA()
-                        Text("Hecate").textRole(.secondary, weight: .semibold)
+                        Text("Hecate").lookARole(.secondary, .semibold)
                     }
                     .foregroundStyle(PhoneLook.ink)
                     .accessibilityElement(children: .combine)
                     Spacer(minLength: 10)
                     if let spend = store.board?.spend {
                         Text(PhoneChatLine.spend(month: spend.monthUsd, cap: spend.monthCapUsd))
-                            .textRole(.caption).monospacedDigit().foregroundStyle(PhoneLook.header)
+                            .lookARole(.caption).monospacedDigit().foregroundStyle(PhoneLook.header)
                             .accessibilityLabel("\(Money.usd(spend.monthUsd)) of \(Money.usd(spend.monthCapUsd)) this month")
                     }
                 }
@@ -221,12 +221,12 @@ enum PhoneChatLine {
                     HStack(spacing: 8) {
                         HStack(spacing: 8) {
                             PhoneDot(color: dot, live: live)
-                            Text(name).textRole(.secondary, weight: .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                            Text(name).lookARole(.secondary, .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
                         }
                         Spacer(minLength: 8)
-                        if let time { Text(time).textRole(.fine).foregroundStyle(PhoneLook.time) }
+                        if let time { Text(time).lookARole(.fine).foregroundStyle(PhoneLook.time) }
                     }
-                    Text(preview).textRole(.footnote).foregroundStyle(PhoneLook.secondary).lineLimit(1).truncationMode(.tail)
+                    Text(preview).lookARole(.footnote).foregroundStyle(PhoneLook.secondary).lineLimit(1).truncationMode(.tail)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -314,7 +314,7 @@ enum PhoneChatLine {
                 if thinking {
                     Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
                           systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
-                        .textRole(.caption).foregroundStyle(PhoneLook.muted)
+                        .lookARole(.caption).foregroundStyle(PhoneLook.muted)
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
@@ -447,7 +447,7 @@ enum PhoneChatLine {
             return PhoneChatScroll(trailingKey: "\(items.count)-\(p.state.rawValue)", empty: items.isEmpty,
                                    emptyTitle: "No conversation yet", emptyMessage: "Type below to give \(p.name) a task.") {
                 if let suggestion = p.suggestion {
-                    Text("Suggested status: \(suggestion.status.label). \(suggestion.why)").textRole(.footnote).foregroundStyle(PhoneLook.secondary)
+                    Text("Suggested status: \(suggestion.status.label). \(suggestion.why)").lookARole(.footnote).foregroundStyle(PhoneLook.secondary)
                 }
                 ForEach(items) { item in
                     row(item, project: p)
@@ -457,7 +457,7 @@ enum PhoneChatLine {
                         PhoneDot(color: PhoneLook.color(p.state), live: true)
                         Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
                     }
-                    .textRole(.caption).foregroundStyle(PhoneLook.muted)
+                    .lookARole(.caption).foregroundStyle(PhoneLook.muted)
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
@@ -515,7 +515,7 @@ enum PhoneChatLine {
         }
 
         private func openResult(_ task: String) -> some View {
-            ResultLink(taskId: task, title: "Open result").textRole(.caption, weight: .medium).foregroundStyle(PhoneLook.working).padding(.leading, 10)
+            ResultLink(taskId: task, title: "Open result").lookARole(.caption, .medium).foregroundStyle(PhoneLook.working).padding(.leading, 10)
         }
 
         private static func noteSymbol(_ kind: String) -> String {
@@ -559,15 +559,15 @@ enum PhoneChatLine {
                         HStack(spacing: 8) {
                             PhoneDot(color: dot, live: live)
                             VStack(alignment: .leading, spacing: 0) {
-                                Text(title).textRole(.secondary, weight: .semibold).foregroundStyle(PhoneLook.ink).lineLimit(1)
-                                if let subtitle { Text(subtitle).textRole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1) }
+                                Text(title).lookARole(.secondary, .semibold).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                                if let subtitle { Text(subtitle).lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1) }
                             }
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(.isHeader)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Text(trailing).textRole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
+                        Text(trailing).lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
                     }
                 }
         }
@@ -611,11 +611,11 @@ enum PhoneChatLine {
 
         var body: some View {
             VStack(alignment: .trailing, spacing: 4) {
-                Text(text).textRole(.footnote).lineSpacing(5).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
+                Text(text).lookAText(13, line: 19).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
                     .padding(.horizontal, 13).padding(.vertical, 10)
                     .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.card, style: .continuous))
                     .containerRelativeFrame(.horizontal, alignment: .trailing) { w, _ in w * 0.88 }
-                if let time { Text(time.formatted(date: .omitted, time: .shortened)).textRole(.fine).foregroundStyle(PhoneLook.time) }
+                if let time { Text(time.formatted(date: .omitted, time: .shortened)).lookARole(.fine).foregroundStyle(PhoneLook.time) }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityElement(children: .ignore)
@@ -628,7 +628,7 @@ enum PhoneChatLine {
         let text: AttributedString
 
         var body: some View {
-            Text(text).textRole(.footnote).lineSpacing(6).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
+            Text(text).lookAText(13, line: 19).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -645,12 +645,12 @@ enum PhoneChatLine {
                 Button { if detail?.isEmpty == false { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } } label: {
                     HStack(spacing: 8) {
                         HStack(spacing: 7) {
-                            Image(systemName: symbol).textRole(.fine).foregroundStyle(PhoneLook.muted).frame(width: 14)
-                            Text(title).textRole(.footnote).foregroundStyle(PhoneLook.row).multilineTextAlignment(.leading)
+                            Image(systemName: symbol).font(LookA.icon(11)).foregroundStyle(PhoneLook.muted).frame(width: 14)
+                            Text(title).lookARole(.footnote).foregroundStyle(PhoneLook.row).multilineTextAlignment(.leading)
                         }
                         Spacer(minLength: 8)
                         if detail?.isEmpty == false {
-                            Image(systemName: "chevron.right").textRole(.fine).foregroundStyle(PhoneLook.muted)
+                            Image(systemName: "chevron.right").font(LookA.icon(11)).foregroundStyle(PhoneLook.muted)
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
                         }
                     }
@@ -659,7 +659,7 @@ enum PhoneChatLine {
                 }
                 .buttonStyle(.plain)
                 if expanded, let detail {
-                    Text(detail).mono(.fine).foregroundStyle(PhoneLook.muted).textSelection(.enabled)
+                    Text(detail).lookAMono(12, line: 18).foregroundStyle(PhoneLook.muted).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.leading, 31).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 9)
                         .overlay(alignment: .top) { Rectangle().fill(PhoneLook.cardBorder).frame(height: 1) }
@@ -701,11 +701,11 @@ enum PhoneChatLine {
             return VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     PhoneDot(color: color, live: live)
-                    Text(task.project).textRole(.secondary, weight: .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                    Text(task.project).lookARole(.secondary, .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(word).textRole(.fine).foregroundStyle(PhoneLook.time)
+                    Text(word).lookARole(.fine).foregroundStyle(PhoneLook.time)
                 }
-                Text(task.objective).textRole(.footnote).foregroundStyle(PhoneLook.secondary).lineLimit(2)
+                Text(task.objective).lookARole(.footnote).foregroundStyle(PhoneLook.secondary).lineLimit(2)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -733,17 +733,17 @@ enum PhoneChatLine {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 6) {
-                if let warning { Text(warning).textRole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, 4) }
+                if let warning { Text(warning).lookARole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, 4) }
                 HStack(alignment: .bottom, spacing: 8) {
                     TextField(fieldName, text: $draft, prompt: Text(placeholder).foregroundStyle(PhoneLook.placeholder), axis: .vertical)
-                        .textRole(.footnote).foregroundStyle(PhoneLook.ink)
+                        .lookARole(.footnote).foregroundStyle(PhoneLook.ink)
                         .lineLimit(1...6)
                         .focused($focused)
                         .submitLabel(.send)
                         .padding(.vertical, 5)
                     if let stop {
                         Button(action: stop) {
-                            Image(systemName: "stop.fill").textRole(.fine, weight: .bold)
+                            Image(systemName: "stop.fill").font(LookA.icon(11, .bold))
                                 .frame(width: 28, height: 28)
                                 .foregroundStyle(PhoneLook.ink)
                                 .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.control, style: .continuous))
@@ -751,7 +751,7 @@ enum PhoneChatLine {
                         .accessibilityLabel("Stop the task")
                     }
                     Button(action: send) {
-                        Image(systemName: "arrow.up").textRole(.fine, weight: .bold)
+                        Image(systemName: "arrow.up").font(LookA.icon(11, .bold))
                             .frame(width: 28, height: 28)
                             .foregroundStyle(PhoneLook.window)
                             .background(PhoneLook.ink, in: .rect(cornerRadius: Radius.control, style: .continuous))

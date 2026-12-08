@@ -287,7 +287,7 @@
                     if let spend = store.board?.spend {
                         HStack(spacing: 4) {
                             Text("All time")
-                            Text(Money.usd(spend.totalUsd)).font(LookA.mono(12)).fontWeight(.semibold).foregroundStyle(LookA.ink)
+                            Text(Money.usd(spend.totalUsd)).font(LookA.mono(12)).foregroundStyle(LookA.ink)
                         }
                     }
                 }

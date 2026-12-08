@@ -21,11 +21,6 @@ enum Look {
 }
 
 extension View {
-    /// Monospaced text at a SharedUI role's size (a command), so it still follows Dynamic Type.
-    func mono(_ role: TextRole, weight: Font.Weight? = nil) -> some View {
-        font(.system(role.style, design: .monospaced, weight: weight ?? role.weight))
-    }
-
     /// A screen of design B: a scrolling column of cards on the system background.
     func lookScreen(maxWidth: CGFloat = 640) -> some View {
         frame(maxWidth: maxWidth)
@@ -63,11 +58,11 @@ struct TimelineRow: View {
                 .padding(.top, Space.xs + Space.xxs)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(title).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
-                if let detail, !detail.isEmpty { Text(detail).textRole(.fine).foregroundStyle(ThemeColor.dim).lineLimit(4) }
+                Text(title).lookARole(.callout, .medium).foregroundStyle(ThemeColor.text)
+                if let detail, !detail.isEmpty { Text(detail).lookARole(.fine).foregroundStyle(ThemeColor.dim).lineLimit(4) }
             }
             Spacer(minLength: Space.s)
-            Text(time).textRole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
+            Text(time).lookARole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
         }
         .padding(.horizontal, Space.l)
         .padding(.vertical, Space.s + Space.xxs)

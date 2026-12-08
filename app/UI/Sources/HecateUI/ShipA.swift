@@ -111,7 +111,7 @@ private struct RefusedCard: View {
         let shape = RoundedRectangle(cornerRadius: RL.r8, style: .continuous)
         let reason = ship.note.flatMap { $0.isEmpty ? nil : $0 } ?? "the privacy check turned the push down."
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            (Text("Refused: ").fontWeight(.semibold).foregroundStyle(RL.badInk) + RefusedText.styled(reason))
+            (Text("Refused: ").font(RL.text(13, .semibold)).foregroundStyle(RL.badInk) + RefusedText.styled(reason))
                 .lookAText(13, line: 19).foregroundStyle(RL.refusedInk).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).foregroundStyle(RL.time)
