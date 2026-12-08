@@ -83,23 +83,66 @@ private struct ShipCard: View {
     }
 }
 
-/// The refusal's reason with any file path (docs/setup.md:14, ShipA.swift) set in a mono chip, as the design draws it.
+/// The refusal's reason split into plain words and file paths (docs/setup.md:14, ShipA.swift), which the design sets in a
+/// mono chip (its `.mono-sha`: ShaChip).
 enum RefusedText {
-    static func styled(_ reason: String) -> Text {
+    enum Part: Equatable {
+        case word(String)
+        case chip(String)
+    }
+
+    static func parts(_ reason: String) -> [Part] {
         let pattern = #"[\w.\-]+(?:/[\w.\-]+)+(?::\d+)?|[\w\-]+\.[A-Za-z]{1,6}(?::\d+)?"#
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return Text(reason) }
-        var out = Text("")
+        func words(_ s: Substring) -> [Part] { s.split(whereSeparator: \.isWhitespace).map { .word(String($0)) } }
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return words(Substring(reason)) }
+        var out: [Part] = []
         var cursor = reason.startIndex
         for m in re.matches(in: reason, range: NSRange(reason.startIndex..., in: reason)) {
             guard let r = Range(m.range, in: reason), r.lowerBound >= cursor else { continue }
-            var chip = AttributedString(String(reason[r]))
-            chip.font = RL.mono(12)
-            chip.foregroundColor = RL.ink
-            chip.backgroundColor = RL.chip
-            out = out + Text(String(reason[cursor..<r.lowerBound])) + Text(chip)
+            out += words(reason[cursor..<r.lowerBound])
+            out.append(.chip(String(reason[r])))
             cursor = r.upperBound
         }
-        return out + Text(String(reason[cursor...]))
+        return out + words(reason[cursor...])
+    }
+}
+
+/// Lays its subviews out left to right, wrapping onto a new line when one does not fit (inline words and chips).
+private struct WrapLayout: Layout {
+    var spacing: CGFloat = 4
+    var lineSpacing: CGFloat = 2
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [[(index: Int, size: CGSize)]] {
+        var rows: [[(Int, CGSize)]] = [[]]
+        var x: CGFloat = 0
+        for (i, v) in subviews.enumerated() {
+            let size = v.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width { rows.append([]); x = 0 }
+            rows[rows.count - 1].append((i, size))
+            x += size.width + spacing
+        }
+        return rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        let rs = rows(subviews, width: width)
+        let heights = rs.map { $0.map(\.size.height).max() ?? 0 }
+        let widest = rs.map { $0.reduce(CGFloat(0)) { $0 + $1.size.width } + spacing * CGFloat(max(0, $0.count - 1)) }.max() ?? 0
+        return CGSize(width: widest, height: heights.reduce(0, +) + lineSpacing * CGFloat(max(0, rs.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        var y = bounds.minY
+        for row in rows(subviews, width: bounds.width) {
+            let h = row.map(\.size.height).max() ?? 0
+            var x = bounds.minX
+            for item in row {
+                subviews[item.index].place(at: CGPoint(x: x, y: y + (h - item.size.height) / 2), proposal: ProposedViewSize(item.size))
+                x += item.size.width + spacing
+            }
+            y += h + lineSpacing
+        }
     }
 }
 
@@ -111,8 +154,15 @@ private struct RefusedCard: View {
         let shape = RoundedRectangle(cornerRadius: RL.r8, style: .continuous)
         let reason = ship.note.flatMap { $0.isEmpty ? nil : $0 } ?? "the privacy check turned the push down."
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            (Text("Refused: ").font(RL.text(13, .semibold)).foregroundStyle(RL.badInk) + RefusedText.styled(reason))
-                .lookAText(13, line: 19).foregroundStyle(RL.refusedInk).fixedSize(horizontal: false, vertical: true)
+            WrapLayout {
+                Text("Refused:").font(RL.text(13, .semibold)).foregroundStyle(RL.badInk)
+                ForEach(Array(RefusedText.parts(reason).enumerated()), id: \.offset) { _, part in
+                    switch part {
+                    case let .word(w): Text(w).font(RL.text(13)).foregroundStyle(RL.refusedInk)
+                    case let .chip(c): ShaChip(text: c)
+                    }
+                }
+            }
             Spacer(minLength: 0)
             Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).foregroundStyle(RL.time)
         }
@@ -398,6 +448,27 @@ private extension View {
 }
 
 #if os(macOS)
+    /// The design's three window dots (11 pt, #2C2E2F, a faint edge). The sheet has no window controls of its own, so
+    /// the first one closes it (the others are only drawn, as the design draws them); Esc closes it too.
+    struct TrafficDots: View {
+        let close: () -> Void
+        @State private var hover = false
+
+        var body: some View {
+            HStack(spacing: 8) {
+                Button(action: close) { dot(hover ? RGB(0x5A3434).color : RGB(0x2C2E2F).color) }
+                    .buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityLabel("Close")
+                dot(hover ? RGB(0x594E32).color : RGB(0x2C2E2F).color).accessibilityHidden(true)
+                dot(hover ? RGB(0x2D4C3B).color : RGB(0x2C2E2F).color).accessibilityHidden(true)
+            }
+            .onHover { hover = $0 }
+        }
+
+        private func dot(_ fill: Color) -> some View {
+            Circle().fill(fill).frame(width: 11, height: 11).overlay(Circle().strokeBorder(Color.white.opacity(0.06)))
+        }
+    }
+
     /// The recipe as a sheet from a project's header: the design's Project Settings window.
     struct ShipRecipeSheetA: View {
         @Environment(\.dismiss) private var dismiss
@@ -408,8 +479,7 @@ private extension View {
         var body: some View {
             VStack(spacing: 0) {
                 HStack {
-                    Button("Close") { dismiss() }.buttonStyle(ResultButtonStyle(kind: .ghost)).keyboardShortcut(.cancelAction)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    TrafficDots(close: { dismiss() }).frame(maxWidth: .infinity, alignment: .leading)
                     Text("Project Settings").font(RL.text(13, .medium)).foregroundStyle(RL.ink)
                     HStack(spacing: 6) {
                         ResultDot(color: RL.done)
@@ -422,7 +492,7 @@ private extension View {
                 .overlay(alignment: .bottom) { Rectangle().fill(RGB(0x242424).color).frame(height: 1) }
                 ScrollView { ShipRecipeView(projectId: projectId, preset: preset).padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 24) }
             }
-            .frame(width: 600, height: 560)
+            .frame(width: 822, height: 590)
             .background(RL.window)
             .preferredColorScheme(.dark)
         }

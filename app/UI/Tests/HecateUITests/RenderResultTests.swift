@@ -110,7 +110,7 @@
             else { Issue.record("no image for \(name)"); return }
             try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
         }
-        for (suffix, compact, size) in [("mac", false, CGSize(width: 900, height: 1500)), ("iphone", true, CGSize(width: 393, height: 1500))] {
+        for (suffix, compact, size) in [("mac", false, CGSize(width: 900, height: 1500)), ("iphone", true, CGSize(width: 393, height: 1290))] {
             // After sending.
             let after = ResultModel(result: sentResult, ships: [], holdKey: "render")
             try png(TaskResultPage(taskId: "t1", compact: compact, model: after, scrolls: false), "sent-\(suffix)", size)
@@ -118,7 +118,12 @@
             let before = ResultModel(result: freshResult, ships: [], holdKey: "render")
             before.addDraft(.line(line(14)), "Name this constant")
             before.addDraft(.line(line(15)), "Use the system setting as the default")
-            try png(TaskResultPage(taskId: "t1", compact: compact, model: before, scrolls: false), "before-\(suffix)", size)
+            if compact {
+                try png(TaskResultPage(taskId: "t1", compact: compact, model: before, scrolls: false), "before-\(suffix)", size)
+            } else {
+                // The Mac page with the Send back dialog open inline, as the design's "Before sending" state draws it.
+                try hosted(TaskResultPage(taskId: "t1", compact: false, model: before, sendBackOpen: true).environment(HubStore(board: nil, inbox: [])), size, "before-\(suffix)", dir)
+            }
             // A failed send: the reason in red near the buttons.
             let failed = ResultModel(result: freshResult, ships: [], holdKey: "render", sendError: "Couldn't send back: Kiln worker is offline.")
             failed.addDraft(.line(line(14)), "Name this constant")
@@ -146,9 +151,9 @@
         let none = ResultModel(result: freshResult, ships: [], holdKey: "render")
         let broken = ResultModel(result: freshResult, ships: [], holdKey: "render", sendError: "Couldn't send back: Kiln worker is offline.")
         broken.addDraft(.line(line(14)), "Name this constant")
-        try hosted(SendBackNote(model: withComments, taskId: "t1", project: "Kiln").frame(width: 776).padding(10).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 796, height: 210 + 20), "sendbox-comments", dir)
-        try hosted(SendBackNote(model: none, taskId: "t1", project: "Kiln").frame(width: 776).padding(10).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 796, height: 210 + 20), "sendbox-empty", dir)
-        try hosted(SendBackNote(model: broken, taskId: "t1", project: "Kiln").frame(width: 776).padding(10).environment(HubStore(board: nil, inbox: [])).background(LookA.window), CGSize(width: 796, height: 230 + 20), "sendbox-failed", dir)
+        try hosted(SendBackNote(model: withComments, taskId: "t1", project: "Kiln").frame(width: 776).padding(10).environment(HubStore(board: nil, inbox: [])).background(RL.window), CGSize(width: 796, height: 210 + 20), "sendbox-comments", dir)
+        try hosted(SendBackNote(model: none, taskId: "t1", project: "Kiln").frame(width: 776).padding(10).environment(HubStore(board: nil, inbox: [])).background(RL.window), CGSize(width: 796, height: 210 + 20), "sendbox-empty", dir)
+        try hosted(SendBackNote(model: broken, taskId: "t1", project: "Kiln").frame(width: 776).padding(10).environment(HubStore(board: nil, inbox: [])).background(RL.window), CGSize(width: 796, height: 230 + 20), "sendbox-failed", dir)
     }
 
     /// A made-up screenshot like the ones in the design's thumbnails: a settings or home screen, light or dark (PNG data).
@@ -203,10 +208,19 @@
     /// The Result page in the state design/juice/result-ship.html draws, from made-up data: five files, three screenshots,
     /// a comment on line 15, and the Ship history with a passed ship of four steps and a refused one.
     @MainActor
-    func resultDesignState() throws -> (result: TaskResult, ships: [Ship], store: HubStore) {
+    func resultDesignState(phone: Bool = false) throws -> (result: TaskResult, ships: [Ship], store: HubStore) {
         let iso = ISO8601DateFormatter()
         let ago = { (seconds: Double) in iso.string(from: Date(timeIntervalSinceNow: -seconds)) }
-        let diff = [
+        // The iPhone design draws its own short strings, three files and a four-line diff; the Mac design's are longer.
+        let phoneDiff = [
+            "diff --git a/src/settings/theme.ts b/src/settings/theme.ts", "--- a/src/settings/theme.ts", "+++ b/src/settings/theme.ts",
+            "@@ -12,5 +12,9 @@",
+            "-export function loadTheme() { return 'light'; }",
+            "+export function loadTheme(): ThemeMode {",
+            "+  const saved = window.localStorage.getItem(STORAGE_KEY);",
+            "+  return saved === 'dark' ? 'dark' : 'light';",
+        ].joined(separator: "\n") + "\n"
+        let macDiff = [
             "diff --git a/src/settings/theme.ts b/src/settings/theme.ts", "--- a/src/settings/theme.ts", "+++ b/src/settings/theme.ts",
             "@@ -12,11 +12,17 @@ export type ThemeMode = 'light' | 'dark';",
             " const STORAGE_KEY = 'kiln.theme';",
@@ -221,22 +235,25 @@
             "+  window.localStorage.setItem(STORAGE_KEY, mode);",
             "+}",
         ].joined(separator: "\n") + "\n"
+        let diff = phone ? phoneDiff : macDiff
         func file(_ path: String, _ added: Int, _ removed: Int, outside: Bool = false) -> [String: Any] {
             ["path": path, "added": added, "removed": removed, "outsideOwned": outside]
         }
         let result: [String: Any] = [
             "task": ["id": "t1", "projectId": "kiln", "projectName": "Kiln", "brief": "Add a dark mode toggle to Kiln's settings", "state": "passed",
                      "finishedAt": ago(12 * 60), "commit": "3f9c2ab7d1e0"],
-            "verdict": ["pass": true,
+            "verdict": phone ? ["pass": true, "reasons": ["Dark mode toggle updates tokens immediately and persists across relaunch without a light flash."],
+                                "checked": ["Switches theme immediately", "Persists after relaunch", "Home & Settings contrast OK", "Unit tests pass"]] : ["pass": true,
                         "reasons": ["The dark mode toggle is wired cleanly into Kiln's settings panel and updates the theme tokens immediately.",
                                     "The chosen preference is stored in local config and restored on relaunch without a flash of light UI.",
                                     "Contrast across settings and home views meets target ratios in both modes."],
                         "checked": ["Toggle switches theme immediately in Settings", "Preference persists across full app relaunch",
                                     "Home and Settings screens render cleanly in dark mode", "Existing unit and settings tests pass without regressions"]],
             "checks": [["name": "project check", "command": "npm test", "passed": true, "ms": 4200, "tail": "Test Files  12 passed (12)\n     Tests  92 passed (92)"],
-                       ["name": "acceptance", "command": "toggle persists after relaunch", "passed": true, "ms": 11800, "tail": "Verified data-theme=\"dark\" after relaunch"]],
-            "files": [file("src/settings/theme.ts", 46, 6), file("src/settings/SettingsView.tsx", 38, 9), file("src/styles/tokens.css", 24, 2),
-                      file("src/settings/theme.test.ts", 17, 0), file("README.md", 3, 2, outside: true)],
+                       ["name": "acceptance", "command": phone ? "Toggle persists after relaunch" : "toggle persists after relaunch", "passed": true, "ms": 11800, "tail": "Verified data-theme=\"dark\" after relaunch"]],
+            "files": phone ? [file("src/settings/theme.ts", 46, 6), file("src/settings/SettingsView.tsx", 38, 9), file("README.md", 3, 2, outside: true)]
+                : [file("src/settings/theme.ts", 46, 6), file("src/settings/SettingsView.tsx", 38, 9), file("src/styles/tokens.css", 24, 2),
+                   file("src/settings/theme.test.ts", 17, 0), file("README.md", 3, 2, outside: true)],
             "diff": ["base": "0a1b2c3", "truncated": false, "text": diff],
             "screenshots": [["picture": "p1", "name": "Settings light"], ["picture": "p2", "name": "Settings dark"], ["picture": "p3", "name": "Home dark"]],
         ]
@@ -262,10 +279,11 @@
     @MainActor
     @Test func renderResultDesignState() throws {
         guard let dir = ProcessInfo.processInfo.environment["HECATE_RENDER_DIR"] else { return }
-        let state = try resultDesignState()
-        for (name, compact, size) in [("fresh-mac", false, CGSize(width: 900, height: 2300)), ("fresh-iphone-hosted", true, CGSize(width: 393, height: 1660))] {
+        for (name, compact, size) in [("fresh-mac", false, CGSize(width: 900, height: 2300)), ("fresh-iphone-hosted", true, CGSize(width: 393, height: 1290))] {
+            let state = try resultDesignState(phone: compact)
             let model = ResultModel(result: state.result, ships: state.ships, holdKey: "render")
-            model.addDraft(.line(LineKey(file: "src/settings/theme.ts", line: 15, side: "new")), "Use the system setting as the default")
+            // The Mac design draws a comment on line 15; the iPhone design draws none.
+            if !compact { model.addDraft(.line(LineKey(file: "src/settings/theme.ts", line: 15, side: "new")), "Use the system setting as the default") }
             let h = NSHostingView(rootView: TaskResultPage(taskId: "t1", compact: compact, model: model).environment(state.store))
             h.frame = CGRect(origin: .zero, size: size)
             let window = NSWindow(contentRect: h.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -288,7 +306,21 @@
          "passEnv":[],"allowEmails":[],"updatedAt":null,"ships":[]}
         """.utf8))
         let sheet = ShipRecipeSheetA(projectId: "kiln", projectName: "Kiln", preset: (recipe, "")).environment(HubStore(board: nil, inbox: []))
-        try hosted(sheet, CGSize(width: 600, height: 560), "ship-recipe-mac", dir)
+        try hosted(sheet, CGSize(width: 822, height: 590), "ship-recipe-mac", dir)
+    }
+
+    /// Esc closes the Send back box first (the note and comments stay); only with no box open does it dismiss the sheet.
+    @Test func escClosesTheSendBackBoxBeforeTheSheet() {
+        #expect(ResultEsc.action(boxOpen: true) == .closeBox)
+        #expect(ResultEsc.action(boxOpen: false) == .dismissSheet)
+    }
+
+    /// The refusal's reason puts a file path (and its line) in a chip and leaves the words plain.
+    @Test func theRefusalSetsItsPathInAChip() {
+        let parts = RefusedText.parts("privacy check found a home folder path in docs/setup.md:14")
+        #expect(parts.last == .chip("docs/setup.md:14"))
+        #expect(parts.first == .word("privacy"))
+        #expect(parts.filter { if case .chip = $0 { true } else { false } }.count == 1)
     }
 
     /// Text is drawn as the designs draw it: the process has Mac font smoothing off once a Look A font is asked for.
