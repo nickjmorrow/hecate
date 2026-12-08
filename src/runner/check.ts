@@ -284,10 +284,15 @@ export const SAFE_GIT = [
   "-c", "core.attributesFile=/dev/null",
   "-c", "diff.external=",
   "-c", "log.showSignature=false",
+  // What a commit holds is read from the objects themselves: never from replace refs, the commit-graph or the
+  // multi-pack index, caches an agent can write in its copy's .git (alternates, grafts and shallow: assertOwnGit).
+  "-c", "core.commitGraph=false",
+  "-c", "core.multiPackIndex=false",
+  "--no-replace-objects",
   "--no-pager",
 ]; // prettier-ignore
-/** Only the repo's own config: no system or global file. */
-const GIT_ENV = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+/** Only the repo's own config: no system or global file; replace refs off whatever the config says. */
+const GIT_ENV = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" };
 
 /**
  * What the worker changed, for the reviewer. Git runs in the sandbox with the repo's hooks, pager, fsmonitor,

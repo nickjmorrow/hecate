@@ -1308,6 +1308,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
               chatBranch: projectChat!.branch ?? chatBranch(projectChat!.id),
               // Hecate's own commit, or (nothing changed) the one the turn started from; none when it couldn't commit.
               chatHead: made.problem ? null : (made.commit ?? start.commit),
+              // What that commit changes, as hashed from the checked files: his folder lands it only if git there agrees.
+              ...("manifest" in made && made.commit && made.manifest ? { chatManifest: made.manifest } : {}),
               ...(task.gitStep ? {} : { builderModel: workerModel.model }),
               ...(state.gitPrep && task.gitStep?.op === "catch_up" ? { gitBase: state.gitPrep.base } : {}),
             }

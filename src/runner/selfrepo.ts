@@ -123,6 +123,12 @@ export function assertOwnGit(copy: string): void {
   if (est && !est.isFile()) throw new Error("the copy's .git/info/exclude is not a plain file");
   const config = lstatSync(join(git, "config"), { throwIfNoEntry: false });
   if (config && !config.isFile()) throw new Error("the copy's .git/config is not a plain file");
+  // Files git trusts to say what a commit holds, beyond the objects themselves: another object store (alternates),
+  // made-up parents (grafts, shallow). Hecate's copies never have them; an agent that adds one is refused. (Replace
+  // refs, the commit-graph and the multi-pack index are switched off in every git call on a copy: see SAFE_GIT.)
+  for (const p of ["objects/info/alternates", "objects/info/http-alternates", "info/grafts", "shallow"]) {
+    if (lstatSync(join(git, p), { throwIfNoEntry: false })) throw new Error(`the copy's .git has ${p}, which could make git misread its commits`);
+  }
 }
 
 /** Reused clones whose exclude line has been seen to this run (each is looked at once). */

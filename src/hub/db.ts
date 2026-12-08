@@ -50,7 +50,8 @@ export const MAIN_CHAT = "Main";
  * waiting_on: the live chat it queues behind (the overlap check); undo_of: the landing an Undo chat reverts;
  * builder_model: the model its work was built on (its verifier and catch-ups follow it); head_commit: the last commit
  * Hecate itself made on the chat's branch (each turn starts from it, whatever the agent did to the clone's HEAD);
- * land_ok: the files that need his OK (Ship's risky list) he said may land, each with the content he OK'd.
+ * land_ok: the files that need his OK (Ship's risky list) he said may land, each with the content he OK'd;
+ * land_claim: the claim a landing under way was handed out with (only reports carrying it are taken).
  */
 const LANDING_COLUMNS: [string, string][] = [
   ["base_branch", "TEXT"],
@@ -67,6 +68,7 @@ const LANDING_COLUMNS: [string, string][] = [
   ["builder_model", "TEXT"],
   ["head_commit", "TEXT"],
   ["land_ok", "TEXT"],
+  ["land_claim", "TEXT"],
 ];
 
 /**
@@ -195,6 +197,9 @@ CREATE TABLE IF NOT EXISTS chat_commits (
   commit_id TEXT NOT NULL CHECK (length(commit_id) >= 40),
   task_id TEXT,
   made_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  -- What the commit changes against its first parent, hashed by Hecate from the checked files ({path: "<mode> <blob>"
+  -- or null}, as JSON): his folder's git must see exactly this before the commit lands.
+  manifest TEXT CHECK (manifest IS NULL OR json_valid(manifest)),
   PRIMARY KEY (chat_id, commit_id)
 );
 CREATE INDEX IF NOT EXISTS landings_by_project ON landings(project_id, landed_at);
@@ -798,6 +803,7 @@ export class Store {
     addColumn("tasks", tasks, "git_step", "TEXT CHECK (git_step IS NULL OR json_valid(git_step))");
     const chatCols = this.db.prepare("PRAGMA table_info(chats)").all() as Row[];
     for (const [n, t] of LANDING_COLUMNS) addColumn("chats", chatCols, n, t);
+    addColumn("chat_commits", this.db.prepare("PRAGMA table_info(chat_commits)").all() as Row[], "manifest", "TEXT CHECK (manifest IS NULL OR json_valid(manifest))");
     const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];
     if (projects.length && !projects.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");

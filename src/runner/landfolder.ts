@@ -17,7 +17,7 @@ import type { LandJob } from "../hub/landing.ts";
 import { SAFE_GIT, sandboxedExec } from "./check.ts";
 import { chatCopyFor, real, retireClone } from "./chatclone.ts";
 import { assertOwnGit } from "./selfrepo.ts";
-import { riskyChanges } from "./ship.ts";
+import { riskyChanges, type TreeView } from "./ship.ts";
 
 type Sandbox = { privatePaths: string[]; hubPort: number };
 type Settings = Sandbox & { clonesDir: string; log: (line: string) => void };
@@ -117,6 +117,51 @@ function changes(path: string, from: string, to: string): { file: string; mode: 
   return out;
 }
 
+/**
+ * A commit's or tree's files as Ship's risky list reads them (src/runner/ship.ts TreeView): whether a path is there,
+ * and a regular file's text, both read from his folder's own object store, matched without regard to case (as his
+ * disk opens files).
+ */
+function treeView(path: string, tree: string): TreeView {
+  const files = new Map<string, { mode: string; blob: string }>();
+  const dirs = new Set<string>();
+  const r = his(path, ["ls-tree", "-r", "-z", "--full-tree", tree]);
+  for (const rec of r.ok ? r.out.split("\0") : []) {
+    const m = rec.match(/^(\d{6}) \w+ ([0-9a-f]{40,64})\t([\s\S]+)$/);
+    if (!m) continue;
+    const f = m[3].toLowerCase();
+    files.set(f, { mode: m[1], blob: m[2] });
+    const parts = f.split("/");
+    for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/"));
+  }
+  const key = (rel: string) => rel.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "").toLowerCase();
+  return {
+    exists: (rel) => files.has(key(rel)) || dirs.has(key(rel)),
+    text: (rel, max) => {
+      const e = files.get(key(rel));
+      if (!e || (e.mode !== "100644" && e.mode !== "100755")) return null;
+      const size = Number(line(his(path, ["cat-file", "-s", e.blob])));
+      if (!(size <= max)) return null;
+      const t = his(path, ["cat-file", "blob", e.blob]);
+      return t.ok ? t.out : null;
+    },
+  };
+}
+
+/** The blobs his index holds for these paths (stage 0; a conflicted path's "conflict"), or null when git can't say. */
+function indexBlobs(path: string, files: string[]): Map<string, string> | null {
+  const out = new Map<string, string>();
+  for (let i = 0; i < files.length; i += 500) {
+    const r = his(path, ["--literal-pathspecs", "ls-files", "-s", "-z", "--", ...files.slice(i, i + 500)]);
+    if (!r.ok) return null;
+    for (const rec of r.out.split("\0")) {
+      const m = rec.match(/^\d{6} ([0-9a-f]{40,64}) (\d)\t([\s\S]+)$/);
+      if (m) out.set(m[3], m[2] === "0" ? m[1] : "conflict");
+    }
+  }
+  return out;
+}
+
 /** A path's blob in a commit, or null when it isn't there. */
 const blobAt = (path: string, commit: string, f: string): string | null => {
   const r = his(path, ["rev-parse", "-q", "--verify", `${commit}:${f}`]);
@@ -125,7 +170,12 @@ const blobAt = (path: string, commit: string, f: string): string | null => {
 
 /** What a path in his folder holds, as a blob name: null when absent, "other" for a folder or anything else. */
 function folderBlob(path: string, f: string): string | null {
-  const st = lstatSync(join(path, f), { throwIfNoEntry: false });
+  let st;
+  try {
+    st = lstatSync(join(path, f), { throwIfNoEntry: false });
+  } catch {
+    return "other"; // a parent that is a file or can't be read
+  }
   if (!st) return null;
   if (st.isSymbolicLink()) return line(his(path, ["hash-object", "--stdin"], { input: readlinkSync(join(path, f)) })) || "other";
   if (!st.isFile()) return "other";
@@ -143,7 +193,12 @@ function blockedParent(path: string, touched: string[], tracked: Set<string>): s
     const parts = f.split("/");
     for (let i = 1; i < parts.length; i++) {
       const p = parts.slice(0, i).join("/");
-      const st = lstatSync(join(path, p), { throwIfNoEntry: false });
+      let st;
+      try {
+        st = lstatSync(join(path, p), { throwIfNoEntry: false });
+      } catch {
+        return p; // can't be looked at (ENOTDIR and the like): in the way
+      }
       if (!st) break;
       if (st.isDirectory() && !st.isSymbolicLink()) continue;
       if (st.isFile() && replaced.has(p)) break;
@@ -173,12 +228,30 @@ function folderHolds(path: string, head: string, touched: string[]): string | nu
   if (dirty.staged.size) return `staged changes in ${[...dirty.staged].slice(0, 3).join(", ")}`;
   const clash = touched.filter((f) => dirty.all.has(f) || [...dirty.all].some((d) => d.startsWith(f + "/") || f.startsWith(d.endsWith("/") ? d : d + "/")));
   if (clash.length) return `uncommitted changes in ${clash.slice(0, 3).join(", ")}`;
-  const tracked = new Set(his(path, ["ls-tree", "-r", "--name-only", "-z", head]).out.split("\0").filter(Boolean));
-  // A file git ignores, where the landing would write one: git could overwrite it without a word.
-  const ignored = touched.filter((f) => !tracked.has(f) && lstatSync(join(path, f), { throwIfNoEntry: false }));
-  if (ignored.length) return `a file of yours git ignores is where it lands one: ${ignored.slice(0, 3).join(", ")}`;
+  return inTheWay(path, head, touched);
+}
+
+/**
+ * What git status doesn't show but `read-tree -m -u` would write over or through: a link or file where the landing
+ * needs a folder, and a file git ignores where it lands one. Asked again right before the files are written.
+ */
+function inTheWay(path: string, head: string, touched: string[]): string | null {
+  const listed = his(path, ["ls-tree", "-r", "--name-only", "-z", head]);
+  if (!listed.ok) return "git couldn't read its branch's files";
+  const tracked = new Set(listed.out.split("\0").filter(Boolean));
+  // Parents first: past a link or a file, a path can't be looked at (and lstat would fail, or follow the link).
   const parent = blockedParent(path, touched, tracked);
   if (parent) return `${parent} is a link or a file where it lands a folder`;
+  // A file git ignores, where the landing would write one: git could overwrite it without a word.
+  const ignored = touched.filter((f) => {
+    if (tracked.has(f)) return false;
+    try {
+      return !!lstatSync(join(path, f), { throwIfNoEntry: false });
+    } catch {
+      return true; // can't be looked at: taken as in the way
+    }
+  });
+  if (ignored.length) return `a file of yours that git doesn't track is where it lands one: ${ignored.slice(0, 3).join(", ")}`;
   return null;
 }
 
@@ -186,9 +259,11 @@ function folderHolds(path: string, head: string, touched: string[]): string | nu
  * Lands one chat (the hub's job), or says why not: every gate, then the merge. Reports each step to the hub. His
  * folder is left as it was unless the landing completed, and his own edits are never written over.
  */
-export async function landChat(hub: HubClient, job: LandJob, s: Settings): Promise<Report["outcome"]> {
+export async function landChat(hub: HubClient, job: LandJob, s: Settings, progress: { reported: boolean } = { reported: false }): Promise<Report["outcome"]> {
   const report = async (r: Report) => {
-    await hub.call("POST", `/v1/chats/${encodeURIComponent(job.chatId)}/landing`, r);
+    await hub.call("POST", `/v1/chats/${encodeURIComponent(job.chatId)}/landing`, { ...r, claim: job.claim });
+    // Any outcome but begin ends this claim: nothing more may be said of it.
+    if (r.outcome !== "begin") progress.reported = true;
     return r.outcome;
   };
   const path = job.projectPath;
@@ -249,9 +324,10 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings): Promi
   if (!touched.length) return report({ outcome: "nothing", note: "Nothing to land: its work is already in your folder" });
 
   // Files that can change what runs as him (Ship's list: package.json, .gitattributes, executables, links…), judged on
-  // the merged result's own paths and modes: they wait for his OK, which covers exactly the content he was shown.
+  // the merged result's own paths, modes and files (a script there naming a new file holds that file too): they wait
+  // for his OK, which covers exactly the content he was shown.
   const byFile = new Map(changed.map((c) => [c.file, c]));
-  const risky = riskyChanges(path, job.recipe.steps, job.recipe.privacyCheck, touched, (f) => byFile.get(f)?.mode ?? null).filter((w) => !w.warnOnly);
+  const risky = riskyChanges(path, job.recipe.steps, job.recipe.privacyCheck, touched, (f) => byFile.get(f)?.mode ?? null, treeView(path, tree)).filter((w) => !w.warnOnly);
   const digests = risky.map((w) => `${w.file}:${byFile.get(w.file)?.mode}:${byFile.get(w.file)?.blob ?? "gone"}`);
   if (risky.length && !digests.every((d) => job.landOk.includes(d))) {
     const named = risky.slice(0, 6).map((w) => `${w.file} (${w.why})`).join(", ") + (risky.length > 6 ? ` and ${risky.length - 6} more` : "");
@@ -287,6 +363,14 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings): Promi
     if (!back.ok) return report({ outcome: "stopped", note: `you switched branch while it was landing, and ${branch} couldn't be moved back (${firstLine(back.out)}); look at your folder` });
     return report({ outcome: "waiting", note: "Ready to land · you switched branch while it was landing; it is tried again" });
   }
+  // Right before the files: read-tree -m -u writes over an ignored file and follows nothing it is told not to, so
+  // what is in the way is looked at once more; found, his branch goes back (no file has been written).
+  const blocked = inTheWay(path, head, touched);
+  if (blocked) {
+    const back = his(path, ["update-ref", "-m", "Hecate: a landing put back", ref, head, merge]);
+    if (!back.ok) return report({ outcome: "stopped", note: `something of yours came into its way while it was landing, and ${branch} couldn't be moved back (${firstLine(back.out)}); look at your folder` });
+    return report({ outcome: "waiting", note: `Ready to land · waiting for your folder (${blocked})` });
+  }
   his(path, ["update-index", "-q", "--refresh"]);
   const wrote = his(path, ["read-tree", "-m", "-u", head, merge]);
   if (!wrote.ok || headRef(path) !== ref) {
@@ -309,15 +393,28 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings): Promi
  * where it stands on his branch must be commits Hecate recorded, and each one's other parent (a catch-up's) his.
  */
 function notRecorded(path: string, job: LandJob, head: string): string | null {
-  const recorded = new Set(job.recorded);
+  const recorded = new Map(job.recorded.map((r) => [r.commit, r.manifest]));
   const stop = job.baseCommit && SHA.test(job.baseCommit) && his(path, ["cat-file", "-e", `${job.baseCommit}^{commit}`]).ok ? job.baseCommit : head;
   const chain = his(path, ["rev-list", "--first-parent", "--parents", job.readyCommit, `^${stop}`]);
   if (!chain.ok) return "Hecate couldn't read the chat's commits in your folder";
   const lines = chain.out.trim().split("\n").filter(Boolean);
   if (!lines.length) return null;
   for (const l of lines) {
-    const [c, , ...others] = l.split(" ");
+    const [c, first, ...others] = l.split(" ");
     if (!recorded.has(c)) return `its branch holds a commit Hecate didn't make (${c.slice(0, 12)}), so what would land isn't what was checked`;
+    // What the commit changes, as git in his folder (his own store, fsck'd) sees it, must be exactly what Hecate hashed
+    // from the checked files: git in the chat's copy (replace refs, a doctored commit-graph) is never taken at its word.
+    const manifest = recorded.get(c);
+    if (!manifest) return `Hecate has no record of what its commit ${c.slice(0, 12)} changes, so it can't tell that it is what was checked`;
+    const seen = first ? changes(path, first, c) : null;
+    if (!seen) return `Hecate couldn't read what its commit ${c.slice(0, 12)} changes in your folder`;
+    const want = new Map(Object.entries(manifest));
+    const differs = (x: { file: string; mode: string; blob: string | null }) => !want.has(x.file) || want.get(x.file) !== (x.blob ? `${x.mode} ${x.blob}` : null);
+    if (seen.length !== want.size || seen.some(differs)) {
+      const got = new Set(seen.map((x) => x.file));
+      const odd = [...seen.filter(differs).map((x) => x.file), ...[...want.keys()].filter((f) => !got.has(f))];
+      return `its commit ${c.slice(0, 12)} doesn't hold what was checked (${odd.slice(0, 3).join(", ") || "its files"}), so it isn't landed`;
+    }
     for (const o of others) {
       if (!his(path, ["merge-base", "--is-ancestor", o, head]).ok) return `its branch merges a commit that isn't on your branch (${o.slice(0, 12)})`;
     }
@@ -402,6 +499,9 @@ export function settle(
   if (headRef(path) !== ref) return { outcome: "stopped", note: `a landing was cut short and your folder is on another branch now; ${j.branch} has its commit, its files may not; look at your folder` };
   if (existsSync(gitPath(path, "index.lock"))) return { outcome: "stopped", note: "a landing was cut short while git was writing in your folder (index.lock is left); look at it before landing again" };
 
+  // Each file the landing touches, in his folder and in his index: the landing's, his branch's old one, or his (an
+  // edit, or something staged that is neither), which is never written over, staged or unstaged.
+  const staged = indexBlobs(path, j.touched);
   const ours: string[] = [];
   const old: string[] = [];
   const his_: string[] = [];
@@ -409,37 +509,43 @@ export function settle(
     const have = folderBlob(path, f);
     const after = blobAt(path, j.merge, f);
     const before = blobAt(path, j.before, f);
-    if (have === after) ours.push(f);
+    const inIndex = staged ? (staged.get(f) ?? null) : "unknown";
+    if (inIndex !== after && inIndex !== before) his_.push(f);
+    else if (have === after) ours.push(f);
     else if (have === before) old.push(f);
     else his_.push(f);
   }
+  // git with its paths taken as they are (never as patterns), so a file named like a wildcard is only itself.
+  const exact = (args: string[]) => his(path, ["--literal-pathspecs", ...args]);
   if (how === "finish" && !his_.length) {
-    // Finish: the files still as his branch had them get the landing's; the index follows the landing's commit.
+    // Finish: the files still as his branch had them get the landing's; the index follows the landing's commit for
+    // them all (each held the landing's or his branch's content, never anything of his).
     for (const f of old) {
       if (blobAt(path, j.merge, f)) {
-        const w = his(path, ["checkout", j.merge, "--", f]);
+        const w = exact(["checkout", j.merge, "--", f]);
         if (!w.ok) return { outcome: "stopped", note: `a landing cut short couldn't finish writing ${f} (${firstLine(w.out)}); look at your folder` };
       } else {
-        his(path, ["rm", "-q", "--cached", "--ignore-unmatch", "--", f]);
+        exact(["rm", "-q", "--cached", "--ignore-unmatch", "--", f]);
         rmSync(join(path, f), { force: true });
       }
     }
-    if (j.touched.length) his(path, ["reset", "-q", j.merge, "--", ...j.touched]);
+    if (j.touched.length) exact(["reset", "-q", j.merge, "--", ...j.touched]);
     return { outcome: "landed", merge: j.merge, branch: j.branch };
   }
-  // Put back: only files holding exactly the landing's content; then his branch, then the index for those paths.
+  // Put back: only files holding exactly the landing's content; then his branch, then the index for those same
+  // paths (his staged and unstaged edits elsewhere are left as they are).
   for (const f of ours) {
     if (blobAt(path, j.before, f)) {
-      const w = his(path, ["checkout", j.before, "--", f]);
+      const w = exact(["checkout", j.before, "--", f]);
       if (!w.ok) return { outcome: "stopped", note: `a landing that was put back couldn't restore ${f} (${firstLine(w.out)}); look at your folder` };
     } else {
-      his(path, ["rm", "-q", "--cached", "--ignore-unmatch", "--", f]);
+      exact(["rm", "-q", "--cached", "--ignore-unmatch", "--", f]);
       rmSync(join(path, f), { force: true });
     }
   }
   const back = his(path, ["update-ref", "-m", "Hecate: a landing put back", ref, j.before, j.merge]);
   if (!back.ok) return { outcome: "stopped", note: `a landing that was put back couldn't move your branch back (${firstLine(back.out)}); look at your folder` };
-  if (j.touched.length) his(path, ["reset", "-q", j.before, "--", ...j.touched]);
+  if (ours.length) exact(["reset", "-q", j.before, "--", ...ours]);
   // Put back right after git refused to write (it checks everything before writing anything): a file of his there is
   // simply his, and the gates name it next time. After a crash it may be an edit made since: he is asked.
   if (his_.length && how === "finish") {
@@ -455,14 +561,21 @@ export function settle(
 export async function landingTick(hub: HubClient, s: Settings, ownRepo: string | null): Promise<string | null> {
   const { job } = await hub.call<{ job: LandJob | null }>("POST", "/v1/landings/claim", { ownRepo });
   if (!job) return null;
+  const progress = { reported: false };
   try {
-    const outcome = await landChat(hub, job, s);
+    const outcome = await landChat(hub, job, s, progress);
     s.log(`[${job.projectId}] landing ${job.title}: ${outcome}`);
     return outcome;
   } catch (e) {
-    s.log(`[${job.projectId}] landing ${job.title} failed: ${e instanceof Error ? e.message : e}`);
-    // A journaled landing stays "landing" in the hub: the next claim settles it. One never begun goes through every
-    // gate again at the next claim.
+    const why = e instanceof Error ? e.message : String(e);
+    s.log(`[${job.projectId}] landing ${job.title} failed: ${why}`);
+    // The claim is let go: one never begun goes back to the queue (its gates are tried again after the usual wait); a
+    // journaled one stays "landing" and the next claim settles it from the journal.
+    if (!progress.reported) {
+      await hub
+        .call("POST", `/v1/chats/${encodeURIComponent(job.chatId)}/landing`, { outcome: "release", claim: job.claim, note: `Ready to land · a try failed (${why.slice(0, 200)}); it is tried again` })
+        .catch(() => {});
+    }
     return "error";
   }
 }

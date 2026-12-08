@@ -12,9 +12,11 @@ import { join } from "node:path";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { cloneRepo, assertOwnGit } from "../src/runner/selfrepo.ts";
-import { forbidden, landChat } from "../src/runner/landfolder.ts";
+import { forbidden, landChat, settle } from "../src/runner/landfolder.ts";
 import { hecateCommit, pinToRecorded } from "../src/runner/landing.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
+import { gitIn } from "../src/runner/check.ts";
+import { riskyChanges } from "../src/runner/ship.ts";
 import { ownsMeet } from "../src/hub/db.ts";
 import { pickForLandingVerifier } from "../src/shared/models.ts";
 import { RULES } from "../src/shared/models.ts";
@@ -470,7 +472,10 @@ test("a crash mid-land is settled from its journal on restart: never begun is re
       const tree = t.git("merge-tree", "--write-tree", before, tip);
       const merge = t.git("commit-tree", tree, "-p", before, "-p", tip, "-m", `Land: Crash ${variant}`);
       const file = `${variant}.md`;
-      assert.equal((await t.h.runner("POST", `/v1/chats/${c.id}/landing`, { outcome: "begin", before, merge, branch: "main", touched: [file] })).status, 200);
+      assert.equal((await t.h.runner("POST", `/v1/chats/${c.id}/landing`, { outcome: "begin", before, merge, branch: "main", touched: [file], claim: job.claim })).status, 200);
+      // A report without its claim, or a second claim, never takes the job.
+      assert.equal((await t.h.runner("POST", `/v1/chats/${c.id}/landing`, { outcome: "waiting", claim: "not-it" })).status, 409);
+      assert.equal((await t.h.runner("POST", "/v1/landings/claim", {})).body.job, null, "a landing under way isn't handed out twice");
       if (variant !== "journaled") t.git("update-ref", "refs/heads/main", merge, before);
       if (variant === "built-on") {
         t.git("checkout", "-q", merge, "--", file);
@@ -727,6 +732,76 @@ test("Hecate's commit in a chat's clone is built from what was checked: a poison
   assert.deepEqual(readdirSync(join(clone, ".git")).filter((n) => n.startsWith("hecate-index")), [], "no index file of Hecate's is left");
 });
 
+test("git in a chat's clone can't be made to misread where the turn starts: a replace ref or a doctored commit-graph leaves the evil file out, and the commit's manifest is what node hashed", async () => {
+  const clone = join(scratch, "lying-clone");
+  mkdirSync(clone);
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: clone, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "hecate/c2");
+  g("config", "user.name", "Lantern Owner");
+  g("config", "user.email", "owner@example.com");
+  writeFileSync(join(clone, "P.js"), "good\n");
+  g("add", "-A");
+  g("commit", "-qm", "start");
+  const start = g("rev-parse", "HEAD");
+  // A tree with evil.js beside P.js, written as an object only.
+  writeFileSync(join(clone, "evil.js"), "evil\n");
+  g("add", "evil.js");
+  const fakeTree = g("write-tree");
+  g("rm", "-q", "--cached", "evil.js");
+  rmSync(join(clone, "evil.js"));
+  const who = { name: "Lantern Owner", email: "owner@example.com", signing: null };
+  const blobOf = (f: string) => g("hash-object", "--no-filters", f);
+  const hasEvil = (c: string) => g("--no-replace-objects", "-c", "core.commitGraph=false", "ls-tree", "-r", "--name-only", c).split("\n").includes("evil.js");
+
+  // (1) A replace ref: plain git now reads the turn's start as a commit holding evil.js.
+  const fake = g("commit-tree", fakeTree, "-m", "start");
+  g("replace", start, fake);
+  assert.ok(g("ls-tree", "-r", "--name-only", start).split("\n").includes("evil.js"), "the attack is live for plain git");
+  writeFileSync(join(clone, "Q.js"), "q\n");
+  const a = await hecateCommit(SANDBOX, clone, { start, parents: [start], files: ["Q.js"], branch: "hecate/c2", message: "turn 1", who });
+  assert.ok(a.commit, a.problem);
+  assert.equal(hasEvil(a.commit!), false, "evil.js isn't in Hecate's commit");
+  assert.deepEqual(a.manifest, { "Q.js": `100644 ${blobOf("Q.js")}` });
+  g("replace", "-d", start);
+
+  // (2) A commit-graph whose entry for the turn's start names the evil tree (its checksum made good again): plain git's
+  // history walk sees evil.js come in; Hecate's git (commit-graph off) doesn't.
+  g("commit-graph", "write", "--reachable");
+  const graph = join(clone, ".git", "objects", "info", "commit-graph");
+  const bytes = readFileSync(graph);
+  const at = bytes.indexOf(Buffer.from(g("rev-parse", `${a.commit}^{tree}`), "hex"));
+  assert.ok(at > 0);
+  writeFileSync(join(clone, "evil.js"), "evil\n");
+  g("add", "evil.js");
+  g("add", "Q.js");
+  const fakeTree2 = g("write-tree");
+  g("rm", "-q", "--cached", "evil.js");
+  rmSync(join(clone, "evil.js"));
+  Buffer.from(fakeTree2, "hex").copy(bytes, at);
+  createHash("sha1").update(bytes.subarray(0, bytes.length - 20)).digest().copy(bytes, bytes.length - 20);
+  rmSync(graph);
+  writeFileSync(graph, bytes);
+  assert.ok(g("diff-tree", "-r", "--name-only", a.commit!).split("\n").includes("evil.js"), "the attack is live for plain git");
+  const seen = await gitIn(SANDBOX, clone)(["diff-tree", "-r", "--name-only", a.commit!], 1 << 16);
+  assert.equal(seen.stdout.split("\n").includes("evil.js"), false, "Hecate's git reads the commit itself");
+  writeFileSync(join(clone, "R.js"), "r\n");
+  rmSync(join(clone, "P.js"));
+  const b = await hecateCommit(SANDBOX, clone, { start: a.commit!, parents: [a.commit!], files: ["R.js", "P.js"], branch: "hecate/c2", message: "turn 2", who });
+  assert.ok(b.commit, b.problem);
+  assert.equal(hasEvil(b.commit!), false);
+  assert.deepEqual(b.manifest, { "R.js": `100644 ${blobOf("R.js")}`, "P.js": null }, "a removal is recorded as one");
+
+  // (3) Another object store (alternates) or made-up parents (grafts) are refused outright.
+  writeFileSync(join(clone, ".git", "objects", "info", "alternates"), `${join(scratch, "elsewhere")}\n`);
+  writeFileSync(join(clone, "S.js"), "s\n");
+  const c = await hecateCommit(SANDBOX, clone, { start: b.commit!, parents: [b.commit!], files: ["S.js"], branch: "hecate/c2", message: "turn 3", who });
+  assert.equal(c.commit, null);
+  assert.match(c.problem ?? "", /alternates/);
+  rmSync(join(clone, ".git", "objects", "info", "alternates"));
+  writeFileSync(join(clone, ".git", "info", "grafts"), `${b.commit}\n`);
+  await assert.rejects(pinToRecorded(SANDBOX, clone, "hecate/c2", b.commit!), /grafts/);
+});
+
 test("a landing brings in only commits Hecate made: a commit the agent made itself on the chat's branch stops it, and nothing lands", { timeout: 400_000 }, async () => {
   const t = await setup("recorded");
   try {
@@ -748,6 +823,23 @@ test("a landing brings in only commits Hecate made: a commit the agent made itse
     assert.equal(t.git("rev-parse", "HEAD"), before);
     assert.equal(existsSync(join(t.dir, "evil.js")), false);
     assert.equal(existsSync(join(t.dir, "a.md")), false);
+
+    // A commit Hecate recorded whose content, as git in his folder sees it, isn't what Hecate hashed from the checked
+    // files (as if git in the clone had been made to lie while committing): refused, nothing lands.
+    t.setBusy("held by the test");
+    const b = await t.chat("Line B");
+    await t.build(b.id, "B", "b.md");
+    const readyB = await t.waitChat(b.id, (c) => c.state === "ready" && !!c.landNote?.includes("held by the test"));
+    const row = t.h.store.db.prepare("SELECT ready_commit FROM chats WHERE id = ?").get(b.id) as { ready_commit: string };
+    const kept = t.h.store.db.prepare("SELECT manifest FROM chat_commits WHERE chat_id = ? AND commit_id = ?").get(b.id, row.ready_commit) as { manifest: string };
+    const blob = execFileSync("git", ["hash-object", "--no-filters", "b.md"], { cwd: readyB.workDir, encoding: "utf8" }).trim();
+    assert.deepEqual(JSON.parse(kept.manifest), { "b.md": `100644 ${blob}` }, "the manifest is what node hashed");
+    t.h.store.db.prepare("UPDATE chat_commits SET manifest = ? WHERE chat_id = ? AND commit_id = ?").run(JSON.stringify({ "b.md": `100644 ${"0".repeat(39)}1` }), b.id, row.ready_commit);
+    t.setBusy(null);
+    const refused = await t.waitChat(b.id, (c) => c.state === "open" && !!c.landNote?.startsWith("Stopped:"));
+    assert.match(refused.landNote, /doesn't hold what was checked \(b\.md\)/);
+    assert.equal(t.git("rev-parse", "HEAD"), before);
+    assert.equal(existsSync(join(t.dir, "b.md")), false);
     t.assertNothingPushed();
   } finally {
     await t.stop();
@@ -951,6 +1043,116 @@ test("files that can change what runs as him (a package.json, a .gitattributes, 
     // Ship's warning for a landed turn reads the landing's merge: package.json is named.
     const warning = (await t.h.app("GET", `/v1/tasks/${scripts.task}/ships`)).body.warning as { file: string }[];
     assert.ok(warning.some((w) => w.file === "package.json"), JSON.stringify(warning));
+    t.assertNothingPushed();
+    t.assertNoHecateRefs();
+  } finally {
+    await t.stop();
+  }
+});
+
+test("settling a landing cut short leaves his staged edit staged: the index is reset only for files holding the landing's content", () => {
+  const dir = join(scratch, "settle-staged");
+  mkdirSync(dir);
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main");
+  g("config", "user.name", "Lantern Owner");
+  g("config", "user.email", "owner@example.com");
+  writeFileSync(join(dir, "a.md"), "a\n");
+  writeFileSync(join(dir, "b.md"), "b\n");
+  g("add", "-A");
+  g("commit", "-qm", "start");
+  const before = g("rev-parse", "HEAD");
+  writeFileSync(join(dir, "a.md"), "a landed\n");
+  writeFileSync(join(dir, "b.md"), "b landed\n");
+  g("add", "-A");
+  const merge = g("commit-tree", g("write-tree"), "-p", before, "-m", "Land: x");
+  g("reset", "-q", "--hard", before);
+  // Cut short after the branch moved and a.md was written; he then staged his own b.md.
+  g("update-ref", "refs/heads/main", merge, before);
+  writeFileSync(join(dir, "a.md"), "a landed\n");
+  writeFileSync(join(dir, "b.md"), "his b\n");
+  g("add", "b.md");
+  const out = settle(dir, { before, merge, branch: "main", touched: ["a.md", "b.md"] }, "finish");
+  assert.equal(out.outcome, "stopped");
+  assert.equal(g("rev-parse", "main"), before, "nothing of the landing is on his branch");
+  assert.equal(readFileSync(join(dir, "a.md"), "utf8"), "a\n", "the landing's file put back");
+  assert.equal(readFileSync(join(dir, "b.md"), "utf8"), "his b\n");
+  assert.equal(g("diff", "--cached", "--name-only"), "b.md", "his edit is still staged");
+  assert.equal(g("show", ":b.md"), "his b");
+});
+
+test("Ship's list matches without regard to case and names the files tools load on their own", () => {
+  const dir = join(scratch, "risky-list");
+  mkdirSync(dir);
+  const files = [
+    ".NPMRC", "PACKAGE.JSON", ".ENVRC", ".GITATTRIBUTES", "MAKEFILE", "Justfile", ".husky/pre-commit", ".pre-commit-config.yaml",
+    ".claude/settings.json", ".claude/settings.local.json", ".claude/hooks/x.sh", ".claude/commands/go.md", ".claude/agents/a.md", ".mcp.json",
+    ".vscode/tasks.json", ".vscode/settings.json", ".idea/runConfigurations/x.xml", "mise.toml", ".tool-versions", ".yarnrc.yml", ".pnpmfile.cjs",
+  ]; // prettier-ignore
+  const named = riskyChanges(dir, [], null, [...files, "README.md", "src/app.ts"], () => "100644").map((w) => w.file);
+  assert.deepEqual(named.sort(), [...files].sort());
+});
+
+test("the OK list without regard to case; a merged script naming a new file holds that file; his OK covers only the content he saw; Ship's warning covers every turn of a landing", { timeout: 900_000 }, async () => {
+  const t = await setup("risky-more");
+  try {
+    assert.equal((await t.h.app("PUT", "/v1/projects/risky-more/ship", { steps: ["npm test"], autoShip: false, privacyCheck: null })).status, 200);
+    const head = t.git("rev-parse", "HEAD");
+    const cases = [
+      // (npm's settings, and with this recipe also a file "npm test" reads)
+      { title: "Upper", file: ".NPMRC", run: undefined, named: /\.NPMRC \((?:npm settings|the recipe runs it)\)/ },
+      // The script is new in the landing (his folder has no package.json): only the merged tree says evil.js runs.
+      { title: "Script", file: "evil.js", run: `printf '{"scripts":{"test":"node evil.js"}}\\n' > package.json`, named: /evil\.js \(the recipe runs it\)/ },
+    ];
+    const ids: string[] = [];
+    for (const c of cases) {
+      const chat = await t.chat(c.title);
+      ids.push(chat.id);
+      await t.build(chat.id, c.title, c.file, "", c.run);
+    }
+    // Writing .NPMRC asks him first (a dotfile the agent's tools gate); he allows it. (A write under .claude is denied
+    // to the agent outright; the list naming .claude/settings.json is checked in the test above.)
+    for (const [i, c] of cases.entries()) {
+      const held = await until(async () => {
+        for (const item of (await t.h.app("GET", "/v1/inbox")).body) {
+          if (item.projectId === "risky-more" && item.kind === "approval" && item.status === "open") await t.h.app("POST", `/v1/inbox/${item.id}/answer`, { answer: "Allow" });
+        }
+        const x = await t.chatNow(ids[i]);
+        return x.state === "open" && x.landNote?.startsWith("Ready to land, waiting for your OK") ? x : null;
+      }, 300_000, 300).catch(async (e) => {
+        console.error(await t.dump(ids[i]));
+        throw e;
+      });
+      assert.match(held.landNote, c.named, c.title);
+    }
+    assert.equal(t.git("rev-parse", "HEAD"), head, "none of them landed on its own");
+
+    // Two turns: the first changes package.json, the second another file. Held for package.json; his OK while it waits,
+    // then a third turn changes package.json again: held again, since he never saw that content.
+    t.setBusy("held by the test");
+    const two = await t.chat("Two turns");
+    const turn1 = await t.build(two.id, "one", "package.json");
+    await t.waitChat(two.id, (x) => x.state === "ready" && !!x.landNote?.includes("held by the test"));
+    const turn2 = await t.build(two.id, "two", "GREETING.md");
+    await until(async () => ((await t.events()).some((e) => e.taskId === turn2 && e.kind === "task_done") ? true : null), 200_000);
+    t.setBusy(null);
+    const held = await t.waitChat(two.id, (x) => x.state === "open" && !!x.landNote?.startsWith("Ready to land, waiting for your OK"), 300_000);
+    assert.match(held.landNote, /package\.json/);
+    t.setBusy("held by the test");
+    assert.equal((await t.h.app("POST", `/v1/chats/${two.id}/land-ok`, {})).status, 200);
+    const turn3 = await t.build(two.id, "three", "package.json");
+    await until(async () => ((await t.events()).some((e) => e.taskId === turn3 && e.kind === "task_done") ? true : null), 200_000);
+    t.setBusy(null);
+    const again = await t.waitChat(two.id, (x) => x.state === "open" && !!x.landNote?.startsWith("Ready to land, waiting for your OK"), 300_000);
+    assert.match(again.landNote, /package\.json/, "a held file changed after his OK is held again");
+    assert.equal(t.git("rev-parse", "HEAD"), head);
+    assert.equal((await t.h.app("POST", `/v1/chats/${two.id}/land-ok`, {})).status, 200);
+    await t.waitState(two.id, ["landed"]);
+    assert.equal(readFileSync(join(t.dir, "package.json"), "utf8"), "Hello from Hecate\nthree\n", "the content he OK'd last");
+    // Ship's warning for turn 2, which didn't touch package.json, reads the whole landing: package.json is named.
+    const warning = (await t.h.app("GET", `/v1/tasks/${turn2}/ships`)).body.warning as { file: string }[];
+    assert.ok(warning.some((w) => w.file === "package.json"), JSON.stringify(warning));
+    assert.ok((await t.events()).some((e) => e.taskId === turn1 && e.kind === "task_done"));
     t.assertNothingPushed();
     t.assertNoHecateRefs();
   } finally {

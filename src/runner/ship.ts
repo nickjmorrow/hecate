@@ -645,22 +645,33 @@ export async function runStep(command: string, cwd: string, env: Record<string, 
 }
 
 /** Paths in the project a command names (words that are existing files or folders in it, not the folder itself). */
-export function namedPaths(projectPath: string, command: string): string[] {
+export function namedPaths(projectPath: string, command: string, view?: TreeView): string[] {
   const out = new Set<string>();
   for (const w of command.split(/\s+|&&|\|\||[;|&()<>]/)) {
     const t = unquote(w.trim());
     if (!t || t.startsWith("-") || t.includes("$")) continue;
     const rel = relative(projectPath, resolve(projectPath, t));
     if (!rel || rel.startsWith("..") || rel.startsWith("/")) continue;
-    if (existsSync(resolve(projectPath, rel))) out.add(rel);
+    if (view ? view.exists(rel) : existsSync(resolve(projectPath, rel))) out.add(rel);
   }
   return [...out];
 }
 
+/**
+ * The project's files as a commit would have them, rather than as they are in the folder: what a landing would bring
+ * is judged on the merged tree (its package.json's scripts, the files they name).
+ */
+export interface TreeView {
+  /** A file or folder at this path. */
+  exists(rel: string): boolean;
+  /** A regular file's text, or null (absent, a link, too big). */
+  text(rel: string, max: number): string | null;
+}
+
 /** package.json's scripts in the project folder, or none. Only a regular file under 1 MB is read (a FIFO would hang the reader). */
-export function npmScripts(projectPath: string): Record<string, string> {
+export function npmScripts(projectPath: string, view?: TreeView): Record<string, string> {
   try {
-    const text = readRegular(join(projectPath, "package.json"), 1 << 20);
+    const text = view ? view.text("package.json", 1 << 20) : readRegular(join(projectPath, "package.json"), 1 << 20);
     if (!text) return {};
     const s = JSON.parse(text).scripts;
     return s && typeof s === "object" ? Object.fromEntries(Object.entries(s).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
@@ -681,8 +692,12 @@ function scriptNames(words: string[]): string[] {
 }
 
 /** A file small enough to read for the paths it names (a shell script a step runs). */
-function scriptText(projectPath: string, rel: string): string | null {
+function scriptText(projectPath: string, rel: string, view?: TreeView): string | null {
   try {
+    if (view) {
+      const text = view.text(rel, 64 * 1024);
+      return text !== null && (/^#!/.test(text) || /\.(?:sh|bash|zsh|command)$/.test(rel)) ? text : null;
+    }
     const p = join(projectPath, rel);
     const st = statSync(p);
     if (!st.isFile() || st.size > 64 * 1024) return null;
@@ -699,15 +714,16 @@ function scriptText(projectPath: string, rel: string): string | null {
  * node, yarn, pnpm or bun, the npm scripts it names (with their pre and post scripts, followed through `npm run`
  * inside them, and the files they name), and the Makefile for make.
  */
-export function recipeFiles(projectPath: string, steps: string[]): string[] {
+export function recipeFiles(projectPath: string, steps: string[], view?: TreeView): string[] {
   const out = new Set<string>();
-  const scripts = npmScripts(projectPath);
+  const scripts = npmScripts(projectPath, view);
   const seenScripts = new Set<string>();
+  const has = (rel: string) => (view ? view.exists(rel) : existsSync(join(projectPath, rel)));
   const follow = (command: string, depth: number) => {
-    for (const p of namedPaths(projectPath, command)) {
+    for (const p of namedPaths(projectPath, command, view)) {
       if (out.has(p)) continue;
       out.add(p);
-      const text = depth < 2 ? scriptText(projectPath, p) : null;
+      const text = depth < 2 ? scriptText(projectPath, p, view) : null;
       if (text) follow(text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n"), depth + 1);
     }
     for (const part of command.split(/&&|\|\||[;|&()\n]/)) {
@@ -715,9 +731,9 @@ export function recipeFiles(projectPath: string, steps: string[]): string[] {
       const first = words[0];
       if (["npm", "npx", "node", "yarn", "pnpm", "bun"].includes(first)) {
         out.add("package.json");
-        if (existsSync(join(projectPath, ".npmrc"))) out.add(".npmrc");
+        if (has(".npmrc")) out.add(".npmrc");
       }
-      if (first === "make" || first === "gmake") for (const m of ["Makefile", "makefile", "GNUmakefile"]) if (existsSync(join(projectPath, m))) out.add(m);
+      if (first === "make" || first === "gmake") for (const m of ["Makefile", "makefile", "GNUmakefile"]) if (has(m)) out.add(m);
       for (const name of scriptNames(words)) {
         for (const n of [`pre${name}`, name, `post${name}`]) {
           if (seenScripts.has(n) || !(n in scripts) || depth > 4) continue;
@@ -914,7 +930,18 @@ const ALWAYS_RISKY: [RegExp, string][] = [
   [/(?:^|\/)(?:tsconfig[^/]*\.json|jsconfig\.json|(?:vite|vitest|webpack|rollup|esbuild|babel|jest|playwright|eslint|postcss|tailwind|next|nuxt|svelte|astro|metro)\.config\.[cm]?[jt]s|\.babelrc(?:\.[a-z]+)?|\.eslintrc(?:\.[a-z]+)?)$/, "build settings"],
   [/(?:^|\/)(?:Package\.swift|project\.yml|[^/]+\.xcconfig|build\.rs|Cargo\.toml|setup\.py|setup\.cfg|pyproject\.toml|build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|CMakeLists\.txt|Rakefile|Gemfile|\.envrc|\.gitmodules|\.gitattributes)$/, "build settings"],
   [/(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|Package\.resolved)$/, "dependencies (their install scripts run)"],
+  [/(?:^|\/)(?:\.yarnrc(?:\.ya?ml)?|\.pnpmfile\.c?js|bunfig\.toml|\.yarn\/(?:plugins|releases)\/.*)$/, "package manager settings"],
+  [/(?:^|\/)\.?justfile$/, "build settings"],
+  [/(?:^|\/)(?:\.?mise(?:\.[^/]*)?\.toml|\.mise\/.*|\.tool-versions|\.node-version|\.nvmrc|\.python-version|\.ruby-version)$/, "tool versions (an installer runs)"],
+  [/(?:^|\/)\.claude\/(?:settings[^/]*\.json|hooks\/|commands\/|agents\/|skills\/)|(?:^|\/)\.mcp\.json$/, "Claude Code settings, hooks or commands"],
+  [/(?:^|\/)\.vscode\/(?:tasks|settings|launch|extensions)\.json$|(?:^|\/)\.idea\//, "editor tasks and run settings"],
 ];
+
+/**
+ * The rules as matched: without regard to case, as his disk (case-insensitive) would open the file, so `.NPMRC` or
+ * `PACKAGE.JSON` is the file npm reads.
+ */
+const RISKY_RULES: [RegExp, string][] = ALWAYS_RISKY.map(([re, why]) => [new RegExp(re.source, re.flags.includes("i") ? re.flags : `${re.flags}i`), why]);
 
 /** Tests the recipe's test step runs as him: warned about, not a reason to hold auto-ship (they are the task's code by design). */
 
@@ -936,16 +963,17 @@ export interface RiskyFile {
  * recipe's steps and privacy check resolve to (recipeFiles). `mode` gives a file's git mode in the task's commit
  * (100755, 120000), when known; otherwise the file in the folder is looked at.
  */
-export function riskyChanges(projectPath: string, steps: string[], privacyCheck: string | null, changed: string[], mode?: (file: string) => string | null): RiskyFile[] {
+export function riskyChanges(projectPath: string, steps: string[], privacyCheck: string | null, changed: string[], mode?: (file: string) => string | null, view?: TreeView): RiskyFile[] {
   const out = new Map<string, string>();
-  const runs = recipeFiles(projectPath, privacyCheck ? [...steps, privacyCheck] : steps);
+  const runs = recipeFiles(projectPath, privacyCheck ? [...steps, privacyCheck] : steps, view).map((p) => p.toLowerCase());
   for (const f of changed) {
-    const named = runs.find((p) => f === p || f.startsWith(p + "/"));
+    const low = f.toLowerCase();
+    const named = runs.find((p) => low === p || low.startsWith(p + "/"));
     if (named) {
       out.set(f, "the recipe runs it");
       continue;
     }
-    const rule = ALWAYS_RISKY.find(([re]) => re.test(f));
+    const rule = RISKY_RULES.find(([re]) => re.test(f));
     if (rule) {
       out.set(f, rule[1]);
       continue;

@@ -732,11 +732,13 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (!store.project(b.projectId)) fail(404, "no such project");
     const ends = TASK_ENDS.includes(b.kind) && typeof b.taskId === "string";
     if (ends) store.releaseHold(b.taskId);
-    const event = store.addEvent({ projectId: b.projectId, taskId: b.taskId, sessionId: b.sessionId, kind: b.kind as EventKind, data: b.data ?? {} });
+    // What a chat's commit changes (its manifest) is kept with the commit's record, not in the event.
+    const { chatManifest, ...data } = (b.data ?? {}) as Record<string, unknown>;
+    const event = store.addEvent({ projectId: b.projectId, taskId: b.taskId, sessionId: b.sessionId, kind: b.kind as EventKind, data });
     // Messages that never reached the session: the next task, or back to him after a stop. Never dropped.
     if (ends) store.settleMessages(b.taskId);
     // A build chat's turn ended: ready to land, back in the queue after a catch-up, or stopped to ask him.
-    if (ends) store.tx(() => afterTaskEvent(store, event));
+    if (ends) store.tx(() => afterTaskEvent(store, event, chatManifest));
     // A passed task in a project with auto-ship on is queued to ship.
     // After the reply: reading the task's commit takes a moment, and nothing waits on it (a failure or a concurrent
     // button ship is the next press's to handle).
@@ -771,6 +773,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     // A turn the old runner was in the middle of is over.
     store.db.prepare("INSERT INTO orchestrator (key, value) VALUES ('running', '0'), ('stop_requested', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
     abandonRunning(store);
+    // A landing the old runner had claimed is no longer its: the next claim settles it (from its journal) or retries it.
+    store.db.prepare("UPDATE chats SET land_claim = NULL WHERE land_claim IS NOT NULL").run();
     return { released: store.releaseOrphans() };
   });
 
@@ -1005,7 +1009,8 @@ function send(res: ServerResponse, status: number, body: unknown) {
 async function readJson(req: IncomingMessage): Promise<any> {
   // A task's diff can be larger than anything else the runner posts; a task or message (to a project or to the orchestrator) with files (base64) larger still.
   const withFiles = /^\/v1\/(projects\/[^/]+\/(tasks|messages)|chat)(\?|$)/.test(req.url ?? "");
-  const limit = withFiles ? 21_000_000 : req.url?.endsWith("/diff") ? 4_000_000 : 1_000_000;
+  // A chat turn's end carries what its commit changes, a line per file (a catch-up can bring in many).
+  const limit = withFiles ? 21_000_000 : req.url?.endsWith("/diff") ? 4_000_000 : req.url === "/v1/events" ? 16_000_000 : 1_000_000;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {

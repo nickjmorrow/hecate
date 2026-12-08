@@ -37,6 +37,8 @@ export interface LandingOptions {
 
 /** What the runner is handed to land one chat. */
 export interface LandJob {
+  /** This hand-out of the job: every report on it carries it, and one carrying another is refused. */
+  claim: string;
   chatId: string;
   projectId: string;
   projectPath: string;
@@ -56,8 +58,11 @@ export interface LandJob {
   journal: { before: string; merge: string | null; branch: string | null; touched: string[] } | null;
   /** For an Undo's landing: the landing it undoes. */
   undoes: string | null;
-  /** Every commit Hecate made on the chat's branch: the only commits a landing brings in. */
-  recorded: string[];
+  /**
+   * Every commit Hecate made on the chat's branch (the only commits a landing brings in), each with what it changes
+   * against its first parent as Hecate hashed the checked files ({path: "<mode> <blob>" or null}); null when unknown.
+   */
+  recorded: { commit: string; manifest: Record<string, string | null> | null }[];
   /** The project's ship recipe: the files its steps run are on the list that waits for his OK. */
   recipe: { steps: string[]; privacyCheck: string | null };
   /** The files on that list he has said may land, as "<path>:<mode>:<blob>". */
@@ -201,7 +206,7 @@ export function okLanding(store: Store, chatId: string): ProjectChat {
  * After an event the runner posted: a passed turn of a build chat in its own clone makes it ready to land; a catch-up
  * turn's end puts it back in the queue, or (unresolved, or the second failure in a row) stops it and asks him.
  */
-export function afterTaskEvent(store: Store, e: HubEvent): void {
+export function afterTaskEvent(store: Store, e: HubEvent, chatManifest?: unknown): void {
   if (!e.taskId || !TASK_ENDS.includes(e.kind)) return;
   const task = store.task(e.taskId);
   const chat = task?.chatId ? store.chat(task.chatId) : null;
@@ -211,7 +216,11 @@ export function afterTaskEvent(store: Store, e: HubEvent): void {
   // The runner's chatHead is the commit Hecate made (or the one the turn started from): recorded, and where the
   // chat's next turn starts. A commit the agent made itself is never recorded, so it can never land.
   if (e.kind === "task_done" && head && !d.commitProblem) {
-    store.db.prepare("INSERT OR IGNORE INTO chat_commits (chat_id, commit_id, task_id) VALUES (?, ?, ?)").run(chat.id, head, task.id);
+    // With what it changes, as Hecate hashed the checked files (a commit carried over from an earlier turn keeps its own).
+    const manifest = validManifest(chatManifest);
+    store.db
+      .prepare("INSERT OR IGNORE INTO chat_commits (chat_id, commit_id, task_id, manifest) VALUES (?, ?, ?, ?)")
+      .run(chat.id, head, task.id, manifest ? JSON.stringify(manifest) : null);
     store.db.prepare("UPDATE chats SET head_commit = ? WHERE id = ?").run(head, chat.id);
   }
   if (task.gitStep?.op === "catch_up") {
@@ -247,6 +256,18 @@ export function afterTaskEvent(store: Store, e: HubEvent): void {
          land_note = NULL, land_checked_at = NULL, catchups_failed = 0 WHERE id = ?`,
     )
     .run(now(), head, task.id, typeof d.builderModel === "string" ? d.builderModel : null, chat.id);
+}
+
+/** A commit's manifest as the runner sent it ({path: "<mode> <blob>" or null}), or null when it isn't one. */
+function validManifest(v: unknown): Record<string, string | null> | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const out: Record<string, string | null> = {};
+  for (const [k, x] of Object.entries(v)) {
+    if (!k || k.length > 4096) return null;
+    if (x !== null && (typeof x !== "string" || !/^(100644|100755|120000) [0-9a-f]{40,64}$/.test(x))) return null;
+    out[k] = x;
+  }
+  return out;
 }
 
 /** Running tasks (claimed, not ended) in his own folder in this project: Main's, or a turn of one of his Claude Code chats. */
@@ -291,9 +312,13 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     seen.add(projectId);
     const chat = store.chat(String(r.id))!;
     if (chat.state === "catching_up") continue;
+    // Being landed right now (its claim is live): nobody else takes it, and it holds its project's queue.
+    if (chat.state === "landing" && r.land_claim != null) continue;
     const path = String(r.project_path);
     // A landing claimed and never begun (the runner stopped before its journal) goes through every gate again.
     const fresh = chat.state === "ready" || r.land_before == null;
+    // A journaled landing whose settling failed a moment ago waits too (it still holds its project's queue).
+    if (!fresh && r.land_checked_at != null && Date.now() - Date.parse(String(r.land_checked_at)) < opts.retryMs) continue;
     if (fresh) {
       const checked = r.land_checked_at == null ? 0 : Date.parse(String(r.land_checked_at));
       if (chat.state === "ready" && Date.now() - checked < opts.retryMs) continue;
@@ -324,13 +349,19 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       // Checked again after the await: a turn he started meanwhile, or a close, wins.
       const still = store.chat(chat.id);
       if (!still || (still.state !== "ready" && still.state !== "landing") || otherOpenTask(store, chat.id, "")) continue;
+      if (chatRow(store, chat.id)?.land_claim != null) continue; // claimed meanwhile
     }
     if (!chat.workDir || !chat.branch || !r.ready_commit || !r.ready_task) {
       stopLanding(store, chat.id, "Hecate lost track of its copy or the commit it lands");
       continue;
     }
-    // Claimed: the chat is "landing" from now (no turn of it starts, it can't be closed) until the runner reports.
-    store.db.prepare("UPDATE chats SET state = 'landing', land_checked_at = ? WHERE id = ?").run(now(), chat.id);
+    // Claimed: the chat is "landing" from now (no turn of it starts, it can't be closed) until the runner reports, and
+    // only reports carrying this claim are taken. Checked and set at once, so two claims never take the same job.
+    const claim = randomUUID();
+    const took = store.db
+      .prepare("UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')")
+      .run(now(), claim, chat.id);
+    if (Number(took.changes) !== 1) continue;
     let journal: LandJob["journal"] = null;
     if (r.land_before != null) {
       try {
@@ -348,8 +379,17 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       }
     }
     const shipRecipe = recipe(store, projectId);
-    const recorded = (store.db.prepare("SELECT commit_id FROM chat_commits WHERE chat_id = ?").all(chat.id) as Row[]).map((x) => String(x.commit_id));
+    const recorded = (store.db.prepare("SELECT commit_id, manifest FROM chat_commits WHERE chat_id = ?").all(chat.id) as Row[]).map((x) => {
+      let manifest: Record<string, string | null> | null = null;
+      try {
+        manifest = x.manifest == null ? null : validManifest(JSON.parse(String(x.manifest)));
+      } catch {
+        manifest = null;
+      }
+      return { commit: String(x.commit_id), manifest };
+    });
     return {
+      claim,
       chatId: chat.id,
       projectId,
       projectPath: path,
@@ -382,15 +422,25 @@ const readyBrief = (store: Store, chatId: string) => {
 /**
  * The runner's report on a landing. begin: it is about to merge (the journal: his branch's tip, the files it touches);
  * landed: done, with the merge commit; waiting: a gate holds it (his folder), tried again later; catch_up: his branch
- * moved on, so the chat gets a catch-up turn; stopped: it can't land without him; nothing: the chat has nothing to land.
+ * moved on, so the chat gets a catch-up turn; stopped: it can't land without him; nothing: the chat has nothing to land;
+ * release: the runner failed partway (a landing never begun goes back to the queue; one journaled is settled next).
  */
 export function reportLanding(store: Store, chatId: string, b: any): { ok: true; landing?: Landing; taskId?: string } {
   return store.tx(() => {
     const chat = store.chat(chatId) ?? fail(404, "no such chat");
-    if (chat.state !== "ready" && chat.state !== "landing") fail(409, `the chat is ${chat.state}, not landing`);
+    if (chat.state !== "landing") fail(409, `the chat is ${chat.state}, not landing`);
     const row = chatRow(store, chatId)!;
     const taskId = row.ready_task == null ? null : String(row.ready_task);
     const note = typeof b.note === "string" ? b.note.slice(0, 1000) : "";
+    // Only the hand-out the runner is working on may report: a stale or second claim is refused.
+    if (row.land_claim == null || b.claim !== row.land_claim) fail(409, "this landing isn't claimed by that report's job");
+    // Every outcome but begin ends this hand-out; a landing journaled and cut short is handed out again and settled.
+    if (b.outcome !== "begin") store.db.prepare("UPDATE chats SET land_claim = NULL WHERE id = ?").run(chatId);
+    if (b.outcome === "release") {
+      if (row.land_before == null) store.db.prepare("UPDATE chats SET state = 'ready' WHERE id = ?").run(chatId);
+      if (note) setWaiting(store, chat, note, taskId);
+      return { ok: true };
+    }
     switch (b.outcome) {
       case "begin": {
         if (typeof b.before !== "string" || !SHA.test(b.before) || typeof b.merge !== "string" || !SHA.test(b.merge)) fail(400, "before and merge must be commits");
@@ -453,7 +503,7 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         return { ok: true };
       }
       default:
-        return fail(400, "outcome must be begin, landed, waiting, catch_up, held, stopped or nothing");
+        return fail(400, "outcome must be begin, landed, waiting, catch_up, held, stopped, nothing or release");
     }
   });
 }

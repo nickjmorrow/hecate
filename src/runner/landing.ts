@@ -5,12 +5,13 @@
 // files as they were checked and parents Hecate chose; the clone's index, HEAD and MERGE_HEAD (all the agent's to
 // write) are never trusted. Git here runs in the sandbox, as every git call on an agent's folder does.
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { lstatSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommitIdentity, GitStep } from "../shared/types.ts";
 import { blankFilters, gitIn, identityArgs, SAFE_GIT, sandboxedExec } from "./check.ts";
+import { assertOwnGit } from "./selfrepo.ts";
 
 type Sandbox = { privatePaths: string[]; hubPort: number };
 
@@ -133,6 +134,7 @@ export async function unresolved(s: Sandbox, clone: string, files: string[]): Pr
  */
 export async function pinToRecorded(s: Sandbox, clone: string, branch: string, head: string): Promise<void> {
   if (!SHA.test(head) || !/^hecate\/[0-9a-z-]+$/.test(branch)) throw new Error("the chat's branch or its last commit isn't known");
+  assertOwnGit(clone);
   const git = gitIn(s, clone);
   const has = await git(["cat-file", "-e", `${head}^{commit}`], 1 << 12);
   if (!has.ok) throw new Error("the chat's last commit isn't in its copy");
@@ -157,20 +159,34 @@ export async function hecateCommit(
   s: Sandbox,
   clone: string,
   x: { start: string; parents: string[]; files: string[]; branch: string; message: string; who: CommitIdentity },
-): Promise<{ commit: string | null; problem?: string }> {
+): Promise<{ commit: string | null; manifest?: Manifest; problem?: string }> {
   if (!SHA.test(x.start) || !x.parents.every((p) => SHA.test(p)) || x.parents[0] !== x.start) return { commit: null, problem: "Not committed: Hecate lost track of where the chat's work starts." };
   if (!/^hecate\/[0-9a-z-]+$/.test(x.branch)) return { commit: null, problem: "Not committed: the chat's branch isn't Hecate's." };
   if (!x.who.name || !x.who.email) return { commit: null, problem: "Not committed: Hecate couldn't read this repo's git user.name and user.email." };
+  try {
+    assertOwnGit(clone);
+  } catch (e) {
+    return { commit: null, problem: `Not committed: ${e instanceof Error ? e.message : e}` };
+  }
   const gitDir = join(clone, ".git");
   const index = join(gitDir, `hecate-index-${randomUUID()}`);
   const git = gitIn(s, clone, { GIT_INDEX_FILE: index });
   const plain = gitIn(s, clone);
   try {
+    // What was checked, hashed here in node from the files themselves (git in the clone is never asked what they hold).
     // Only plain files and links are committed: a folder (a nested repository) is refused, never added as a gitlink.
+    const algo = x.start.length === 64 ? "sha256" : "sha1";
+    const checked = new Map<string, string | null>();
     for (const f of x.files) {
-      const st = lstatSync(join(clone, f), { throwIfNoEntry: false });
-      if (st && !st.isFile() && !st.isSymbolicLink()) return { commit: null, problem: `Not committed: ${f} is a folder or something else that isn't a file.` };
+      const e = entryOf(join(clone, f), algo);
+      if (e === "other") return { commit: null, problem: `Not committed: ${f} is a folder or something else that isn't a file.` };
+      checked.set(f, e);
     }
+    // The manifest: each checked path whose entry differs from the start's (its mode and blob, or null when it goes).
+    const was = await treeEntries(plain, x.start, x.files);
+    if (!was) return { commit: null, problem: "Not committed: git couldn't read the chat's last commit." };
+    const manifest: Manifest = {};
+    for (const [f, e] of checked) if ((was.get(f) ?? null) !== e) manifest[f] = e;
     const blank = await blankFilters(plain);
     const read = await git(["read-tree", x.start], 1 << 16);
     if (!read.ok) return { commit: null, problem: `Not committed: git couldn't read the chat's last commit (${firstLine(read.out)}).` };
@@ -182,12 +198,14 @@ export async function hecateCommit(
     const tree = await git(["write-tree"], 1 << 12);
     const t = tree.stdout.trim();
     if (!tree.ok || !SHA.test(t)) return { commit: null, problem: `Not committed: git couldn't write the turn's files (${firstLine(tree.out)}).` };
-    if (x.parents.length === 1) {
-      const was = await plain(["rev-parse", `${x.start}^{tree}`], 1 << 12);
-      if (was.ok && was.stdout.trim() === t) {
-        await pinToRecorded(s, clone, x.branch, x.start).catch(() => {});
-        return { commit: null };
-      }
+    // The tree git wrote must hold exactly what node hashed; his folder checks the same of every commit before it lands.
+    const wrote = await treeEntries(plain, t, x.files);
+    if (!wrote || x.files.some((f) => (wrote.get(f) ?? null) !== checked.get(f))) {
+      return { commit: null, problem: "Not committed: git in the chat's copy didn't take the files as they were checked." };
+    }
+    if (x.parents.length === 1 && !Object.keys(manifest).length) {
+      await pinToRecorded(s, clone, x.branch, x.start).catch(() => {});
+      return { commit: null };
     }
     const sign = x.who.signing ? ["-S"] : ["--no-gpg-sign"];
     const made = await plain([...identityArgs(x.who), "commit-tree", t, ...x.parents.flatMap((p) => ["-p", p]), ...sign, "-m", x.message], 1 << 12);
@@ -204,13 +222,62 @@ export async function hecateCommit(
     await pinToRecorded(s, clone, x.branch, c);
     await inSandbox(s, clone, ["/bin/rm", "-f", "--", ...["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "REVERT_HEAD", "CHERRY_PICK_HEAD"].map((n) => join(gitDir, n))]);
     await plain(["revert", "--quit"], 1 << 12);
-    return { commit: c };
+    return { commit: c, manifest };
   } catch (e) {
     return { commit: null, problem: `Not committed: ${e instanceof Error ? e.message : e}` };
   } finally {
     // Removed by the sandbox too: nothing outside it writes under a copy's .git.
     await inSandbox(s, clone, ["/bin/rm", "-f", "--", index, `${index}.lock`]).catch(() => {});
   }
+}
+
+/**
+ * What a commit changes against its first parent, as Hecate checked it: each path with "<mode> <blob>", or null when
+ * the path goes. His folder lands a commit only when git there, in his own store, sees exactly this.
+ */
+export type Manifest = Record<string, string | null>;
+
+/**
+ * A path's tree entry as git would write it, computed in node from the file itself: "<mode> <blob>" (a link's blob
+ * is its target; executable when the owner may run it, as git's core.fileMode reads it), null when nothing is there,
+ * "other" for a folder or anything else.
+ */
+export function entryOf(abs: string, algo: "sha1" | "sha256"): string | null | "other" {
+  let st;
+  try {
+    st = lstatSync(abs, { throwIfNoEntry: false });
+  } catch {
+    return null; // a parent that isn't a folder: nothing is there
+  }
+  if (!st) return null;
+  let body: Buffer;
+  let mode: string;
+  if (st.isSymbolicLink()) {
+    body = readlinkSync(abs, { encoding: "buffer" });
+    mode = "120000";
+  } else if (st.isFile()) {
+    body = readFileSync(abs);
+    mode = st.mode & 0o100 ? "100755" : "100644";
+  } else return "other";
+  const h = createHash(algo);
+  h.update(`blob ${body.length}\0`);
+  h.update(body);
+  return `${mode} ${h.digest("hex")}`;
+}
+
+/** The entries `files` have in a commit or tree (only those that are there), read by git in the clone. */
+async function treeEntries(git: ReturnType<typeof gitIn>, ish: string, files: string[]): Promise<Map<string, string> | null> {
+  const out = new Map<string, string>();
+  for (let i = 0; i < files.length; i += 500) {
+    // ls-tree matches its paths literally (no wildcards), so a path is only ever itself.
+    const r = await git(["ls-tree", "-r", "-z", "--full-tree", ish, "--", ...files.slice(i, i + 500)], 1 << 24);
+    if (!r.ok) return null;
+    for (const rec of r.stdout.split("\0")) {
+      const m = rec.match(/^(\d{6}) \w+ ([0-9a-f]{40,64})\t([\s\S]+)$/);
+      if (m) out.set(m[3], `${m[1]} ${m[2]}`);
+    }
+  }
+  return out;
 }
 
 const inSandbox = (s: Sandbox, clone: string, argv: string[]) => sandboxedExec(argv, { projectPath: clone, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 30_000, maxBuffer: 1 << 12 });
