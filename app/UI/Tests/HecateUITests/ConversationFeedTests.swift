@@ -62,7 +62,7 @@ private func event(_ seq: Int, _ kind: String = "assistant_text", _ data: String
 
 @Test func aSentCommentsAgeIsWorkedOutFromTheClockItIsGiven() {
     let sent = Date(timeIntervalSince1970: 1_000_000)
-    #expect(CommentCard.sentDetail(sent, now: sent.addingTimeInterval(30)) == "Sent · 30 s ago")
+    #expect(CommentCard.sentDetail(sent, now: sent.addingTimeInterval(30)) == "Sent · Just now")
     #expect(CommentCard.sentDetail(sent, now: sent.addingTimeInterval(125)) == "Sent · 2 min ago")
     #expect(CommentCard.sentDetail(sent, now: sent.addingTimeInterval(3 * 3600)) == "Sent · 3 h ago")
     #expect(CommentCard.sentDetail(nil, now: sent) == "Sent")

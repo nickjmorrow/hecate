@@ -225,6 +225,8 @@ test("sending back: comments are checked, a running task is refused, and the nex
       ["screenshot", null, null, null, pic, "Button is cut off"],
       ["task", null, null, null, null, "Also update the docs\nplease"],
     ]);
+    // The result names the task the send back started, so the app can open it after a reload.
+    assert.equal(result.sentBackTo, ok.body.taskId);
     assert.match(result.comments[0].id, /^[0-9a-f-]{36}$/);
     assert.match(result.comments[0].createdAt, /^\d{4}-\d\d-\d\dT/);
     // While that task is open, another send-back is refused (one task per project at a time).
@@ -371,6 +373,27 @@ test("a file name in a comment cannot add a line to the next task's brief", asyn
     ]);
     assert.doesNotMatch(brief, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/, "no control character reaches the brief");
     assert.equal(lines.length, 6, "the original brief, a blank line, the heading and one line per comment");
+  } finally {
+    await s.done();
+  }
+});
+
+test("sentBackTo: null before any send back and for comments stored before the hub kept the link; the latest send back wins", async () => {
+  const s = await setup();
+  try {
+    const id = await finishedTask(s.h);
+    assert.equal((await s.h.app("GET", `/v1/tasks/${id}/result`)).body.sentBackTo, null);
+    // A row as older hubs wrote it: no sent_task_id.
+    s.h.store.db.prepare("INSERT INTO task_comments (id, task_id, round, on_kind, text, sent) VALUES ('old1', ?, 1, 'task', 'old note', 1)").run(id);
+    const old = (await s.h.app("GET", `/v1/tasks/${id}/result`)).body;
+    assert.equal(old.sentBackTo, null);
+    assert.equal(old.comments.length, 1);
+    // A new send back is linked, and an older unlinked row does not hide it.
+    const ok = await s.h.app("POST", `/v1/tasks/${id}/sendback`, { comments: [{ on: "task", text: "again" }] });
+    assert.equal(ok.status, 200);
+    const after = (await s.h.app("GET", `/v1/tasks/${id}/result`)).body;
+    assert.equal(after.sentBackTo, ok.body.taskId);
+    assert.equal(after.comments.length, 2);
   } finally {
     await s.done();
   }

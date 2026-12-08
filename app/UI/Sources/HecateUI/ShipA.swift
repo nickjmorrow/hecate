@@ -46,7 +46,7 @@ private struct ShipCard: View {
                     Text(ShipText.summary(ship)).font(RL.text(13, .medium)).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 10)
-                Text(DisplayFormat.ago(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).monospacedDigit().foregroundStyle(RL.time)
+                Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).monospacedDigit().foregroundStyle(RL.time)
             }
             .padding(.horizontal, 14).padding(.vertical, 11)
             .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
@@ -83,6 +83,26 @@ private struct ShipCard: View {
     }
 }
 
+/// The refusal's reason with any file path (docs/setup.md:14, ShipA.swift) set in a mono chip, as the design draws it.
+enum RefusedText {
+    static func styled(_ reason: String) -> Text {
+        let pattern = #"[\w.\-]+(?:/[\w.\-]+)+(?::\d+)?|[\w\-]+\.[A-Za-z]{1,6}(?::\d+)?"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return Text(reason) }
+        var out = Text("")
+        var cursor = reason.startIndex
+        for m in re.matches(in: reason, range: NSRange(reason.startIndex..., in: reason)) {
+            guard let r = Range(m.range, in: reason), r.lowerBound >= cursor else { continue }
+            var chip = AttributedString(String(reason[r]))
+            chip.font = RL.mono(12)
+            chip.foregroundColor = RL.ink
+            chip.backgroundColor = RL.chip
+            out = out + Text(String(reason[cursor..<r.lowerBound])) + Text(chip)
+            cursor = r.upperBound
+        }
+        return out + Text(String(reason[cursor...]))
+    }
+}
+
 /// A push the privacy check turned down: a red card with the reason.
 private struct RefusedCard: View {
     let ship: Ship
@@ -91,10 +111,10 @@ private struct RefusedCard: View {
         let shape = RoundedRectangle(cornerRadius: RL.r8, style: .continuous)
         let reason = ship.note.flatMap { $0.isEmpty ? nil : $0 } ?? "the privacy check turned the push down."
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            (Text("Refused: ").fontWeight(.semibold).foregroundStyle(RL.badInk) + Text(reason))
+            (Text("Refused: ").fontWeight(.semibold).foregroundStyle(RL.badInk) + RefusedText.styled(reason))
                 .font(RL.text(13)).foregroundStyle(RL.refusedInk).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Text(DisplayFormat.ago(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).foregroundStyle(RL.time)
+            Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).foregroundStyle(RL.time)
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
