@@ -44,7 +44,6 @@
                           stop: stop,
                           busy: store.sending.contains("chat"), hints: "Hold right ⌥ to talk · ⇧↩ new line", send: send,
                           onEscape: { Speaker.shared.stop() },
-                          warning: files.isEmpty ? nil : "Files can't be sent to the orchestrator yet. Remove them to send the message.",
                           attach: .files($files),
                           stopLabel: "Stop the orchestrator")
             }
@@ -183,13 +182,18 @@
         private func send() {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
-            // TODO(chat attachments): once HubClient.chat(text:attachments:) and HubStore's AttachedFile land (iPhone lane's
-            // hub/runner work), send `files` with the message here and clear them. Until then a message with files is held
-            // back, so none is silently dropped.
-            guard files.isEmpty else { return }
+            let sending = files
             draft = ""
+            files = []
             Speaker.shared.stop()
-            Task { if await !store.say(text) { draft = text } }
+            Task {
+                // Refused (the hub is down, a file is refused): give the text and files back so nothing is lost.
+                let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
+                if await !store.say(text, files: out) {
+                    draft = text
+                    files = sending + files
+                }
+            }
         }
     }
 

@@ -243,7 +243,8 @@ struct InboxCard: View {
     /// Inline: "<Project> asks to run" and the chip; the hub's description moves under it, unless it says nothing.
     private var title: String { shape == .inline ? "\(name) asks to run" : item.title }
     private var lines: String? {
-        let parts = [shape == .inline && item.title != "Run a command" ? item.title : nil, item.detail].compactMap { $0 }.filter { !$0.isEmpty }
+        // The phone's drawing has the chip alone under "<Project> asks to run".
+        let parts = [shape == .inline && !compact && item.title != "Run a command" ? item.title : nil, item.detail].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
 

@@ -171,7 +171,7 @@ export class HubClient {
   orchestratorProject(projectId: string) {
     return this.call("GET", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}`);
   }
-  orchestratorStart(brief: { projectId: string; objective: string; acceptance: string; owns: string[]; outOfScope?: string[]; budgetUsd?: number; model?: string; requestId?: string | null }) {
+  orchestratorStart(brief: { projectId: string; objective: string; acceptance: string; owns: string[]; outOfScope?: string[]; budgetUsd?: number; attachments?: string[]; model?: string; requestId?: string | null }) {
     return this.call("POST", "/v1/orchestrator/tasks", brief);
   }
   orchestratorMessage(projectId: string, text: string) {

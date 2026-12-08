@@ -351,13 +351,25 @@ extension View {
         #if os(macOS)
             self
         #else
+            // The drawing's header, in the page and not in the system's bar (the bar gave the fact a glass button that
+            // recoloured it and drew the title centred): the title at the left, the fact at the right, a rule under.
+            // The bar stays for its back button only.
             background(LookA.window, ignoresSafeAreaEdges: .all)
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(LookA.window, for: .navigationBar)
-                .toolbarColorScheme(.dark, for: .navigationBar)
-                .toolbar {
-                    if let fact { ToolbarItem(placement: .topBarTrailing) { Text(fact).font(LookA.text(12)).foregroundStyle(LookA.header) } }
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .toolbar(removing: .title)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 10) {
+                            Text(title).lookAText(15, .semibold, line: LookA.line(15)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                            Spacer(minLength: 0)
+                            if let fact { Text(fact).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.header) }
+                        }
+                        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+                        Rectangle().fill(LookA.headerRule).frame(height: 1)
+                    }
+                    .background(LookA.window)
                 }
         #endif
     }

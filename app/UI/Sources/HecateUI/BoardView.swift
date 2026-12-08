@@ -129,7 +129,7 @@ struct ProjectCardA: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             top
-            if let line { bodyLine(line, extra: compact ? (project.needsYou ? attention : liveWord) : nil) }
+            if let line { bodyLine(line, extra: compact ? (project.needsYou ? attention : nil) : nil) }
             if compact {
                 if let task = retry { retryButton(task).padding(.top, 4) }
             } else {
@@ -162,7 +162,8 @@ struct ProjectCardA: View {
             Spacer(minLength: 10)
             if compact {
                 if tone == .neutral { PillA(text: stateWord) }
-                cost.font(LookA.mono(11.5))
+                // The drawing's queued card has the pill and no cost.
+                if project.costUsd > 0 { cost.font(LookA.mono(11.5)) }
             } else {
                 PillA(text: stateWord, tone: tone)
             }

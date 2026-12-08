@@ -263,8 +263,30 @@ struct PhoneTabBarA: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
         .padding(.horizontal, 8)
-        .background(LookA.window.opacity(0.96))
+        .background(LookA.window.opacity(0.96), ignoresSafeAreaEdges: .bottom)
         .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1).allowsHitTesting(false) }
+    }
+}
+
+/// The screens with the tab bar under them. The bar takes its own row (a stack, not an inset on the screens): an inset
+/// on a container does not reach a NavigationStack's pushed pages, so their message boxes and action bars sat under
+/// the bar. The bar's background runs on under the home indicator. While the keyboard is up the bar steps aside and the
+/// screens take its room.
+struct PhoneShellLayout<Content: View>: View {
+    let selection: PhoneTab
+    let inboxCount: Int
+    let barHidden: Bool
+    let select: (PhoneTab) -> Void
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if !barHidden {
+                PhoneTabBarA(selection: selection, inboxCount: inboxCount, select: select)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
     }
 }
 
@@ -314,6 +336,10 @@ struct PhoneMoreScreen: View {
     @Binding var notifications: Bool
     /// Why notifications aren't working, in words, when they aren't: shown in place of the help line.
     var note: String?
+    /// Whether agents load his rules and skills (Your rules and skills in the design), with the card's help line.
+    /// Nil leaves the card out.
+    var rules: Binding<Bool>?
+    var rulesHelp = ""
     /// False in the render test, whose image renderer can't draw a scroll view's content.
     var scrolls = true
 
@@ -350,6 +376,17 @@ struct PhoneMoreScreen: View {
                     .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(LookA.cardBorder).allowsHitTesting(false))
                     .clipShape(.rect(cornerRadius: LookA.inputRadius, style: .continuous))
             switchCard
+            if let rules {
+                HStack {
+                    Text("Your rules and skills").lookAText(12, .medium, line: 16).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    Text("~/.claude").lookAText(12, line: 16).foregroundStyle(LookA.muted)
+                }
+                .padding(.horizontal, 2).padding(.top, 6)
+                rulesCard(rules)
+                Text(OwnerSetupText.phoneWarning).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.waiting)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 2)
+            }
         }
         .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
     }
@@ -376,6 +413,22 @@ struct PhoneMoreScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
+    }
+
+    private func rulesCard(_ rules: Binding<Bool>) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Agents load your rules and skills").lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
+                Text(rulesHelp).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
+            }
+            .padding(.top, 12)
+            Spacer(minLength: 0)
+            PhoneSwitchA(isOn: rules, label: "Agents load your rules and skills")
+        }
+        .padding(.leading, 15).padding(.trailing, 11).padding(.top, 2).padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LookA.card, in: .rect(cornerRadius: LookA.inputRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(LookA.cardBorder))
     }
 
     private var switchCard: some View {

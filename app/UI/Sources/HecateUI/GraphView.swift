@@ -10,7 +10,7 @@ public struct GraphView: View {
     public var body: some View {
         ScrollView { GraphContent(compact: true).tapTargets() }
             .scrollContentBackground(.hidden)
-            .pageChromeA(title: "Work", fact: store.graph?.requests.first { !$0.tasks.isEmpty }.map { AgoA.text($0.at) })
+            .pageChromeA(title: "Work", fact: store.graph?.requests.first { !$0.tasks.isEmpty }.map { AgoA.short($0.at) })
     }
 }
 
@@ -214,10 +214,18 @@ private struct TaskRowsA: View {
 /// A task: its dot, project, objective, model and cost, its line through the loop, and what can be done to it now.
 /// Mac: the actions sit at the right. iPhone: Stop goes under the line, Result, Ship and Retry stay at the right and a
 /// finished task shows no line (the drawing's 07).
+extension GraphTask {
+    /// On the phone an ended task's row opens its result page (a failed one has no Result button).
+    func rowOpensResult(compact: Bool) -> Bool { compact && ended }
+}
+
 private struct TaskRowA: View {
     @Environment(HubStore.self) private var store
     let task: GraphTask
     var compact: Bool
+    #if !os(macOS)
+        @State private var opened = false
+    #endif
 
     private var dot: (color: ThemeExtra, live: Bool) {
         switch (task.current?.key, task.current?.status) {
@@ -253,6 +261,12 @@ private struct TaskRowA: View {
         }
         .padding(pad)
         .frame(maxWidth: .infinity, alignment: .leading)
+        #if !os(macOS)
+            .contentShape(.rect)
+            .onTapGesture { if task.rowOpensResult(compact: compact) { opened = true } }
+            .navigationDestination(isPresented: $opened) { TaskResultPage(taskId: task.id, compact: true) }
+            .accessibilityAction(named: "Open result") { if task.rowOpensResult(compact: compact) { opened = true } }
+        #endif
     }
 
     private var main: some View {
@@ -303,7 +317,8 @@ private struct TaskRowA: View {
 
     @ViewBuilder private var actions: some View {
         // The result page; for a task that passed, "Ship" opens it too, where the ship button and the diff are.
-        if task.ended {
+        // The phone's drawing gives a failed task Retry alone; the Result button is for a task that finished.
+        if task.ended, !(compact && task.stages.last?.status != .done) {
             ResultLink(taskId: task.id, title: "Result").buttonStyle(SmallButtonA(kind: .secondary))
                 .accessibilityLabel("Result of the task in \(task.project): \(task.objective)")
             if task.stages.last?.status == .done {

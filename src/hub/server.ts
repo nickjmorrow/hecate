@@ -912,8 +912,8 @@ function send(res: ServerResponse, status: number, body: unknown) {
 }
 
 async function readJson(req: IncomingMessage): Promise<any> {
-  // A task's diff can be larger than anything else the runner posts; a task or message with files (base64) larger still.
-  const withFiles = /^\/v1\/projects\/[^/]+\/(tasks|messages)(\?|$)/.test(req.url ?? "");
+  // A task's diff can be larger than anything else the runner posts; a task or message (to a project or to the orchestrator) with files (base64) larger still.
+  const withFiles = /^\/v1\/(projects\/[^/]+\/(tasks|messages)|chat)(\?|$)/.test(req.url ?? "");
   const limit = withFiles ? 21_000_000 : req.url?.endsWith("/diff") ? 4_000_000 : 1_000_000;
   const chunks: Buffer[] = [];
   let size = 0;

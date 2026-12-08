@@ -50,7 +50,7 @@ struct FeatherIconTests {
     }
 
     @Test func everyDrawnIconHasASize() {
-        for name in [FeatherIcon.Name.chat, .clock, .inbox, .more, .work, .board, .costs, .how, .chevron] {
+        for name in [FeatherIcon.Name.chat, .clock, .inbox, .more, .work, .board, .costs, .how, .chevron, .paperclip, .sendArrow] {
             let r = SVGPathShape(paths: name.paths).path(in: CGRect(x: 0, y: 0, width: 24, height: 24)).boundingRect
             #expect(r.width > 2 && r.height > 2 && r.maxX <= 24.5 && r.maxY <= 24.5)
         }
@@ -66,6 +66,26 @@ struct ChatDraftTests {
         store.drafts["kiln"] = "new text"
         store.putBack("refused", chat: "kiln")
         #expect(store.drafts["kiln"] == "refused\n\nnew text")
+    }
+
+    @Test func aRefusedOrchestratorSendGivesBackTheTextAndTheFilesToTheStoresDraft() async {
+        let store = HubStore(board: nil, inbox: []) // no hub: every send is refused
+        let file = HubClient.OutgoingFile(name: "notes.txt", type: "text/plain", data: Data("kiln".utf8))
+        let sent = await store.sendOrchestratorBox("Look at this", files: [file])
+        #expect(!sent)
+        #expect(store.drafts[HubStore.orchestratorDraftKey] == "Look at this")
+        #expect(store.draftFiles[HubStore.orchestratorDraftKey] == [file])
+    }
+
+    @Test func aRefusedProjectSendGivesBackTheTextAndTheFilesAheadOfWhatWasAddedSince() async {
+        let store = HubStore(board: nil, inbox: [])
+        let first = HubClient.OutgoingFile(name: "a.txt", type: "text/plain", data: Data("a".utf8))
+        let later = HubClient.OutgoingFile(name: "b.txt", type: "text/plain", data: Data("b".utf8))
+        store.drafts["kiln"] = "typed since"
+        store.draftFiles["kiln"] = [later]
+        #expect(await !store.sendProjectBox("kiln", text: "refused", files: [first]))
+        #expect(store.drafts["kiln"] == "refused\n\ntyped since")
+        #expect(store.draftFiles["kiln"] == [first, later])
     }
 
     @Test func draftsAreKeptPerChat() {

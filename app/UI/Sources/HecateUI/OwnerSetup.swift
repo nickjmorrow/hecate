@@ -21,6 +21,9 @@ public enum OwnerSetupText {
     public static let what = "Off by default. When on, each worker and reviewer session gets a copy of your CLAUDE.md, rules and skills, and every worker can read the copies."
     public static let filter = "A filter leaves out files that look like they hold a password or key. It is a heuristic: it can miss a secret and can leave out harmless files. Read the list below before you turn this on."
 
+    /// The Mac's warning for the iPhone's switch: the list it refers to is on the Mac.
+    public static let phoneWarning = "A filter leaves out files that look like they hold a password or key. It is a heuristic: it can miss a secret and can leave out harmless files. Check the list of what is copied in Settings on your Mac before you turn this on."
+
     /// "12 files would be copied" / "12 files are copied": the list's heading.
     public static func copiedHeading(_ preview: OwnerSetupPreview, on: Bool) -> String {
         let n = preview.files.count

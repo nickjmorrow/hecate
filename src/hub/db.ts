@@ -331,6 +331,18 @@ CREATE TABLE IF NOT EXISTS task_attachments (
   UNIQUE (task_id, name)
 );
 CREATE INDEX IF NOT EXISTS task_attachments_message ON task_attachments(message_id);
+
+-- Files he attached to a message to the orchestrator (checked like a task's); the orchestrator passes them on to a task it starts.
+CREATE TABLE IF NOT EXISTS chat_attachments (
+  id TEXT PRIMARY KEY,
+  message_id TEXT NOT NULL REFERENCES chat(id),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 100 AND instr(name, '/') = 0 AND substr(name, 1, 1) != '.'),
+  type TEXT NOT NULL CHECK (type IN ('image/png','image/jpeg','image/gif','image/webp','application/pdf','text/plain','text/markdown','application/json','text/csv')),
+  size INTEGER NOT NULL CHECK (size > 0),
+  data BLOB NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE (message_id, name)
+);
 `;
 
 type Row = Record<string, unknown>;

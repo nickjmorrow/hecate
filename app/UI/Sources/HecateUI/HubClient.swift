@@ -1,5 +1,43 @@
 import Foundation
 import Security
+import UniformTypeIdentifiers
+
+/// The files that go with a message, picked from a file picker (the iPhone's; the Mac's panel has its own
+/// `PendingFile`, which becomes an `OutgoingFile` when sent). The hub takes at most `limit` files, each at most
+/// `maxBytes`, `totalMaxBytes` in all: images, PDFs and plain text, told apart by their bytes.
+public extension HubClient.OutgoingFile {
+    static let limit = 6
+    static let maxBytes = 5 * 1024 * 1024
+    /// All the files of one message together.
+    static let totalMaxBytes = 15 * 1024 * 1024
+
+    /// The kinds the hub takes (it checks them again from their bytes), for a file picker.
+    static let pickerTypes: [UTType] = [.png, .jpeg, .gif, .webP, .pdf, .plainText, .json, .commaSeparatedText,
+                                        UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap(\.self)
+
+    /// The files a picker returned, read in. `alreadyAttached` and `alreadyBytes` (what is attached already) count toward
+    /// the limits. Files that are too many, too big, empty or unreadable are left out, each named in `problems` (plain
+    /// sentences, ready to show).
+    static func load(urls: [URL], alreadyAttached: Int = 0, alreadyBytes: Int = 0) -> (files: [HubClient.OutgoingFile], problems: [String]) {
+        var files: [HubClient.OutgoingFile] = []
+        var problems: [String] = []
+        var total = alreadyBytes
+        for url in urls {
+            guard alreadyAttached + files.count < limit else { problems.append("At most \(limit) files"); break }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else { problems.append("\(url.lastPathComponent) couldn't be read"); continue }
+            guard data.count <= maxBytes else { problems.append("\(url.lastPathComponent) is over 5 MB"); continue }
+            guard total + data.count <= totalMaxBytes else { problems.append("\(url.lastPathComponent) would take the files over 15 MB in all"); continue }
+            total += data.count
+            let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            files.append(HubClient.OutgoingFile(name: url.lastPathComponent, type: type, data: data))
+        }
+        return (files, problems)
+    }
+
+    internal var json: [String: Any] { ["name": name, "type": type, "data": data.base64EncodedString()] }
+}
 
 /// Talks to the hub with this install's app token. The token can read the board and answer the inbox.
 public struct HubClient: Sendable {
@@ -79,7 +117,7 @@ public struct HubClient: Sendable {
     public func message(project: String, text: String, model: String? = nil, files: [OutgoingFile] = []) async throws -> MessageResult {
         var body: [String: Any] = ["text": text]
         if let model { body["model"] = model }
-        if !files.isEmpty { body["attachments"] = files.map { ["name": $0.name, "type": $0.type, "data": $0.data.base64EncodedString()] } }
+        if !files.isEmpty { body["attachments"] = files.map(\.json) }
         return try await send(request("POST", "/v1/projects/\(project)/messages", body: body), as: MessageResult.self)
     }
     public func stop(task: String) async throws {
@@ -143,7 +181,17 @@ public struct HubClient: Sendable {
     public func chat() async throws -> [ChatMessage] { try await send(request("GET", "/v1/chat"), as: [ChatMessage].self) }
     /// Text to the orchestrator; it answers in the conversation.
     public func say(_ text: String) async throws -> ChatMessage {
-        try await send(request("POST", "/v1/chat", body: ["text": text]), as: ChatMessage.self)
+        try await chat(text: text)
+    }
+    /// Text to the orchestrator with files (at most `OutgoingFile.limit`, each at most `OutgoingFile.maxBytes`; the hub
+    /// checks the kinds again from their bytes). It answers in the conversation and can pass the files on to the tasks
+    /// it starts for this message.
+    public func chat(text: String, files: [OutgoingFile] = []) async throws -> ChatMessage {
+        var body: [String: Any] = ["text": text]
+        if !files.isEmpty { body["attachments"] = files.map(\.json) }
+        var r = request("POST", "/v1/chat", body: body)
+        if !files.isEmpty { r.timeoutInterval = 60 } // up to 15 MB goes up
+        return try await send(r, as: ChatMessage.self)
     }
     /// A picture in a question: its bytes (PNG, JPEG, GIF or WebP).
     public func picture(_ id: String) async throws -> Data {
