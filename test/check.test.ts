@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { BASELINE_UNKNOWN, changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
+import { BASELINE_UNKNOWN, UNREADABLE, changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
 
 function scratch() {
   const base = mkdtempSync(join(tmpdir(), "hecate-check-test-"));
@@ -341,6 +341,12 @@ test("a baseline file over the read limit, or one git can't show, is flagged, no
     const recorded = git("rev-parse", "HEAD").trim();
     const env = { privatePaths: [s.priv], hubPort: 1 };
     const before = await readCheckFilesAt(env, s.project, [recorded], "npm test");
+    // The baseline holds the unreadable marker, never the cut-off prefix of the file.
+    assert.equal(before.tests.get("tests/big.test.ts"), UNREADABLE);
+    // The worker leaves exactly the prefix a truncated read returns (8,421,376 bytes): with the cut-off prefix as the baseline
+    // that looks unchanged and nothing is flagged; with the marker it is flagged.
+    writeFileSync(join(s.project, "tests/big.test.ts"), padded.slice(0, 8_421_376));
+    assert.deepEqual(weakenedCheckFiles(before, s.project, "npm test"), ["tests/big.test.ts (existing lines changed or removed)"], "the prefix is not taken for the file");
     writeFileSync(join(s.project, "tests/big.test.ts"), "assert.ok(1);\n");
     assert.deepEqual(weakenedCheckFiles(before, s.project, "npm test"), ["tests/big.test.ts (existing lines changed or removed)"], "the over-limit file is flagged, not read as a short prefix");
     // The same file with its text restored is flagged too: an unreadable earlier text can't be vouched for.
@@ -352,6 +358,46 @@ test("a baseline file over the read limit, or one git can't show, is flagged, no
     const missing = await readCheckFilesAt(env, s.project, [recorded], "npm test");
     assert.ok(missing.tests.has("tests/b.test.ts"), "kept, not dropped");
     assert.deepEqual(weakenedCheckFiles(missing, s.project, "npm test"), ["tests/b.test.ts (existing lines changed or removed)", "tests/big.test.ts (existing lines changed or removed)"].sort());
+  } finally {
+    s.done();
+  }
+});
+
+test("a symlinked test file is compared by its link target: an unchanged link asks nothing, a changed one does", async () => {
+  const s = scratch();
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: s.project, encoding: "utf8" });
+  try {
+    git("init", "-q");
+    mkdirSync(join(s.project, "tests"), { recursive: true });
+    writeFileSync(join(s.project, "tests/real.test.ts"), "assert.ok(1);\n");
+    symlinkSync("real.test.ts", join(s.project, "tests/link.test.ts"));
+    git("add", "-A");
+    git("commit", "-qm", "recorded");
+    const recorded = git("rev-parse", "HEAD").trim();
+    const env = { privatePaths: [s.priv], hubPort: 1 };
+    const fromCommit = await readCheckFilesAt(env, s.project, [recorded], "npm test");
+    assert.equal(fromCommit.tests.get("tests/link.test.ts"), "real.test.ts", "git keeps the target text");
+    assert.deepEqual(weakenedCheckFiles(fromCommit, s.project, "npm test"), [], "an unchanged link, from the commit");
+    assert.deepEqual(weakenedCheckFiles(readCheckFiles(s.project, "npm test"), s.project, "npm test"), [], "an unchanged link, from the working tree");
+    rmSync(join(s.project, "tests/link.test.ts"));
+    writeFileSync(join(s.project, "tests/other.test.ts"), "assert.ok(1);\n");
+    symlinkSync("other.test.ts", join(s.project, "tests/link.test.ts"));
+    assert.deepEqual(weakenedCheckFiles(fromCommit, s.project, "npm test"), ["tests/link.test.ts (existing lines changed or removed)"], "a link pointed elsewhere");
+  } finally {
+    s.done();
+  }
+});
+
+test("a HEAD git can't read is an unknown start; a repository with no commit yet is an empty one", async () => {
+  const s = scratch();
+  const env = { privatePaths: [s.priv], hubPort: 1 };
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: s.project });
+    const unborn = await startPoint(env, s.project);
+    assert.equal(unborn.unreadable, undefined, "no commit yet is the empty tree");
+    writeFileSync(join(s.project, ".git/HEAD"), "garbage\n");
+    const broken = await startPoint(env, s.project);
+    assert.equal(broken.unreadable, true, "a HEAD git can't resolve is not an empty start");
   } finally {
     s.done();
   }

@@ -460,6 +460,11 @@ function folderTask(store: Store, projectId: string): boolean {
 }
 
 /** Anything running anywhere: a claimed task or a ship (Hecate's own repo lands only then, as the supervisor reloads). */
+/** Whether a ship of the project is queued or running. */
+function shipPending(store: Store, projectId: string): boolean {
+  return !!store.db.prepare("SELECT 1 FROM ships WHERE project_id = ? AND state IN ('queued','running')").get(projectId);
+}
+
 function anythingRunning(store: Store): boolean {
   const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
   const task = store.db.prepare(`SELECT 1 FROM tasks t WHERE t.claimed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))`).get();
@@ -507,6 +512,12 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       };
       if (folderTask(store, projectId)) {
         wait("Ready to land · waiting for your folder (a task of Hecate's is working in it)");
+        continue;
+      }
+      // A ship of the project (queued or running) goes first, in every project: its steps run from the folder, and a
+      // landing that merged files between two of its steps would have them run unseen. It is tried again when the ship ends.
+      if (shipPending(store, projectId)) {
+        wait("Ready to land · waiting for the project's ship to finish");
         continue;
       }
       let busy: string | null = null;
@@ -641,6 +652,14 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         if (typeof b.before !== "string" || !SHA.test(b.before) || typeof b.merge !== "string" || !SHA.test(b.merge)) fail(400, "before and merge must be commits");
         if (typeof b.branch !== "string" || !b.branch) fail(400, "branch must be named");
         const touched = files(b.touched);
+        // A ship of the project claimed since this landing was (a ship runs its steps from the folder): nothing is begun, the
+        // chat goes back in the queue and is claimed again once the ship has ended. (claimShip leaves a project with a live
+        // claim alone, so this is only the window between the two hub calls.)
+        if (store.db.prepare("SELECT 1 FROM ships WHERE project_id = ? AND state = 'running'").get(chat.projectId)) {
+          store.db.prepare("UPDATE chats SET state = 'ready', land_claim = NULL, land_before = NULL WHERE id = ?").run(chatId);
+          setWaiting(store, { ...chat, state: "ready" }, "Ready to land · waiting for the project's ship (it started as this landing began)", taskId);
+          return { ok: true, wait: true } as any;
+        }
         // Files the runner says land on his setting: the hub looks again, as it journals, at the setting, at the claim's
         // own record and at what it knows of the commit. Anything not covered is held for his OK instead, nothing begun.
         const said: { file: string; raw?: unknown; digest?: unknown }[] = (Array.isArray(b.autoLanded) ? b.autoLanded : []).filter((x: any) => typeof x?.file === "string" && touched.includes(x.file));

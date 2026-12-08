@@ -341,18 +341,32 @@ export function unseenLandings(store: Store, projectId: string): { id: string; m
     }
   }
   const rows = store.db
-    .prepare("SELECT id, merge_commit, auto_landed FROM landings WHERE project_id = ? AND auto_landed IS NOT NULL AND undone_by IS NULL ORDER BY landed_at, rowid")
-    .all(projectId) as { id: string; merge_commit: string; auto_landed: string }[];
+    .prepare(
+      `SELECT l.id, l.merge_commit, l.auto_landed, l.undone_by, u.files AS undo_files
+         FROM landings l LEFT JOIN landings u ON u.id = l.undone_by
+         WHERE l.project_id = ? AND l.auto_landed IS NOT NULL ORDER BY l.landed_at, l.rowid`,
+    )
+    .all(projectId) as { id: string; merge_commit: string; auto_landed: string; undone_by: string | null; undo_files: string | null }[];
   const out: { id: string; merge: string; files: { file: string; why: string }[] }[] = [];
   for (const r of rows) {
     if (seenIds.has(r.id)) continue;
+    // An Undo lifts only the files it actually restored; what else the undone landing brought is still in his folder.
+    let restored = new Set<string>();
+    if (r.undone_by !== null) {
+      try {
+        const v = JSON.parse(r.undo_files ?? "[]");
+        restored = new Set(Array.isArray(v) ? v.filter((f): f is string => typeof f === "string") : []);
+      } catch {
+        restored = new Set();
+      }
+    }
     let list: unknown;
     try {
       list = JSON.parse(r.auto_landed);
     } catch {
       continue;
     }
-    const files = (Array.isArray(list) ? list : []).filter((x) => typeof x?.file === "string").map((x) => ({ file: String(x.file), why: String(x.why ?? "") }));
+    const files = (Array.isArray(list) ? list : []).filter((x) => typeof x?.file === "string" && !restored.has(String(x.file))).map((x) => ({ file: String(x.file), why: String(x.why ?? "") }));
     if (files.length) out.push({ id: r.id, merge: r.merge_commit, files });
   }
   // A landing under way (its journal is written, the landing is not recorded yet) counts as unseen too: its files are
@@ -374,6 +388,10 @@ const PENDING = "pending:";
 
 /** Test seam: runs after a ship's warning is read and before the transaction that queues it (the race the checks inside the transaction close). */
 export const shipHooks: { afterRead?: () => void } = {};
+/** Runs the seam above, and only when the test preload set HECATE_TEST_HOOKS: in a real hub it does nothing. */
+const afterRead = () => {
+  if (process.env.HECATE_TEST_HOOKS === "1") shipHooks.afterRead?.();
+};
 
 /**
  * The unseen auto-landed files as Ship warnings: one entry for each file of each landing, with the landing's id and the
@@ -523,7 +541,7 @@ async function autoShipChecked(store: Store, taskId: string, projectId: string):
   // A task a schedule started never ships on its own: nobody was there to ask for it.
   const scheduled = store.db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'task_queued' AND json_extract(data, '$.schedule') IS NOT NULL").get(taskId) !== undefined;
   const warning = scheduled ? [] : (await shipWarning(store, taskId)).filter((w) => !w.warnOnly);
-  shipHooks.afterRead?.();
+  afterRead();
   // The queueing and the last look at what landed on the setting are one transaction (the git reads above can't be inside
   // it): a landing reported meanwhile refuses this ship too.
   return store.tx(() => {
@@ -539,13 +557,20 @@ async function autoShipChecked(store: Store, taskId: string, projectId: string):
 
 const KINDS: Record<"passed" | "failed" | "refused", "ship_done" | "ship_failed" | "ship_refused"> = { passed: "ship_done", failed: "ship_failed", refused: "ship_refused" };
 
-/** Hands the oldest queued ship to the runner, with what it needs to run it; one at a time per project. */
+/**
+ * Hands the oldest queued ship to the runner, with what it needs to run it; one at a time per project. A project with a
+ * landing claimed (its chat is "landing" and the claim is live, from the claim to its report) is passed over: the ship
+ * stays queued and is taken once the landing is recorded, when the unseen check below looks at what it brought.
+ * Order, so nothing waits in a circle: a ship waits only for a landing already claimed; a landing is claimed only while
+ * the project has no ship queued or running (claimLanding), and a landing that finds a ship running at `begin` steps back.
+ */
 export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
   return store.tx(() => {
     const r = store.db
       .prepare(
         `SELECT * FROM ships s WHERE state = 'queued'
            AND NOT EXISTS (SELECT 1 FROM ships o WHERE o.project_id = s.project_id AND o.state = 'running')
+           AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.project_id = s.project_id AND c.state = 'landing' AND c.land_claim IS NOT NULL)
          ORDER BY created_at, rowid LIMIT 1`,
       )
       .get() as Row | undefined;
@@ -673,7 +698,7 @@ export function shipRoutes(route: RouteFn, store: Store): void {
       const now = await gitMetaSnapshot(project(task.projectId).path).catch((e) => fail(409, `The project's .git couldn't be read (${String(e instanceof Error ? e.message : e).slice(0, 100)}), so nothing was shipped.`));
       const { why, digests, landings } = await unconfirmed(store, p.id, b?.confirmed, now, b?.seen);
       if (why) fail(409, why);
-      shipHooks.afterRead?.();
+      afterRead();
       return store.tx(() => {
         const s = requestShip(store, p.id, "button", Array.isArray(b?.confirmed) ? b.confirmed.filter((f: unknown): f is string => typeof f === "string") : [], digests, landings);
         approveGitMeta(store, task.projectId, now);

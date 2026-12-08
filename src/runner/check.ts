@@ -11,7 +11,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { CommitIdentity } from "../shared/types.ts";
 import { createHash } from "node:crypto";
-import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, matchesGlob, normalize } from "node:path";
 import { allowedSecretish, configAllow, configEntriesDenied, configAllowPaths, homePrivatePaths, homePrivatePrefixes, userHome } from "./private-paths.ts";
@@ -69,6 +69,15 @@ export interface CheckFiles {
   tests: Map<string, string>;
 }
 
+/**
+ * What a check file holds as git keeps it: a symlink is its target text (git stores exactly that), never what the target
+ * file holds, so an unchanged link compares equal to its baseline blob and a changed link differs.
+ */
+function textOf(projectPath: string, rel: string): string {
+  const p = join(projectPath, rel);
+  return lstatSync(p).isSymbolicLink() ? readlinkSync(p) : readFileSync(p, "utf8");
+}
+
 function read(projectPath: string, patterns: string[]): Map<string, string> {
   const files = new Map<string, string>();
   const paths = globSync(patterns, {
@@ -77,7 +86,7 @@ function read(projectPath: string, patterns: string[]): Map<string, string> {
   });
   for (const rel of paths) {
     try {
-      files.set(rel, readFileSync(join(projectPath, rel), "utf8"));
+      files.set(rel, textOf(projectPath, rel));
     } catch {
       // a folder, or unreadable: not a file to compare
     }
@@ -103,7 +112,7 @@ function namedFiles(projectPath: string, command: string): string[] {
 /** The check's files and their text, read before the worker runs. */
 export function readCheckFiles(projectPath: string, command: string): CheckFiles {
   const run = read(projectPath, RUN_FILES);
-  for (const rel of namedFiles(projectPath, command)) if (!run.has(rel)) run.set(rel, readFileSync(join(projectPath, rel), "utf8"));
+  for (const rel of namedFiles(projectPath, command)) if (!run.has(rel)) run.set(rel, textOf(projectPath, rel));
   const tests = read(projectPath, TEST_FILES);
   for (const rel of run.keys()) tests.delete(rel);
   return { run, tests };
@@ -122,8 +131,10 @@ export function readCheckFiles(projectPath: string, command: string): CheckFiles
 export const UNREADABLE = "\0hecate: the earlier text of this file could not be read";
 export const BASELINE_UNKNOWN = "(the check files as they were)";
 
+export const unknownBaseline = (): CheckFiles => ({ run: new Map([[BASELINE_UNKNOWN, UNREADABLE]]), tests: new Map() });
+
 export async function readCheckFilesAt(s: { privatePaths: string[]; hubPort: number }, projectPath: string, commits: string[], command: string): Promise<CheckFiles> {
-  const unknown = (): CheckFiles => ({ run: new Map([[BASELINE_UNKNOWN, UNREADABLE]]), tests: new Map() });
+  const unknown = unknownBaseline;
   const git = gitIn(s, projectPath);
   const all = new Map<string, string>();
   const words = command.split(/[\s;&|()<>'"]+/).filter((w) => w && !w.startsWith("-") && !w.startsWith("/") && !w.includes("..")).map((w) => normalize(w));
@@ -224,7 +235,7 @@ export function weakenedCheckFiles(before: CheckFiles, projectPath: string, comm
   if (before.run.has(BASELINE_UNKNOWN)) return ["the check files as they were before this turn could not be read, so none can be compared"];
   const current = (rel: string) => {
     try {
-      return readFileSync(join(projectPath, rel), "utf8");
+      return textOf(projectPath, rel);
     } catch {
       found.push(`${rel} (deleted)`);
       return null;
@@ -608,6 +619,8 @@ export interface StartPoint {
   commit: string | null;
   /** Files already changed or new at the start, and a hash of each, so they are not taken for the agent's work. */
   dirty: Map<string, string>;
+  /** git couldn't say what HEAD is (it didn't just report "no commit yet"): the commit above is a stand-in, not the start. */
+  unreadable?: true;
 }
 
 const hashFile = (path: string) => {
@@ -642,7 +655,10 @@ export async function startPoint(s: { privatePaths: string[]; hubPort: number },
   const head = await gitIn(s, path)(["rev-parse", "--verify", "-q", "HEAD"], 1 << 16);
   const commit = head.ok ? head.stdout.trim() : EMPTY_TREE;
   const dirty = new Map((await differing(s, path, commit) ?? []).map((f) => [f, hashFile(join(path, f))]));
-  return { commit, dirty };
+  // `rev-parse --verify -q` exits 1 with no output for a repository with no commit yet, and only then is the empty tree the
+  // truth; any other failure (git can't run, a broken repository) means the start is not known.
+  const unborn = !head.ok && head.code === 1 && !head.out.trim();
+  return { commit, dirty, ...(!head.ok && !unborn ? { unreadable: true } : {}) };
 }
 
 /**

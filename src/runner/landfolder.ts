@@ -402,6 +402,11 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
     progress.reported = true;
     return "held";
   }
+  // A ship of the project started meanwhile: the hub put the chat back in the queue, nothing was begun.
+  if (began?.wait === true) {
+    progress.reported = true;
+    return "waiting";
+  }
   const journal = { before: head, merge, branch, touched };
   const moved = his(path, ["update-ref", "-m", `Hecate: ${job.subject}`, ref, merge, head]);
   // Refused (his branch moved on a moment ago): nothing moved and no file was written.

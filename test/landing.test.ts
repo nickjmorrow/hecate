@@ -21,7 +21,7 @@ import { SWIFT_MARKERS, isSwiftMarker } from "../src/runner/splitcheck.ts";
 import { removeCopy } from "../src/runner/selfrepo.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { ALWAYS_WAITS, alwaysWaitsText, fileAlwaysWaits, landsAutomatically, plain, type AlwaysWaits } from "../src/runner/landwaits.ts";
-import { autoLandedNote, ensureRiskyLanding, riskyLanding } from "../src/hub/landing.ts";
+import { autoLandedNote, ensureRiskyLanding, reportLanding, riskyLanding } from "../src/hub/landing.ts";
 import { autoLandedUnseen, autoShip, claimShip, requestShip, shipHooks, shipWarning, unconfirmed } from "../src/hub/ship.ts";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
@@ -2810,7 +2810,13 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
     assert.deepEqual(await autoLandedUnseen(t.h.store, "riskyrecipe"), [], "the ids he sent are seen");
     // Seen is checked again when the ship runs: a landing arrives while it waits in the queue, so it does not run.
     // (a landing needs a chat of its own)
-    const pool = [(await t.chat("Late 3")).id, (await t.chat("Late 4")).id, (await t.chat("Late 5")).id];
+    // (closed at once, so they don't count against the open-chat limit)
+    const pool: string[] = [];
+    for (const n of [3, 4, 5, 6, 7]) {
+      const c = await t.chat(`Late ${n}`);
+      t.h.store.db.prepare("UPDATE chats SET state = 'closed' WHERE id = ?").run(c.id);
+      pool.push(c.id);
+    }
     const late = (id: string, file = "scripts/release.sh") =>
       t.h.store.db
         .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES (?, 'riskyrecipe', ?, ?, 'late', ?, ?, ?, 'main', '[]', ?, 1)")
@@ -2821,7 +2827,9 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
     assert.equal(after.state, "refused");
     assert.match(after.note, /Makefile.*landed after this ship was queued/);
     // A landing mid-merge (only its journal is written) is unseen too: a ship queued over it is not claimed.
-    t.h.store.db.prepare("UPDATE landings SET undone_by = ? WHERE id = 'L3'").run(L1);
+    // (L2 stands for an Undo that restored the Makefile.)
+    t.h.store.db.prepare("UPDATE landings SET files = '[\"Makefile\"]' WHERE id = 'L2'").run();
+    t.h.store.db.prepare("UPDATE landings SET undone_by = 'L2' WHERE id = 'L3'").run();
     t.h.store.db.prepare("UPDATE chats SET land_before = ? WHERE id = ?").run(JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["Makefile"], autoLanded: [{ file: "Makefile", why: "runs when the project ships" }] }), other.id);
     assert.ok((await autoLandedUnseen(t.h.store, "riskyrecipe")).some((w) => w.autoLanded?.landing === `pending:${other.id}`), "a journal counts as unseen");
     t.h.store.db.prepare("UPDATE ships SET state = 'queued', note = NULL, finished_at = NULL WHERE id = ?").run(queued.id);
@@ -2861,13 +2869,90 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
     const raced = await autoShip(t.h.store, plainTask);
     assert.equal(raced?.state, "refused", "a landing between the read and the queueing refuses auto-ship");
     assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE task_id = ? AND state = 'queued'").get(plainTask) as { n: number }).n, 0);
+    // The seam is a no-op unless the test flag is set (a real hub never sets it).
+    delete process.env.HECATE_TEST_HOOKS;
+    let called = false;
+    shipHooks.afterRead = () => {
+      called = true;
+    };
+    await autoShip(t.h.store, plainTask);
+    process.env.HECATE_TEST_HOOKS = "1";
+    shipHooks.afterRead = undefined;
+    assert.equal(called, false, "without the flag the hook never runs");
+    // A landing mid-merge (only its journal, no landings row yet) makes auto-ship refuse: all else is seen by now.
+    t.h.store.db
+      .prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('seen-all2', ?, 'riskyrecipe', 'button', 'failed', '[]', ?)")
+      .run(task, JSON.stringify({ files: [], digests: {}, landings: ["L5"] }));
+    assert.deepEqual(await autoLandedUnseen(t.h.store, "riskyrecipe"), [], "nothing unseen before the journal");
+    t.h.store.db.prepare("UPDATE chats SET land_before = ? WHERE id = ?").run(JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["Makefile"], autoLanded: [{ file: "Makefile", why: "runs when the project ships" }] }), other.id);
+    const midMerge = await autoShip(t.h.store, plainTask);
+    assert.equal(midMerge?.state, "refused", "a journal alone refuses auto-ship");
+    assert.match(midMerge?.note ?? "", /Makefile/);
+    assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE task_id = ? AND state = 'queued'").get(plainTask) as { n: number }).n, 0);
+    t.h.store.db.prepare("UPDATE chats SET land_before = NULL WHERE id = ?").run(other.id);
+    // An Undo lifts only the files it restored: a landing of two files, one restored, still has the other unseen.
+    const plainLanding = (id: string, files: string[], auto: string[] | null) =>
+      t.h.store.db
+        .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES (?, 'riskyrecipe', ?, ?, 'u', ?, ?, ?, 'main', ?, ?, 1)")
+        .run(id, pool.shift()!, task, row.mergeCommit, "f".repeat(40), "a".repeat(40), JSON.stringify(files), auto ? JSON.stringify(auto.map((file) => ({ file, why: "runs when the project ships" }))) : null);
+    plainLanding("L6", ["X.sh", "Y.sh"], ["X.sh", "Y.sh"]);
+    plainLanding("L7", ["X.sh"], null);
+    t.h.store.db.prepare("UPDATE landings SET undone_by = 'L7' WHERE id = 'L6'").run();
+    assert.deepEqual(
+      (await autoLandedUnseen(t.h.store, "riskyrecipe")).filter((w) => w.autoLanded?.landing === "L6").map((w) => w.file),
+      ["Y.sh"],
+      "X.sh was restored by the Undo; Y.sh is still in his folder",
+    );
   } finally {
     shipHooks.afterRead = undefined;
     await t.stop();
   }
 });
 
-test("under auto, Claude Code and agent-instruction files land too (he chose it, 8 Dec 2026), each named with why", { timeout: 900_000 }, async () => {
+test("a landing and a ship of one project never overlap: no claim while a ship is queued or running, begin steps back, a ship waits for a live claim, and the landing goes on once the ship ends", { timeout: 900_000 }, async () => {
+  const t = await setup("shiporder", { risky: "auto" });
+  try {
+    const a = await t.chat("First");
+    const task = await t.build(a.id, "one", "A.md");
+    await t.waitState(a.id, ["landed"], 400_000);
+    const db = t.h.store.db;
+    const addShip = (id: string, state: string) => db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES (?, ?, 'shiporder', 'button', ?, '[]', '{}')").run(id, task, state);
+    const idle = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const claim = (id: string) => (db.prepare("SELECT land_claim FROM chats WHERE id = ?").get(id) as { land_claim: string | null }).land_claim;
+    // (a) A ship running (then queued): the chat that becomes ready is not claimed; it waits and says why.
+    addShip("s1", "running");
+    const b = await t.chat("Second");
+    await t.build(b.id, "two", "B.md");
+    await t.waitChat(b.id, (c) => c.state === "ready" && /waiting for the project's ship to finish/.test(c.landNote ?? ""), 60_000);
+    await idle(2500);
+    assert.equal(claim(b.id), null, "no claim while a ship is running");
+    assert.equal((await t.chatNow(b.id)).state, "ready");
+    // (b) A claim handed out just before a ship started: begin refuses inside the hub and puts the chat back.
+    db.prepare("UPDATE ships SET state = 'running' WHERE id = 's1'").run();
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c1', land_auto = 1 WHERE id = ?").run(b.id);
+    const began = reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c1", before: "a".repeat(40), merge: "b".repeat(40), touched: ["B.md"], branch: "main" }) as any;
+    assert.equal(began.wait, true);
+    const after = db.prepare("SELECT state, land_claim, land_before, land_note FROM chats WHERE id = ?").get(b.id) as any;
+    assert.deepEqual([after.state, after.land_claim, after.land_before], ["ready", null, null]);
+    assert.match(after.land_note, /it started as this landing began/);
+    // (c) A live claim: a queued ship of the project is not handed out (the runner polls for one), and stays queued.
+    db.prepare("UPDATE ships SET state = 'queued' WHERE id = 's1'").run();
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c2' WHERE id = ?").run(b.id);
+    assert.equal(claimShip(t.h.store), null, "a claimed landing holds the ship back");
+    await idle(2500);
+    assert.equal((db.prepare("SELECT state FROM ships WHERE id = 's1'").get() as { state: string }).state, "queued", "the runner was not given it");
+    // The claim gone, the ship is taken and runs first (the landing waits for it: nothing waits in a circle); once it
+    // ends, the landing goes on from the queue.
+    db.prepare("UPDATE chats SET state = 'ready', land_claim = NULL WHERE id = ?").run(b.id);
+    await until(async () => ((db.prepare("SELECT state FROM ships WHERE id = 's1'").get() as { state: string }).state !== "queued" ? true : null), 60_000, 200);
+    await t.waitState(b.id, ["landed"], 400_000);
+    assert.equal(existsSync(join(t.dir, "B.md")), true);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("under auto, Claude Code and agent-instruction files land too (he chose it, 8 Dec 2026), each named with why",{ timeout: 900_000 }, async () => {
   const t = await setup("riskyagent", { check: true, risky: "auto" });
   try {
     const a = await t.chat("Agent files");
