@@ -14,6 +14,7 @@ public struct BoardView: View {
         ScrollView {
             if let board = store.board {
                 BoardSections(board: board, selection: open.map { open in Binding(get: { nil }, set: { if let id = $0 { open(id) } }) }, compact: true)
+                    .tapTargets()
             }
         }
         .scrollContentBackground(.hidden)
@@ -205,6 +206,7 @@ struct ProjectCardA: View {
         Button("Retry") { Task { await store.retry(task: task) } }
             .buttonStyle(SmallButtonA(kind: .secondary))
             .disabled(store.sending.contains("retry-\(task)"))
+            .tapTarget(enabled: !store.sending.contains("retry-\(task)")) { Task { await store.retry(task: task) } }
             .accessibilityLabel("Retry \(project.name)'s last task")
     }
 }

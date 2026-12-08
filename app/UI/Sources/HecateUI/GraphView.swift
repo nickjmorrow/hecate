@@ -8,7 +8,7 @@ public struct GraphView: View {
     public init() {}
 
     public var body: some View {
-        ScrollView { GraphContent(compact: true) }
+        ScrollView { GraphContent(compact: true).tapTargets() }
             .scrollContentBackground(.hidden)
             .pageChromeA(title: "Work", fact: store.graph?.requests.first { !$0.tasks.isEmpty }.map { AgoA.text($0.at) })
     }
@@ -153,12 +153,14 @@ private struct RequestCardA: View {
                         .onSubmit(send)
                     Button("Update", action: send).buttonStyle(SmallButtonA(kind: .primary))
                         .disabled(change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .tapTarget(enabled: !change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, action: send)
                 }
             } else {
                 HStack(spacing: 12) {
                     if !compact { Spacer(minLength: 0) }
                     Button("Change the plan") { changing = true }
                         .buttonStyle(SmallButtonA(kind: .secondary, wide: compact))
+                        .tapTarget { changing = true }
                 }
             }
         }
@@ -313,12 +315,16 @@ private struct TaskRowA: View {
             Button("Stop") { Task { await store.stop(task: task.id) } }
                 .buttonStyle(SmallButtonA(kind: .danger))
                 .disabled(store.sending.contains("stop-\(task.id)"))
+                .tapTarget(enabled: !store.sending.contains("stop-\(task.id)")) { Task { await store.stop(task: task.id) } }
                 .accessibilityLabel("Stop the task in \(task.project): \(task.objective)")
         } else if task.stages.last?.status != .done, store.project(task.projectId)?.taskId == task.id {
             // Only a project's newest task: an older one that a later task has already followed isn't offered again.
             Button("Retry") { Task { await store.retry(task: task.id) } }
                 .buttonStyle(SmallButtonA(kind: .secondary))
                 .disabled(store.sending.contains("retry-\(task.id)") || store.project(task.projectId)?.state.isLive == true)
+                .tapTarget(enabled: !(store.sending.contains("retry-\(task.id)") || store.project(task.projectId)?.state.isLive == true)) {
+                    Task { await store.retry(task: task.id) }
+                }
                 .accessibilityLabel("Retry the task in \(task.project): \(task.objective)")
         }
     }

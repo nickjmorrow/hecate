@@ -154,7 +154,8 @@ enum PhoneChatLine {
                         let (shown, archived) = SidebarOrder.split(store.board?.projects ?? [], filter: nil)
                         ForEach(shown) { projectRow($0, dimmed: $0.shownStatus.resting) }
                         if !archived.isEmpty {
-                            Button { withAnimation(.easeOut(duration: 0.15)) { archivedOpen.toggle() } } label: {
+                            let toggleArchived = { withAnimation(.easeOut(duration: 0.15)) { archivedOpen.toggle() } }
+                            Button(action: toggleArchived) {
                                 HStack(spacing: 6) {
                                     Image(systemName: "chevron.right").font(LookA.icon(11, .semibold))
                                         .rotationEffect(.degrees(archivedOpen ? 90 : 0))
@@ -166,11 +167,13 @@ enum PhoneChatLine {
                                 .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
+                            .tapTarget(action: toggleArchived)
                             .accessibilityValue(archivedOpen ? "Showing" : "Hidden")
                             if archivedOpen { ForEach(archived) { projectRow($0, dimmed: true) } }
                         }
                     }
                     .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
+                    .tapTargets()
                 }
                 .background(PhoneLook.window)
                 .safeAreaInset(edge: .top, spacing: 0) { header }
@@ -595,6 +598,7 @@ enum PhoneChatLine {
                         Color.clear.frame(height: 0).id(Self.end)
                     }
                     .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
+                    .tapTargets()
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .defaultScrollAnchor(.bottom)
@@ -645,7 +649,8 @@ enum PhoneChatLine {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
-                Button { if detail?.isEmpty == false { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } } label: {
+                let toggle = { if detail?.isEmpty == false { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } }
+                Button(action: toggle) {
                     HStack(spacing: 8) {
                         HStack(spacing: 7) {
                             Image(systemName: symbol).font(LookA.icon(11)).foregroundStyle(PhoneLook.muted).frame(width: 14)
@@ -661,6 +666,7 @@ enum PhoneChatLine {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .tapTarget(shareGap: true, enabled: detail?.isEmpty == false, action: toggle)
                 if expanded, let detail {
                     Text(detail).lookAMono(12, line: 18).foregroundStyle(PhoneLook.muted).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -751,6 +757,7 @@ enum PhoneChatLine {
                                 .foregroundStyle(PhoneLook.ink)
                                 .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.control, style: .continuous))
                         }
+                        .tapTarget(action: stop)
                         .accessibilityLabel("Stop the task")
                     }
                     Button(action: send) {
@@ -760,6 +767,7 @@ enum PhoneChatLine {
                             .background(PhoneLook.ink, in: .rect(cornerRadius: Radius.control, style: .continuous))
                     }
                     .disabled(empty || busy)
+                    .tapTarget(enabled: !(empty || busy), action: send)
                     .opacity(empty || busy ? 0.4 : 1)
                     .accessibilityLabel("Send")
                 }
@@ -768,6 +776,7 @@ enum PhoneChatLine {
                 .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(PhoneLook.inputBorder))
             }
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 10)
+            .tapTargets()
             .background(PhoneLook.window.opacity(0.96))
             .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
         }
