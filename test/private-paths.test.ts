@@ -6,13 +6,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitIn, runCheck, sandboxedExec } from "../src/runner/check.ts";
-import { HOME_SECRETS, homePrivatePaths, userHome } from "../src/runner/private-paths.ts";
-import { confinement } from "../src/runner/session.ts";
+import { HOME_SECRETS, homePrivatePaths, homeSecretMatches, userHome } from "../src/runner/private-paths.ts";
+import { chatPrivatePaths, confinement } from "../src/runner/session.ts";
 
 const EXPECTED = [
   ".claude.json", ".claude", ".ssh", ".aws", ".config/gh", ".netrc", ".gnupg", "Library/Keychains", ".zshrc.local", ".npmrc", ".pypirc", ".docker/config.json",
   ".zshrc", ".zprofile", ".zshenv", ".git-credentials", ".config/git/credentials", ".kube", ".config/gcloud", ".azure", ".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", "Library/Cookies",
   "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox", "Library/Safari", "Library/Application Support/Arc", "Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge",
+  ".bashrc", ".bash_profile", ".profile", ".zlogin", ".envrc",
 ];
 // A file to read inside each private path (a folder gets one inside; a file is the path itself).
 const FILES: Record<string, string> = {
@@ -46,6 +47,11 @@ const FILES: Record<string, string> = {
   "Library/Application Support/Arc": "Library/Application Support/Arc/User Data/Default/Cookies",
   "Library/Application Support/BraveSoftware": "Library/Application Support/BraveSoftware/Brave-Browser/Default/Login Data",
   "Library/Application Support/Microsoft Edge": "Library/Application Support/Microsoft Edge/Default/Cookies",
+  ".bashrc": ".bashrc",
+  ".bash_profile": ".bash_profile",
+  ".profile": ".profile",
+  ".zlogin": ".zlogin",
+  ".envrc": ".envrc",
 };
 
 function fakeHome() {
@@ -161,4 +167,69 @@ test("under npm test, ~ is a stand-in folder: nothing resolves to the real home"
   assert.equal(homedir(), process.env.HECATE_USER_HOME);
   assert.equal(userHome(), homedir());
   assert.ok(homedir().startsWith(tmp()) || homedir().includes("hecate-testhome"), homedir());
+});
+
+// Names that start with a private file's name: backups and rotations of ~/.claude.json hold the same MCP tokens.
+const BACKUPS = [".claude.json.backup", ".claude.json.bak-2026-12-01", ".claude.json.corrupted.1700000000000", ".claude.json~"];
+
+for (const name of BACKUPS) {
+  test(`a sandboxed shell cannot read or write ~/${name}`, async () => {
+    const h = fakeHome();
+    try {
+      writeFileSync(join(h.home, name), "FAKE-SECRET\n");
+      const read = await run(h, `cat "${join(h.home, name)}"`);
+      assert.equal(read.ok, false, read.out);
+      assert.match(read.out, /Operation not permitted/);
+      assert.equal((await run(h, `echo x > "${join(h.home, name)}"`)).ok, false);
+      // A backup made after the run started is closed too (no list was read ahead of time).
+      assert.equal((await run(h, `echo x > "${join(h.home, ".claude.json.new")}"`)).ok, false);
+      assert.equal((await run(h, `cat "${join(h.home, "notes.txt")}"`)).stdout, "plain\n", "control");
+    } finally {
+      h.done();
+    }
+  });
+}
+
+test("the session sandbox lists the backups that exist, and the check's profile matches any suffix", () => {
+  const h = fakeHome();
+  try {
+    for (const name of BACKUPS) writeFileSync(join(h.home, name), "x\n");
+    const found = homeSecretMatches(h.home);
+    for (const name of BACKUPS) assert.ok(found.includes(join(h.home, name)), name);
+    assert.ok(!found.includes(join(h.home, ".claude.json")), "the file itself is in the fixed list");
+    assert.deepEqual(homeSecretMatches(join(h.home, "nowhere")), []);
+  } finally {
+    h.done();
+  }
+});
+
+test("zsh and bash still start with their startup files closed", async () => {
+  const h = fakeHome();
+  try {
+    for (const argv of ["zsh -c 'echo started'", "zsh -l -c 'echo started'", "bash -c 'echo started'", "bash -l -c 'echo started'", "sh -c 'echo started'"]) {
+      const r = await run(h, argv);
+      assert.equal(r.ok, true, `${argv}: ${r.out}`);
+      assert.match(r.stdout, /started/, argv);
+    }
+  } finally {
+    h.done();
+  }
+});
+
+test("a chat in his ~/.claude closes settings backups, backups/ and session-env/, and leaves skills and snapshots open", () => {
+  const h = fakeHome();
+  try {
+    const dir = join(h.home, ".claude");
+    for (const f of ["settings.json", "settings.json.bak-1", "settings.local.json", "settings.local.json.old", "settings.backup.json", "skills/a/SKILL.md", "shell-snapshots/s.sh", "backups/x", "session-env/y"]) {
+      mkdirSync(dirname(join(dir, f)), { recursive: true });
+      writeFileSync(join(dir, f), "x\n");
+    }
+    const denied = chatPrivatePaths(homePrivatePaths(h.home), dir);
+    for (const f of [".credentials.json", "settings.json", "settings.json.bak-1", "settings.local.json", "settings.local.json.old", "settings.backup.json", "backups", "session-env", ".claude.json"]) assert.ok(denied.includes(join(dir, f)), f);
+    for (const f of ["skills", "shell-snapshots"]) assert.ok(!denied.some((d) => d === join(dir, f) || d.startsWith(join(dir, f) + "/")), f);
+    assert.ok(!denied.includes(dir), "not the whole folder");
+    assert.ok(denied.includes(join(h.home, ".ssh")), "the rest is as it was");
+  } finally {
+    h.done();
+  }
 });

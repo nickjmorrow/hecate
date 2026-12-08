@@ -122,7 +122,7 @@ const SECRET_TEXT = new RegExp(
  * A line that sets a key, token, secret or password to a real value (`API_KEY=…`, `aws_secret = …`): quoted, or bare
  * with a digit in it, 8+ characters; never `$VAR`, `${VAR}` or `<placeholder>`, and not code (`tokenCount = count(x)`).
  */
-const SECRET_ASSIGNMENT = /(?<![A-Za-z0-9_])(export[ \t]+)?[A-Za-z0-9_]{0,40}(key|token|secret|pass(word)?)[A-Za-z0-9_]{0,40}\s{0,8}[=:]\s{0,8}(?![$<{])(['"](?![$<{])[^\s'"]{8,200}['"]|(?=[^\s'"]{0,200}\d)[\w\-./+=:]{8,200}(?=[\s;,]|$))/i;
+const SECRET_ASSIGNMENT = /(?<![A-Za-z0-9_])(export[ \t]+)?[A-Za-z0-9_]{0,40}(key|token|secret|pass(word)?)[A-Za-z0-9_]{0,40}\s{0,8}[=:]\s{0,8}(?![$<{])(['"](?![$<{])[^\s'"]{8}|(?=[^\s'"]{0,200}\d)[\w\-./+=:]{8}(?![\w\-./+=:]{0,192}[()]))/i;
 /** A password in a URL (`scheme://user:pass@host`, `redis://:pass@host`); not `<placeholder>` or `$VAR`. */
 const URL_CREDENTIALS = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,20}:\/\/[^\s/:@<>{}$'"]{0,100}:[^\s/@<>{}$'"]{1,100}@[^\s/]/i;
 /** A Bearer line with a token's length, letters only or not; `Bearer $TOKEN`, `Bearer <token>` and prose are kept. */
@@ -196,12 +196,20 @@ export function holdsSecret(name: string, data: Buffer | string): boolean {
   if (PICTURES.has(ext)) return false;
   if (typeof data !== "string" && looksBinary(data)) return true;
   const text = typeof data === "string" ? data : data.toString("utf8");
-  // Line by line, each line cut at LINE_LIMIT characters: the patterns' work is bounded by the text's size.
+  // Line by line; a line past LINE_LIMIT is read in overlapping pieces, so nothing is skipped and the patterns' work
+  // stays bounded by the text's size (each character is read about 1.2 times).
   const config = [".yaml", ".yml", ".toml"].includes(ext);
+  const piece = (l: string) =>
+    SECRET_TEXT.test(l) || SECRET_ASSIGNMENT.test(l) || URL_CREDENTIALS.test(l) || BEARER.test(l) || PASSWORD_ASSIGNMENT.test(l) || LONG_KEY_ASSIGNMENT.test(l) || (config && CONFIG_PASSWORD.test(l));
   for (const line of text.split("\n")) {
-    const l = line.length > LINE_LIMIT ? line.slice(0, LINE_LIMIT) : line;
-    if (SECRET_TEXT.test(l) || SECRET_ASSIGNMENT.test(l) || URL_CREDENTIALS.test(l) || BEARER.test(l) || PASSWORD_ASSIGNMENT.test(l) || LONG_KEY_ASSIGNMENT.test(l)) return true;
-    if (config && CONFIG_PASSWORD.test(l)) return true;
+    if (line.length <= LINE_LIMIT) {
+      if (piece(line)) return true;
+      continue;
+    }
+    for (let i = 0; i < line.length; i += LINE_LIMIT - LINE_OVERLAP) {
+      if (piece(line.slice(i, i + LINE_LIMIT))) return true;
+      if (i + LINE_LIMIT >= line.length) break;
+    }
   }
   if (hasBase64Blob(text)) return true;
   if (ext === ".json") {
@@ -213,6 +221,8 @@ export function holdsSecret(name: string, data: Buffer | string): boolean {
 }
 /** The most of a line the content patterns read. */
 const LINE_LIMIT = 2000;
+/** How much consecutive pieces of a longer line share, so a token on a boundary is whole in one of them. */
+const LINE_OVERLAP = 300;
 const SECRET_INSIDE = "looks like it holds a secret";
 const NOT_TEXT = "not text (binary content)";
 

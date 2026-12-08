@@ -549,6 +549,7 @@ test("the worker's own shell has no key or token, and the SDK sandbox closes ~/.
     ".ssh/id_test": "LEAK-SSH-KEY",
     ".claude.json": "LEAK-MCP-TOKEN",
     ".aws/credentials": "LEAK-AWS",
+    ".claude.json.backup": "LEAK-MCP-BACKUP",
     "notes.txt": "PLAIN-CONTROL",
   };
   for (const [f, text] of Object.entries(files)) {
@@ -631,6 +632,9 @@ test("a chat in his own ~/.claude still runs, its Bash reads skills and shell sn
     "shell-snapshots/snap.sh": "CHAT-SNAPSHOT",
     ".credentials.json": "CHAT-CREDENTIALS",
     "settings.json": "CHAT-SETTINGS",
+    "settings.json.bak-1": "CHAT-SETTINGS-BAK",
+    "backups/old.json": "CHAT-BACKUP",
+    "session-env/e.sh": "CHAT-SESSION-ENV",
   };
   for (const [f, text] of Object.entries(files)) {
     mkdirSync(dirname(join(his, f)), { recursive: true });
@@ -666,7 +670,8 @@ test("a chat in his own ~/.claude still runs, its Bash reads skills and shell sn
     assert.match(results[1].text, /CHAT-SNAPSHOT/, "so does a shell snapshot");
     assert.match(results[2].text, /Operation not permitted/, "his credentials file does not");
     assert.match(results[3].text, /Operation not permitted/, "nor does settings.json (it can hold tokens in env)");
-    assert.doesNotMatch(JSON.stringify(results), /CHAT-CREDENTIALS|CHAT-SETTINGS/);
+    for (const i of [4, 5, 6]) assert.match(results[i].text, /Operation not permitted/, `${Object.keys(files)[i]} stays closed`);
+    assert.doesNotMatch(JSON.stringify(results), /CHAT-CREDENTIALS|CHAT-SETTINGS|CHAT-BACKUP|CHAT-SESSION-ENV/);
     const row = await until(async () => ((await t.row())?.state === "done" || (await t.row())?.state === "failed" ? t.row() : null), 120_000);
     assert.equal(row.state, "done", row.endReason ?? "");
   } finally {

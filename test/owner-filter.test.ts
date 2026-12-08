@@ -106,7 +106,7 @@ test("the preview lists what would be copied and what is left out, writes nothin
   }
 });
 
-test("the content filter takes linear time on adversarial text: 1 MB of a_a_, a.a. and plain runs each under 200 ms", () => {
+test("the content filter takes linear time on adversarial text: 1 MB of a_a_, a.a. and plain runs each under 400 ms", () => {
   const mb = 1 << 20;
   const texts: Record<string, string> = {
     "a_a_": "a_".repeat(mb / 2),
@@ -125,7 +125,7 @@ test("the content filter takes linear time on adversarial text: 1 MB of a_a_, a.
       const t0 = performance.now();
       holdsSecret(file, text);
       const ms = performance.now() - t0;
-      assert.ok(ms < 200, `${name} in ${file} took ${ms.toFixed(0)} ms`);
+      assert.ok(ms < 400, `${name} in ${file} took ${ms.toFixed(0)} ms`);
     }
   }
 });
@@ -139,5 +139,46 @@ test("the preview stops reading files at its time limit and says so", () => {
     assert.ok(previewOwnerSetup(s.src).files.length > 0, "the default limit reads everything here");
   } finally {
     s.done();
+  }
+});
+
+test("long values and tokens far along a long line are still caught", () => {
+  const hex = "ab12cd34ef56".repeat(21); // 252 characters
+  for (const [n, t] of [
+    ["a.env", `SIGNING_KEY=${hex}\n`],
+    ["b.yaml", `api_token: ${hex}\n`],
+    ["c.toml", `private_key = "${hex}"\n`],
+    ["d.md", `secret = ${hex} and more\n`],
+  ] as const) assert.ok(holdsSecret(n, t), n);
+  const pad = (n: number) => "x ".repeat(n / 2);
+  assert.ok(holdsSecret("far.md", pad(2500) + "ghp_" + "a".repeat(36)), "a token past column 2000");
+  assert.ok(holdsSecret("far2.sh", pad(2200) + "password=hunter22"), "an assignment past column 2200");
+  assert.ok(holdsSecret("far3.md", pad(2100) + "sk-" + "ant-api03-" + "ab-cd_ef".repeat(6)), "an sk-ant key with - and _ past column 2100");
+  assert.ok(holdsSecret("far4.md", pad(5000) + "password=hunter22" + pad(5000)), "in the middle of a long line");
+  assert.ok(!holdsSecret("prose.md", pad(5000)), "and a long line of prose is still prose");
+});
+
+test("the filter takes linear time on many-line input too: 1 MB of lines of 1999 characters", () => {
+  const mb = 1 << 20;
+  const line = (unit: string) => unit.repeat(Math.floor(1999 / unit.length)).slice(0, 1999) + "\n";
+  const texts: Record<string, string> = {
+    "a_key_a_": line("a_key_a_").repeat(mb / 2000),
+    "password=a(": line("password=a(").repeat(mb / 2000),
+    "token=": line("token=").repeat(mb / 2000),
+    "key=": line("key=").repeat(mb / 2000),
+    "a_a_": line("a_").repeat(mb / 2000),
+    "http://a:": line("http://a:").repeat(mb / 2000),
+    "Bearer ": line("Bearer ").repeat(mb / 2000),
+    "export pass=": line("export pass=").repeat(mb / 2000),
+    "sk-ant-": line("sk-ant-").repeat(mb / 2000),
+    "eyJ": line("eyJ").repeat(mb / 2000),
+  };
+  for (const [name, text] of Object.entries(texts)) {
+    for (const file of ["x.md", "x.json", "x.yaml"]) {
+      const t0 = performance.now();
+      holdsSecret(file, text);
+      const ms = performance.now() - t0;
+      assert.ok(ms < 400, `${name} in ${file} took ${ms.toFixed(0)} ms`);
+    }
   }
 });

@@ -315,11 +315,11 @@ export function chatPrivatePaths(privatePaths: string[], configDir: string): str
     if (!dirs.has(p)) return [p];
     let names: string[] = [];
     try {
-      names = readdirSync(p).filter((n) => SECRETISH.test(n) || n === "settings.json" || n === "settings.local.json" || n === ".claude.json");
+      names = readdirSync(p).filter((n) => SECRETISH.test(n) || /^settings.*json/.test(n) || n === ".claude.json" || n === "backups" || n === "session-env");
     } catch {
       // not there: nothing in it to close
     }
-    return [...new Set([".credentials.json", "settings.json", "settings.local.json", ".claude.json", ...names])].map((n) => join(p, n));
+    return [...new Set([".credentials.json", "settings.json", "settings.local.json", ".claude.json", "backups", "session-env", ...names])].map((n) => join(p, n));
   });
 }
 
