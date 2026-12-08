@@ -10,7 +10,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { SAFE_GIT } from "./check.ts";
+import { SAFE_GIT, isSwiftMarker } from "./check.ts";
 import { entryOf } from "./landing.ts";
 
 /** Hecate's own git in a repository it made: no system or global config, no replace refs. */
@@ -25,18 +25,17 @@ function ownGit(dir: string, args: string[]): string {
 }
 
 /**
- * A plain file as it is in his folder's own commit (read through git's objects by Hecate's own git, never the working
- * tree, a clone or a judged checkout), or null: no such commit, no such path, a link, a folder, over 1 MB or not text.
+ * Whether his folder's own commit has a Swift marker file anywhere (SWIFT_MARKERS: Package.swift, project.yml, a
+ * *.xcodeproj or *.xcworkspace). Only the paths are read, through git's objects by Hecate's own git, never a file's
+ * contents and never the working tree, a clone or a judged checkout. When it can't be told (no commit, git fails) it
+ * says yes: a check is then held rather than run.
  */
-export function ownerFile(folder: string, commit: string | null, rel: string): string | null {
-  if (!commit || !/^[0-9a-f]{40,64}$/.test(commit) || !rel || rel.startsWith("-") || rel.includes("\0")) return null;
+export function ownerHasSwiftMarker(folder: string, commit: string | null): boolean {
+  if (!commit || !/^[0-9a-f]{40,64}$/.test(commit)) return true;
   try {
-    const m = ownGit(folder, ["ls-tree", "-z", "--full-tree", commit, "--", rel]).match(/^(\d{6}) blob ([0-9a-f]{40,64})\t([\s\S]+?)\0?$/);
-    if (!m || m[3] !== rel || (m[1] !== "100644" && m[1] !== "100755")) return null;
-    if (Number(ownGit(folder, ["cat-file", "-s", m[2]]).trim()) > 1 << 20) return null;
-    return ownGit(folder, ["cat-file", "blob", m[2]]);
+    return ownGit(folder, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]).split("\0").some((p) => p && isSwiftMarker(p));
   } catch {
-    return null;
+    return true;
   }
 }
 

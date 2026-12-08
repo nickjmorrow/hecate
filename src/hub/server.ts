@@ -731,6 +731,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (!EVENT_KINDS.includes(b.kind)) fail(400, "unknown event kind");
     if (!store.project(b.projectId)) fail(404, "no such project");
     const ends = TASK_ENDS.includes(b.kind) && typeof b.taskId === "string";
+    // A task ends once: a second end event (a replay) changes nothing, least of all a chat's landing state.
+    if (ends && store.db.prepare(`SELECT 1 FROM events WHERE task_id = ? AND kind IN (${TASK_ENDS.map((k) => `'${k}'`).join(",")})`).get(b.taskId)) fail(409, "that task has already ended");
     if (ends) store.releaseHold(b.taskId);
     // What a chat's commit changes (its manifest) is kept with the commit's record, not in the event.
     const { chatManifest, ...data } = (b.data ?? {}) as Record<string, unknown>;
