@@ -251,7 +251,11 @@
             if t.round > 1 { meta.append("round \(t.round)") }
             // Counted from when the runner took the task up (the hub's claimedAt); an older hub that doesn't say falls back to
             // when the task was made.
-            if word != "queued", !t.ended { meta.append(ConversationPane.elapsed(t.claimedAt ?? t.createdAt)) }
+            if word != "queued", !t.ended {
+                let start = ConversationPane.clockStart(waiting: word == "waiting on you", claimedAt: t.claimedAt, createdAt: t.createdAt,
+                                                        stateAt: store.project(t.projectId)?.stateAt)
+                meta.append(ConversationPane.elapsed(start))
+            }
             if t.costUsd > 0 || word != "queued" { meta.append(Money.usd(t.costUsd)) }
             return .init(id: t.id, dot: color, live: live, project: t.project, what: t.objective,
                          meta: meta.joined(separator: " · "), quiet: word == "queued")

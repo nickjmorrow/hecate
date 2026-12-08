@@ -104,6 +104,14 @@
             }
         }
 
+        /// Where a task row's clock starts. A task waiting on his answer gave up its slot (claimedAt is empty), so it counts from
+        /// when it began waiting (the project's stateAt); a running one from when the runner took it up; an older hub that sends
+        /// no claimedAt falls back to when the task was made.
+        static func clockStart(waiting: Bool, claimedAt: Date?, createdAt: Date, stateAt: Date?) -> Date {
+            if waiting, let stateAt { return stateAt }
+            return claimedAt ?? createdAt
+        }
+
         /// "3 min", then "1h 5m": how long it has been in its state.
         static func elapsed(_ since: Date, now: Date = .now) -> String {
             let s = Int(max(0, now.timeIntervalSince(since)))

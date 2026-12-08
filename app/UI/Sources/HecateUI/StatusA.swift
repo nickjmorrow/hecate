@@ -357,7 +357,7 @@
     /// The toast above the message box after a status change: what changed, and Undo. It goes after 8 seconds.
     struct StatusToastA: View {
         /// The gap between the toast and the message box under it (status.html).
-        static let gap: CGFloat = 12
+        static let gap: CGFloat = 10
         @Environment(HubStore.self) private var store
         /// The change whose toast has had its time (⌘Z still undoes it).
         @State private var expired: UUID?
@@ -375,7 +375,6 @@
                 .background(StatusLook.toast, in: RoundedRectangle(cornerRadius: StatusLook.r8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: StatusLook.r8, style: .continuous).strokeBorder(StatusLook.toastBorder))
                 .shadow(color: .black.opacity(0.45), radius: 10, y: 8)
-                .padding(.bottom, 10)
                 .transition(.opacity)
                 .task(id: undo.id) {
                     try? await Task.sleep(for: Self.shownFor)
