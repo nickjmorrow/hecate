@@ -288,7 +288,12 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const project = projectOr404(p.id);
     const open = store.openTask(project.id);
     const chats = await listChats(project.path, (sid) => store.chatSeen(sid));
-    return { chats: chats.map((c) => (open?.chat === c.id ? { ...c, busy: null, hecate: true } : { ...c, hecate: false })) };
+    // chats: his Claude Code chats in the folder, as the app has always read them. projectChats: the project's own
+    // chats in Hecate (Main and, later, the ones in their own folders), each with its open task.
+    return {
+      chats: chats.map((c) => (open?.chat === c.id ? { ...c, busy: null, hecate: true } : { ...c, hecate: false })),
+      projectChats: store.projectChats(project.id),
+    };
   });
   route("GET", "/v1/projects/:id/chats/:sid", ["app"], async (_r, _b, p) => {
     const project = projectOr404(p.id);
@@ -418,13 +423,16 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     // Files he attached: checked before anything is made, kept with the task in one go.
     const files = checkAttachments(b.attachments);
     const withFiles = (t: Task) => (addAttachments(store, t.id, null, files), t);
+    // The chat it is a turn of; with none, the project's Main.
+    if (b.chatId != null && typeof b.chatId !== "string") fail(400, "chatId must be a chat's id");
+    const chatId: string | null = b.chatId ?? null;
     if (b.spec !== undefined) {
       const spec = checkSpec(b.spec);
       checkBrief(spec, p.id, b.goalId ?? null);
-      return store.tx(() => withFiles(store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: briefText(spec), spec, model: given(b.model) })));
+      return store.tx(() => withFiles(store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: briefText(spec), spec, model: given(b.model), chatId })));
     }
     if (typeof b.brief !== "string" || !b.brief.trim()) fail(400, "brief is required");
-    return store.tx(() => withFiles(store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: b.brief.trim(), model: given(b.model) })));
+    return store.tx(() => withFiles(store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: b.brief.trim(), model: given(b.model), chatId })));
   });
 
   /**
@@ -487,7 +495,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
     if (store.openTask(task.projectId)) fail(409, "another task is open for this project: stop it first");
     // A retry keeps the task's model unless he picks another.
-    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: given(b.model) ?? task.model });
+    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: given(b.model) ?? task.model, chatId: store.chatStillOpen(task.chatId) });
     // A retry of the orchestrator's task stays its own (it is told when it ends) and stays with the same request.
     store.db.prepare("UPDATE tasks SET origin = (SELECT origin FROM tasks WHERE id = ?), request_id = (SELECT request_id FROM tasks WHERE id = ?) WHERE id = ?").run(task.id, task.id, again.id);
     copyAttachments(store, task.id, again.id);
@@ -678,7 +686,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return { text: store.handoff(task.projectId, task.id) };
   });
 
-  route("POST", "/v1/tasks/claim", ["runner"], () => ({ task: store.claimTask() }));
+  route("POST", "/v1/tasks/claim", ["runner"], () => ({ task: store.claimTask(config) }));
   route("GET", "/v1/budget", ["runner", "app"], (_r, _b, _p, url, role) => {
     // The orchestrator's own turns: what the monthly cap leaves after held spend.
     if (url.searchParams.get("for") === "orchestrator") return orchestratorBudget(store, config);

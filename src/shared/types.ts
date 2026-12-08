@@ -110,6 +110,36 @@ export interface Task {
   model: string;
   /** A turn of one of his Claude Code chats: its session id, resumed instead of a new session. */
   chat: string | null;
+  /** The project chat this run is a turn of (chats.id); null only for a task an older hub wrote, until the next start links it. */
+  chatId: string | null;
+}
+
+/** build: changes and lands work; ask: questions only; artifact: makes a file to publish; folder: one of his Claude Code chats. */
+export type ChatKind = "build" | "ask" | "artifact" | "folder";
+export const CHAT_KINDS: readonly ChatKind[] = ["build", "ask", "artifact", "folder"];
+/** What a chat is doing beyond its tasks (running and waiting show on its open task). */
+export type ChatState = "open" | "ready" | "landing" | "catching_up" | "landed" | "closed";
+export const CHAT_STATES: readonly ChatState[] = ["open", "ready", "landing", "catching_up", "landed", "closed"];
+/** A chat that no longer counts toward the limits. */
+export const CHAT_ENDS: readonly ChatState[] = ["landed", "closed"];
+
+/** One of a project's chats: each task is a turn of one. */
+export interface ProjectChat {
+  id: string;
+  projectId: string;
+  kind: ChatKind;
+  title: string;
+  state: ChatState;
+  branch: string | null;
+  workDir: string | null;
+  /** It works in his own folder, as every task did before chats: alone in its project. */
+  inPlace: boolean;
+  model: string;
+  startedBy: "owner" | "orchestrator";
+  createdAt: string;
+  lastActiveAt: string;
+  /** Path globs it owns, compared with other chats' before it starts. */
+  owns: string[];
 }
 
 /** Who a task's commit is by, and how it is signed: the repo's own settings, read before the agent ran. */

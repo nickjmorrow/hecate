@@ -105,7 +105,17 @@ export interface Config {
   worker: WorkerConfig;
   /** The agent-setup review (off until `harness.tendUrl` is set in config.json). */
   harness: HarnessConfig;
+  /**
+   * Chats that may work at once. A chat in his own folder is always alone in its project; these limit chats with their
+   * own copy of it: build chats per project, ask chats across all projects, and tasks running across all projects.
+   */
+  chatsPerProject: number;
+  askChats: number;
+  maxConcurrent: number;
 }
+
+/** The limits the hub's claim applies (Config's chat settings). */
+export type ChatLimits = Pick<Config, "chatsPerProject" | "askChats" | "maxConcurrent">;
 
 export interface WorkerConfig {
   /**
@@ -153,6 +163,9 @@ export const DEFAULTS: Config = {
   push: PUSH_DEFAULTS,
   worker: WORKER_DEFAULTS,
   harness: HARNESS_DEFAULTS,
+  chatsPerProject: 5,
+  askChats: 3,
+  maxConcurrent: 8,
 };
 
 export function home(): string {
@@ -204,6 +217,9 @@ export function loadConfig(): Config {
     if (typeof config[k] !== "number" || !(config[k] > 0)) throw new Error(`${file}: ${k} must be a number above 0`);
   }
   if (!Number.isInteger(config.maxRounds)) throw new Error(`${file}: maxRounds must be a whole number`);
+  for (const k of ["chatsPerProject", "askChats", "maxConcurrent"] as const) {
+    if (!(Number.isInteger(config[k]) && config[k] >= 1)) throw new Error(`${file}: ${k} must be a whole number, 1 or more`);
+  }
   if (!(Number.isInteger(config.orchestratorCompactAtTokens) && config.orchestratorCompactAtTokens > 0)) throw new Error(`${file}: orchestratorCompactAtTokens must be a whole number above 0`);
   if (!(Number.isInteger(config.orchestratorAutoCompactWindow) && config.orchestratorAutoCompactWindow >= 100_000)) throw new Error(`${file}: orchestratorAutoCompactWindow must be a whole number of 100000 or more`);
   if (config.orchestratorCompactAtTokens >= config.orchestratorAutoCompactWindow) throw new Error(`${file}: orchestratorCompactAtTokens must be below orchestratorAutoCompactWindow, or Claude Code's backstop summarises first`);

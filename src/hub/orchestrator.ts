@@ -20,7 +20,7 @@ import { joinReasons } from "../shared/sentences.ts";
 import { TASK_ENDS, type Budget, type BriefSpec, type Option, type Task } from "../shared/types.ts";
 
 /** Tasks it started that may be open at once. */
-export const MAX_OPEN = 2;
+export const MAX_OPEN = 8;
 /** Items waiting for him at which it may start nothing new. */
 export const BACKLOG_LIMIT = 5;
 /** Its own questions that may wait for him at once. */
@@ -448,7 +448,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     wakeOnlyIfAsked(task.projectId, typeof asked === "string" ? asked : null);
     canStart(task.projectId);
     checkBudget(task.projectId, task.spec?.budgetUsd ?? null);
-    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: task.model });
+    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: task.model, chatId: store.chatStillOpen(task.chatId) });
     // A retry belongs to the same request as the task it repeats.
     const was = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
     markStarted(again.id, typeof was === "string" ? was : null);

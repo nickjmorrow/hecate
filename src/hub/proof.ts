@@ -240,7 +240,7 @@ export function proofRoutes(route: RouteFn, store: Store): void {
     const round = Number((store.db.prepare("SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND kind = 'task_result'").get(task.id) as Row).n);
     return store.tx(() => {
       // The same as a retry: the task's own model, and an orchestrator task stays its own and with its request.
-      const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief, spec: task.spec, model: task.model });
+      const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief, spec: task.spec, model: task.model, chatId: store.chatStillOpen(task.chatId) });
       const ins = store.db.prepare("INSERT INTO task_comments (id, task_id, round, on_kind, file, line, side, picture, text, sent, sent_task_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)");
       for (const c of asked) ins.run(randomUUID(), task.id, round, c.on, c.file, c.line, c.side, c.picture, c.text, again.id);
       store.db.prepare("UPDATE tasks SET origin = (SELECT origin FROM tasks WHERE id = ?), request_id = (SELECT request_id FROM tasks WHERE id = ?) WHERE id = ?").run(task.id, task.id, again.id);

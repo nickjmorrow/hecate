@@ -125,7 +125,7 @@ export function orchestratorTools(hub: HubClient, requestId: string | null = nul
       ),
       tool(
         "start_task",
-        "Queue a task in a project from a brief. projectId is a project's id, or the name of a folder in his projects folder (it is registered with a detected check command). Refused if the project has an open task, two tasks you started are open, too much is waiting for him, or the budget is over what is left.",
+        "Queue a task in a project from a brief. projectId is a project's id, or the name of a folder in his projects folder (it is registered with a detected check command). Refused if the project has an open task, eight tasks you started are open, too much is waiting for him, or the budget is over what is left.",
         {
           projectId: z.string(),
           objective: z.string().describe("One or two sentences."),

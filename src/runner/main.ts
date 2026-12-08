@@ -50,6 +50,7 @@ export interface StartRunner {
   privatePaths?: string[];
   /** Folder names under ~/.config workers may read besides git's (the config's worker.configAllow). */
   configAllow?: string[];
+  /** Tasks run at once across all projects (the config's maxConcurrent; default 8). */
   maxParallel?: number;
   pollMs?: number;
   /** Work time a task may take in all, and how long an agent may go silent (defaults: 60 and 20 minutes). */
@@ -140,7 +141,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
   const heartbeat = setInterval(beat, 10_000);
 
   const tick = async () => {
-    if (stopped || draining || running.size >= (o.maxParallel ?? 2)) return;
+    if (stopped || draining || running.size >= (o.maxParallel ?? DEFAULTS.maxConcurrent)) return;
     if (!ready) {
       try {
         const { released } = await hub.started();
@@ -291,6 +292,7 @@ if (import.meta.main) {
     runLimitMs: config.taskTimeLimitMin * 60_000,
     idleLimitMs: config.taskIdleLimitMin * 60_000,
     maxRounds: config.maxRounds,
+    maxParallel: config.maxConcurrent,
     agentCommitIdentity: config.agentCommitIdentity,
     orchestrator: { token: orchestratorToken() },
     orchestratorMemory: memorySettings(config),
