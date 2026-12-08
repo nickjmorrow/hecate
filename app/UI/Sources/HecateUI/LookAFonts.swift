@@ -42,6 +42,7 @@ enum LookAFonts {
 
     /// The faces that registered, filled once.
     private static let registered: Set<String> = {
+        DesignTextRendering.apply()
         var names = Set<String>()
         for face in all {
             guard let url = url(face) else { continue }
@@ -65,4 +66,21 @@ enum LookAFonts {
         guard registered.contains(name) else { return false }
         return CTFontCopyPostScriptName(CTFontCreateWithName(name as CFString, 12, nil)) as String == name
     })
+}
+
+/// How the Juice designs' text is drawn, so the built text is as heavy as the design's. The designs set
+/// `-webkit-font-smoothing: antialiased` (design/juice/*.html), which draws a font's outlines as they are. A Mac app's
+/// text goes through CoreGraphics' font smoothing, which thickens the stems: measured on Inter Regular at 13 pt, a stem
+/// of 1.44 px against the design's 1.14 px (+26%) and 30% more ink; at 26 pt, +13%. Turning smoothing off for this process
+/// (the per-app `AppleFontSmoothing` preference, set before the first text is drawn, kept in memory only) gave 1.143 px,
+/// the design's. iOS draws no such thickening, so only the Mac needs it.
+public enum DesignTextRendering {
+    /// Safe to call again; call before any text is drawn (the app's launch does, and the first Look A font does).
+    public static func apply() {
+        #if os(macOS)
+            // design/proof/weight.ts sets this to draw the same samples with the Mac's smoothing left on, for the "before" figures.
+            if ProcessInfo.processInfo.environment["HECATE_FONT_SMOOTHING"] != nil { return }
+            UserDefaults.standard.register(defaults: ["AppleFontSmoothing": 0])
+        #endif
+    }
 }

@@ -131,6 +131,8 @@ private struct RefusedCard: View {
 struct ShipRecipeView: View {
     @Environment(HubStore.self) private var store
     let projectId: String
+    /// A recipe and screenshot command to show without asking the hub (the render tests').
+    var preset: (recipe: ShipRecipe, proof: String)?
 
     private struct Step: Identifiable, Equatable {
         let id = UUID()
@@ -208,7 +210,9 @@ struct ShipRecipeView: View {
                     .tapTarget(enabled: !(saving || !loaded), action: save)
             }
         }
-        .task(id: projectId) { await load() }
+        .task(id: projectId) {
+            if let preset { show(preset.recipe, proof: preset.proof) } else { await load() }
+        }
         .onChange(of: steps) { saved = false }
         .onChange(of: privacy) { saved = false }
         .onChange(of: passEnv) { saved = false }
@@ -297,19 +301,25 @@ struct ShipRecipeView: View {
         newCommand = ""
     }
 
+    private func show(_ r: ShipRecipe, proof command: String) {
+        steps = r.steps.map { Step(text: $0) }
+        privacy = r.privacyCheck ?? ""
+        passEnv = (r.passEnv ?? []).joined(separator: " ")
+        allowEmails = (r.allowEmails ?? []).joined(separator: " ")
+        lists = r.passEnv != nil
+        auto = r.autoShip
+        proof = command
+        proofKnown = true
+        problem = nil
+        loaded = true
+        saved = false
+    }
+
     private func load() async {
         guard let client = store.client else { return }
         do {
             let r = try await client.shipRecipe(project: projectId)
-            steps = r.steps.map { Step(text: $0) }
-            privacy = r.privacyCheck ?? ""
-            passEnv = (r.passEnv ?? []).joined(separator: " ")
-            allowEmails = (r.allowEmails ?? []).joined(separator: " ")
-            lists = r.passEnv != nil
-            auto = r.autoShip
-            problem = nil
-            loaded = true
-            saved = false
+            show(r, proof: "")
             do {
                 proof = try await client.proofCommand(project: projectId) ?? ""
                 proofKnown = true
@@ -393,6 +403,7 @@ private extension View {
         @Environment(\.dismiss) private var dismiss
         let projectId: String
         let projectName: String
+        var preset: (recipe: ShipRecipe, proof: String)?
 
         var body: some View {
             VStack(spacing: 0) {
@@ -409,7 +420,7 @@ private extension View {
                 .padding(.horizontal, 16).frame(height: 48)
                 .background(RGB(0x1B1D1E).color)
                 .overlay(alignment: .bottom) { Rectangle().fill(RGB(0x242424).color).frame(height: 1) }
-                ScrollView { ShipRecipeView(projectId: projectId).padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 24) }
+                ScrollView { ShipRecipeView(projectId: projectId, preset: preset).padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 24) }
             }
             .frame(width: 600, height: 560)
             .background(RL.window)

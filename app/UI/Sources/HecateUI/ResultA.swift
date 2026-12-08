@@ -283,6 +283,11 @@ struct TaskResultPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RL.window)
         .preferredColorScheme(.dark)
+        #if os(macOS)
+            // The design draws this page as a pane with no Close button. It is a sheet here, so Esc (and a sheet's own
+            // Esc) dismisses it; there is nothing to draw for that.
+            .background { Button("") { dismiss() }.keyboardShortcut(.cancelAction).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true) }
+        #endif
         .task(id: "\(taskId)#\(model.kick)#\(tabIsVisible)") {
             guard tabIsVisible else { return }
             await model.load(store.client, task: taskId)
@@ -342,10 +347,7 @@ struct TaskResultPage: View {
                     }
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Button("Close") { dismiss() }.buttonStyle(ResultButtonStyle(kind: .ghost)).keyboardShortcut(.cancelAction)
-                            buttons
-                        }
+                        HStack(spacing: 8) { buttons }
                         notes
                     }
                 }
@@ -435,9 +437,12 @@ struct TaskResultPage: View {
         }
     }
 
-    private func verdict(_ v: TaskResult.Verdict?) -> some View {
-        ResultSection(title: "Verdict", sub: compact ? nil : "Reviewed by Hecate") {
-            VerdictCard(verdict: v, compact: compact)
+    /// The iPhone design shows the verdict card with no section title above it.
+    @ViewBuilder private func verdict(_ v: TaskResult.Verdict?) -> some View {
+        if compact {
+            VerdictCard(verdict: v, compact: true)
+        } else {
+            ResultSection(title: "Verdict", sub: "Reviewed by Hecate") { VerdictCard(verdict: v, compact: false) }
         }
     }
 
@@ -514,7 +519,7 @@ struct TaskResultPage: View {
     }
 
     private func diff(_ d: TaskResult.Diff?) -> some View {
-        ResultSection(title: "Diff", sub: compact ? "Swipe →, tap a line to comment" : "Hover a line to comment") {
+        ResultSection(title: "Diff", sub: compact ? "Swipe →" : "Hover a line to comment") {
             VStack(alignment: .leading, spacing: 8) {
                 if model.diffFiles.isEmpty, let text = d?.text {
                     Text(text).font(RL.mono(12)).foregroundStyle(RL.row).textSelection(.enabled).padding(12)
