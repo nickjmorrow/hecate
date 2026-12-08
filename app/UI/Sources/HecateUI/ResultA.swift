@@ -96,12 +96,14 @@ struct ResultButtonStyle: ButtonStyle {
     /// The inline comment form's Add: 12 pt, 5 by 10.
     var small = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.tapTargetForwardedPress) private var forwardedPress
 
     func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed || forwardedPress
         let shape = RoundedRectangle(cornerRadius: RL.r7, style: .continuous)
         let fill: Color = switch kind {
-        case .primary: configuration.isPressed ? .white : RL.ink
-        case .secondary: configuration.isPressed ? RGB(0x252827).color : RL.buttonFill
+        case .primary: pressed ? .white : RL.ink
+        case .secondary: pressed ? RGB(0x252827).color : RL.buttonFill
         case .ghost: .clear
         case .locked: RL.lockedFill
         }

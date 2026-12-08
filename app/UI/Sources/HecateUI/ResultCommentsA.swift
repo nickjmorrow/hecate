@@ -97,7 +97,6 @@ private struct DiffLineView: View, Equatable {
             .overlay(alignment: .trailing) {
                 if let key, hover || composing {
                     Button("Comment") { model.toggleComposer(key) }
-                        .tapTarget { model.toggleComposer(key) }
                         .buttonStyle(.plain).font(RL.text(11)).foregroundStyle(RL.ink)
                         .padding(.horizontal, 8).padding(.vertical, 1)
                         .background(RL.buttonFill, in: RoundedRectangle(cornerRadius: RL.r4, style: .continuous))

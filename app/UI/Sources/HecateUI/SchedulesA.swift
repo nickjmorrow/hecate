@@ -211,12 +211,14 @@ struct SchedButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary, ghost }
     var kind: Kind
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.tapTargetForwardedPress) private var forwardedPress
 
     func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed || forwardedPress
         let shape = RoundedRectangle(cornerRadius: SchedLook.buttonRadius, style: .continuous)
         let fill = switch kind {
-        case .primary: AnyShapeStyle(configuration.isPressed ? SchedLook.white : SchedLook.ink)
-        case .secondary: AnyShapeStyle(configuration.isPressed ? SchedLook.pressed : SchedLook.buttonFill)
+        case .primary: AnyShapeStyle(pressed ? SchedLook.white : SchedLook.ink)
+        case .secondary: AnyShapeStyle(pressed ? SchedLook.pressed : SchedLook.buttonFill)
         case .ghost: AnyShapeStyle(Color.clear)
         }
         let border = switch kind {

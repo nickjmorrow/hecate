@@ -15,20 +15,36 @@ enum TapTargets {
     /// Apple's minimum for a touch target, in points.
     static let minimum: CGFloat = 44
 
+    /// How far a control's region may grow past what is drawn, per side: for a control beside things that take taps
+    /// the layer does not know about (a text field, diff lines), so its region never runs over them.
+    struct Growth {
+        var top = CGFloat.infinity
+        var leading = CGFloat.infinity
+        var bottom = CGFloat.infinity
+        var trailing = CGFloat.infinity
+
+        static let free = Growth()
+        /// No growth at all: the control keeps the region it is drawn in.
+        static let none = Growth(top: 0, leading: 0, bottom: 0, trailing: 0)
+        static func horizontal(leading: CGFloat = .infinity, trailing: CGFloat = .infinity) -> Growth { Growth(leading: leading, trailing: trailing) }
+        static func vertical(top: CGFloat = .infinity, bottom: CGFloat = .infinity) -> Growth { Growth(top: top, bottom: bottom) }
+    }
+
     struct Item {
         var rect: CGRect
         /// True where the gap to a neighbour may be shared whole (two rows of one list); false where the gap is split
         /// at its middle, so a tap in it lands on the nearer control.
         var shareGap = false
+        var growth = Growth.free
     }
 
     /// Each drawn rectangle grown to `minimum` on each axis around its centre, never into another one's drawn
-    /// rectangle. A side that cannot grow passes its share to the opposite side.
+    /// rectangle, and never past its own `growth`. A side that cannot grow passes its share to the opposite side.
     static func resolve(_ items: [Item], minimum: CGFloat = TapTargets.minimum) -> [CGRect] {
         let wanted = items.map { $0.rect.insetBy(dx: -max(0, minimum - $0.rect.width) / 2, dy: -max(0, minimum - $0.rect.height) / 2) }
         return items.indices.map { i in
             let a = items[i].rect
-            var (left, right, top, bottom) = (CGFloat.infinity, CGFloat.infinity, CGFloat.infinity, CGFloat.infinity)
+            var (left, right, top, bottom) = (items[i].growth.leading, items[i].growth.trailing, items[i].growth.top, items[i].growth.bottom)
             for j in items.indices where j != i && wanted[i].intersects(wanted[j]) {
                 let b = items[j].rect
                 let share = items[i].shareGap && items[j].shareGap
@@ -55,8 +71,10 @@ enum TapTargets {
 }
 
 struct TapTargetItem {
+    let id: UUID
     let bounds: Anchor<CGRect>
     let shareGap: Bool
+    let growth: TapTargets.Growth
     let enabled: Bool
     /// Wraps the clear region the layer lays over the control: a tap gesture for a button, a NavigationLink for a link.
     let wrap: (AnyView) -> AnyView
@@ -72,6 +90,12 @@ extension EnvironmentValues {
             TapTargets.minimum
         #endif
     }()
+
+    /// The registered controls whose clear region is being pressed (set by `.tapTargets()` for what is below it).
+    @Entry var tapTargetPressed: Set<UUID> = []
+    /// True while the layer's region over this control is pressed: the control's button style reads it, so the pressed
+    /// look shows although the layer took the touch.
+    @Entry var tapTargetForwardedPress = false
 }
 
 struct TapTargetsKey: PreferenceKey {
@@ -81,14 +105,22 @@ struct TapTargetsKey: PreferenceKey {
 
 private struct TapTargetLayer: View {
     let items: [TapTargetItem]
+    @Binding var pressed: Set<UUID>
     @Environment(\.tapTargetMinimum) private var minimum
 
     var body: some View {
         if minimum > 0 {
             GeometryReader { proxy in
-                let hit = TapTargets.resolve(items.map { TapTargets.Item(rect: proxy[$0.bounds], shareGap: $0.shareGap) }, minimum: minimum)
+                let hit = TapTargets.resolve(items.map { TapTargets.Item(rect: proxy[$0.bounds], shareGap: $0.shareGap, growth: $0.growth) }, minimum: minimum)
                 ForEach(items.indices, id: \.self) { i in
+                    let id = items[i].id
                     items[i].wrap(AnyView(Color.clear.frame(width: hit[i].width, height: hit[i].height).contentShape(.rect)))
+                        .simultaneousGesture(DragGesture(minimumDistance: 0)
+                            .onChanged { drag in
+                                // Pressed until the touch moves off (a scroll), so a scroll does not leave it lit.
+                                if hypot(drag.translation.width, drag.translation.height) < 10 { pressed.insert(id) } else { pressed.remove(id) }
+                            }
+                            .onEnded { _ in pressed.remove(id) })
                         .allowsHitTesting(items[i].enabled)
                         .position(x: hit[i].midX, y: hit[i].midY)
                         .accessibilityHidden(true)
@@ -98,24 +130,51 @@ private struct TapTargetLayer: View {
     }
 }
 
+private struct TapTargetHost: ViewModifier {
+    @State private var pressed: Set<UUID> = []
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.tapTargetPressed, pressed)
+            .overlayPreferenceValue(TapTargetsKey.self) { TapTargetLayer(items: $0, pressed: $pressed) }
+    }
+}
+
+private struct TapTargetRegistration: ViewModifier {
+    let shareGap: Bool
+    let growth: TapTargets.Growth
+    let enabled: Bool
+    let wrap: (AnyView) -> AnyView
+    @State private var id = UUID()
+    @Environment(\.isEnabled) private var ancestorEnabled
+    @Environment(\.tapTargetPressed) private var pressed
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.tapTargetForwardedPress, pressed.contains(id))
+            .anchorPreference(key: TapTargetsKey.self, value: .bounds) {
+                [TapTargetItem(id: id, bounds: $0, shareGap: shareGap, growth: growth, enabled: enabled && ancestorEnabled, wrap: wrap)]
+            }
+    }
+}
+
 extension View {
     /// Registers this control (a button's frame as drawn) for a 44 pt tap target in the enclosing `.tapTargets()`.
-    /// The control stays as it is for VoiceOver; `action` is what a tap in the enlarged region does.
-    func tapTarget(shareGap: Bool = false, enabled: Bool = true, action: @escaping () -> Void) -> some View {
-        tapTarget(shareGap: shareGap, enabled: enabled) { region in AnyView(region.onTapGesture(perform: action)) }
+    /// The control stays as it is for VoiceOver; `action` is what a tap in the enlarged region does. `grow` limits how
+    /// far the region may reach on each side (beside a text field or other taps the layer does not know of).
+    func tapTarget(shareGap: Bool = false, grow: TapTargets.Growth = .free, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        tapTarget(shareGap: shareGap, grow: grow, enabled: enabled) { region in AnyView(region.onTapGesture(perform: action)) }
     }
 
     /// The same for a control that is not a plain action (a NavigationLink): `wrap` makes the clear region do its job.
-    func tapTarget(shareGap: Bool = false, enabled: Bool = true, wrap: @escaping (AnyView) -> AnyView) -> some View {
-        anchorPreference(key: TapTargetsKey.self, value: .bounds) {
-            [TapTargetItem(bounds: $0, shareGap: shareGap, enabled: enabled, wrap: wrap)]
-        }
+    func tapTarget(shareGap: Bool = false, grow: TapTargets.Growth = .free, enabled: Bool = true, wrap: @escaping (AnyView) -> AnyView) -> some View {
+        modifier(TapTargetRegistration(shareGap: shareGap, growth: grow, enabled: enabled, wrap: wrap))
     }
 
     /// Lays the clear 44 pt buttons of the controls registered below over this view. Apply it outside the padding
     /// the controls need room in.
     func tapTargets() -> some View {
-        overlayPreferenceValue(TapTargetsKey.self) { TapTargetLayer(items: $0) }
+        modifier(TapTargetHost())
     }
 }
 

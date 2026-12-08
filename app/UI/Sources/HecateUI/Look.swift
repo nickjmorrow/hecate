@@ -157,8 +157,10 @@ struct SmallButtonA: ButtonStyle {
     var kind: Kind
     var wide = false
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.tapTargetForwardedPress) private var forwardedPress
 
     func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed || forwardedPress
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         let fill: Color = switch kind {
         case .primary: LookA.Fixed.ink
@@ -182,7 +184,7 @@ struct SmallButtonA: ButtonStyle {
             .frame(maxWidth: wide ? .infinity : nil)
             .background(fill, in: shape)
             .overlay(shape.strokeBorder(line))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
+            .opacity(isEnabled ? (pressed ? 0.75 : 1) : 0.4)
             .contentShape(shape)
     }
 }

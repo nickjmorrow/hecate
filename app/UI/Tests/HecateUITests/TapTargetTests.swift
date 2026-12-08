@@ -38,13 +38,16 @@
             deinit { MainActor.assumeIsolated { window.orderOut(nil) } }
 
             func click(_ x: CGFloat, _ y: CGFloat) {
+                send(.leftMouseDown, x, y)
+                send(.leftMouseUp, x, y)
+            }
+
+            func send(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
                 let at = host.convert(CGPoint(x: x, y: y), to: nil)
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-                    window.sendEvent(event)
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.04))
-                }
+                let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                window.sendEvent(event)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.06))
             }
         }
 

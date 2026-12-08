@@ -234,9 +234,9 @@ struct ShipRecipeView: View {
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .accessibilityLabel("Step \(i + 1)")
                     HStack(spacing: 2) {
-                        control("chevron.up", "Move step \(i + 1) up", enabled: i != 0) { steps.swapAt(i, i - 1) }.disabled(i == 0)
+                        control("chevron.up", "Move step \(i + 1) up", enabled: i != 0, leading: 8) { steps.swapAt(i, i - 1) }.disabled(i == 0)
                         control("chevron.down", "Move step \(i + 1) down", enabled: i != steps.count - 1) { steps.swapAt(i, i + 1) }.disabled(i == steps.count - 1)
-                        control("xmark", "Remove step \(i + 1)") { steps.remove(at: i) }
+                        control("xmark", "Remove step \(i + 1)", trailing: 10) { steps.remove(at: i) }
                     }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 8)
@@ -246,12 +246,15 @@ struct ShipRecipeView: View {
         .resultCard(radius: RL.r10)
     }
 
-    private func control(_ symbol: String, _ label: String, enabled: Bool = true, _ action: @escaping () -> Void) -> some View {
+    private func control(_ symbol: String, _ label: String, enabled: Bool = true, leading: CGFloat = 1, trailing: CGFloat = 1,
+                         _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(LookA.icon(11, .semibold)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
         }
         .buttonStyle(.plain).accessibilityLabel(label)
-        .tapTarget(shareGap: true, enabled: enabled, action: action)
+        // Three 24 pt controls 2 pt apart can't each have 44 pt across: the up control takes the 8 pt gap to the field,
+        // the down control (in the middle) stays about 26 pt wide, the remove control takes the row's 10 pt of padding.
+        .tapTarget(grow: .horizontal(leading: leading, trailing: trailing), enabled: enabled, action: action)
     }
 
     private func field(_ prompt: String, text: Binding<String>, label: String) -> some View {
