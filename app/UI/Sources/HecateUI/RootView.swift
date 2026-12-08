@@ -1,5 +1,8 @@
 import SharedUI
 import SwiftUI
+#if !os(macOS)
+    import UIKit
+#endif
 
 /// The orchestrator, its graph of work, Board, Inbox, Costs and How it works. Until the app is paired with a hub it says how to pair.
 public struct RootView: View {
@@ -8,7 +11,8 @@ public struct RootView: View {
     #if !os(macOS)
         @State private var phoneTab: PhoneTab = .chats
         /// The screen pushed inside More (a link to Work, Board, Costs or How it works opens it).
-        @State private var morePath: [AppTab] = []
+        @State private var morePath = NavigationPath()
+        @State private var keyboardUp = false
     #endif
 
     public init() {}
@@ -33,22 +37,30 @@ public struct RootView: View {
                 #if !os(macOS)
                     let (opened, inside) = PhoneTab.opening(t)
                     phoneTab = opened
-                    morePath = inside.map { [$0] } ?? []
+                    morePath = inside.map { NavigationPath([$0]) } ?? NavigationPath()
                 #endif
             }
         }
     }
 
     #if !os(macOS)
-        /// iPhone: the system tab bar, as the design draws it (Chats, Schedules, Inbox), and More for the rest.
+        /// iPhone: the drawing's tab bar (Chats, Schedules, Inbox, More; PhoneTabBarA) under the screens. The system's bar
+        /// is hidden, so each tab keeps its state as before. The bar steps aside while the keyboard is up.
         private var tabs: some View {
             TabView(selection: $phoneTab) {
-                Tab("Chats", systemImage: "bubble.left", value: PhoneTab.chats) { PhoneChatsTab() }
-                Tab("Schedules", systemImage: "clock", value: PhoneTab.schedules) { PhoneSchedulesTab() }
-                Tab("Inbox", systemImage: "tray", value: PhoneTab.inbox) { NavigationStack { InboxView() } }
-                    .badge(store.inbox.count)
-                Tab("More", systemImage: "ellipsis", value: PhoneTab.more) { PhoneMoreTab(path: $morePath) }
+                Tab("Chats", systemImage: PhoneTab.chats.symbol, value: PhoneTab.chats) { PhoneChatsTab() }
+                Tab("Schedules", systemImage: PhoneTab.schedules.symbol, value: PhoneTab.schedules) { PhoneSchedulesTab() }
+                Tab("Inbox", systemImage: PhoneTab.inbox.symbol, value: PhoneTab.inbox) { NavigationStack { InboxView() } }
+                Tab("More", systemImage: PhoneTab.more.symbol, value: PhoneTab.more) { PhoneMoreTab(path: $morePath) }
             }
+            .toolbarVisibility(.hidden, for: .tabBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !keyboardUp {
+                    PhoneTabBarA(selection: phoneTab, inboxWaiting: !store.inbox.isEmpty) { phoneTab = $0 }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         }
     #endif
 }

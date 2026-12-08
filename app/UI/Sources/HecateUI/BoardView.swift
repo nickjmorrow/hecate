@@ -4,12 +4,16 @@ import SwiftUI
 /// Every project with its state and last change, worked out by the hub from events. Design A (see Look.swift).
 public struct BoardView: View {
     @Environment(HubStore.self) private var store
+    /// When set (the iPhone's More tab), picking a project calls this with its id instead of pushing the project page.
+    private let open: ((String) -> Void)?
 
-    public init() {}
+    public init(open: ((String) -> Void)? = nil) { self.open = open }
 
     public var body: some View {
         ScrollView {
-            if let board = store.board { BoardSections(board: board).lookScreen() }
+            if let board = store.board {
+                BoardSections(board: board, selection: open.map { open in Binding(get: { nil }, set: { if let id = $0 { open(id) } }) }).lookScreen()
+            }
         }
         .screenSurface()
         .overlay {
