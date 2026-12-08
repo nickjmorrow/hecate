@@ -141,4 +141,37 @@
         #expect(abacus.failedOrStopped)
         #expect(g.allTasks.count == 4)
     }
+
+    /// Image height of a view drawn at a width, for the wrapping tests.
+    @MainActor private func height(_ view: some View, width: CGFloat) throws -> Int {
+        let r = ImageRenderer(content: view.frame(width: width).fixedSize(horizontal: false, vertical: true).environment(\.colorScheme, .dark))
+        r.scale = 1
+        return try #require(r.nsImage?.representations.first?.pixelsHigh)
+    }
+
+    /// At the large Dynamic Type sizes a row is as narrow as a small width: the stepper and a task's first line wrap
+    /// onto more lines instead of running off or crushing the project name.
+    @MainActor
+    @Test func theStepperAndTaskLineWrapWhenNarrow() throws {
+        SharedTheme.appDefault = .hecate
+        let tasks = try graph().requests[0].tasks
+        let wide = try height(LoopStepperA(stages: tasks[0].stages, compact: true), width: 400)
+        let narrow = try height(LoopStepperA(stages: tasks[0].stages, compact: true), width: 110)
+        #expect(narrow > wide)
+        let store = try HubStore(board: board(), inbox: [])
+        let line = try WorkBody(graph: graph(), compact: true).environment(store)
+        #expect(try height(line, width: 160) > height(line, width: 358))
+        if let dir = ProcessInfo.processInfo.environment["HECATE_RENDER_DIR"] {
+            let r = ImageRenderer(content: line.frame(width: 200).fixedSize(horizontal: false, vertical: true).background(LookA.window).environment(\.colorScheme, .dark))
+            r.scale = 2
+            if let tiff = r.nsImage?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("work-iphone-narrow.png"))
+            }
+        }
+    }
+
+    @Test func theLoopShowsItsLabels() {
+        #expect(LoopCardA.labels["Work"] == "Mode")
+        #expect(LoopCardA.labels["Brief"] == "Rules & skills")
+    }
 #endif

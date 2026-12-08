@@ -194,8 +194,13 @@ struct HowItWorksBody: View {
                     }
                     .pageCard(border: LookA.Fixed.cardBorder)
                 } else {
-                    WeightedRow(weights: Array(repeating: 1, count: max(setup.loop.count, 1)), spacing: 10) {
-                        ForEach(Array(setup.loop.enumerated()), id: \.offset) { i, step in LoopCardA(number: i + 1, step: step) }
+                    // Four cards to a row, as the drawing's grid (the hub reports seven steps).
+                    VStack(spacing: 10) {
+                        ForEach(Array(stride(from: 0, to: setup.loop.count, by: 4)), id: \.self) { start in
+                            WeightedRow(weights: [1, 1, 1, 1], spacing: 10) {
+                                ForEach(start..<min(start + 4, setup.loop.count), id: \.self) { i in LoopCardA(number: i + 1, step: setup.loop[i]) }
+                            }
+                        }
                     }
                 }
             }
@@ -260,7 +265,7 @@ struct HowItWorksBody: View {
 }
 
 /// One step of the loop as a card (Mac): its number, name, what it does, and your setting for it at the foot.
-private struct LoopCardA: View {
+struct LoopCardA: View {
     let number: Int
     let step: Setup.LoopStep
 
@@ -272,14 +277,25 @@ private struct LoopCardA: View {
             Spacer(minLength: 0)
             if let value = step.value {
                 Rectangle().fill(PageA.rowRule).frame(height: 1).padding(.top, 2)
-                Text(value.hasPrefix("claude-") ? ModelName.display(value) : value).font(LookA.text(11.5)).foregroundStyle(LookA.row)
-                    .fixedSize(horizontal: false, vertical: true)
+                setting(value).font(LookA.text(11.5)).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .pageCard(border: LookA.Fixed.cardBorder)
         .accessibilityElement(children: .combine)
+    }
+}
+
+extension LoopCardA {
+    /// The drawing's footer: the setting under a label ("Rules & skills: On (12 skills)", "Mode: Automatic"), the value in bold.
+    /// The label is by step; a step with no drawn label shows its value alone.
+    static let labels = ["Brief": "Rules & skills", "Work": "Mode", "Check": "Reviewer", "Independent check": "Reviewer", "Done": "Auto-ship"]
+
+    func setting(_ value: String) -> Text {
+        let shown = value.hasPrefix("claude-") ? ModelName.display(value) : value
+        guard let label = Self.labels[step.title] else { return Text(shown) }
+        return Text("\(label): ") + Text(shown).fontWeight(.semibold)
     }
 }
 

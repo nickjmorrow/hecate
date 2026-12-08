@@ -215,15 +215,10 @@ private struct TaskRowA: View {
         let pad = EdgeInsets(top: compact ? 11 : 14, leading: compact ? 13 : 18, bottom: compact ? 11 : 14, trailing: compact ? 13 : 18)
         Group {
             if compact {
+                // iPhone: the text, then the line through the loop (while it runs), then the buttons under it.
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center, spacing: 10) {
-                        main
-                        if task.ended {
-                            Spacer(minLength: 0)
-                            HStack(spacing: 8) { actions }
-                        }
-                    }
-                    if !task.ended { HStack(spacing: 8) { actions } }
+                    main
+                    HStack(spacing: 8) { actions }
                 }
             } else {
                 HStack(alignment: .center, spacing: 16) {
@@ -240,9 +235,10 @@ private struct TaskRowA: View {
     private var main: some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 8) {
             if compact {
-                HStack(spacing: 8) {
+                FlowLine(spacing: 8) {
                     project
                     if let modelLabel { PillA(text: modelLabel) }
+                    if let verdict { verdictPill(verdict) }
                     cost
                 }
                 Text(task.objective).font(LookA.text(13)).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
@@ -253,15 +249,21 @@ private struct TaskRowA: View {
                     Text(task.objective).font(LookA.text(14)).foregroundStyle(LookA.row)
                     if task.round > 1 { PillA(text: "Round \(task.round)", tone: .waiting) }
                     if let modelLabel { PillA(text: modelLabel) }
-                    if let verdict { PillA(text: verdict.0, tone: verdict.1) }
+                    if let verdict { verdictPill(verdict) }
                     cost
                 }
             }
             if !compact || !task.ended { LoopStepperA(stages: task.stages, compact: compact) }
-            if !compact, let note = task.current?.note {
+            if let note = task.current?.note {
                 Text(note).font(LookA.text(12)).foregroundStyle(LookA.muted).lineLimit(2)
             }
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Passed, Failed or Stopped, said as a check result for VoiceOver.
+    private func verdictPill(_ v: (String, PageTone)) -> some View {
+        PillA(text: v.0, tone: v.1).accessibilityLabel(v.0 == "Stopped" ? "Stopped" : "Check \(v.0.lowercased())")
     }
 
     private var project: some View {
@@ -360,7 +362,8 @@ struct LoopStepperA: View {
     var compact = false
 
     var body: some View {
-        HStack(spacing: compact ? 4 : 6) {
+        // A flow, not a row: at the large Dynamic Type sizes the tags wrap onto a second line instead of running off.
+        FlowLine(spacing: compact ? 4 : 6) {
             ForEach(Array(stages.enumerated()), id: \.offset) { i, stage in
                 if i > 0, !compact { Text("→").font(LookA.text(11)).foregroundStyle(PageA.arrow) }
                 step(stage, last: i == stages.count - 1)

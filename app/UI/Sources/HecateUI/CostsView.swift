@@ -47,7 +47,7 @@ struct CostsContent: View {
             }
             if compact {
                 ForEach(cards, id: \.title) { $0 }
-            } else {
+            } else if !cards.isEmpty {
                 WeightedRow(weights: [1, 1, 1], spacing: 14) { ForEach(cards, id: \.title) { $0 } }
             }
             if !spend.recent.isEmpty {
@@ -63,9 +63,12 @@ struct CostsContent: View {
     /// By project, by goal and by model, each a card (the drawing leaves out a group that has nothing in it).
     private var cards: [BreakdownCardA] {
         let projects = board.projects.sorted { $0.costUsd > $1.costUsd }
-        var cards = [BreakdownCardA(title: "By project", compact: compact, rows: projects.map {
-            CostLine(id: $0.id, title: $0.name, dot: LookA.color($0.state), value: Money.usd($0.costUsd), meta: $0.budgetUsd.map { "of \(Money.usd($0)) cap" })
-        })]
+        var cards: [BreakdownCardA] = []
+        if !projects.isEmpty {
+            cards.append(BreakdownCardA(title: "By project", compact: compact, rows: projects.map {
+                CostLine(id: $0.id, title: $0.name, dot: LookA.color($0.state), value: Money.usd($0.costUsd), meta: $0.budgetUsd.map { "of \(Money.usd($0)) cap" })
+            }))
+        }
         if !board.goals.isEmpty {
             cards.append(BreakdownCardA(title: "By goal", compact: compact, rows: board.goals.map { g in
                 CostLine(id: g.id, title: g.title, dot: nil, value: Money.usd(g.costUsd), meta: g.budgetUsd.map { "of \(Money.usd($0)) budget" })
@@ -111,8 +114,9 @@ struct CostsContent: View {
             HStack {
                 Text("Who pays").font(LookA.text(12, .medium)).foregroundStyle(LookA.label)
                 Spacer(minLength: 8)
-                PillA(text: spend.billing?.plan == "ready" ? "Claude plan" : "API key", tone: pays.limited ? .waiting : .neutral)
+                if pays.limited { PillA(text: "API key", tone: .waiting) }
             }
+            if pays.limited { Text(pays.title).font(LookA.text(compact ? 12.5 : 13, .medium)).foregroundStyle(LookA.ink) }
             Text(pays.detail).font(LookA.text(compact ? 12 : 13)).lineSpacing(compact ? 3 : 4).foregroundStyle(LookA.ink)
                 .fixedSize(horizontal: false, vertical: true)
             if !compact {
