@@ -28,6 +28,19 @@ public final class HubStore {
     public private(set) var sending: Set<String> = []
     /// Unsent messages already put back in a message box, so each comes back once.
     var returnedUnsent: Set<Int> = []
+    /// What is typed in the iPhone's chat boxes, by chat (the project's id; the orchestrator's is `HubStore.orchestratorDraftKey`), so a draft
+    /// survives its chat closing (a tab picked again pops back to the list).
+    var drafts: [String: String] = [:]
+    /// The orchestrator's box in `drafts` (a project's is its id, which never starts with a number sign).
+    static let orchestratorDraftKey = "#orchestrator"
+    /// Chats whose box holds a message the agent never read (the warning under the box).
+    var returnedWarnings: Set<String> = []
+
+    /// Gives a message back to a chat's box after the hub refused it, ahead of anything typed since.
+    func putBack(_ text: String, chat key: String) {
+        let typed = drafts[key] ?? ""
+        drafts[key] = typed.isEmpty ? text : text + "\n\n" + typed
+    }
     /// Pictures in questions, by id: a picture never changes once stored, so each is fetched once.
     @ObservationIgnored private var pictures: [String: Data] = [:]
     private var streamTask: Task<Void, Never>?

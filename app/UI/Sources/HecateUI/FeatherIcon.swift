@@ -39,7 +39,8 @@ struct FeatherIcon: View {
     }
 }
 
-/// A shape from SVG path strings on a 24 grid (M L H V C A Z, absolute and relative; what Feather uses).
+/// A shape from SVG path strings on a 24 grid (M L H V C A Z, absolute and relative; what the icons use). S, Q, T are not
+/// supported: their numbers are skipped, and a command with too few numbers is dropped, so no string can crash or hang it.
 struct SVGPathShape: Shape {
     let paths: [String]
 
@@ -59,9 +60,29 @@ private struct SVGPathParser {
     init(_ d: String, scale: CGFloat, origin: CGPoint) {
         var t: [String] = []
         var number = ""
-        func flush() { if !number.isEmpty { t.append(number); number = "" } }
+        // A number that is not a finite value (1e999, a lone "-") is dropped; the arity checks cope with the gap.
+        func flush() {
+            if let v = Double(number), v.isFinite { t.append(number) }
+            number = ""
+        }
         for ch in d {
-            if ch.isLetter { flush(); t.append(String(ch)) } else if ch == "-" { flush(); number = "-" } else if ch == " " || ch == "," { flush() } else if ch == ".", number.contains(".") { flush(); number = "." } else { number.append(ch) }
+            let last = number.last
+            let afterExponent = last == "e" || last == "E"
+            if ch == "e" || ch == "E", let last, last.isNumber || last == "." {
+                number.append(ch) // 1e-5: the exponent belongs to the number
+            } else if ch.isLetter {
+                flush()
+                t.append(String(ch))
+            } else if ch == "-" || ch == "+" {
+                if afterExponent { number.append(ch) } else { flush(); number = ch == "-" ? "-" : "" }
+            } else if ch == " " || ch == "," || ch == "\n" || ch == "\t" {
+                flush()
+            } else if ch == ".", number.contains(".") || number.contains("e") || number.contains("E") {
+                flush()
+                number = "."
+            } else {
+                number.append(ch)
+            }
         }
         flush()
         tokens = t
@@ -69,15 +90,47 @@ private struct SVGPathParser {
         self.origin = origin
     }
 
+    /// How many numbers a command takes (nil: not supported, so its numbers are skipped).
+    private static func arity(_ cmd: String) -> Int? {
+        switch cmd.uppercased() {
+        case "M", "L": 2
+        case "H", "V": 1
+        case "C": 6
+        case "A": 7
+        case "Z": 0
+        default: nil
+        }
+    }
+
     func draw(into path: inout Path) {
         var i = 0
         var cmd = "M"
         var cur = CGPoint.zero
         var start = CGPoint.zero
-        func num() -> CGFloat { defer { i += 1 }; return CGFloat(Double(tokens[i]) ?? 0) }
+        // Clamped to a range far beyond the 24 grid, so sums and squares of them stay finite.
+        func num() -> CGFloat { defer { i += 1 }; return CGFloat(min(max(Double(tokens[i]) ?? 0, -1e6), 1e6)) }
         func pt(_ p: CGPoint) -> CGPoint { CGPoint(x: origin.x + p.x * scale, y: origin.y + p.y * scale) }
+        func isCommand(_ token: String) -> Bool { token.first?.isLetter ?? false }
         while i < tokens.count {
-            if let f = tokens[i].first, f.isLetter { cmd = tokens[i]; i += 1 }
+            if isCommand(tokens[i]) {
+                cmd = tokens[i]
+                i += 1
+                // Z takes nothing: do it now, so a number after it can't make us loop.
+                if cmd.uppercased() == "Z" {
+                    path.closeSubpath()
+                    cur = start
+                    continue
+                }
+            }
+            guard let arity = Self.arity(cmd), arity > 0 else {
+                i += 1 // numbers with no command to use them, or one we don't support: skip them
+                continue
+            }
+            // Stop at a command that has too few numbers left, rather than reading past the end.
+            guard tokens.count - i >= arity, !tokens[i..<(i + arity)].contains(where: isCommand) else {
+                i += 1
+                continue
+            }
             let rel = cmd.first!.isLowercase
             let ox = rel ? cur.x : 0, oy = rel ? cur.y : 0
             switch cmd.uppercased() {
@@ -100,16 +153,11 @@ private struct SVGPathParser {
                 let e = CGPoint(x: num() + ox, y: num() + oy)
                 path.addCurve(to: pt(e), control1: pt(c1), control2: pt(c2))
                 cur = e
-            case "A":
+            default: // "A"
                 let rx = num(), ry = num(), rot = num(), large = num() != 0, sweep = num() != 0
                 let e = CGPoint(x: num() + ox, y: num() + oy)
                 arc(&path, from: cur, rx: rx, ry: ry, rotation: rot, large: large, sweep: sweep, to: e)
                 cur = e
-            case "Z":
-                path.closeSubpath()
-                cur = start
-            default:
-                i += 1
             }
         }
     }
@@ -118,12 +166,13 @@ private struct SVGPathParser {
     private func arc(_ path: inout Path, from p0: CGPoint, rx rx0: CGFloat, ry ry0: CGFloat, rotation: CGFloat, large: Bool, sweep: Bool, to p1: CGPoint) {
         func pt(_ p: CGPoint) -> CGPoint { CGPoint(x: origin.x + p.x * scale, y: origin.y + p.y * scale) }
         var rx = abs(rx0), ry = abs(ry0)
-        guard rx > 0, ry > 0, p0 != p1 else { path.addLine(to: pt(p1)); return }
+        guard rx.isFinite, ry.isFinite, rx > 1e-6, ry > 1e-6, p0 != p1 else { path.addLine(to: pt(p1)); return }
         let phi = rotation * .pi / 180
         let cp = cos(phi), sp = sin(phi)
         let dx = (p0.x - p1.x) / 2, dy = (p0.y - p1.y) / 2
         let x1 = cp * dx + sp * dy, y1 = -sp * dx + cp * dy
         let lambda = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry)
+        guard lambda.isFinite else { path.addLine(to: pt(p1)); return }
         if lambda > 1 { rx *= lambda.squareRoot(); ry *= lambda.squareRoot() }
         let num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1
         let den = rx * rx * y1 * y1 + ry * ry * x1 * x1
@@ -137,7 +186,8 @@ private struct SVGPathParser {
         let t1 = angle(1, 0, (x1 - cxp) / rx, (y1 - cyp) / ry)
         var dt = angle((x1 - cxp) / rx, (y1 - cyp) / ry, (-x1 - cxp) / rx, (-y1 - cyp) / ry)
         if !sweep, dt > 0 { dt -= 2 * .pi } else if sweep, dt < 0 { dt += 2 * .pi }
-        let n = max(1, Int((abs(dt) / (.pi / 2)).rounded(.up)))
+        guard dt.isFinite else { path.addLine(to: pt(p1)); return }
+        let n = max(1, min(4, Int((abs(dt) / (.pi / 2)).rounded(.up))))
         let step = dt / CGFloat(n)
         let alpha = 4 / 3 * tan(step / 4)
         var t = t1
