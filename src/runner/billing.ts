@@ -1,7 +1,9 @@
 // Which credential pays for a session: his Claude plan first, through the OAuth token `claude setup-token` makes, and
 // the API key once the plan reports its limit, until the limit resets. A session gets one credential, never both
 // (Claude Code would use the API key if both were set). The token file is read for each session, so one saved later
-// is picked up without a restart; its contents are never logged or sent anywhere but to Claude Code.
+// is picked up without a restart; its contents are never logged or sent anywhere but to Claude Code. The API key file
+// is treated the same way: looked at for each session, and read again when its time or size changed (a session already
+// running keeps the key it started with). A bad new file never replaces a good key.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { USAGE_LIMIT_ERROR_PREFIXES } from "@anthropic-ai/claude-agent-sdk";
 
@@ -22,14 +24,16 @@ export interface BillingState {
 
 /** How long the plan is set aside when its limit gives no reset time. */
 export const PLAN_RETRY_MS = 60 * 60_000;
-/** A token file larger than this is not a token. */
+/** A token or key file larger than this is not one. */
 const MAX_TOKEN_BYTES = 4096;
 
 export interface BillingOptions {
   /** The session environment without a credential. */
   base: Record<string, string>;
-  /** The API key, or null when there is none (the plan alone). */
+  /** The API key, or null when there is none (the plan alone). With apiKeyFile, only what is used until the file says more. */
   apiKey: string | null;
+  /** The API key's file, looked at again for each session: a key saved or changed later is used from the next one on. */
+  apiKeyFile?: string | null;
   /** The plan's token file; null for none. */
   tokenFile: string | null;
   now?: () => number;
@@ -42,9 +46,45 @@ export class Billing {
   private blockedUntil = 0;
   private lastState = "";
   private o: BillingOptions;
+  /** The API key in use, and the file's time and size it was read at ("" before any read). */
+  private key: string | null;
+  private keyStamp = "";
 
   constructor(o: BillingOptions) {
     this.o = o;
+    this.key = o.apiKey;
+    this.refreshKey(true);
+  }
+
+  /**
+   * Reads the key file again if its time or size changed since the last look. A file that is missing, readable by
+   * others, too big or not a printable key leaves the key in use as it was; the log says that, never the key.
+   */
+  private refreshKey(quiet = false) {
+    const f = this.o.apiKeyFile;
+    if (!f) return;
+    let st;
+    try {
+      st = statSync(f);
+    } catch {
+      return; // gone, or never there: what is in use stays
+    }
+    const stamp = `${st.mtimeMs}:${st.size}`;
+    if (stamp === this.keyStamp) return;
+    this.keyStamp = stamp;
+    const refuse = (why: string) => this.o.log?.(`the API key file ${why}; keeping the key already in use`);
+    if ((st.mode & 0o077) !== 0) return refuse("is readable by others (chmod 600 it)");
+    if (st.size > MAX_TOKEN_BYTES) return refuse("is too large to be a key");
+    let k: string;
+    try {
+      k = readFileSync(f, "utf8").trim();
+    } catch {
+      return refuse("couldn't be read");
+    }
+    if (!k || !/^[\x21-\x7e]+$/.test(k)) return refuse("doesn't hold a key");
+    if (k === this.key) return;
+    this.key = k;
+    if (!quiet) this.o.log?.("the API key file changed and was re-read; the next session uses the new key");
   }
 
   private now() {
@@ -94,6 +134,7 @@ export class Billing {
 
   /** The credential for the next session: the plan while it has room, else the API key. */
   pick(): Credential {
+    this.refreshKey();
     const { token } = this.token();
     this.report();
     const env = { ...this.o.base };
@@ -104,9 +145,9 @@ export class Billing {
         env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: token },
         paidBy: "plan",
       };
-    if (this.o.apiKey)
+    if (this.key)
       return {
-        env: { ...env, ANTHROPIC_API_KEY: this.o.apiKey },
+        env: { ...env, ANTHROPIC_API_KEY: this.key },
         paidBy: "api",
       };
     // No key: the plan is all there is, used up or not (the session then reports the limit).
@@ -120,7 +161,8 @@ export class Billing {
 
   /** Whether the API key can take over when the plan runs out. */
   hasApiKey(): boolean {
-    return !!this.o.apiKey;
+    this.refreshKey();
+    return !!this.key;
   }
 
   /** The plan reported its limit: the API key pays until it resets. */

@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -7,10 +7,27 @@ import { join } from "node:path";
 import { Supervisor } from "../src/supervisor.ts";
 import { until } from "./helpers.ts";
 
+// Every throwaway folder a test makes. A stand-in hub or runner whose command line is under one of them and is still alive
+// when its test ends is a leak: the test fails, and the process is killed so it doesn't outlive the run.
+const folders = new Set<string>();
+const strays = (dir: string): number[] =>
+  execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" })
+    .split("\n")
+    .filter((l) => l.includes(dir))
+    .map((l) => Number(l.trim().split(/\s+/)[0]));
+function noStrays(dir: string) {
+  const left = strays(dir);
+  for (const pid of left) process.kill(pid, "SIGKILL");
+  assert.deepEqual(left, [], "no stand-in hub or runner is left running");
+}
+after(() => {
+  for (const d of folders) for (const pid of strays(d)) process.kill(pid, "SIGKILL");
+});
+
 // A stand-in hub and runner, committed to a throwaway repo, so each commit is a "version" the supervisor can move to.
 const HUB = (mode: string) => `
 import { createServer } from "node:http";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const dir = process.env.FAKE_DIR;
 const MODE = ${JSON.stringify(mode)};
 appendFileSync(dir + "/attempts", process.env.HECATE_VERSION + "\\n");
@@ -23,6 +40,7 @@ createServer((req, res) => {
   req.on("data", (d) => (body += d));
   req.on("end", () => {
     if (req.url === "/v1/health") return res.end("{}");
+    if (req.method === "GET" && req.url.startsWith("/v1/updates") && existsSync(dir + "/hang")) return; // never answers
     if (req.method === "GET" && req.url.startsWith("/v1/updates")) return res.end(JSON.stringify({ autoReload: readFileSync(dir + "/auto", "utf8").trim() === "1" }));
     if (req.method === "POST" && req.url === "/v1/updates") { appendFileSync(dir + "/notes", body + "\\n"); return res.end("{}"); }
     res.statusCode = 404; res.end("{}");
@@ -44,6 +62,7 @@ process.on("SIGTERM", () => process.exit(0));
 
 test("the supervisor moves to a newer commit only when nothing is mid-turn, and goes back when one fails", async () => {
   const fake = mkdtempSync(join(tmpdir(), "hecate-sup-"));
+  folders.add(fake);
   const repo = join(fake, "repo");
   const home = join(fake, "home");
   mkdirSync(join(repo, "src/hub"), { recursive: true });
@@ -136,6 +155,7 @@ test("the supervisor moves to a newer commit only when nothing is mid-turn, and 
   } finally {
     await sup.stop(0);
     assert.equal(exited, 0);
+    noStrays(fake);
     rmSync(fake, { recursive: true, force: true });
   }
 });
@@ -143,6 +163,7 @@ test("the supervisor moves to a newer commit only when nothing is mid-turn, and 
 // A shared rig for the retry tests: a throwaway repo, the fake hub and a supervisor with a short retryMs.
 function rig(retryMs: number) {
   const fake = mkdtempSync(join(tmpdir(), "hecate-sup-"));
+  folders.add(fake);
   const repo = join(fake, "repo");
   const home = join(fake, "home");
   mkdirSync(join(repo, "src/hub"), { recursive: true });
@@ -164,9 +185,12 @@ function rig(retryMs: number) {
   process.env.FAKE_DIR = fake;
   process.env.FAKE_PORT = String(20000 + Math.floor(Math.random() * 20000));
   const lines = (f: string) => (existsSync(join(fake, f)) ? readFileSync(join(fake, f), "utf8").trim().split("\n").filter(Boolean) : []);
-  const supervisor = (r = retryMs) =>
-    new Supervisor({ repo, home, port: Number(process.env.FAKE_PORT), token: () => "t", log: () => {}, pollMs: 100, upMs: 5000, provingMs: 400, retryMs: r, exit: () => {} });
+  const supervisor = (r = retryMs, extra: Record<string, unknown> = {}) =>
+    new Supervisor({ repo, home, port: Number(process.env.FAKE_PORT), token: () => "t", log: () => {}, pollMs: 100, upMs: 5000, provingMs: 400, retryMs: r, exit: () => {}, ...extra });
   return {
+    fake,
+    git,
+    put: (f: string, v: string) => writeFileSync(join(fake, f), v),
     commit,
     lines,
     supervisor,
@@ -174,7 +198,13 @@ function rig(retryMs: number) {
     attempts: (sha: string) => lines("attempts").filter((l) => l === sha).length,
     state: () => JSON.parse(readFileSync(join(home, "versions/state.json"), "utf8")),
     setState: (x: object) => writeFileSync(join(home, "versions/state.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(home, "versions/state.json"), "utf8")), ...x })),
-    done: () => rmSync(fake, { recursive: true, force: true }),
+    done: () => {
+      try {
+        noStrays(fake);
+      } finally {
+        rmSync(fake, { recursive: true, force: true });
+      }
+    },
   };
 }
 
@@ -261,6 +291,99 @@ test("start() leaves a note when it keeps the good version because the newest co
   } finally {
     await first.stop(0);
     await second?.stop(0);
+    r.done();
+  }
+});
+
+test("a head that isn't ahead of the running version is said once, with both shas and why, and not moved to", async () => {
+  const r = rig(60_000);
+  const log: string[] = [];
+  const sup = r.supervisor(60_000, { log: (l: string) => log.push(l) });
+  try {
+    const a = r.commit("ok", "First version");
+    const b = r.commit("ok", "Second version");
+    await sup.start();
+    assert.equal(r.state().good, b);
+    const told = (head: string) => log.filter((l) => l.includes(b.slice(0, 7)) && l.includes(head.slice(0, 7)) && /won't move/.test(l));
+
+    // Another line of history: not a descendant, and no ancestor has the running tree.
+    r.git("reset", "-q", "--hard", a);
+    const c = r.commit("ok", "Another line");
+    await until(() => told(c).length > 0, 3000);
+    await new Promise((res) => setTimeout(res, 500)); // several more polls
+    assert.equal(told(c).length, 1, "once per head, not once per poll");
+    assert.match(told(c)[0], /not a descendant/);
+
+    // Going back to an older commit is refused too, with its own reason.
+    r.git("reset", "-q", "--hard", a);
+    await until(() => told(a).length > 0, 3000);
+    assert.match(told(a)[0], /behind|older/);
+    assert.equal(r.lines("started").at(-1), b, "never moved");
+    assert.equal(r.state().good, b);
+  } finally {
+    await sup.stop(0);
+    r.done();
+  }
+});
+
+test("rewritten history counts as forward: the running commit is gone but an ancestor of head has its tree", async () => {
+  const r = rig(60_000);
+  const sup = r.supervisor(60_000);
+  try {
+    const a = r.commit("ok", "First version");
+    const b = r.commit("ok", "Second version");
+    await sup.start();
+    assert.equal(r.state().good, b);
+    // b is rewritten out of the branch: the same tree under another sha, then a new commit on top.
+    const b2 = r.git("commit-tree", `${b}^{tree}`, "-p", a, "-m", "Second version, rewritten");
+    assert.notEqual(b2, b);
+    r.git("reset", "-q", "--hard", b2);
+    const c = r.commit("ok", "Third version");
+    await until(() => r.state().good === c, 8000);
+    assert.deepEqual(r.lines("started"), [b, c]);
+    assert.deepEqual(r.notes().at(-1), { from: b, to: c, outcome: "updated" });
+  } finally {
+    await sup.stop(0);
+    r.done();
+  }
+});
+
+test("a hung hub doesn't leave the look stuck: it times out and the next poll tries again", async () => {
+  const r = rig(60_000);
+  const sup = r.supervisor(60_000, { hubTimeoutMs: 300 });
+  try {
+    r.commit("ok", "First version");
+    await sup.start();
+    r.put("hang", "1");
+    const b = r.commit("ok", "Second version");
+    const outcome = await Promise.race([sup.look().then(() => "returned"), new Promise((res) => setTimeout(() => res("hung"), 3000))]);
+    assert.equal(outcome, "returned", "look() gave up on the hub");
+    rmSync(join(r.fake, "hang"));
+    await until(() => r.state().good === b, 8000);
+  } finally {
+    await sup.stop(0);
+    r.done();
+  }
+});
+
+test("stopping while a reload is under way leaves no hub or runner behind", async () => {
+  const r = rig(60_000);
+  let stopped: Promise<void> | null = null;
+  let starts = 0;
+  let sup: Supervisor;
+  // Stop at the line that says the new version is about to start: the old one is already stopped, so the supervisor has
+  // no child to kill, and whatever it spawns next would be left running.
+  sup = r.supervisor(60_000, { log: (l: string) => void (/^starting version/.test(l) && ++starts === 2 && (stopped ??= sup.stop(0))) });
+  try {
+    r.commit("ok", "First version");
+    await sup.start();
+    r.commit("ok", "Second version");
+    await until(() => stopped !== null, 5000);
+    await stopped;
+    await new Promise((res) => setTimeout(res, 1500)); // a late child would be up by now
+    assert.deepEqual(strays(r.fake), [], "nothing was started after stop()");
+  } finally {
+    await sup.stop(0);
     r.done();
   }
 });

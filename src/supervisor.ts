@@ -7,7 +7,9 @@
 //
 // Hecate never builds or installs: a commit whose packages differ from the checkout's node_modules is not loaded, and
 // the hub gets a note that it needs a restart by hand. Only forward: a commit that isn't a descendant of the running
-// one (another branch, an older commit) is left alone.
+// one (another branch, an older commit) is left alone, and said so once. History rewritten under it counts as forward:
+// when the running commit is no longer in head's history but one of head's last commits has the same tree, the same
+// files are what is running, so the newer commits on top are moved to all the same.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,6 +33,8 @@ export interface SupervisorOptions {
   provingMs?: number;
   /** How long after a version fails before it is tried once more (default 10 minutes); a second failure is final. */
   retryMs?: number;
+  /** How long a call to the hub gets before it is given up on (default 10 s), so a hung hub can't stall a look. */
+  hubTimeoutMs?: number;
   /** Ends this process once both children have stopped (default process.exit). */
   exit?: (code: number) => void;
 }
@@ -52,6 +56,8 @@ interface Version {
 }
 
 const TAIL = 20;
+/** How many of head's latest commits are searched for the running commit's tree. */
+const TREE_SCAN = 500;
 
 export class Supervisor {
   private readonly o: Required<Omit<SupervisorOptions, "runnerArgs">> & { runnerArgs: string[] };
@@ -59,16 +65,26 @@ export class Supervisor {
   private runner: ChildProcess | null = null;
   private current: Version | null = null;
   /** running: a child ending stops everything (as before). proving / swapping: it means the new version failed. */
-  private phase: "starting" | "running" | "proving" | "swapping" | "stopping" = "starting";
+  private phaseNow: "starting" | "running" | "proving" | "swapping" | "stopping" = "starting";
+  /** Once stopping, always stopping: a reload that is still under way must not put the phase back. */
+  private get phase() {
+    return this.phaseNow;
+  }
+  private set phase(p: "starting" | "running" | "proving" | "swapping" | "stopping") {
+    if (this.phaseNow !== "stopping") this.phaseNow = p;
+  }
   private timer: NodeJS.Timeout | null = null;
   private provingFailed: ((reason: string) => void) | null = null;
   private tail: string[] = [];
   private busyLogged = false;
   /** "good:head" pairs already told about, so a blocked newest commit is mentioned once per run. */
+  private stopping = () => this.phaseNow === "stopping";
   private keptTold = new Set<string>();
+  /** "running:head" pairs whose refusal was already logged, so a head that won't be moved to is said once. */
+  private refusedTold = new Set<string>();
 
   constructor(o: SupervisorOptions) {
-    this.o = { log: (s) => console.log(s), pollMs: 30_000, upMs: 30_000, provingMs: 60_000, retryMs: 600_000, runnerArgs: [], exit: (c) => process.exit(c), ...o };
+    this.o = { log: (s) => console.log(s), pollMs: 30_000, upMs: 30_000, provingMs: 60_000, retryMs: 600_000, hubTimeoutMs: 10_000, runnerArgs: [], exit: (c) => process.exit(c), ...o };
   }
 
   private get versions() {
@@ -101,6 +117,21 @@ export class Supervisor {
 
   private isAfter(older: string, newer: string): boolean {
     return this.git("merge-base", "--is-ancestor", older, newer) !== null;
+  }
+
+  /**
+   * Whether head is a move forward from the running commit: null when it is, else why not in words. Forward is a
+   * descendant, or, when the running commit was rewritten out of history, a head with an ancestor (or itself) whose
+   * tree is the running commit's. A strict ancestor of the running commit is never forward.
+   */
+  private notForward(running: string, head: string): string | null {
+    if (this.isAfter(running, head)) return null;
+    if (this.isAfter(head, running)) return "head is behind the running version (an older commit)";
+    const tree = this.git("rev-parse", `${running}^{tree}`);
+    if (!tree) return "the running commit is not in the checkout any more, so its files can't be compared";
+    const seen = this.git("rev-list", `--max-count=${TREE_SCAN}`, "--format=%T", head);
+    if (seen?.split("\n").some((l) => l === tree)) return null;
+    return `head is not a descendant of the running version, and none of its last ${TREE_SCAN} commits has the running files (another branch)`;
   }
 
   /**
@@ -177,6 +208,7 @@ export class Supervisor {
   private async launch(v: Version): Promise<string | null> {
     this.tail = [];
     this.o.log(`starting version ${v.sha.slice(0, 7)}`);
+    if (this.stopping()) return "the supervisor is stopping";
     let gone: string | null = null;
     const hub = this.spawnChild("hub", v, "src/hub/main.ts", [], false);
     this.hub = hub;
@@ -190,6 +222,7 @@ export class Supervisor {
     }
     if (gone) return this.withTail(gone);
     if (!up) return this.withTail("the hub didn't answer");
+    if (this.stopping()) return "the supervisor is stopping";
     const runner = this.spawnChild("runner", v, "src/runner/main.ts", this.o.runnerArgs, true);
     this.runner = runner;
     const ready = await new Promise<string | null>((res) => {
@@ -262,6 +295,7 @@ export class Supervisor {
       method,
       headers: { authorization: `Bearer ${this.o.token()}`, "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(this.o.hubTimeoutMs),
     });
     if (!r.ok) throw new Error(`${method} ${path}: ${r.status}`);
     return r.json();
@@ -295,6 +329,7 @@ export class Supervisor {
 
   /** Back to `prev` after `failed` didn't come up or stay up. */
   private async rollBack(failed: Version, prev: Version, why: string) {
+    if (this.stopping()) return;
     this.o.log(`version ${failed.sha.slice(0, 7)} failed (${why}); going back to ${prev.sha.slice(0, 7)}`);
     this.phase = "swapping";
     await this.stopChildren();
@@ -372,7 +407,15 @@ export class Supervisor {
       const head = this.head();
       const s = this.state();
       if (!head || head === this.current.sha || this.blocked(s, head) || s.skipped.includes(head)) return;
-      if (!this.isAfter(this.current.sha, head)) return;
+      const refused = this.notForward(this.current.sha, head);
+      if (refused) {
+        const key = `${this.current.sha}:${head}`;
+        if (!this.refusedTold.has(key)) {
+          this.refusedTold.add(key);
+          this.o.log(`running ${this.current.sha.slice(0, 7)}; head is ${head.slice(0, 7)} and it won't move: ${refused}`);
+        }
+        return;
+      }
       const on = await this.hubCall("GET", "/v1/updates?limit=1").then((r) => r.autoReload !== false, () => false);
       if (!on) return;
       const next = this.prepare(head, this.current.sha);
@@ -402,7 +445,7 @@ export class Supervisor {
   }
 
   async stop(code = 0) {
-    if (this.phase === "stopping") return;
+    if (this.stopping()) return;
     this.phase = "stopping";
     if (this.timer) clearInterval(this.timer);
     await this.stopChildren();

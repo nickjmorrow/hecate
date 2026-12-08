@@ -67,6 +67,8 @@ export interface StartRunner {
   log?: (s: string) => void;
   /** Called once the hub has taken this runner's start (the supervisor's sign that it came up). */
   onReady?: () => void;
+  /** The API key's file: read again for each session, so a changed key is used without a restart. */
+  apiKeyFile?: string | null;
   /** How a ship asks whether a GitHub repo is private (default: gh, as him). For tests. */
   shipLookup?: Lookup;
 }
@@ -96,6 +98,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
   const billing = new Billing({
     base: o.env,
     apiKey: o.env.ANTHROPIC_API_KEY ?? null,
+    apiKeyFile: o.apiKeyFile ?? null,
     tokenFile: o.planTokenFile ?? null,
     log,
     // What the app shows: which credential pays now, and until when the plan is used up.
@@ -274,6 +277,7 @@ if (import.meta.main) {
     hubUrl: `http://127.0.0.1:${config.port}`,
     token: runnerToken(),
     env,
+    apiKeyFile: stub ? null : expand(config.apiKeyFile),
     planTokenFile,
     verifierModel: config.verifierModel,
     hubPort: config.port,
