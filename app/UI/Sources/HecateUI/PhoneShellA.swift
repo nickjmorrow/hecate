@@ -4,6 +4,60 @@ import SwiftUI
 
 // MARK: Shared parts of the iPhone shell
 
+// MARK: Hit areas
+
+/// How far a control's tap region may grow past what is drawn, per side. A control hemmed in by a neighbour caps the
+/// side that faces it, so two enlarged regions never overlap and a tap lands on the control it was aimed at.
+struct HitRoom: Equatable {
+    var top: CGFloat = .infinity
+    var leading: CGFloat = .infinity
+    var bottom: CGFloat = .infinity
+    var trailing: CGFloat = .infinity
+
+    static let free = HitRoom()
+    static func vertical(_ n: CGFloat) -> HitRoom { HitRoom(top: n, bottom: n) }
+}
+
+enum HitArea {
+    /// Apple's minimum for a touch target, in points.
+    static let minimum: CGFloat = 44
+
+    /// `rect` grown on each axis to `minimum` (never shrunk): half on each side, each side capped by `room`; what a
+    /// capped side cannot take moves to the other side, up to that side's own cap.
+    static func expanded(_ rect: CGRect, minimum: CGFloat = HitArea.minimum, room: HitRoom = .free) -> CGRect {
+        let (x, w) = grow(rect.minX, rect.width, minimum, room.leading, room.trailing)
+        let (y, h) = grow(rect.minY, rect.height, minimum, room.top, room.bottom)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    private static func grow(_ origin: CGFloat, _ length: CGFloat, _ minimum: CGFloat,
+                             _ beforeCap: CGFloat, _ afterCap: CGFloat) -> (CGFloat, CGFloat) {
+        let half = max(0, minimum - length) / 2
+        let before = min(half, beforeCap), after = min(half, afterCap)
+        let moreBefore = min(beforeCap, before + (half - after)) // what the after side could not take
+        let moreAfter = min(afterCap, after + (half - before))
+        return (origin - moreBefore, length + moreBefore + moreAfter)
+    }
+}
+
+/// The tap region of a view: its drawn frame, grown to `HitArea.minimum` where it is smaller. Layout and drawing do not move.
+struct HitAreaShape: Shape {
+    var minimum: CGFloat = HitArea.minimum
+    var room: HitRoom = .free
+
+    func path(in rect: CGRect) -> Path {
+        Path(HitArea.expanded(rect, minimum: minimum, room: room))
+    }
+}
+
+extension View {
+    /// Gives the view at least a 44 x 44 pt tap region without changing its size or look. Use it on a control's label.
+    /// Where a neighbour sits closer than the growth needs, pass a `room` that stops short of it.
+    func hitArea(_ minimum: CGFloat = HitArea.minimum, room: HitRoom = .free) -> some View {
+        contentShape(HitAreaShape(minimum: minimum, room: room))
+    }
+}
+
 /// The iPhone's tabs, as the drawing's tab bar: Chats, Schedules, Inbox, More (design/juice/work-board-costs.html, 05-06).
 /// More holds the screens the bar has no room for (Work, Board, Costs, How it works). Plain, so the render test and the
 /// Mac's test host can draw them.
@@ -69,7 +123,7 @@ struct PhoneTabBarA: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .contentShape(.rect)
+                    .hitArea()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.accessibilityName(waiting: inboxCount))
@@ -188,7 +242,7 @@ struct PhoneMoreScreen: View {
             }
             .frame(minHeight: 17)
             .padding(.horizontal, 14).padding(.vertical, 13)
-            .contentShape(.rect)
+            .hitArea()
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
@@ -225,7 +279,7 @@ struct PhoneSwitchA: View {
                         .padding(.leading, 3).offset(x: isOn ? 16 : 0)
                 }
                 .frame(width: 36, height: 20)
-                .contentShape(.rect)
+                .hitArea()
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.16), value: isOn)

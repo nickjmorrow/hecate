@@ -163,7 +163,7 @@ enum PhoneChatLine {
                                 }
                                 .foregroundStyle(PhoneLook.label)
                                 .padding(.horizontal, 2).padding(.vertical, 6)
-                                .contentShape(.rect)
+                                .hitArea(room: .vertical(8)) // the stack's 8 pt gap to the rows around it
                             }
                             .buttonStyle(.plain)
                             .accessibilityValue(archivedOpen ? "Showing" : "Hidden")
@@ -655,7 +655,7 @@ enum PhoneChatLine {
                         }
                     }
                     .padding(.horizontal, 10).padding(.vertical, 8)
-                    .contentShape(.rect)
+                    .hitArea(room: .vertical(3)) // a 6 pt gap to the rows around it: 3 each way
                 }
                 .buttonStyle(.plain)
                 if expanded, let detail {
@@ -747,6 +747,7 @@ enum PhoneChatLine {
                                 .frame(width: 28, height: 28)
                                 .foregroundStyle(PhoneLook.ink)
                                 .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.control, style: .continuous))
+                                .hitArea(room: HitRoom(trailing: 4)) // 4 of the 8 pt gap to Send each
                         }
                         .accessibilityLabel("Stop the task")
                     }
@@ -755,6 +756,7 @@ enum PhoneChatLine {
                             .frame(width: 28, height: 28)
                             .foregroundStyle(PhoneLook.window)
                             .background(PhoneLook.ink, in: .rect(cornerRadius: Radius.control, style: .continuous))
+                            .hitArea(room: HitRoom(leading: stop == nil ? .infinity : 4))
                     }
                     .disabled(empty || busy)
                     .opacity(empty || busy ? 0.4 : 1)
