@@ -8,34 +8,34 @@ import SwiftUI
 /// the design's fixed sizes (LookA's type); the iPhone keeps them as text styles so they follow Dynamic Type.
 /// Left out for a later batch: the comment on a screenshot or a diff line.
 enum RL {
-    static let window = RGB(0x0B0E0D).color
-    static let card = RGB(0x111312).color
-    static let border = RGB(0x1E201F).color
-    static let inputBorder = RGB(0x242625).color
-    static let ink = RGB(0xEEEEEE).color
-    static let row = RGB(0xC4C4C4).color
-    static let secondary = RGB(0x999999).color
-    static let label = RGB(0x929292).color
-    static let header = RGB(0x8E8E8E).color
-    static let time = RGB(0x7B7B7B).color
-    static let muted = RGB(0x777777).color
+    static let window = LookA.Fixed.window
+    static let card = LookA.Fixed.card
+    static let border = LookA.Fixed.cardBorder
+    static let inputBorder = LookA.Fixed.inputBorder
+    static let ink = LookA.Fixed.ink
+    static let row = LookA.Fixed.row
+    static let secondary = LookA.Fixed.secondary
+    static let label = LookA.Fixed.label
+    static let header = LookA.Fixed.header
+    static let time = LookA.Fixed.time
+    static let muted = LookA.Fixed.muted
     static let sep = RGB(0x444746).color
-    static let done = RGB(0x00875A).color
-    static let failed = RGB(0xD63039).color
-    static let waiting = RGB(0xD4A72C).color
-    static let working = RGB(0x0098D6).color
+    static let done = LookA.Fixed.done
+    static let failed = LookA.Fixed.failed
+    static let waiting = LookA.Fixed.waiting
+    static let working = LookA.Fixed.working
     static let okInk = RGB(0x4ADE80).color
     static let badInk = RGB(0xF87171).color
     static let addInk = RGB(0x6EE7B7).color
     static let delInk = RGB(0xFCA5A5).color
     static let refusedInk = RGB(0xF4C2C4).color
     static let chip = RGB(0x171918).color
-    static let headRule = RGB(0x161817).color
+    static let headRule = LookA.Fixed.headerRule
     static let rowRule = RGB(0x191B1A).color
     static let fileBar = RGB(0x161817).color
     static let hunk = RGB(0x141817).color
     static let output = RGB(0x090B0A).color
-    static let buttonFill = RGB(0x1C1E1D).color
+    static let buttonFill = LookA.Fixed.input
     static let buttonBorder = RGB(0x353837).color
     /// Under the file list: Hecate does not tell the owner's edits during a task from the agent's.
     static let editsNote = "Edits you make in this project while a task runs are included here and aren't marked."
@@ -46,34 +46,9 @@ enum RL {
     static let r9: CGFloat = 9
     static let r10: CGFloat = 10
 
-    /// The design's size on the Mac; a text style of about that size on iPhone.
-    static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        #if os(macOS)
-            LookA.text(size, weight)
-        #else
-            Font.system(style(size), weight: weight)
-        #endif
-    }
-
-    static func mono(_ size: CGFloat) -> Font {
-        #if os(macOS)
-            LookA.mono(size)
-        #else
-            Font.system(style(size), design: .monospaced)
-        #endif
-    }
-
-    #if !os(macOS)
-        private static func style(_ size: CGFloat) -> Font.TextStyle {
-            switch size {
-            case 16...: .callout
-            case 14...: .subheadline
-            case 13...: .footnote
-            case 12...: .caption
-            default: .caption2
-            }
-        }
-    #endif
+    /// The design's size on the Mac; a text style of about that size on iPhone (LookA's type, on both platforms).
+    static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { LookA.text(size, weight) }
+    static func mono(_ size: CGFloat) -> Font { LookA.mono(size) }
 
     static func stateColor(_ state: String) -> Color {
         switch state {

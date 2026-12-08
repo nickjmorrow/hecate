@@ -6,27 +6,27 @@
     /// the Inbox for each note he hasn't said "Got it" to, and a Settings window (⌘,) with the switch for automatic
     /// reload and the last few notes.
     enum UpdatesLook {
-        static let card = RGB(0x111312).color
-        static let ink = RGB(0xEEEEEE).color
-        static let secondary = RGB(0x999999).color
-        static let cardBorder = RGB(0x242625).color
-        static let subtleBorder = RGB(0x1E201F).color
-        static let amber = RGB(0xD4A72C).color
+        static let card = LookA.Fixed.card
+        static let ink = LookA.Fixed.ink
+        static let secondary = LookA.Fixed.secondary
+        static let cardBorder = LookA.Fixed.inputBorder
+        static let subtleBorder = LookA.Fixed.cardBorder
+        static let amber = LookA.Fixed.waiting
         static let amberTitle = RGB(0xF3DFB0).color
         static let amberListTitle = RGB(0xF0D797).color
         static let amberLine = RGB(0xB8AA86).color
-        static let line = RGB(0xC4C4C4).color
-        static let time = RGB(0x7B7B7B).color
-        static let label = RGB(0x929292).color
-        static let button = RGB(0x1C1E1D).color
-        static let buttonBorder = RGB(0x3A3D3C).color
+        static let line = LookA.Fixed.row
+        static let time = LookA.Fixed.time
+        static let label = LookA.Fixed.label
+        static let button = LookA.Fixed.input
+        static let buttonBorder = LookA.Fixed.denyBorder
         static let shaBack = RGB(0x181A19).color
         static let kbd = RGB(0x171918).color
         static let divider = RGB(0x191B1A).color
         static let rowRule = RGB(0x1A1C1B).color
         static let switchOff = RGB(0x2B2E2D).color
         static let switchOffBorder = RGB(0x383B3A).color
-        static let switchOn = RGB(0x0098D6).color
+        static let switchOn = LookA.Fixed.working
         static let r4: CGFloat = 4
         static let r6: CGFloat = 6
         static let r10: CGFloat = 10
