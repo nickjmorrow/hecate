@@ -42,6 +42,45 @@
         #expect(ToolsText.rulesHelp(nil).contains("~/.claude"))
     }
 
+    private struct Refused: Error {}
+
+    /// Two quick changes, the first refused: the screen goes back to the list the hub last confirmed, and the second
+    /// (made on top of the refused one) is never sent.
+    @MainActor
+    @Test func aRefusedSaveRestoresTheLastConfirmedListAndDropsTheQueuedChange() async {
+        let confirmed = [ToolPick(name: "Atlas", mode: "ask")]
+        let sync = ToolPicksSync(picks: confirmed)
+        var sent: [[ToolPick]] = []
+        sync.send = { list in
+            sent.append(list)
+            throw Refused()
+        }
+        sync.change(ToolPicks.switched(sync.picks, "Orchard", on: true))
+        sync.change(ToolPicks.switched(sync.picks, "Notebook", on: true))
+        #expect(sync.picks.map(\.name) == ["Atlas", "Orchard", "Notebook"], "both show at once")
+        await sync.settled()
+        #expect(sent.count == 1, "the second was made on the refused one and is dropped")
+        #expect(sync.picks == confirmed)
+        #expect(sync.problem?.hasPrefix("Couldn't save") == true)
+    }
+
+    /// A save that succeeds becomes the confirmed list: a later refusal goes back to it, not to the start.
+    @MainActor
+    @Test func aRefusalGoesBackToTheListTheHubLastConfirmed() async {
+        let sync = ToolPicksSync(picks: [])
+        var calls = 0
+        sync.send = { list in
+            calls += 1
+            if calls == 2 { throw Refused() }
+            return list
+        }
+        sync.change([ToolPick(name: "Atlas", mode: "ask")])
+        await sync.settled()
+        sync.change([ToolPick(name: "Atlas", mode: "ask"), ToolPick(name: "Orchard", mode: "ask")])
+        await sync.settled()
+        #expect(sync.picks == [ToolPick(name: "Atlas", mode: "ask")])
+    }
+
     @MainActor
     @Test func renderToolsAndRules() throws {
         guard let dir = ProcessInfo.processInfo.environment["HECATE_RENDER_DIR"] else { return }
@@ -61,7 +100,7 @@
         let preview = try HubJSON.decoder.decode(OwnerSetupPreview.self, from: Data("""
         {"files":["CLAUDE.md","rules/style.md","skills/atlas/SKILL.md","skills/atlas/notes.md","skills/orchard/SKILL.md"],
          "skipped":[{"path":"rules/old.md","reason":"looks like it holds a secret"}],
-         "skills":["atlas","orchard","kiln","meridian","notebook","abacus","forge","tally","cache","recipe","voice","research"],"rules":0,"claudeMd":true}
+         "skills":["atlas","orchard"],"rules":1,"claudeMd":true}
         """.utf8))
         let settings = fxStore(board: try fixtureBoard(), inbox: [])
         settings.ownerSetupPreview = preview

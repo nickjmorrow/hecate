@@ -43,8 +43,10 @@
             try await send(request("GET", "/v1/projects/\(id)/tools"), as: ProjectToolsReply.self).tools.filter(\.available).map { ToolPick(name: $0.name, mode: $0.mode) }
         }
 
-        func setToolPicks(project id: String, _ picks: [ToolPick]) async throws {
-            _ = try await send(request("PUT", "/v1/projects/\(id)/tools", body: ["tools": picks.map { ["name": $0.name, "mode": $0.mode] }]), as: ProjectToolsReply.self)
+        /// Sends the list; the reply is the list the hub now holds (only servers still in his setup).
+        func setToolPicks(project id: String, _ picks: [ToolPick]) async throws -> [ToolPick] {
+            let reply = try await send(request("PUT", "/v1/projects/\(id)/tools", body: ["tools": picks.map { ["name": $0.name, "mode": $0.mode] }]), as: ProjectToolsReply.self)
+            return reply.tools.filter(\.available).map { ToolPick(name: $0.name, mode: $0.mode) }
         }
     }
 
@@ -86,6 +88,57 @@
         }
     }
 
+    /// The list on screen and its saving. A change shows at once; sends go one after another. The hub's reply to each is the
+    /// confirmed list. When one is refused the screen goes back to the last confirmed list and the changes queued behind it
+    /// are dropped (they were made on top of the refused one).
+    @MainActor @Observable
+    final class ToolPicksSync {
+        private(set) var picks: [ToolPick]
+        private(set) var problem: String?
+        private var confirmed: [ToolPick]
+        private var generation = 0
+        private var tail: Task<Void, Never>?
+        /// Sends a whole list and returns the list the hub holds; nil with no hub to ask.
+        var send: (([ToolPick]) async throws -> [ToolPick])?
+
+        init(picks: [ToolPick]) {
+            self.picks = picks
+            confirmed = picks
+        }
+
+        /// A list read from the hub: shown and taken as confirmed.
+        func load(_ list: [ToolPick]) {
+            picks = list
+            confirmed = list
+            problem = nil
+        }
+
+        func fail(_ message: String) { problem = message }
+
+        func change(_ next: [ToolPick]) {
+            picks = next
+            problem = nil
+            guard let send else { return }
+            let mine = generation
+            let before = tail
+            tail = Task {
+                await before?.value
+                guard mine == generation else { return }
+                do {
+                    confirmed = try await send(next)
+                    if mine == generation, picks == next { picks = confirmed }
+                } catch {
+                    generation += 1
+                    picks = confirmed
+                    problem = "Couldn't save: \(error.localizedDescription)"
+                }
+            }
+        }
+
+        /// Waits for the sends in flight (tests).
+        func settled() async { await tail?.value }
+    }
+
     /// Servers and choices to show without asking the hub (the render tests').
     struct ToolsPreset {
         var servers: [McpServer]
@@ -98,14 +151,14 @@
         @Environment(HubStore.self) private var store
         let projectId: String
         @State private var servers: [McpServer]?
-        @State private var picks: [ToolPick]
-        @State private var problem: String?
-        @State private var writing: Task<Void, Never>?
+        @State private var sync: ToolPicksSync
+        private var picks: [ToolPick] { sync.picks }
+        private var problem: String? { sync.problem }
 
         init(projectId: String, preset: ToolsPreset? = nil) {
             self.projectId = projectId
             _servers = State(initialValue: preset?.servers)
-            _picks = State(initialValue: preset?.picks ?? [])
+            _sync = State(initialValue: ToolPicksSync(picks: preset?.picks ?? []))
         }
 
         var body: some View {
@@ -117,7 +170,7 @@
                         } else {
                             VStack(spacing: 0) {
                                 ForEach(Array(servers.enumerated()), id: \.element.id) { i, server in
-                                    if i > 0 { Rectangle().fill(RL.rowRule).frame(height: 1) }
+                                    if i > 0 { Rectangle().fill(UpdatesLook.rowRule).frame(height: 1) }
                                     row(server)
                                 }
                             }
@@ -148,8 +201,8 @@
                     // The hub has no icon for a server: one neutral glyph for all.
                     FeatherIcon(name: .board, size: 14).foregroundStyle(RL.row)
                         .frame(width: 28, height: 28)
-                        .background(RGB(0x191C1B).color, in: RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(RGB(0x2A2D2C).color))
+                        .background(RGB(0x191C1B).color, in: RoundedRectangle(cornerRadius: RL.r7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: RL.r7, style: .continuous).strokeBorder(RGB(0x2A2D2C).color))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(server.name).lookAText(14, .medium, line: 19).foregroundStyle(RL.ink).lineLimit(1)
                         Text(ToolsText.kind(server.type)).lookAText(12, line: 16).foregroundStyle(RL.muted)
@@ -193,28 +246,19 @@
                 async let chosen = client.toolPicks(project: projectId)
                 let (a, c) = try await (all, chosen)
                 servers = a
-                picks = c.filter { p in a.contains { $0.name == p.name } }
-                problem = nil
+                sync.load(c.filter { p in a.contains { $0.name == p.name } })
             } catch {
-                problem = "Couldn't read your tools: \(error.localizedDescription)"
+                sync.fail("Couldn't read your tools: \(error.localizedDescription)")
             }
         }
 
-        /// Shows the change at once and sends the whole list, after any send still going; a refusal puts the list back.
+        /// Shows the change at once and sends it (see ToolPicksSync); a refusal puts back the list the hub last confirmed.
         private func change(_ next: [ToolPick]) {
-            let was = picks
-            picks = next
-            problem = nil
-            guard let client = store.client else { return }
-            let project = projectId
-            let before = writing
-            writing = Task {
-                await before?.value
-                do { try await client.setToolPicks(project: project, next) } catch {
-                    picks = was
-                    problem = "Couldn't save: \(error.localizedDescription)"
-                }
+            if let client = store.client {
+                let project = projectId
+                sync.send = { try await client.setToolPicks(project: project, $0) }
             }
+            sync.change(next)
         }
     }
 #endif
