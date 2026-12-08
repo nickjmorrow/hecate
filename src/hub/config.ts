@@ -110,6 +110,7 @@ export interface Config {
    * own copy of it: build chats per project, ask chats across all projects, and tasks running across all projects.
    */
   chatsPerProject: number;
+  // askChats and maxConcurrent are held when the hub hands out a task (claimTask), never when a chat is made: by design.
   askChats: number;
   maxConcurrent: number;
 }

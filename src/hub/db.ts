@@ -6,7 +6,8 @@ import type { UpdateNote } from "./updates.ts";
 import { DEFAULTS, type ChatLimits } from "./config.ts";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, existsSync, openSync, statSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, linkSync, openSync, readdirSync, renameSync, unlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
   CHAT_ENDS,
   CHAT_KINDS,
@@ -473,6 +474,44 @@ function toChat(r: Row): ProjectChat {
   };
 }
 
+/**
+ * Whether a copy of the database opens, passes SQLite's quick check and holds the tasks it was taken for (an empty
+ * file opens as an empty database). `beforeChats`: and was taken before the chats migration added its column.
+ */
+function wholeCopy(path: string, beforeChats = false): boolean {
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    const check = db.prepare("PRAGMA quick_check").all() as Row[];
+    if (check.length !== 1 || Object.values(check[0])[0] !== "ok") return false;
+    const tasks = db.prepare("PRAGMA table_info(tasks)").all() as Row[];
+    return tasks.length > 0 && !(beforeChats && tasks.some((c) => c.name === "chat_id"));
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
+/** Temporary copies left by a start that was killed mid-copy: removed once the process that made each is gone. */
+function removeDeadTemps(copy: string): void {
+  const prefix = `${basename(copy)}.tmp-`;
+  for (const name of readdirSync(dirname(copy))) {
+    if (!name.startsWith(prefix)) continue;
+    const pid = Number(name.slice(prefix.length).split("-")[0]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    try {
+      process.kill(pid, 0);
+      continue; // still running: perhaps another start copying right now
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ESRCH") continue;
+    }
+    try {
+      unlinkSync(join(dirname(copy), name));
+    } catch {} // another start removed it first
+  }
+}
+
 export class Store {
   readonly db: DatabaseSync;
   /** Called (not awaited) with each inbox item as it opens; phone push listens here. */
@@ -492,27 +531,46 @@ export class Store {
 
   /**
    * Chats change how every task is read, so before their migration first meets a database with his data in it, the
-   * hub keeps a copy of it as it was, next to it and readable by him only. Made once: a copy already there is the
-   * earlier one and is kept.
+   * hub keeps a copy of it as it was, next to it and readable by him only. The copy is written under a temporary name
+   * and only then given its own, so a start killed mid-copy (the supervisor allows 30 s) never leaves a half copy under
+   * that name. A copy already there is kept if it reads as a whole database; one that doesn't is moved aside, never
+   * deleted, and taken again.
    */
   private copyBeforeChats(file: string): void {
     if (file === ":memory:" || file.startsWith("file:")) return;
     const tasks = this.db.prepare("PRAGMA table_info(tasks)").all() as Row[];
     if (!tasks.length || tasks.some((c) => c.name === "chat_id")) return;
     const copy = `${file}.before-chats`;
-    // An empty one is what a start that stopped between making the file and filling it left.
-    if (existsSync(copy) && statSync(copy).size > 0) return;
-    // Made private first, then filled: the copy is never readable by others, even for a moment.
-    if (!existsSync(copy)) closeSync(openSync(copy, "wx", 0o600));
-    chmodSync(copy, 0o600);
-    try {
-      this.db.prepare("VACUUM INTO ?").run(copy);
-    } catch (e) {
-      unlinkSync(copy);
-      throw e;
+    removeDeadTemps(copy);
+    if (existsSync(copy)) {
+      if (wholeCopy(copy)) {
+        chmodSync(copy, 0o600);
+        return;
+      }
+      const aside = `${copy}.bad-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+      renameSync(copy, aside);
+      chmodSync(aside, 0o600);
+      console.error(`db: the copy at ${copy} did not read as a whole database; moved it to ${aside} and taking a new one`);
     }
-    chmodSync(copy, 0o600);
-    console.log(`db: before adding chats, copied the database to ${copy}`);
+    // Made private first, then filled: the copy is never readable by others, even for a moment.
+    const temp = `${copy}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+    closeSync(openSync(temp, "wx", 0o600));
+    try {
+      this.db.prepare("VACUUM INTO ?").run(temp);
+      chmodSync(temp, 0o600);
+      // Another start may have migrated between the look above and the copy: then its copy is the one from before.
+      if (!wholeCopy(temp, true)) return;
+      // A link never replaces: when two starts race, the first whole copy keeps the name and the second is dropped.
+      try {
+        linkSync(temp, copy);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        return;
+      }
+      console.log(`db: before adding chats, copied the database to ${copy}`);
+    } finally {
+      unlinkSync(temp); // only ever this start's own temporary file; the copy itself is never removed
+    }
   }
 
   /**

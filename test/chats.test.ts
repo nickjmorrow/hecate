@@ -3,13 +3,15 @@
 // beside each other within the limits. Made-up projects only, in stand-in folders.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/hub/db.ts";
 import { board } from "../src/hub/board.ts";
-import { DEFAULTS } from "../src/hub/config.ts";
+import { DEFAULTS, loadConfig } from "../src/hub/config.ts";
 import { TASK_ENDS } from "../src/shared/types.ts";
 import { startHub } from "./helpers.ts";
 
@@ -213,6 +215,121 @@ test("main's code still works on the migrated database (the supervisor can go ba
       store.close();
     }
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** An old database in a folder of its own, and what a start leaves beside it. */
+function oldInFolder() {
+  const dir = mkdtempSync(join(tmpdir(), "hecate-copy-"));
+  const file = join(dir, "hub.sqlite");
+  oldDatabase(file);
+  const copy = `${file}.before-chats`;
+  const beside = () => readdirSync(dir).filter((n) => n.startsWith("hub.sqlite.before-chats")).sort();
+  return { dir, file, copy, beside, close: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test("a copy already there that isn't a whole database is moved aside, not deleted, and taken again", () => {
+  const o = oldInFolder();
+  try {
+    const before = snapshot(o.file);
+    writeFileSync(o.copy, "not a database, cut off mid-write", { mode: 0o644 });
+    const errors: string[] = [];
+    const was = console.error;
+    console.error = (...a: unknown[]) => void errors.push(a.join(" "));
+    try {
+      withLog(() => new Store(o.file)).out.close();
+    } finally {
+      console.error = was;
+    }
+    const names = o.beside();
+    const bad = names.filter((n) => n.includes(".bad-"));
+    assert.equal(bad.length, 1);
+    assert.equal(readFileSync(join(o.dir, bad[0]), "utf8"), "not a database, cut off mid-write");
+    assert.equal(statSync(join(o.dir, bad[0])).mode & 0o777, 0o600);
+    assert.equal(statSync(o.copy).mode & 0o777, 0o600);
+    assert.deepEqual(snapshot(o.copy), before);
+    assert.equal(names.filter((n) => n.includes(".tmp-")).length, 0);
+    assert.match(errors.join("\n"), /moved it to/);
+  } finally {
+    o.close();
+  }
+});
+
+test("a whole copy already there is kept as it is and made private (0644 becomes 0600)", () => {
+  const o = oldInFolder();
+  try {
+    const source = new DatabaseSync(o.file);
+    source.prepare("VACUUM INTO ?").run(o.copy);
+    source.close();
+    chmodSync(o.copy, 0o644);
+    const bytes = readFileSync(o.copy);
+    const { lines } = withLog(() => new Store(o.file).close());
+    assert.equal(statSync(o.copy).mode & 0o777, 0o600);
+    assert.deepEqual(readFileSync(o.copy), bytes);
+    assert.equal(lines.length, 0);
+    assert.deepEqual(o.beside(), ["hub.sqlite.before-chats"]);
+  } finally {
+    o.close();
+  }
+});
+
+test("a temporary copy left by a killed start doesn't block the next one and is cleared away", () => {
+  const o = oldInFolder();
+  try {
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
+    writeFileSync(`${o.copy}.tmp-${dead}-0000abcd`, "half a copy", { mode: 0o600 });
+    withLog(() => new Store(o.file)).out.close();
+    assert.deepEqual(o.beside(), ["hub.sqlite.before-chats"]);
+    assert.equal(statSync(o.copy).mode & 0o777, 0o600);
+    assert.equal(snapshot(o.copy).tasks.length, 11);
+  } finally {
+    o.close();
+  }
+});
+
+test("starts racing on one database leave exactly one whole copy from before chats", async () => {
+  const o = oldInFolder();
+  try {
+    const before = snapshot(o.file);
+    const db = pathToFileURL(join(import.meta.dirname, "../src/hub/db.ts")).href;
+    const start = () =>
+      new Promise<number>((done) => {
+        const p = spawn(process.execPath, ["--input-type=module", "-e", "const { Store } = await import(process.env.DB_MODULE); new Store(process.env.DB_FILE).close();"], {
+          env: { ...process.env, DB_MODULE: db, DB_FILE: o.file },
+          stdio: "ignore",
+        });
+        p.on("exit", (code) => done(code ?? 1));
+      });
+    assert.deepEqual(await Promise.all([start(), start(), start(), start()]), [0, 0, 0, 0]);
+    assert.deepEqual(o.beside(), ["hub.sqlite.before-chats"]);
+    assert.equal(statSync(o.copy).mode & 0o777, 0o600);
+    assert.deepEqual(snapshot(o.copy), before);
+    assert.equal(new DatabaseSync(o.file).prepare("SELECT COUNT(*) AS n FROM tasks WHERE chat_id IS NULL").get()!.n, 0);
+  } finally {
+    o.close();
+  }
+});
+
+test("chat limits in config.json are checked: 0, a negative, a fraction or a word is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hecate-config-"));
+  const was = process.env.HECATE_HOME;
+  process.env.HECATE_HOME = dir;
+  try {
+    const write = (v: unknown) => writeFileSync(join(dir, "config.json"), JSON.stringify(v));
+    write({});
+    assert.deepEqual([loadConfig().chatsPerProject, loadConfig().askChats, loadConfig().maxConcurrent], [5, 3, 8]);
+    for (const key of ["chatsPerProject", "askChats", "maxConcurrent"]) {
+      write({ [key]: 2 });
+      assert.equal(loadConfig()[key as "askChats"], 2);
+      for (const bad of [0, -1, 2.5, "five"]) {
+        write({ [key]: bad });
+        assert.throws(() => loadConfig(), new RegExp(`${key} must be a whole number, 1 or more`), `${key}: ${bad}`);
+      }
+    }
+  } finally {
+    if (was === undefined) delete process.env.HECATE_HOME;
+    else process.env.HECATE_HOME = was;
     rmSync(dir, { recursive: true, force: true });
   }
 });
