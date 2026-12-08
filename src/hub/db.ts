@@ -3,11 +3,20 @@
 // cannot be built from bad data.
 import type { ModelEntry } from "../shared/models.ts";
 import type { UpdateNote } from "./updates.ts";
+import { DEFAULTS, type ChatLimits } from "./config.ts";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { chmodSync, closeSync, existsSync, linkSync, openSync, readdirSync, renameSync, unlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import {
+  CHAT_ENDS,
+  CHAT_KINDS,
+  CHAT_STATES,
   EVENT_KINDS,
   TASK_ENDS,
+  type ChatKind,
+  type ChatState,
+  type ProjectChat,
   type EventKind,
   type HubEvent,
   type InboxItem,
@@ -25,6 +34,11 @@ export const MAX_INTERRUPTS = 3;
 
 const kinds = EVENT_KINDS.map((k) => `'${k}'`).join(",");
 const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
+const chatKinds = CHAT_KINDS.map((k) => `'${k}'`).join(",");
+const chatStates = CHAT_STATES.map((k) => `'${k}'`).join(",");
+const chatEnds = CHAT_ENDS.map((k) => `'${k}'`).join(",");
+/** The project's first chat: its conversation from before chats, in his own folder. */
+export const MAIN_CHAT = "Main";
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -72,8 +86,36 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- The model chosen for it: 'auto' (picked from the work when it runs) or a model id.
   model TEXT NOT NULL DEFAULT 'auto',
   -- A turn of one of his Claude Code chats (its session id): it resumes that chat instead of starting a session.
-  chat TEXT
+  chat TEXT,
+  -- The project chat this run is a turn of. Null only where an older hub wrote the task; the next start links it.
+  chat_id TEXT REFERENCES chats(id)
 );
+
+-- A project's chats; each task is a turn of one. A chat in place works in his own folder, as every task did before
+-- chats, and is alone in its project. One with a folder of its own (in_place = 0) may run beside others, within the
+-- limits in config.ts. The project's first chat, "Main", is its conversation from before chats.
+CREATE TABLE IF NOT EXISTS chats (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  kind TEXT NOT NULL CHECK (kind IN (${chatKinds})),
+  title TEXT NOT NULL CHECK (length(title) > 0),
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN (${chatStates})),
+  branch TEXT,
+  work_dir TEXT CHECK (work_dir IS NULL OR work_dir GLOB '/*'),
+  in_place INTEGER NOT NULL DEFAULT 1 CHECK (in_place IN (0,1)),
+  model TEXT NOT NULL DEFAULT 'auto',
+  started_by TEXT NOT NULL DEFAULT 'owner' CHECK (started_by IN ('owner','orchestrator')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  last_active_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  owns TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(owns) AND json_type(owns) = 'array'),
+  -- His folder is the place of a chat in place; a folder chat is one of his Claude Code chats, so always in place.
+  CHECK (in_place = 0 OR work_dir IS NULL),
+  CHECK (kind != 'folder' OR in_place = 1)
+);
+-- One Main per project: two hubs starting at once can't both make it.
+CREATE UNIQUE INDEX IF NOT EXISTS chats_one_main ON chats(project_id) WHERE kind = 'build' AND in_place = 1;
+CREATE INDEX IF NOT EXISTS chats_by_project ON chats(project_id, last_active_at);
+CREATE INDEX IF NOT EXISTS tasks_by_chat ON tasks(chat_id);
 
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -410,7 +452,64 @@ function toTask(r: Row): Task {
     state: r.state == null ? null : JSON.parse(String(r.state)),
     model: String(r.model ?? "auto"),
     chat: s(r.chat),
+    chatId: s(r.chat_id),
   };
+}
+
+function toChat(r: Row): ProjectChat {
+  return {
+    id: String(r.id),
+    projectId: String(r.project_id),
+    kind: r.kind as ChatKind,
+    title: String(r.title),
+    state: r.state as ChatState,
+    branch: s(r.branch),
+    workDir: s(r.work_dir),
+    inPlace: Number(r.in_place) === 1,
+    model: String(r.model),
+    startedBy: r.started_by === "orchestrator" ? "orchestrator" : "owner",
+    createdAt: String(r.created_at),
+    lastActiveAt: String(r.last_active_at),
+    owns: JSON.parse(String(r.owns)),
+  };
+}
+
+/**
+ * Whether a copy of the database opens, passes SQLite's quick check and holds the tasks it was taken for (an empty
+ * file opens as an empty database). `beforeChats`: and was taken before the chats migration added its column.
+ */
+function wholeCopy(path: string, beforeChats = false): boolean {
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    const check = db.prepare("PRAGMA quick_check").all() as Row[];
+    if (check.length !== 1 || Object.values(check[0])[0] !== "ok") return false;
+    const tasks = db.prepare("PRAGMA table_info(tasks)").all() as Row[];
+    return tasks.length > 0 && !(beforeChats && tasks.some((c) => c.name === "chat_id"));
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
+/** Temporary copies left by a start that was killed mid-copy: removed once the process that made each is gone. */
+function removeDeadTemps(copy: string): void {
+  const prefix = `${basename(copy)}.tmp-`;
+  for (const name of readdirSync(dirname(copy))) {
+    if (!name.startsWith(prefix)) continue;
+    const pid = Number(name.slice(prefix.length).split("-")[0]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    try {
+      process.kill(pid, 0);
+      continue; // still running: perhaps another start copying right now
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ESRCH") continue;
+    }
+    try {
+      unlinkSync(join(dirname(copy), name));
+    } catch {} // another start removed it first
+  }
 }
 
 export class Store {
@@ -424,8 +523,90 @@ export class Store {
   constructor(file: string) {
     // Wait up to 5 s for another connection's write lock (a second hub during a reload) instead of failing at once.
     this.db = new DatabaseSync(file, { timeout: 5000 });
+    this.copyBeforeChats(file);
     this.migrate();
     this.db.exec(SCHEMA);
+    this.migrateChats();
+  }
+
+  /**
+   * Chats change how every task is read, so before their migration first meets a database with his data in it, the
+   * hub keeps a copy of it as it was, next to it and readable by him only. The copy is written under a temporary name
+   * and only then given its own, so a start killed mid-copy (the supervisor allows 30 s) never leaves a half copy under
+   * that name. A copy already there is kept if it reads as a whole database; one that doesn't is moved aside, never
+   * deleted, and taken again.
+   */
+  private copyBeforeChats(file: string): void {
+    if (file === ":memory:" || file.startsWith("file:")) return;
+    const tasks = this.db.prepare("PRAGMA table_info(tasks)").all() as Row[];
+    if (!tasks.length || tasks.some((c) => c.name === "chat_id")) return;
+    const copy = `${file}.before-chats`;
+    removeDeadTemps(copy);
+    if (existsSync(copy)) {
+      if (wholeCopy(copy)) {
+        chmodSync(copy, 0o600);
+        return;
+      }
+      const aside = `${copy}.bad-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+      renameSync(copy, aside);
+      chmodSync(aside, 0o600);
+      console.error(`db: the copy at ${copy} did not read as a whole database; moved it to ${aside} and taking a new one`);
+    }
+    // Made private first, then filled: the copy is never readable by others, even for a moment.
+    const temp = `${copy}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+    closeSync(openSync(temp, "wx", 0o600));
+    try {
+      this.db.prepare("VACUUM INTO ?").run(temp);
+      chmodSync(temp, 0o600);
+      // Another start may have migrated between the look above and the copy: then its copy is the one from before.
+      if (!wholeCopy(temp, true)) return;
+      // A link never replaces: when two starts race, the first whole copy keeps the name and the second is dropped.
+      try {
+        linkSync(temp, copy);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        return;
+      }
+      console.log(`db: before adding chats, copied the database to ${copy}`);
+    } finally {
+      unlinkSync(temp); // only ever this start's own temporary file; the copy itself is never removed
+    }
+  }
+
+  /**
+   * Each project's conversation from before chats becomes its first chat, Main, in his own folder; every task with no
+   * chat joins its project's Main. Only adds rows and fills empty links, so it runs on every start: it also picks up
+   * tasks an older hub wrote after going back a version, and a second run finds nothing to do.
+   */
+  private migrateChats(): void {
+    this.tx(() => {
+      const missing = this.db
+        .prepare(
+          `SELECT p.id, p.model FROM projects p
+           WHERE (EXISTS (SELECT 1 FROM tasks t WHERE t.project_id = p.id) OR EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id))
+             AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.project_id = p.id AND c.kind = 'build' AND c.in_place = 1)`,
+        )
+        .all() as Row[];
+      for (const p of missing) this.insertMain(String(p.id), String(p.model ?? "auto"));
+      this.db
+        .prepare(
+          `UPDATE tasks SET chat_id = (SELECT c.id FROM chats c WHERE c.project_id = tasks.project_id AND c.kind = 'build' AND c.in_place = 1)
+           WHERE chat_id IS NULL`,
+        )
+        .run();
+    });
+  }
+
+  /** Main, dated from the project's first and last events (its history), else now. */
+  private insertMain(projectId: string, model: string): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO chats (id, project_id, kind, title, in_place, model, started_by, created_at, last_active_at)
+         VALUES (?, ?, 'build', ?, 1, ?, 'owner',
+           COALESCE((SELECT MIN(at) FROM events WHERE project_id = ?), strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+           COALESCE((SELECT MAX(at) FROM events WHERE project_id = ?), strftime('%Y-%m-%dT%H:%M:%fZ','now')))`,
+      )
+      .run(randomUUID(), projectId, MAIN_CHAT, model, projectId, projectId);
   }
 
   /** Brings a database made by an earlier version up to this schema. */
@@ -500,6 +681,14 @@ export class Store {
     if (seenCols.length && !seenCols.some((c) => c.name === "written")) this.db.exec("ALTER TABLE chat_seen ADD COLUMN written INTEGER");
     if (tasks.length && !tasks.some((c) => c.name === "chat")) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN chat TEXT");
+    }
+    // Nullable, so an older hub (after going back a version) still writes tasks; their links are filled on the next start.
+    if (tasks.length && !tasks.some((c) => c.name === "chat_id")) {
+      try {
+        this.db.exec("ALTER TABLE tasks ADD COLUMN chat_id TEXT REFERENCES chats(id)");
+      } catch (e) {
+        if (!/duplicate column/i.test(String(e instanceof Error ? e.message : e))) throw e;
+      }
     }
     const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];
     if (projects.length && !projects.some((c) => c.name === "model")) {
@@ -771,6 +960,7 @@ export class Store {
     const r = this.db
       .prepare("INSERT INTO events (project_id, task_id, session_id, kind, data) VALUES (?, ?, ?, ?, ?) RETURNING *")
       .get(e.projectId, e.taskId ?? null, e.sessionId ?? null, e.kind, JSON.stringify(e.data ?? {})) as Row;
+    if (e.taskId) this.db.prepare("UPDATE chats SET last_active_at = ? WHERE id = (SELECT chat_id FROM tasks WHERE id = ?)").run(String(r.at), e.taskId);
     return toEvent(r);
   }
 
@@ -808,13 +998,15 @@ export class Store {
 
   /** `fromMessages`: the brief is messages he already typed, which the conversation shows once already. */
   /** `model`: the choice for this task; left out, it takes the project's default. */
-  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean; model?: string; chat?: string | null; schedule?: string }): Task {
+  /** `chatId`: the chat it is a turn of; left out, the project's Main (made if it has none), so every caller from before chats is unchanged. */
+  addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean; model?: string; chat?: string | null; schedule?: string; chatId?: string | null }): Task {
     return this.tx(() => {
       const id = randomUUID();
       const model = t.model ?? this.project(t.projectId)?.model ?? "auto";
+      const chatId = t.chatId ? this.openChatOf(t.projectId, t.chatId).id : this.mainChat(t.projectId).id;
       this.db
-        .prepare("INSERT INTO tasks (id, project_id, goal_id, brief, spec, model, chat) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .run(id, t.projectId, t.goalId ?? null, t.brief, t.spec ? JSON.stringify(t.spec) : null, model, t.chat ?? null);
+        .prepare("INSERT INTO tasks (id, project_id, goal_id, brief, spec, model, chat, chat_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, t.projectId, t.goalId ?? null, t.brief, t.spec ? JSON.stringify(t.spec) : null, model, t.chat ?? null, chatId);
       const data = { brief: t.brief, goalId: t.goalId ?? null, ...(t.spec ? { spec: true } : {}), ...(t.fromMessages ? { fromMessages: true } : {}), ...(t.chat ? { chat: t.chat } : {}), ...(t.schedule ? { schedule: t.schedule } : {}) };
       this.addEvent({ projectId: t.projectId, taskId: id, kind: "task_queued", data });
       return this.task(id)!;
@@ -827,27 +1019,117 @@ export class Store {
   }
 
   /**
-   * Hands the oldest unclaimed task to the runner, one per project at a time. A task waiting for his answer is not
-   * handed out until every item it asked is settled, and until then it keeps its project's place (no other task
-   * of that project starts, so two never work on the same files).
+   * Hands the oldest unclaimed task to the runner. A task waiting for his answer is not handed out until every item it
+   * asked is settled; until then it keeps its chat's place but not a runner's (limits.maxConcurrent counts running
+   * tasks only). A task in his own folder (an in-place chat, or no chat yet) runs alone in its project, so two never
+   * work on the same files. Chats with a folder of their own may run beside each other, one task per chat, at most
+   * limits.chatsPerProject build and artifact chats per project and limits.askChats ask chats in all.
    */
-  claimTask(): Task | null {
+  claimTask(limits: ChatLimits = DEFAULTS): Task | null {
     return this.tx(() => {
+      // o holds its chat: it has run (or is running) and has not ended.
+      const holding = (o: string) =>
+        `(${o}.claimed_at IS NOT NULL OR ${o}.state IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = ${o}.id AND e.kind IN (${ends}))`;
+      const inPlace = (o: string) => `NOT EXISTS (SELECT 1 FROM chats k WHERE k.id = ${o}.chat_id AND k.in_place = 0)`;
+      const chatsHeld = (where: string) =>
+        `(SELECT COUNT(DISTINCT o.chat_id) FROM tasks o JOIN chats k ON k.id = o.chat_id WHERE ${where} AND ${holding("o")})`;
       const r = this.db
         .prepare(
-          `SELECT * FROM tasks t WHERE claimed_at IS NULL AND stop_requested = 0
+          `SELECT t.* FROM tasks t LEFT JOIN chats c ON c.id = t.chat_id WHERE t.claimed_at IS NULL AND t.stop_requested = 0
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))
              AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.task_id = t.id AND i.status = 'open')
-             AND NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND o.id != t.id
-               AND (o.claimed_at IS NOT NULL OR o.state IS NOT NULL)
-               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN (${ends})))
-           ORDER BY created_at, rowid LIMIT 1`,
+             AND (SELECT COUNT(*) FROM tasks o WHERE o.claimed_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN (${ends}))) < :running
+             AND (c.kind IS NOT 'ask' OR ${chatsHeld("k.kind = 'ask' AND o.chat_id != t.chat_id")} < :asks)
+             AND CASE WHEN COALESCE(c.in_place, 1) = 1
+               THEN NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND o.id != t.id AND ${holding("o")})
+               ELSE NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND ${inPlace("o")} AND ${holding("o")})
+                 AND NOT EXISTS (SELECT 1 FROM tasks o WHERE o.chat_id = t.chat_id AND o.id != t.id AND ${holding("o")})
+                 AND (c.kind NOT IN ('build','artifact')
+                   OR ${chatsHeld("o.project_id = t.project_id AND k.in_place = 0 AND k.kind IN ('build','artifact') AND o.chat_id != t.chat_id")} < :perProject)
+             END
+           ORDER BY t.created_at, t.rowid LIMIT 1`,
         )
-        .get() as Row | undefined;
+        .get({ running: limits.maxConcurrent, asks: limits.askChats, perProject: limits.chatsPerProject }) as Row | undefined;
       if (!r) return null;
       this.db.prepare("UPDATE tasks SET claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(String(r.id));
       this.addEvent({ projectId: String(r.project_id), taskId: String(r.id), kind: "task_claimed" });
       return this.task(String(r.id));
+    });
+  }
+
+  // Chats
+
+  /** The project's Main chat (in his own folder), made if it has none yet. */
+  mainChat(projectId: string): ProjectChat {
+    return this.tx(() => {
+      const find = () => this.db.prepare("SELECT * FROM chats WHERE project_id = ? AND kind = 'build' AND in_place = 1").get(projectId) as Row | undefined;
+      const found = find();
+      if (found) return toChat(found);
+      this.insertMain(projectId, this.project(projectId)?.model ?? "auto");
+      return toChat(find()!);
+    });
+  }
+
+  chat(id: string): ProjectChat | null {
+    const r = this.db.prepare("SELECT * FROM chats WHERE id = ?").get(id) as Row | undefined;
+    return r ? toChat(r) : null;
+  }
+
+  /** For a task that follows another (a retry, his late messages): the same chat while it is open, else null (Main). */
+  chatStillOpen(chatId: string | null): string | null {
+    const c = chatId ? this.chat(chatId) : null;
+    return c && !CHAT_ENDS.includes(c.state) ? c.id : null;
+  }
+
+  /** A chat of this project that can still take a turn. */
+  private openChatOf(projectId: string, chatId: string): ProjectChat {
+    const c = this.chat(chatId);
+    if (!c || c.projectId !== projectId) throw new HttpError(404, "no such chat in this project");
+    if (CHAT_ENDS.includes(c.state)) throw new HttpError(409, `the chat is ${c.state}`);
+    return c;
+  }
+
+  /**
+   * A new chat. Main is made by mainChat, never here. Refused past the limits: limits.chatsPerProject open build and
+   * artifact chats with folders of their own per project, and one open folder chat per project. Ask chats are limited
+   * when they run (claimTask), not here.
+   */
+  addChat(
+    x: { projectId: string; kind: ChatKind; title: string; inPlace: boolean; workDir?: string | null; branch?: string | null; model?: string; startedBy?: "owner" | "orchestrator"; owns?: string[] },
+    limits: ChatLimits = DEFAULTS,
+  ): ProjectChat {
+    return this.tx(() => {
+      if (!this.project(x.projectId)) throw new HttpError(404, "no such project");
+      if (x.kind === "build" && x.inPlace) throw new HttpError(409, "a project's chat in its own folder is its Main");
+      const open = (where: string) =>
+        Number((this.db.prepare(`SELECT COUNT(*) AS n FROM chats WHERE project_id = ? AND state NOT IN (${chatEnds}) AND ${where}`).get(x.projectId) as Row).n);
+      if ((x.kind === "build" || x.kind === "artifact") && !x.inPlace && open("in_place = 0 AND kind IN ('build','artifact')") >= limits.chatsPerProject) {
+        throw new HttpError(409, `${limits.chatsPerProject} build chats are open in this project: wait for one to land or close`);
+      }
+      if (x.kind === "folder" && open("kind = 'folder'") >= 1) throw new HttpError(409, "a folder chat is already open in this project");
+      const id = randomUUID();
+      this.db
+        .prepare("INSERT INTO chats (id, project_id, kind, title, in_place, work_dir, branch, model, started_by, owns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, x.projectId, x.kind, x.title, x.inPlace ? 1 : 0, x.workDir ?? null, x.branch ?? null, x.model ?? this.project(x.projectId)!.model, x.startedBy ?? "owner", JSON.stringify(x.owns ?? []));
+      return this.chat(id)!;
+    });
+  }
+
+  /** A project's chats, the most recently active first, each with its newest task that has not ended. */
+  projectChats(projectId: string): (ProjectChat & { openTask: { id: string; brief: string; running: boolean; waitingForOwner: boolean } | null })[] {
+    const rows = this.db.prepare("SELECT * FROM chats WHERE project_id = ? ORDER BY last_active_at DESC, rowid DESC").all(projectId) as Row[];
+    const open = this.db.prepare(
+      `SELECT * FROM tasks t WHERE chat_id = ? AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    );
+    return rows.map((r) => {
+      const t = open.get(String(r.id)) as Row | undefined;
+      const task = t ? toTask(t) : null;
+      return {
+        ...toChat(r),
+        openTask: task ? { id: task.id, brief: task.brief.split("\n")[0].slice(0, 200), running: task.claimedAt !== null, waitingForOwner: !!task.state?.park } : null,
+      };
     });
   }
 
@@ -921,7 +1203,7 @@ export class Store {
       if (ended.kind === "task_stopped") this.addEvent({ projectId: task.projectId, taskId, kind: "message_unsent", data: { text: late.join("\n\n") } });
       // Typed into one of his chats: the next turn of the same chat.
       else {
-        const next = this.addTask({ projectId: task.projectId, goalId: null, brief: late.join("\n\n"), fromMessages: true, chat: task.chat });
+        const next = this.addTask({ projectId: task.projectId, goalId: null, brief: late.join("\n\n"), fromMessages: true, chat: task.chat, chatId: this.chatStillOpen(task.chatId) });
         // Files he attached to those messages go with them, as the new task's own.
         const move = this.db.prepare("UPDATE task_attachments SET task_id = ?, message_id = NULL WHERE task_id = ? AND message_id = ?");
         for (const m of taken) move.run(next.id, taskId, m.id);

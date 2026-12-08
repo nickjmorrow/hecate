@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/hub/db.ts";
+import { MAX_OPEN } from "../src/hub/orchestrator.ts";
 
 const ev = (seq: number, kind: HubEvent["kind"], data: Record<string, unknown> = {}, taskId = "t1"): HubEvent => ({
   seq,
@@ -749,7 +750,16 @@ test("the orchestrator's token: reads its board and starts tasks through its own
     const tp = (await h.orch("POST", "/v1/orchestrator/tasks", brief("Tide Pool"))).body;
     assert.equal(tp.projectId, "tide-pool");
     assert.equal(h.store.project("tide-pool")?.checkCommand, "npm test");
-    assert.match((await h.orch("POST", "/v1/orchestrator/tasks", brief("c"))).body.error, /2 tasks you started are still open/);
+    // Its other open tasks, up to MAX_OPEN, stand in elsewhere; they are stopped again once the cap is seen.
+    const fillers: string[] = [];
+    for (let i = 2; i < MAX_OPEN; i++) {
+      h.store.upsertProject({ id: `fill-${i}`, name: `Fill ${i}`, path: `/tmp/fill-${i}` });
+      const f = h.store.addTask({ projectId: `fill-${i}`, brief: "a stand-in" });
+      h.store.db.prepare("UPDATE tasks SET origin = 'orchestrator' WHERE id = ?").run(f.id);
+      fillers.push(f.id);
+    }
+    assert.match((await h.orch("POST", "/v1/orchestrator/tasks", brief("c"))).body.error, new RegExp(`${MAX_OPEN} tasks you started are still open`));
+    for (const id of fillers) await h.orch("POST", `/v1/orchestrator/tasks/${id}/stop`, {});
     for (const bad of ["../outside", "nope", ".", ".hidden", "link"]) assert.equal((await h.orch("POST", "/v1/orchestrator/tasks", brief(bad))).status, 404, bad);
     // His own task is his: it can't stop, retry or message it.
     assert.equal((await h.orch("POST", `/v1/orchestrator/tasks/${q.id}/stop`, {})).status, 403);
