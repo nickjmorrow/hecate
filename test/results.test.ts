@@ -124,7 +124,7 @@ test("GET /v1/tasks/:id/result gathers verdict, checks, files and diff; 404 for 
         summary: "Done",
         filesChanged: ["src/kiln.ts", "atlas.md"],
         outsideOwned: ["atlas.md"],
-        checks: [{ name: "project check", command: "npm test", ok: true, output: "ok 12 tests" }, { name: "acceptance", command: "node kiln.js", ok: false, output: "boom" }],
+        checks: [{ name: "project check", command: "npm test", ok: true, output: "ok 12 tests", ms: 4200 }, { name: "acceptance", command: "node kiln.js", ok: false, output: "boom" }],
         verdict: { pass: true, reasons: ["Kiln is faster", "Tests cover it"], checked: ["src/kiln.ts", "npm test"] },
       },
     });
@@ -152,7 +152,7 @@ test("GET /v1/tasks/:id/result gathers verdict, checks, files and diff; 404 for 
     assert.equal(r.task.merged, false);
     assert.deepEqual(r.verdict, { pass: true, reasons: ["Kiln is faster", "Tests cover it"], checked: ["src/kiln.ts", "npm test"] });
     assert.deepEqual(r.checks, [
-      { name: "project check", command: "npm test", passed: true, tail: "ok 12 tests" },
+      { name: "project check", command: "npm test", passed: true, tail: "ok 12 tests", ms: 4200 },
       { name: "acceptance", command: "node kiln.js", passed: false, tail: "boom" },
     ]);
     assert.deepEqual(r.files, files);
