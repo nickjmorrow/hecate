@@ -13,7 +13,7 @@ const EXPECTED = [
   ".claude.json", ".claude", ".ssh", ".aws", ".config/gh", ".netrc", ".gnupg", "Library/Keychains", ".zshrc.local", ".npmrc", ".pypirc", ".docker/config.json",
   ".zshrc", ".zprofile", ".zshenv", ".git-credentials", ".config/git/credentials", ".kube", ".config/gcloud", ".azure", ".cargo/credentials", ".cargo/credentials.toml", ".gem/credentials", "Library/Cookies",
   "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox", "Library/Safari", "Library/Application Support/Arc", "Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge",
-  ".bashrc", ".bash_profile", ".profile", ".zlogin", ".envrc",
+  ".bashrc", ".bash_profile", ".profile", ".zlogin", ".envrc", ".config/personal-agent-harness",
 ];
 // A file to read inside each private path (a folder gets one inside; a file is the path itself).
 const FILES: Record<string, string> = {
@@ -52,6 +52,8 @@ const FILES: Record<string, string> = {
   ".profile": ".profile",
   ".zlogin": ".zlogin",
   ".envrc": ".envrc",
+  // A made-up file standing in for the harness's token folder; the real one is never opened.
+  ".config/personal-agent-harness": ".config/personal-agent-harness/stand-in-token",
 };
 
 function fakeHome() {
