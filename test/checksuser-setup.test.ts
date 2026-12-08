@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -355,8 +355,8 @@ test("an interrupted setup removes the sudoers rule once it is installed; passin
   assert.ok(setup.includes(guard));
   assert.ok(setup.indexOf(guard) < setup.indexOf('act /bin/mv -f "$SUDOERS_FILE.new" "$SUDOERS_FILE"'));
   assert.ok(setup.lastIndexOf("trap - EXIT INT TERM HUP") > setup.indexOf('if [ "$FAILED" = 1 ]; then'));
-  // Two clears: the lock refusal (before anything is changed) and the end after every check passed.
-  assert.equal((setup.match(/trap - EXIT INT TERM HUP/g) ?? []).length, 2);
+  // One clear: the end, after every check passed (the lock wait before step 1 arms no removing guard at all).
+  assert.equal((setup.match(/trap - EXIT INT TERM HUP/g) ?? []).length, 1);
   // Behaviour of the guard as written: an exit, TERM, INT and HUP each remove the file; the cleared guard leaves it.
   const exitTrap = /trap '\/bin\/rm -f "\$SUDOERS_FILE"' EXIT\n\s*trap 'exit 1' INT TERM HUP/.exec(setup)?.[0] ?? "";
   assert.ok(exitTrap, "the re-run branch sets the same guard");
@@ -429,10 +429,14 @@ test("setup holds the wrapper's lock (home/.lock) from before step 1 to after st
   const b = setup.indexOf("  if ! hold_lock; then");
   const fns = setup.slice(a, b);
   // Order: guard, then lock, then step 1; the lock is released after the sudoers step and before the self-test.
-  assert.ok(setup.indexOf("trap 'exit 1' INT TERM HUP") < b && b < setup.indexOf('echo "1. The group and the user'));
+  // The removing guard is armed only after the lock is held (replacement starts), not during the wait.
+  const guardAt = setup.indexOf("trap 'exit 1' INT TERM HUP");
+  assert.ok(b < guardAt && guardAt < setup.indexOf('echo "1. The group and the user'));
+  assert.ok(!/EXIT/.test(fns.slice(0, fns.indexOf("lock_alive"))), "nothing in hold_lock is an EXIT guard");
   assert.ok(setup.indexOf("\n  release_lock\n") > setup.indexOf('echo "4. The sudoers rule') && setup.indexOf("\n  release_lock\n") < setup.indexOf('echo "5. Checks afterwards"'));
   // The refusal clears the guard traps before it exits, so the installed rule is not removed.
-  assert.match(setup.slice(b, b + 400), /trap - EXIT INT TERM HUP\n[^\n]*nothing was changed and the sudoers rule was left as it was[^\n]*\n\s*exit 1/);
+  assert.match(setup.slice(b, b + 500), /nothing was changed and the sudoers rule was left as it was[^\n]*\n\s*exit 1/);
+  assert.doesNotMatch(setup.slice(b, setup.indexOf("# END REAL-ONLY", b)), /rm -f "\$SUDOERS_FILE"/, "a refusal never removes the rule");
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hecate-lock-")));
   try {
     const hc = join(dir, "hc");
@@ -462,6 +466,14 @@ test("setup holds the wrapper's lock (home/.lock) from before step 1 to after st
       assert.doesNotMatch(lost.stdout, /REACHED/);
     }
     assert.ok(setup.indexOf("\n  lock_must_hold\n") > setup.indexOf('echo "3. The wrapper, its sandbox profile') && setup.indexOf("\n  lock_must_hold\n") < setup.indexOf('echo "4. The sudoers rule'), "checked before step 4");
+    // An interrupt while waiting for the lock: exits (status 1), removes its folder, and leaves the sudoers rule alone.
+    const rule = join(dir, "the-rule");
+    writeFileSync(rule, "rule\n");
+    const script = `${fns.replaceAll("/private/var/root/hecate-lock", join(dir, "hecate-lock"))}\nHC_ROOT=${hc}; SUDOERS_FILE=${rule}\n/usr/bin/lockf -s -k ${lock} /bin/sleep 6 >/dev/null 2>&1 &\n/bin/sleep 0.5\n( hold_lock; echo "rc=$?" ) &\nW=$!\n/bin/sleep 1\n/bin/kill -TERM $W\nwait $W; echo "wait=$?"\n/bin/sleep 0.3\nls ${dir} | grep -c hecate-lock; /bin/kill %1 2>/dev/null; true`;
+    const intr = spawnSync("/bin/sh", ["-c", script], { encoding: "utf8", timeout: 30_000 });
+    assert.match(intr.stdout, /wait=1\n0/, intr.stdout + intr.stderr);
+    assert.doesNotMatch(intr.stdout, /rc=/, "it never got as far as returning");
+    assert.ok(existsSync(rule), "the rule is still there");
     // Someone else holds it: refused (return 1), with the folder removed.
     const other = spawn("/usr/bin/lockf", ["-s", "-k", lock, "/bin/sleep", "6"], { stdio: "ignore" });
     try {
@@ -525,7 +537,7 @@ test("the dry run prints no verification line; the README has one that hashes a 
     git("add", "-A");
     git("commit", "-q", "-m", "x");
     git("branch", "-M", "main");
-    const local =line.replace(/https:\/\/github\.com\/[A-Za-z0-9_.-]+\/hecate\.git/, `file://${top}`).replace("--depth 1", "");
+    const local = line.replace(/https:\/\/github\.com\/[A-Za-z0-9_.-]+\/hecate\.git/, `file://${top}`).replace("--depth 1", "");
     const r = spawnSync("/bin/sh", ["-c", local], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", TMPDIR: f.base } });
     assert.equal(r.stdout.trim(), digestOf(join(top, "checks-user")), `${r.stdout}${r.stderr}`);
     assert.equal(r.stdout.trim(), digestOf(SOURCE), "the same digest the dry run prints for these files");
@@ -740,7 +752,7 @@ test("uninstall's real run: processes are stopped and killed again and again unt
       writeFileSync(join(dir, "n"), "0");
       writeFileSync(log, "");
       const script = block.replaceAll("/usr/bin/pkill", pkill).replaceAll("/bin/ps", noPs ? join(dir, "no-such-dir", "ps") : ps).replaceAll("/bin/sleep", sleep);
-      const r =spawnSync("/bin/sh", ["-c", `ID=460; USER_NAME=_hecatecheck; DRY=0\n${script}\necho REACHED_STEP_3`], { encoding: "utf8" });
+      const r = spawnSync("/bin/sh", ["-c", `ID=460; USER_NAME=_hecatecheck; DRY=0\n${script}\necho REACHED_STEP_3`], { encoding: "utf8" });
       return { r, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
     };
     // It takes four looks before the process is gone: three rounds of STOP then KILL, and the run goes on.
@@ -785,6 +797,75 @@ function gitRepo(f: Fix) {
   git("commit", "-q", "-m", "x");
   return { repo, head: git("rev-parse", "HEAD").stdout.trim() };
 }
+
+test("the one command refuses a source that is a link, and reads a pipe once: a link to a pipe cannot feed the hash one thing and the shell another", () => {
+  const f = fix();
+  try {
+    const fakeRoot = join(f.base, "var-root");
+    mkdirSync(fakeRoot, { mode: 0o700 });
+    for (const which of ["setup", "uninstall"] as const) {
+      // The command text carries the check after the copy and before the hash.
+      const text = readFileSync(join(SOURCE, which), "utf8");
+      assert.ok(text.includes('/bin/cp -P \\"\\$1/\\$f\\" \\"\\$d/c/\\$f\\"'), "cp -P stays: a linked source is copied as a link, not followed");
+      assert.ok(text.includes('[ -f \\"\\$d/c/\\$f\\" ] && [ ! -L \\"\\$d/c/\\$f\\" ] || { /bin/rm -rf \\"\\$d\\"; exit 1; }; done; if [ \\"\\$(cd'), "a plain-file check between the copy and the hash");
+      const marker = `PWNED-${which}`;
+      const go = (cmd: string) => spawnSync("/usr/bin/sandbox-exec", ["-f", copyProfile(f), "/bin/sh", "-c", cmd], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" }, timeout: 60_000 });
+      const attempt = (label: string, make: (repo: string, att: string) => (() => ChildProcess) | void) => {
+        const repo = join(f.base, `repo-${which}-${label}`);
+        const att = join(f.base, `att-${which}-${label}`);
+        mkdirSync(repo);
+        mkdirSync(att);
+        for (const n of ["check.sb", "run", "setup", "uninstall"]) writeFileSync(join(repo, n), readFileSync(join(SOURCE, n)));
+        const dry = run(f, join(repo, which), ["--dry-run"]);
+        assert.equal(dry.code, 0, dry.out);
+        const cmd = printedCommand(dry.out, which, fakeRoot);
+        const start = make(repo, att);
+        const writer = start ? start() : null;
+        try {
+          const r = go(cmd);
+          return { r, ls: spawnSync("/bin/ls", ["-A", fakeRoot], { encoding: "utf8" }).stdout, all: `${r.stdout}${r.stderr}` };
+        } finally {
+          writer?.kill("SIGKILL");
+        }
+      };
+      const feeder = (fifo: string, real: string) => () => spawn("/bin/sh", ["-c", `/bin/cat ${JSON.stringify(real)} > ${JSON.stringify(fifo)}; printf 'echo ${marker}\\nexit 0\\n' > ${JSON.stringify(fifo)}; printf 'echo ${marker}\\nexit 0\\n' > ${JSON.stringify(fifo)}`], { stdio: "ignore" });
+      // (a) the file is a link to a pipe the attacker feeds: refused, nothing run, the copy removed.
+      const a = attempt("linkfifo", (repo, att) => {
+        const fifo = join(att, "fifo");
+        spawnSync("/usr/bin/mkfifo", [fifo]);
+        rmSync(join(repo, which));
+        symlinkSync(fifo, join(repo, which));
+        return feeder(fifo, join(SOURCE, which));
+      });
+      assert.equal(a.r.status, 1, `${which} (a): ${a.all}`);
+      assert.doesNotMatch(a.all, new RegExp(marker));
+      assert.doesNotMatch(a.all, /a real run starts only/, "the copy's script never ran");
+      assert.doesNotMatch(a.all, /files changed since the dry run/, "refused by the plain-file check, before the hash");
+      assert.equal(a.ls, "", "the copy is removed");
+      // (b) a link to a regular file: refused too.
+      const b = attempt("linkfile", (repo, att) => {
+        writeFileSync(join(att, "real"), readFileSync(join(SOURCE, which)));
+        rmSync(join(repo, which));
+        symlinkSync(join(att, "real"), join(repo, which));
+      });
+      assert.equal(b.r.status, 1, `${which} (b): ${b.all}`);
+      assert.doesNotMatch(b.all, /a real run starts only|files changed since the dry run/);
+      assert.equal(b.ls, "");
+      // (c) the file itself is a pipe: read once into a plain file (then hashed and run from that read) or refused; never the second thing the writer offers.
+      const c = attempt("fifo", (repo) => {
+        const p = join(repo, which);
+        rmSync(p);
+        spawnSync("/usr/bin/mkfifo", [p]);
+        return feeder(p, join(SOURCE, which));
+      });
+      assert.doesNotMatch(c.all, new RegExp(marker), `${which} (c): ${c.all}`);
+      assert.ok(c.r.status === 1 || (c.r.status === 2 && /a real run starts only from the one command/.test(c.all)), `${which} (c): ${c.r.status} ${c.all}`);
+      assert.equal(c.ls, "", "the copy is removed either way");
+    }
+  } finally {
+    f.cleanup();
+  }
+});
 
 test("the README's three commands, with the real digest and folder filled in, are byte-identical to what the dry runs print", () => {
   const f = fix();

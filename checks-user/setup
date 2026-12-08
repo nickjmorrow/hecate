@@ -406,7 +406,7 @@ fi
 # umask 077 first (sudo's own umask is 022, and the copy's folder must be root's with mode 0700, which setup then
 # requires), and mkdir -m 700 so the mode is the one asked for whatever the umask.
 copy_command() { # $1: what follows the copy's setup on the command line: nothing, or " --update"
-  printf '%s' "/usr/bin/sudo /bin/sh -c 'umask 077; d=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir -m 700 \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/setup\"$1; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
+  printf '%s' "/usr/bin/sudo /bin/sh -c 'umask 077; d=\$(/usr/bin/mktemp -d /private/var/root/hecate-checks-user.XXXXXX) || exit 1; /bin/mkdir -m 700 \"\$d/c\" || { /bin/rm -rf \"\$d\"; exit 1; }; for f in check.sb run setup uninstall; do /bin/cp -P \"\$1/\$f\" \"\$d/c/\$f\" || { /bin/rm -rf \"\$d\"; exit 1; }; done; for f in check.sb run setup uninstall; do [ -f \"\$d/c/\$f\" ] && [ ! -L \"\$d/c/\$f\" ] || { /bin/rm -rf \"\$d\"; exit 1; }; done; if [ \"\$(cd \"\$d/c\" && /usr/bin/shasum -a 256 check.sb run setup uninstall | /usr/bin/shasum -a 256 | /usr/bin/cut -d\" \" -f1)\" = $DIGEST ]; then /bin/sh \"\$d/c/setup\"$1; rc=\$?; else echo \"hecate: the files changed since the dry run; nothing was run\" >&2; rc=1; fi; /bin/rm -rf \"\$d\"; exit \$rc' sh $(q "$REPO_DIR")"
 }
 RUN_FROM_COPY=$(copy_command "")
 RUN_UPDATE_FROM_COPY=$(copy_command " --update")
@@ -447,20 +447,12 @@ if [ -n "$PROBLEMS" ]; then
 fi
 echo "Preflight passed."
 echo
-if [ "$DRY" = 0 ] && [ "$SUDOERS_STATE" = ok ]; then
-  # BEGIN REAL-ONLY (reached only when DRY is 0)
-  # The rule is installed already (a re-run or an update): the guard is set BEFORE step 1, so an interrupt at any later
-  # point (after the wrapper was replaced, say) cannot leave a new, untested wrapper reachable through the rule. It stays
-  # until every check at the end has passed.
-  trap '/bin/rm -f "$SUDOERS_FILE"' EXIT
-  trap 'exit 1' INT TERM HUP
-  # END REAL-ONLY
-fi
-
 # The wrapper's own lock (home/.lock, the same lockf the wrapper takes) is held from here until the files and the rule are
-# in place, so no check can start between the busy check above and the replacement. Only when the lock file exists (a check
-# has run before: root must not create a root-owned lock file that the checks user could not open). Released before the
-# self-test, which takes it itself. A refusal clears the guard first: it must never remove a rule that was installed.
+# in place, so no check can start between the busy check above and the replacement. A home/.lock that is missing at the
+# start means no check has ever run, so setup goes on without the lock (root must not create a root-owned lock file that the
+# checks user could not open: lockf -n). A file that is there at the start and gone when lockf opens it is refused. Released
+# before the self-test, which takes it itself. Nothing has been changed yet while this waits (up to about 24 seconds), so
+# the removal guard below is NOT armed here: an interrupt or a refusal in this wait leaves an installed rule alone.
 if [ "$DRY" = 0 ]; then
   # BEGIN REAL-ONLY (reached only when DRY is 0)
   LOCK_DIR=""; LOCK_PID=""
@@ -468,10 +460,13 @@ if [ "$DRY" = 0 ]; then
     _lk=$HC_ROOT/home/.lock
     { [ -f "$_lk" ] && [ ! -L "$_lk" ]; } || return 0
     LOCK_DIR=$(/usr/bin/mktemp -d /private/var/root/hecate-lock.XXXXXX) || return 1
+    # An interrupt while waiting: stop the waiting lockf, remove the folder, exit; the sudoers rule is not touched.
+    trap '[ -z "$LOCK_PID" ] || /bin/kill "$LOCK_PID" 2>/dev/null; /bin/rm -rf "$LOCK_DIR"; exit 1' INT TERM HUP
     /usr/bin/lockf -n -k -t 20 "$_lk" /bin/sh -c ': > "$1/held"; n=0; while [ ! -e "$1/release" ] && [ "$n" -lt 3000 ] && /bin/kill -0 "$2" 2>/dev/null; do /bin/sleep 0.2; n=$((n + 1)); done; /bin/rm -rf "$1"' sh "$LOCK_DIR" "$$" >/dev/null 2>&1 &
     LOCK_PID=$!
     _t=0
     while [ ! -e "$LOCK_DIR/held" ] && [ "$_t" -lt 120 ] && /bin/kill -0 "$LOCK_PID" 2>/dev/null; do /bin/sleep 0.2; _t=$((_t + 1)); done
+    trap - INT TERM HUP
     if [ ! -e "$LOCK_DIR/held" ]; then /bin/rm -rf "$LOCK_DIR"; LOCK_DIR=""; return 1; fi
     return 0
   }
@@ -492,10 +487,19 @@ if [ "$DRY" = 0 ]; then
     /bin/rm -rf "$LOCK_DIR"; LOCK_DIR=""; LOCK_PID=""
   }
   if ! hold_lock; then
-    trap - EXIT INT TERM HUP
     echo "setup: the wrapper's lock could not be taken (a Swift check holds it for more than 20 seconds, or the lock file is gone: it is never created here); nothing was changed and the sudoers rule was left as it was. Stop Hecate's checks, then run this again." >&2
     exit 1
   fi
+  # END REAL-ONLY
+fi
+
+if [ "$DRY" = 0 ] && [ "$SUDOERS_STATE" = ok ]; then
+  # BEGIN REAL-ONLY (reached only when DRY is 0)
+  # The rule is installed already (a re-run or an update): the guard is set BEFORE step 1 (right after the lock is held, when
+  # replacement starts), so an interrupt at any later point (after the wrapper was replaced, say) cannot leave a new,
+  # untested wrapper reachable through the rule. It stays until every check at the end has passed.
+  trap '/bin/rm -f "$SUDOERS_FILE"' EXIT
+  trap 'exit 1' INT TERM HUP
   # END REAL-ONLY
 fi
 
