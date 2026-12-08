@@ -518,6 +518,22 @@ final class ResultModel {
     @ObservationIgnored var composerWantsFocus = false
     var composerText = "" { didSet { syncHold() } }
     private(set) var sent: SendBack.Result?
+    /// The task a send back started, found again after a reload (the hub does not store the link; see `sentTask(in:for:)`).
+    private(set) var foundSentTaskId: String?
+    /// Whether this task was sent back: from this page just now, or, after a reload, because the hub holds comments he
+    /// sent on it (the hub stores a comment only when a send back goes through).
+    var wasSentBack: Bool { sent != nil || !(result?.comments.isEmpty ?? true) }
+    /// The new task to open, when it is known.
+    var sentTaskId: String? { sent?.taskId ?? foundSentTaskId }
+
+    /// The task a send back started: the hub writes the comments and the new task in one step, so it is the task of the
+    /// same project made within seconds of the comments, other than this one.
+    static func sentTask(in graph: Graph, for result: TaskResult) -> String? {
+        guard let at = result.comments.compactMap(\.createdAt).min() else { return nil }
+        let all = graph.requests.flatMap(\.tasks) + graph.unprompted + graph.yours
+        let near = all.filter { $0.projectId == result.task.projectId && $0.id != result.task.id && abs($0.createdAt.timeIntervalSince(at)) <= 10 }
+        return near.min { abs($0.createdAt.timeIntervalSince(at)) < abs($1.createdAt.timeIntervalSince(at)) }?.id
+    }
     private(set) var sendError: String?
     private(set) var sending = false
     /// What an automatic reload is held by while any of this exists (AppActivity), so it never drops it.
@@ -526,8 +542,9 @@ final class ResultModel {
     init(holdKey: String = "result") { self.holdKey = holdKey }
 
     /// A model already holding a result, for rendering the page from fixtures.
-    init(result: TaskResult, ships: [Ship], holdKey: String = "result", sent: SendBack.Result? = nil, sendError: String? = nil) {
+    init(result: TaskResult, ships: [Ship], holdKey: String = "result", sent: SendBack.Result? = nil, sendError: String? = nil, graph: Graph? = nil) {
         self.holdKey = holdKey
+        foundSentTaskId = graph.flatMap { Self.sentTask(in: $0, for: result) }
         self.sent = sent
         self.sendError = sendError
         self.result = result
@@ -624,6 +641,9 @@ final class ResultModel {
             loadError = nil
         } catch {
             loadError = error.plainWords
+        }
+        if let r = result, !r.comments.isEmpty, sent == nil, foundSentTaskId == nil, let graph = try? await client.graph() {
+            foundSentTaskId = Self.sentTask(in: graph, for: r)
         }
         if let s = try? await client.shipsAndWarning(task: id) {
             ships = s.ships

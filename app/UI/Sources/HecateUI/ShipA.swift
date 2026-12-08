@@ -46,7 +46,7 @@ private struct ShipCard: View {
                     Text(ShipText.summary(ship)).font(RL.text(13, .medium)).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 10)
-                Text(DisplayFormat.ago(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).monospacedDigit().foregroundStyle(RL.time)
+                Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).monospacedDigit().foregroundStyle(RL.time)
             }
             .padding(.horizontal, 14).padding(.vertical, 11)
             .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
@@ -114,7 +114,7 @@ private struct RefusedCard: View {
             (Text("Refused: ").fontWeight(.semibold).foregroundStyle(RL.badInk) + RefusedText.styled(reason))
                 .font(RL.text(13)).foregroundStyle(RL.refusedInk).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Text(DisplayFormat.ago(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).foregroundStyle(RL.time)
+            Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).foregroundStyle(RL.time)
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)

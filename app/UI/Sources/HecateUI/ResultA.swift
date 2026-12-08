@@ -68,6 +68,20 @@ enum RL {
     }
 }
 
+/// Ages on the result page: AgoA's Juice wording ("Just now", "12 min ago", "Yesterday", "3 days ago"), except that hours
+/// read "3 h ago" because that is how design/juice/sent-back.html (the only result design with an hours age) writes
+/// them, on Mac and iPhone; and on iPhone minutes read "12m ago", as result-ship.html's phone header does.
+enum ResultAgo {
+    static func text(_ date: Date, now: Date = .now, compact: Bool = false) -> String {
+        let s = max(0, now.timeIntervalSince(date))
+        switch s {
+        case 60..<3600 where compact: return "\(Int(s / 60))m ago"
+        case 3600..<86400: return "\(Int(s / 3600)) h ago"
+        default: return AgoA.text(date, now: now)
+        }
+    }
+}
+
 /// A flat 8-pt dot, as the design's status dot.
 struct ResultDot: View {
     let color: Color
@@ -338,7 +352,7 @@ struct TaskResultPage: View {
 
     private var finished: String? {
         guard let info else { return nil }
-        if let at = info.finishedAt { return compact ? DisplayFormat.ago(at) : "Finished \(DisplayFormat.ago(at))" }
+        if let at = info.finishedAt { return compact ? ResultAgo.text(at, compact: true) : "Finished \(ResultAgo.text(at))" }
         return compact ? nil : "Not finished yet"
     }
 
@@ -347,13 +361,13 @@ struct TaskResultPage: View {
     private var project: ProjectRow? { info.flatMap { store.project($0.projectId) } }
 
     /// Send back needs a loaded result and nothing sent yet from this page.
-    private var canSendBack: Bool { model.result != nil && model.sent == nil && !model.sending }
+    private var canSendBack: Bool { model.result != nil && !model.wasSentBack && !model.sending }
 
     private var shipBlocked: String? { ShipText.blocked(state: info?.state ?? "idle", active: model.active || model.starting) }
 
     @ViewBuilder private var buttons: some View {
-        Button(model.sent == nil ? "Send back" : "Sent back") { sendBackOpen = true }
-            .buttonStyle(ResultButtonStyle(kind: model.sent == nil ? .secondary : .locked, wide: compact))
+        Button(model.wasSentBack ? "Sent back" : "Send back") { sendBackOpen = true }
+            .buttonStyle(ResultButtonStyle(kind: model.wasSentBack ? .locked : .secondary, wide: compact))
             .disabled(!canSendBack)
             .help(model.drafts.isEmpty ? "Send this task back with a note" : "Send this task back with your \(model.drafts.count) \(model.drafts.count == 1 ? "comment" : "comments")")
             .popover(isPresented: $sendBackOpen, arrowEdge: .bottom) { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "") }
@@ -374,12 +388,14 @@ struct TaskResultPage: View {
             SendErrorNote(text: error, centered: compact)
         } else if let error = model.sendError {
             SendErrorNote(text: error, centered: compact)
-        } else if let sent = model.sent {
+        } else if model.wasSentBack {
             HStack(spacing: 6) {
                 Text("Sent back as a new task")
-                Text("·").foregroundStyle(RL.sep)
-                ResultLink(taskId: sent.taskId, title: "Open it").buttonStyle(.plain).foregroundStyle(RL.ink)
-                    .overlay(alignment: .bottom) { Rectangle().fill(RL.linkRule).frame(height: 1).offset(y: 1) }
+                if let again = model.sentTaskId {
+                    Text("·").foregroundStyle(RL.sep)
+                    ResultLink(taskId: again, title: "Open it").buttonStyle(.plain).foregroundStyle(RL.ink)
+                        .overlay(alignment: .bottom) { Rectangle().fill(RL.linkRule).frame(height: 1).offset(y: 1) }
+                }
             }
             .font(RL.text(compact ? 11.5 : 12)).foregroundStyle(RL.secondary)
         } else if let why = shipBlocked, model.result != nil {

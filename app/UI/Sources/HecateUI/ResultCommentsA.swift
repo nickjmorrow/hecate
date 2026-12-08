@@ -202,7 +202,7 @@ struct CommentCard: View {
 
     /// "Sent · 2 min ago", or just "Sent" for a comment with no time.
     static func sentDetail(_ createdAt: Date?, now: Date) -> String {
-        "Sent" + (createdAt.map { " · \(DisplayFormat.ago($0, now: now))" } ?? "")
+        "Sent" + (createdAt.map { " · \(ResultAgo.text($0, now: now))" } ?? "")
     }
 
     private var isSent: Bool { sentAt != nil || detail.hasPrefix("Sent") }
@@ -270,7 +270,7 @@ struct SentBackSection: View {
         let latest = comments.compactMap(\.createdAt).max()
         let shape = RoundedRectangle(cornerRadius: RL.r10, style: .continuous)
         ResultSection(title: "Sent back", subView: latest.map { at in
-            TimelineView(.everyMinute) { c in Text((compact ? "" : "Sent · ") + DisplayFormat.ago(at, now: c.date)) }
+            TimelineView(.everyMinute) { c in Text((compact ? "" : "Sent · ") + ResultAgo.text(at, now: c.date, compact: compact)) }
         }) {
             VStack(alignment: .leading, spacing: compact ? 8 : 10) {
                 ForEach(notes) { n in entry(n) }
@@ -299,7 +299,7 @@ struct SentBackSection: View {
 
     private func entry(_ n: SentComment) -> some View {
         TimelineView(.everyMinute) { c in
-            let when = n.createdAt.map { " · \(DisplayFormat.ago($0, now: c.date))" } ?? ""
+            let when = n.createdAt.map { " · \(ResultAgo.text($0, now: c.date, compact: compact))" } ?? ""
             let prefix = Text("You").fontWeight(.medium).foregroundStyle(RL.row) + Text(" · Sent\(when):  ").foregroundStyle(RL.secondary)
             (prefix.font(RL.text(compact ? 11.5 : 12.5)) + Text(n.text).font(RL.text(compact ? 12.5 : 13.5)).foregroundStyle(RL.ink))
                 .lineSpacing(compact ? 4 : 5).fixedSize(horizontal: false, vertical: true)

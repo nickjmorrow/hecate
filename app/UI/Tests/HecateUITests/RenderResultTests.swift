@@ -109,10 +109,14 @@
             else { Issue.record("no image for \(name)"); return }
             try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
         }
-        let sentBack = SendBack.Result(taskId: "t2", comments: 3)
+        // A reload: nothing sent from this page; the sent state comes from the comments the hub holds and its graph.
+        let reloadGraph = try HubJSON.decoder.decode(Graph.self, from: Data("""
+        {"requests":[],"unprompted":[],"yours":[{"id":"t2","projectId":"kiln","project":"Kiln","objective":"Add a dark mode toggle","origin":"you",
+          "createdAt":"\(threeHoursAgo)","ended":false,"round":1,"stages":[],"costUsd":0}]}
+        """.utf8))
         for (suffix, compact, size) in [("mac", false, CGSize(width: 900, height: 1500)), ("iphone", true, CGSize(width: 393, height: 1500))] {
             // After sending.
-            let after = ResultModel(result: sentResult, ships: [], holdKey: "render", sent: sentBack)
+            let after = ResultModel(result: sentResult, ships: [], holdKey: "render", graph: reloadGraph)
             try png(TaskResultPage(taskId: "t1", compact: compact, model: after, scrolls: false), "sent-\(suffix)", size)
             // Before sending: two comments written.
             let before = ResultModel(result: freshResult, ships: [], holdKey: "render")
@@ -125,7 +129,7 @@
             try png(TaskResultPage(taskId: "t1", compact: compact, model: failed, scrolls: false), "failed-\(suffix)", size)
         }
         // The iPhone page as the app shows it (the diff scrolls sideways, which an image renderer cannot draw).
-        for (name, model) in [("sent-iphone-hosted", ResultModel(result: sentResult, ships: [], holdKey: "render", sent: sentBack)),
+        for (name, model) in [("sent-iphone-hosted", ResultModel(result: sentResult, ships: [], holdKey: "render", graph: reloadGraph)),
                               ("before-iphone-hosted", ResultModel(result: freshResult, ships: [], holdKey: "render"))] {
             if name.hasPrefix("before") {
                 model.addDraft(.line(line(14)), "Name this constant")
