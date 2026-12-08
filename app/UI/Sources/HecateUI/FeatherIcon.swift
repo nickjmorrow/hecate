@@ -60,7 +60,11 @@ private struct SVGPathParser {
     init(_ d: String, scale: CGFloat, origin: CGPoint) {
         var t: [String] = []
         var number = ""
-        func flush() { if !number.isEmpty { t.append(number); number = "" } }
+        // A number that is not a finite value (1e999, a lone "-") is dropped; the arity checks cope with the gap.
+        func flush() {
+            if let v = Double(number), v.isFinite { t.append(number) }
+            number = ""
+        }
         for ch in d {
             let last = number.last
             let afterExponent = last == "e" || last == "E"
@@ -103,7 +107,8 @@ private struct SVGPathParser {
         var cmd = "M"
         var cur = CGPoint.zero
         var start = CGPoint.zero
-        func num() -> CGFloat { defer { i += 1 }; return CGFloat(Double(tokens[i]) ?? 0) }
+        // Clamped to a range far beyond the 24 grid, so sums and squares of them stay finite.
+        func num() -> CGFloat { defer { i += 1 }; return CGFloat(min(max(Double(tokens[i]) ?? 0, -1e6), 1e6)) }
         func pt(_ p: CGPoint) -> CGPoint { CGPoint(x: origin.x + p.x * scale, y: origin.y + p.y * scale) }
         func isCommand(_ token: String) -> Bool { token.first?.isLetter ?? false }
         while i < tokens.count {
@@ -161,12 +166,13 @@ private struct SVGPathParser {
     private func arc(_ path: inout Path, from p0: CGPoint, rx rx0: CGFloat, ry ry0: CGFloat, rotation: CGFloat, large: Bool, sweep: Bool, to p1: CGPoint) {
         func pt(_ p: CGPoint) -> CGPoint { CGPoint(x: origin.x + p.x * scale, y: origin.y + p.y * scale) }
         var rx = abs(rx0), ry = abs(ry0)
-        guard rx > 0, ry > 0, p0 != p1 else { path.addLine(to: pt(p1)); return }
+        guard rx.isFinite, ry.isFinite, rx > 1e-6, ry > 1e-6, p0 != p1 else { path.addLine(to: pt(p1)); return }
         let phi = rotation * .pi / 180
         let cp = cos(phi), sp = sin(phi)
         let dx = (p0.x - p1.x) / 2, dy = (p0.y - p1.y) / 2
         let x1 = cp * dx + sp * dy, y1 = -sp * dx + cp * dy
         let lambda = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry)
+        guard lambda.isFinite else { path.addLine(to: pt(p1)); return }
         if lambda > 1 { rx *= lambda.squareRoot(); ry *= lambda.squareRoot() }
         let num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1
         let den = rx * rx * y1 * y1 + ry * ry * x1 * x1
@@ -180,7 +186,8 @@ private struct SVGPathParser {
         let t1 = angle(1, 0, (x1 - cxp) / rx, (y1 - cyp) / ry)
         var dt = angle((x1 - cxp) / rx, (y1 - cyp) / ry, (-x1 - cxp) / rx, (-y1 - cyp) / ry)
         if !sweep, dt > 0 { dt -= 2 * .pi } else if sweep, dt < 0 { dt += 2 * .pi }
-        let n = max(1, Int((abs(dt) / (.pi / 2)).rounded(.up)))
+        guard dt.isFinite else { path.addLine(to: pt(p1)); return }
+        let n = max(1, min(4, Int((abs(dt) / (.pi / 2)).rounded(.up))))
         let step = dt / CGFloat(n)
         let alpha = 4 / 3 * tan(step / 4)
         var t = t1

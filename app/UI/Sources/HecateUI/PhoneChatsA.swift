@@ -407,7 +407,13 @@ enum PhoneChatLine {
         @Environment(HubStore.self) private var store
         let projectID: String
         @State private var feed = ConversationFeed()
-        private var draft: Binding<String> { Binding(get: { store.drafts[projectID] ?? "" }, set: { store.drafts[projectID] = $0.isEmpty ? nil : $0 }) }
+        private var draft: Binding<String> {
+            Binding(get: { store.drafts[projectID] ?? "" }, set: { text in
+                store.drafts[projectID] = text.isEmpty ? nil : text
+                // The "not sent" warning is about the text it returned: with the box emptied by hand it no longer applies.
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { store.returnedWarnings.remove(projectID) }
+            })
+        }
         /// Set when the draft holds a message the agent never read (the task stopped first).
         private var returned: Bool { store.returnedWarnings.contains(projectID) }
 

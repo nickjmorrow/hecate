@@ -16,6 +16,14 @@ struct FeatherIconTests {
         }
     }
 
+    @Test func nonFiniteAndHugeNumbersDoNotTrap() {
+        for d in ["a1e999 1e999 0 0 1 5 5", "M0 0A1e-200 1e-200 0 0 1 1 1", "h91e308", "M0 0h9e307h9e307A1 1 0 0 1 9e307 9e307",
+                  "M0 0A1e-7 1e-7 0 1 1 1e6 -1e6", "M0 0A1 1 1e308 0 1 2 2", "M-1e999 0L1e999 1e999", "M 0 0 A 1e-300 1e300 0 0 0 5 5"] {
+            _ = bounds(d) // reaching the next line is the check: no trap
+        }
+        #expect(bounds("M1 1L2e999 5").maxX == 1) // the non-finite number is dropped, so L has too few numbers
+    }
+
     @Test func aNumberAfterZDoesNotLoop() {
         let r = bounds("M1 1L5 1L5 5z 5")
         #expect(r.maxX == 5)
