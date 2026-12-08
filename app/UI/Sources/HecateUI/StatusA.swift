@@ -63,8 +63,10 @@
         let status: ProjectStatus
         /// The sidebar's mark for a project whose status just follows its tasks (see `ProjectRow.sidebarMark`).
         var color: Color?
+        /// 8 pt in orch-a.html's rows, 7 pt beside status.html's checkbox.
+        var size: CGFloat = 7
         var body: some View {
-            Circle().fill(color ?? StatusLook.color(status)).frame(width: 7, height: 7).accessibilityHidden(true)
+            Circle().fill(color ?? StatusLook.color(status)).frame(width: size, height: size).accessibilityHidden(true)
         }
     }
 
@@ -112,18 +114,14 @@
 
         var body: some View {
             let shown = projects.filter { $0.shownStatus != .archived }
-            // One line, as the sidebar draws it: with more filters than the sidebar is wide they scroll sideways.
-            ScrollView(.horizontal) {
-                HStack(spacing: 4) {
-                    pill("All", shown.count, filter == nil) { filter = nil }
-                    ForEach(ProjectStatus.allCases.filter { $0 != .archived }) { s in
-                        let n = shown.filter { $0.shownStatus == s }.count
-                        if n > 0 || filter == s { pill(s.short, n, filter == s) { filter = filter == s ? nil : s } }
-                    }
+            // status.html's strip wraps onto more lines when the pills outnumber the width.
+            FlowLayout(spacing: 4, itemSpacing: 4) {
+                pill("All", shown.count, filter == nil) { filter = nil }
+                ForEach(ProjectStatus.allCases.filter { $0 != .archived }) { s in
+                    let n = shown.filter { $0.shownStatus == s }.count
+                    if n > 0 || filter == s { pill(s.short, n, filter == s) { filter = filter == s ? nil : s } }
                 }
-                .fixedSize()
             }
-            .scrollIndicators(.never)
             .padding(.horizontal, 4).padding(.top, 4).padding(.bottom, 8)
         }
 
@@ -177,11 +175,13 @@
 
         var body: some View {
             HStack(spacing: 8) {
-                HStack(spacing: 9) {
+                // orch-a.html's row: an 8 pt dot, 9 pt to the name (the Orchestrator row's own spacing); with the checkbox showing,
+                // status.html's: 8 pt gaps and a 7 pt dot.
+                HStack(spacing: hovering || selected ? 8 : 9) {
                     // status.html: a selected row keeps its status mark beside the checkbox.
                     if hovering || selected { checkbox }
                     if selected || !hovering {
-                        StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color).frame(width: selected ? 7 : 13)
+                        StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color, size: selected ? 7 : 8)
                     }
                     Text(project.name).lookAText(14, line: LookA.line(14)).lineLimit(1).truncationMode(.tail)
                         .foregroundStyle(selected ? AnyShapeStyle(LookA.white) : picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
@@ -234,6 +234,12 @@
         @ViewBuilder private var meta: some View {
             let text = status == .inactive ? (project.status.map { Self.quiet($0.at) } ?? "inactive") : status.resting ? status.label.lowercased() : project.sidebarMark.word
             Text(text).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
+        }
+
+        /// The header's age, as status.html writes it: "2 min ago", then "3h ago" and "14d ago".
+        static func headerAge(_ date: Date, now: Date = .now) -> String {
+            let s = max(0, now.timeIntervalSince(date))
+            return s < 3600 ? "\(max(1, Int(s / 60))) min ago" : quiet(date, now: now)
         }
 
         /// How long it has been quiet, as status.html writes it: "14d ago".
@@ -385,11 +391,16 @@
         let project: ProjectRow
         @State private var hovering = false
 
+        /// What the pill says: the status when it was set, the sidebar's word when the project follows its tasks.
+        static func word(_ project: ProjectRow) -> String {
+            project.shownStatus.resting ? project.shownStatus.label : project.sidebarMark.word.capitalized
+        }
+
         var body: some View {
             let status = project.shownStatus
             // A project that follows its tasks says what the sidebar says (Failed, Queued, Waiting), not the status they map to.
-            let word = status.resting ? status.label : project.sidebarMark.word.capitalized
-            let who = project.status.map { "\($0.who), \(DisplayFormat.ago($0.at))" }
+            let word = Self.word(project)
+            let who = project.status.map { "\($0.who), \(ProjectRowA.headerAge($0.at))" }
             Menu {
                 StatusMenuItems(ids: [project.id], current: project.status?.status)
                 if let why = project.status?.why { Divider(); Text(why) }

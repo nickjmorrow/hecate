@@ -231,7 +231,16 @@ struct ToolRowA: View {
     let detail: String?
     /// The design's own line icon (orch-a.html draws a prompt and a tick), used in place of the SF symbol when given.
     var feather: FeatherIcon.Name?
-    @State private var open = false
+    @State private var open: Bool
+
+    /// `startOpen`: the detail shows from the start (orch-a.html's Kiln view draws its tool call open).
+    init(symbol: String, title: String, detail: String?, feather: FeatherIcon.Name? = nil, startOpen: Bool = false) {
+        self.symbol = symbol
+        self.title = title
+        self.detail = detail
+        self.feather = feather
+        _open = State(initialValue: startOpen && detail != nil)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

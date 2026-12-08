@@ -155,7 +155,10 @@
             } name: {
                 "Orchestrator"
             } meta: {
-                if let last = store.chat.last {
+                // orch-a.html says "now" beside the Orchestrator; a reply or work in the last minute reads that way too.
+                if thinking || open || (store.chat.last.map { Date.now.timeIntervalSince($0.at) < 60 } ?? false) {
+                    Text("now").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
+                } else if let last = store.chat.last {
                     Text(AgoA.text(last.at)).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
                 }
             }

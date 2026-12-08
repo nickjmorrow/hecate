@@ -347,6 +347,16 @@ public struct Graph: Codable, Equatable, Sendable {
     }
 
     public var isEmpty: Bool { requests.allSatisfy(\.tasks.isEmpty) && unprompted.isEmpty && yours.isEmpty }
+
+    /// The project a queued task is behind: the earlier task of the same request that is still open in another project
+    /// (the orchestrator starts a request's tasks in order). Inferred from that order; the hub keeps no "waits for" link.
+    public func waitsFor(projectId: String) -> String? {
+        for r in requests {
+            guard let i = r.tasks.firstIndex(where: { $0.projectId == projectId && !$0.ended }) else { continue }
+            return r.tasks[..<i].first { !$0.ended && $0.projectId != projectId }?.project
+        }
+        return nil
+    }
 }
 
 public struct GraphTask: Codable, Equatable, Sendable, Identifiable {

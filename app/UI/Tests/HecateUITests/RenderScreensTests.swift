@@ -40,11 +40,11 @@ func fxBoard(_ projects: [String]) throws -> Board {
     """)
 }
 
-func fxApproval(_ id: String, _ project: String, _ title: String, _ command: String) throws -> InboxItem {
+func fxApproval(_ id: String, _ project: String, _ title: String, _ command: String, suggested: Bool = true) throws -> InboxItem {
     try fxDecode(InboxItem.self, """
     {"id":"\(id)","projectId":"\(project)","kind":"approval","title":"\(title)","detail":null,"command":"\(command)",
-     "options":[{"label":"Allow","text":"Let this one call run."},{"label":"Deny","text":"Refuse it."}],
-     "defaultLabel":"Deny","status":"open","answer":null,"usedDefault":false,"createdAt":"\(fxAgo(8))","answeredAt":null}
+     "options":[{"label":"Deny","text":"Refuse it."},{"label":"Allow","text":"Let this one call run."}],
+     "defaultLabel":"\(suggested ? "Deny" : "none")","status":"open","answer":null,"usedDefault":false,"createdAt":"\(fxAgo(8))","answeredAt":null}
     """)
 }
 
@@ -94,8 +94,8 @@ func fxOrchestratorChat() throws -> [ChatMessage] {
 func fxMacOrchestratorChat() throws -> [ChatMessage] {
     try [
         fxChatMessage("r1", "owner", "Get the parser tests green in Kiln, then update Atlas's README with the new test count.", 4),
-        fxChatMessage("m2", "step", "Started agent in Kiln", 3, detail: "Fix failing parser tests; done when npm test -- --filter parser passes"),
-        fxChatMessage("m3", "step", "Read Kiln's progress", 3, detail: "working: Fix failing parser tests"),
+        fxChatMessage("m2", "step", "Started agent in Kiln", 3, detail: "session: kiln-04 · branch: fix/parser-edge-cases · model: sonnet-5.5"),
+        fxChatMessage("m3", "step", "Read Kiln's progress: 2 failing → 0 failing", 3, detail: "pytest tests/parser — 48 passed in 1.42s (patched tokenizer.py:118)"),
         fxChatMessage("m4", "orchestrator", "I'll start two agents: Kiln fixes the parser tests, then Atlas updates its README once Kiln's check passes.", 2),
     ]
 }
@@ -106,8 +106,7 @@ func fxMacKilnEvents() throws -> [HubEvent] {
         fxEvent(1, "task_queued", #"{"brief":"Fix failing parser tests"}"#),
         fxEvent(2, "assistant_text", #"{"role":"worker","text":"Patched the escaped quote handling in `tokenizer.py`. All 48 parser tests now pass. Ready to push to `origin/main` when approved."}"#),
         fxEvent(3, "tool_use", #"{"role":"worker","name":"Bash","summary":"Ran pytest tests/parser — 48 passed"}"#),
-        fxEvent(4, "tool_result", #"{"role":"worker","text":"0 failed, 48 passed · elapsed 1.42s"}"#),
-        fxEvent(5, "inbox_opened", #"{"itemId":"a9","kind":"approval","title":"Push to origin/main?"}"#),
+        fxEvent(4, "tool_result", #"{"role":"worker","text":"0 failed, 48 passed · elapsed 1.42s · $0.31"}"#),
     ]
 }
 
@@ -164,13 +163,17 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         let graph = try fixtureGraph()
         // Orch-a.html's two approvals (Kiln's push, Orchard's migration); Inbox counts them, as the design's sidebar does.
         let push = try fxApproval("a9", "kiln", "Push to origin/main?", "git push origin main")
-        let migrate = try fxApproval("a2", "orchard", "Run database migration?", "npm run db:migrate -- --env=local")
+        // orch-a.html's Orchard view draws a plain "Deny"; Kiln's push (in the orchestrator view) is "Deny (suggested)".
+        let migrate = try fxApproval("a2", "orchard", "Run database migration?", "npm run db:migrate -- --env=local", suggested: false)
         let ask = try fxApproval("a1", "kiln", "Run npm test", "npm test -- --filter parser")
         let store = fxStore(board: board, inbox: [ask, try question("q1", "orchard", "Which parser should the importer use?", "Found both tree-sitter and the lexer.")],
-                             chat: try fxOrchestratorChat(), graph: graph)
+                             chat: try fxMacOrchestratorChat(), graph: graph)
         var runningBoard = board
         runningBoard.orchestrator = .init(running: true)  // orch-a.html opens mid-turn, with Stop showing
-        let orchStore = fxStore(board: runningBoard, inbox: [push, migrate], chat: try fxMacOrchestratorChat(), graph: graph)
+        runningBoard.projects[0].stateAt = Date.now.addingTimeInterval(-180)  // "working · 3 min"
+        var macGraph = graph
+        macGraph.requests[0].tasks[0].createdAt = Date.now.addingTimeInterval(-180)
+        let orchStore = fxStore(board: runningBoard, inbox: [push, migrate], chat: try fxMacOrchestratorChat(), graph: macGraph)
         let size = CGSize(width: 1216, height: 800)
         func window(_ main: some View, pick: MacPick) -> some View {
             HStack(spacing: 0) {
@@ -233,7 +236,7 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
             fxProject("harbor", "Harbor", "idle", last: "Bumped dependencies", suggestion: ("inactive", "Nothing since 3 November")),
             fxProject("lantern", "Lantern", "idle", status: "archived"),
         ])
-        let statusStore = fxStore(board: statusBoard, inbox: [], chat: try fxOrchestratorChat(), graph: graph)
+        let statusStore = fxStore(board: statusBoard, inbox: [], chat: try fxMacOrchestratorChat(), graph: graph)
         let statusWindow = HStack(spacing: 0) {
             SidebarA(pick: .constant(.tab(.orchestrator)), selection: .constant([]), onNew: {})
             OrchestratorA(pick: .constant(.tab(.orchestrator)), draft: .constant(""))
@@ -259,7 +262,7 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
         let reactWindow = HStack(spacing: 0) {
             SidebarA(pick: .constant(.project("lantern")), selection: .constant(["orchard", "demo"]), onNew: {})
             ConversationPane(projectID: "lantern", feed: lanternFeed)
-                .overlay(alignment: .bottom) { StatusToastA().padding(.bottom, 128) }
+                .overlay(alignment: .bottom) { StatusToastA().padding(.bottom, StatusToastA.aboveBox) }
         }
         .environment(reactStore).background(LookA.window)
         try hosted(reactWindow, size, "status-states-mac", dir)

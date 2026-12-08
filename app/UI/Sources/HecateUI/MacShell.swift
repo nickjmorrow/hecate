@@ -201,13 +201,14 @@
         var scrolls = true
         var now: Date = .now
 
-        /// "2 notices · 1 question", when there are notes about new versions.
+        /// updates.html's "2 notices · 1 question": the notes about new versions, then what is waiting (nil when nothing is).
         private var subtitle: String? {
             let n = store.unseenUpdates.count
-            guard n > 0 else { return nil }
-            let q = store.inbox.count
-            let notes = n == 1 ? "1 notice" : "\(n) notices"
-            return q == 0 ? notes : "\(notes) · \(q == 1 ? "1 question" : "\(q) questions")"
+            let q = store.inbox.filter { $0.kind == .question }.count, a = store.inbox.count - q
+            let parts = [n > 0 ? (n == 1 ? "1 notice" : "\(n) notices") : nil,
+                         q > 0 ? (q == 1 ? "1 question" : "\(q) questions") : nil,
+                         a > 0 ? (a == 1 ? "1 approval" : "\(a) approvals") : nil].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }
 
         /// The item the Inbox keys act on.

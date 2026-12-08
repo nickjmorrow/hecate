@@ -66,10 +66,16 @@
 
         private func header(_ p: ProjectRow) -> some View {
             // The status pill says where it stands; the task's own state shows beside it only when the pill can't say it.
-            let detail: ProjectState? = [.stuck, .stopped].contains(p.state) ? p.state : nil
-            return HeaderA(title: p.name, subtitle: detail?.label.lowercased(), live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p))) {
+            // orch-a.html's subtitle: "working · 3 min · $0.31", "queued · waits for Kiln", "waiting on you", "done", "failed". The
+            // pill already says the word when it follows the task, so then the subtitle gives the rest.
+            let working = p.state == .working || p.state == .checking
+            let rest = [working ? p.stateAt.map { Self.elapsed($0) } : nil, working ? Money.usd(p.costUsd) : nil,
+                        p.state == .queued ? store.graph?.waitsFor(projectId: p.id).map { "waits for \($0)" } : nil].compactMap { $0 }
+            let extra = [.stuck, .stopped].contains(p.state) ? p.state.label.lowercased() : nil
+            let subtitle = ([extra] + rest).compactMap { $0 }.joined(separator: " · ")
+            return HeaderA(title: p.name, subtitle: subtitle.isEmpty ? nil : subtitle, live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p))) {
                 HStack(spacing: 14) {
-                    Text([Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
+                    Text([working ? nil : Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
                     ChatsButtonA(projectID: p.id, open: $openChat)
                     Button { shipRecipe = true } label: {
                         HStack(spacing: 6) {
@@ -97,6 +103,12 @@
                     }
                 }
             }
+        }
+
+        /// "3 min", then "1h 5m": how long it has been in its state.
+        static func elapsed(_ since: Date, now: Date = .now) -> String {
+            let s = Int(max(0, now.timeIntervalSince(since)))
+            return s < 3600 ? "\(max(1, s / 60)) min" : DisplayFormat.duration(seconds: s)
         }
 
         /// The model the newest task ran on (or is chosen for), as Claude Code names it.
@@ -289,7 +301,9 @@
             case let .agent(_, text):
                 AgentTextA(text: codeSpans(styled ?? Transcript.styled(text)))
             case let .tool(_, title, result, failed):
-                ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : Self.symbol(title), title: title, detail: result)
+                // orch-a.html's Kiln view: a finished call has the design's tick and its result open under it.
+                ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : Self.symbol(title), title: title, detail: result,
+                         feather: result != nil && !failed ? .check : nil, startOpen: true)
             case let .asked(_, itemId, approval, title, answer):
                 if answer == nil, let open = store.inbox.first(where: { $0.id == itemId }) {
                     InboxCardA(item: open, source: project)

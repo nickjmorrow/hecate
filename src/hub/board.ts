@@ -121,7 +121,7 @@ export function monthStart(now = new Date()): string {
 
 export function board(store: Store, monthlyCapUsd: number, now = Date.now(), staleAfterHours = 72) {
   const staleBefore = now - staleAfterHours * 3_600_000;
-  const openItems = store.inbox("open");
+  const openItems = store.inbox("open").filter((i) => !i.snoozedUntil || Date.parse(i.snoozedUntil) <= now);
   const online = runnerOnline(store, now);
   const since = monthStart(new Date(now));
   const proposed = suggestions(store);

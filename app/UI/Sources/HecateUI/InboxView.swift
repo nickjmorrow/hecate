@@ -40,8 +40,6 @@ struct InboxScreen: View {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Text("Inbox").lookAText(15, .semibold, line: LookA.line(15)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
-                    // updates.html: "2 notices · 1 question". Update notes are not in the app, so only the cards it has are counted.
-                    if !store.inbox.isEmpty { Text(Self.subtitle(store.inbox)).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.muted) }
                     Spacer(minLength: 0)
                     if openQuestions > 0 { UseAllSuggestions() }
                 }
@@ -64,13 +62,6 @@ struct InboxScreen: View {
                 EmptyStateA("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
             }
         }
-    }
-
-    /// "1 question", "2 questions · 1 approval": what is waiting, as the design's header counts it.
-    static func subtitle(_ items: [InboxItem]) -> String {
-        let q = items.filter { $0.kind == .question }.count, a = items.count - q
-        return [q > 0 ? "\(q) question\(q == 1 ? "" : "s")" : nil, a > 0 ? "\(a) approval\(a == 1 ? "" : "s")" : nil]
-            .compactMap { $0 }.joined(separator: " · ")
     }
 
     private var list: some View {
@@ -118,15 +109,19 @@ struct InboxList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // updates.html: a "Questions" divider above the cards (the Mac; the phone drawing has none).
-            if !compact, !store.inbox.isEmpty {
-                HStack(spacing: 10) {
-                    Text("Questions").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
-                    Rectangle().fill(RGB(0x191B1A).color).frame(height: 1)
-                }
-            }
             VStack(spacing: compact ? 12 : 14) {
-                ForEach(lock.frozen ?? store.inbox) { InboxCard(item: $0, isMarked: $0.id == marked, compact: compact, now: now).id($0.id) }
+                let items = lock.frozen ?? store.inbox
+                let firstQuestion = items.first { $0.kind == .question }?.id
+                ForEach(items) { item in
+                    // updates.html: a "Questions" divider above the questions (the Mac; the phone drawing has none).
+                    if !compact, item.id == firstQuestion {
+                        HStack(spacing: 10) {
+                            Text("Questions").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                            Rectangle().fill(RGB(0x191B1A).color).frame(height: 1)
+                        }
+                    }
+                    InboxCard(item: item, isMarked: item.id == marked, compact: compact, now: now).id(item.id)
+                }
             }
             .environment(lock)
             if !store.answered.isEmpty {

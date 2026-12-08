@@ -246,10 +246,15 @@
             case (.work?, .active?): ("working", LookA.working, true)
             default: ("queued", LookA.stopped, false)
             }
+            // orch-a.html: "working · 3 min · $0.31" and "queued · waits for Kiln" (a queued task has no cost yet).
             var meta = [word]
             if t.round > 1 { meta.append("round \(t.round)") }
-            meta.append(ModelName.display(t.modelUsed ?? t.model ?? "auto"))
-            meta.append(Money.usd(t.costUsd))
+            if word == "queued" {
+                if let on = store.graph?.waitsFor(projectId: t.projectId) { meta.append("waits for \(on)") }
+            } else if !t.ended {
+                meta.append(ConversationPane.elapsed(t.createdAt))
+            }
+            if t.costUsd > 0 || word != "queued" { meta.append(Money.usd(t.costUsd)) }
             return .init(id: t.id, dot: color, live: live, project: t.project, what: t.objective,
                          meta: meta.joined(separator: " · "), quiet: word == "queued")
         }
