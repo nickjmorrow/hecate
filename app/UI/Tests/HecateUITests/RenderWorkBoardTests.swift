@@ -173,18 +173,26 @@
         }
     }
 
-    /// The footers the hub's real steps (src/hub/setup.ts) get: a limit is labelled a limit, never a mode.
+    /// The hub's seven steps (src/hub/setup.ts) land on the design's four cards, each footer labelled for what it is: a
+    /// limit is a limit, never a mode.
     @Test func theLoopFootersFollowTheHubsSteps() throws {
         let loop = try setup().loop
-        let footers = loop.map { LoopCardA.footer(title: $0.title, value: $0.value) }
-        #expect(footers[0]?.label == nil && footers[0]?.value == "3 of its tasks at once")
-        #expect(footers[1] == nil)
-        #expect(footers[2]?.label == "Limit" && footers[2]?.value == "45 min of work, 10 min silent at most")
-        #expect(footers[3]?.label == "Retries")
-        #expect(footers[4]?.label == "Reviewer")
-        #expect(footers[5]?.label == "Rounds")
-        #expect(footers[6] == nil)
+        #expect(loop.count == 7)
+        let cards = LoopCardA.cards(from: loop)
+        #expect(cards.map(\.title) == ["Brief", "Work", "Check", "Done"])
+        #expect(cards.map(\.number) == [1, 2, 3, 4])
+        // Brief = You ask + Brief: the open-task limit from You ask.
+        #expect(cards[0].footers == [.init(label: "Open", value: "3 of its tasks at once")])
+        // Work = Work.
+        #expect(cards[1].footers == [.init(label: "Limit", value: "45 min of work, 10 min silent at most")])
+        // Check = Independent check + Check at the finish: the reviewer, then the retries.
+        #expect(cards[2].footers == [.init(label: "Reviewer", value: "the worker's model, Sonnet at the least"), .init(label: "Retries", value: "turned back up to 3 times")])
+        // Done = Send back + Commit and report (which has no setting).
+        #expect(cards[3].footers == [.init(label: "Rounds", value: "3 rounds in all")])
         #expect(!LoopCardA.labels.values.contains("Mode"))
+        // Every hub step is held by exactly one card.
+        #expect(LoopCardA.stages.flatMap(\.steps).count == 7)
+        #expect(Set(LoopCardA.stages.flatMap(\.steps)) == Set(loop.map(\.title)))
     }
 
     /// An item wider than the line is cut to the line, not laid out past its edge.
