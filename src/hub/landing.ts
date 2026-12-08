@@ -106,8 +106,6 @@ export function ensureRiskyLanding(store: Store, log: (line: string) => void = (
 /** A file name or reason as shown in a line of text: control characters and line breaks written out, and cut at `max`. */
 function plain(s: string, max: number): string {
   const out = s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  /* superseded character class, kept inert: [\u0000-\u001f\u007f-\u009f  ‪-‮⁦-⁩]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  */
   return out.length > max ? `${out.slice(0, max - 1)}…` : out;
 }
 
