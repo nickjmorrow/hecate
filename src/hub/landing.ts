@@ -543,19 +543,17 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     // Settling a journaled landing writes his folder too: it waits for a ship of the project like any other claim.
     if (!fresh && shipPending(store, projectId)) continue;
     if (!fresh) {
-      // A journaled landing in a folder two projects share is held with the journal kept, and he is told (once): it finishes
-      // when one of the projects is moved.
+      // A journaled landing in a folder two projects share is held with the journal kept while one of the projects is busy,
+      // and he is told (once, naming the busy project): it settles when that project's ship or landing finishes.
       // Settling a journal only finishes or puts back what the interrupted landing began, so it goes on in a shared folder when
       // no ship of either project is queued or running (two old journals could otherwise never be moved or settled).
       // Every project in the folder counts: none may have a ship pending or a landing being settled right now.
       const twins = store.sharedFolders(projectId);
-      const twin = twins[0];
-      const twinBusy = twins.some(
-        (t) => shipPending(store, t.id) || store.db.prepare("SELECT 1 FROM chats WHERE project_id = ? AND state = 'landing' AND land_claim IS NOT NULL").get(t.id),
-      );
-      if (twin && !twinBusy) {
+      const busyTwin = twins.find((t) => shipPending(store, t.id) || store.db.prepare("SELECT 1 FROM chats WHERE project_id = ? AND state = 'landing' AND land_claim IS NOT NULL").get(t.id));
+      if (twins.length && !busyTwin) {
         // settles below, like any journaled landing
-      } else if (twin) {
+      } else if (busyTwin) {
+        const twin = busyTwin;
         const note = `Landing interrupted · ${sharedNote(twin.name)}`;
         setWaiting(store, chat, note, r.ready_task == null ? null : String(r.ready_task));
         // Asked once per hold (per twin): any item in the group, open or answered, means he was asked. Not "land:", which is
@@ -568,7 +566,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
             group,
             kind: "question",
             title: `${chat.title}: a landing is held, its folder is shared`,
-            detail: `${sharedNote(twin.name)}\n\nThe landing was interrupted part way and is kept as it is; it finishes once ${twin.name} has a folder of its own.`,
+            detail: `${sharedNote(twin.name)}\n\nThe landing was interrupted part way and is kept as it is; it waits until ${twin.name}'s ship or landing finishes, then finishes.`,
             options: [
               { label: "OK", text: "Got it" },
               { label: "Dismiss", text: "Dismiss this" },

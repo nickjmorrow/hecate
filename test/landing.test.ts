@@ -3079,6 +3079,8 @@ test("a journaled landing that stops (any settle stop) keeps each stop's auto-la
     assert.match((await t.chatNow(b.id)).landNote ?? "", /landing was interrupted/, "the restart says so");
     // A journaled landing in a folder two projects share is held with the journal kept, a note on the chat and an inbox item.
     db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'q2'").run();
+    // An idle project in the folder comes first in the list: the note must still name the busy one (Twin), not the first.
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('landidle', 'Idle', ?)").run(path);
     db.prepare("INSERT INTO projects (id, name, path) VALUES ('landtwin', 'Twin', ?)").run(path);
     // The twin has a ship waiting, so the journal is held (with no ship in either project it would settle, below).
     db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('tq', ?, 'landtwin', 'button', 'queued', '[]', '{}')").run(task);
@@ -3091,6 +3093,12 @@ test("a journaled landing that stops (any settle stop) keeps each stop's auto-la
     assert.match((await t.chatNow(b.id)).landNote ?? "", /Landing interrupted · This folder is also used by project Twin; move Twin's folder/);
     assert.equal((db.prepare("SELECT land_before FROM chats WHERE id = ?").get(b.id) as { land_before: string | null }).land_before, journal, "the journal is kept");
     assert.equal(held(), 1, "and he is told");
+    // The item names the busy project and says what it waits for (its ship or landing finishing), not a folder of its own.
+    const heldDetail = (db.prepare("SELECT detail FROM inbox WHERE grp = ?").get(`landheld:${b.id}:landtwin`) as { detail: string }).detail;
+    assert.match(heldDetail, /it waits until Twin's ship or landing finishes/);
+    assert.doesNotMatch(heldDetail, /folder of its own/);
+    assert.doesNotMatch(heldDetail, /Idle/, "the idle project is not the one named");
+    db.prepare("DELETE FROM projects WHERE id = 'landidle'").run();
     // He answers it; the next passes (every few seconds) do not ask again, and no new push goes out.
     db.prepare("UPDATE inbox SET status = 'answered', answer = 'Dismiss', answered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE grp = ?").run(`landheld:${b.id}:landtwin`);
     const before = pushes;
