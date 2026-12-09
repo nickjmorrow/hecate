@@ -27,6 +27,7 @@ import { setupView } from "./setup.ts";
 import { graphView } from "./graph.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
 import { sidebarRoutes } from "./sidebar.ts";
+import { appIconBytes } from "./appicon.ts";
 import { addAttachments, attachmentBytes, attachmentRoutes, attachments, checkAttachments, copyAttachments } from "./attachments.ts";
 import { ownerSetupView, toolRoutes } from "./tools.ts";
 import { harnessRoutes, type HarnessOptions } from "./harness.ts";
@@ -917,6 +918,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   toolRoutes(route, store, config);
   attachmentRoutes(route, store);
   sidebarRoutes(route, store, config);
+  route("GET", "/v1/projects/:id/icon.png", ["app"], (_r, _b, p) => new RawBody("image/png", appIconBytes(store, p.id))); // his devices only
   route("GET", "/v1/graph", ["app"], () => graphView(store));
   // The agent-setup review (off until harness.tendUrl is set): app role only, nothing of a card kept.
   const harness = harnessRoutes(route, store, config, opts.harness);

@@ -70,9 +70,7 @@
 
         var body: some View {
             HStack(spacing: 6) {
-                Image(systemName: project.icon ?? "folder").font(LookA.icon(11))
-                    .foregroundStyle(project.icon == nil ? LookA.muted : LookA.secondary).frame(width: 16)
-                    .accessibilityHidden(true)
+                ProjectIconA(project: project)
                 Text(project.name).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(picked || hovering || selected ? LookA.ink : LookA.row)
                 Spacer(minLength: 6)
@@ -99,6 +97,7 @@
                 if targets.count == 1 {
                     Divider()
                     Button("Set Icon…") { choosingIcon = true }
+                    Button("Use Default Icon") { useDefaultIcon() }.disabled(project.icon == nil)
                 }
             }
             .popover(isPresented: $choosingIcon, arrowEdge: .trailing) { IconPickerA(project: project) { choosingIcon = false }.environment(store) }
@@ -109,6 +108,13 @@
             .accessibilityAction { open() }
             .accessibilityAction(named: selected ? "Deselect" : "Select") { select(false) }
             .accessibilityAction(named: "Set icon") { choosingIcon = true }
+            .accessibilityAction(named: "Use default icon") { useDefaultIcon() }
+        }
+
+        /// Clears the symbol he picked: the project shows its app icon, else its letter tile.
+        private func useDefaultIcon() {
+            guard project.icon != nil else { return }
+            Task { _ = await store.setIcon(project: project.id, icon: nil) }
         }
 
         /// The header's age, as status.html writes it: "2 min ago", then "3h ago" and "14d ago".
@@ -206,7 +212,7 @@
         }
     }
 
-    /// The small SF Symbol picker: a grid of common symbols and "None". The hub checks the name's shape.
+    /// The small SF Symbol picker: a grid of common symbols and "Use default icon". The hub checks the name's shape.
     struct IconPickerA: View {
         @Environment(HubStore.self) private var store
         let project: ProjectRow
@@ -236,7 +242,7 @@
                         .accessibilityLabel(name)
                     }
                 }
-                Button("No icon") { set(nil) }.buttonStyle(.plain).font(LookA.text(11)).foregroundStyle(LookA.muted)
+                Button("Use default icon") { set(nil) }.buttonStyle(.plain).font(LookA.text(11)).foregroundStyle(LookA.muted)
                     .disabled(project.icon == nil)
             }
             .padding(12)

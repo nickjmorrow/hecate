@@ -115,6 +115,10 @@ public struct ProjectRow: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     /// An SF Symbol name he picked for it in the sidebar; nil until he does (missing from an older hub).
     public var icon: String?
+    /// Whether the hub found an app icon in its folder (GET /v1/projects/:id/icon.png), and that file's modification time in ms
+    /// (missing from an older hub).
+    public var appIcon: Bool?
+    public var appIconAt: Double?
     /// How full its Main chat's context window is (nil until the runner reports it).
     public var context: ChatContext?
     /// Its other chats that are not over, each an agent with its own state (missing from an older hub).

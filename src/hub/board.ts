@@ -1,6 +1,7 @@
 // The board: each project's state worked out from its events, stamped with the hub's clock.
 // Nothing here is typed by an agent; an agent's words only ever appear as "doing" and "last done".
 import { agents, freeChats } from "./sidebar.ts";
+import { appIconInfo } from "./appicon.ts";
 import { CHAT_ENDS, TASK_ENDS as TASK_END_KINDS, type BoardQuestion, type HubEvent, type ProjectState } from "../shared/types.ts";
 import type { Store } from "./db.ts";
 import { statusOf, suggestions } from "./status.ts";
@@ -138,6 +139,8 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       name: p.name,
       /** Its sidebar icon (an SF Symbol name), or null. */
       icon: p.icon,
+      /** Whether its folder holds an app icon (served at GET /v1/projects/:id/icon.png), and the file's mtime in ms as the app's cache key. */
+      ...appIconInfo(p),
       /** How full its Main chat's context window is, as the runner last reported it. */
       context: main?.context ?? null,
       /** Its other chats that are not over, each an agent with its own state (Main is the project row itself). */
