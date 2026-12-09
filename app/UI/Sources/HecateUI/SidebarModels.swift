@@ -138,6 +138,16 @@ public extension HubClient {
         try await send(request("POST", "/v1/chats/\(chat)/messages", body: ["text": text]), as: MessageResult.self)
     }
 
+    /// A project's own app icon, as the hub found it in its folder (PNG bytes). `at` is the board's `appIconAt`, which keeps a changed file from being served stale.
+    func appIcon(project: String, at: Double?) async throws -> Data {
+        var r = request("GET", "/v1/projects/\(project)/icon.png")
+        if let at { r.url = r.url?.appending(queryItems: [URLQueryItem(name: "v", value: String(Int(at)))]) }
+        let (data, response) = try await session.data(for: r)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else { throw Failure.http(code, "no app icon for \(project)") }
+        return data
+    }
+
     /// Sets a project's icon (an SF Symbol name such as "hammer.fill"), or clears it with nil. His devices only.
     func setIcon(project: String, icon: String?) async throws {
         struct Done: Decodable {}
@@ -163,7 +173,7 @@ public extension HubStore {
         await send("message-\(chat)") { try await $0.chatMessage(chat: chat, text: text) }
     }
 
-    /// Sets a project's icon, or clears it with nil.
+    /// Sets a project's icon, or clears it with nil (the project then shows its app icon, else its letter tile).
     func setIcon(project: String, icon: String?) async -> Bool {
         await send("icon-\(project)") { try await $0.setIcon(project: project, icon: icon) }
     }
