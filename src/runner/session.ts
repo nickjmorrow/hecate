@@ -869,7 +869,7 @@ async function runSession(
         spentUsd += turnCostUsd ?? (lastTotal === null ? (opts.resume ? 0 : total) : Math.max(0, total - lastTotal));
         lastTotal = total;
         // The plan's windows after a turn (at most once a minute; without the SDK call the rate_limit_event values stand).
-        if (cred.paidBy === "plan") void s.billing.usage.ask(q as any);
+        if (cred.paidBy === "plan") void s.billing.usage.ask(q as any).catch(() => {});
         await opts.onTurn?.({
           contextTokens: context,
           contextWindow: Number.isSafeInteger(window) && window > 0 ? window : null,

@@ -867,8 +867,10 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   // How full the plan's windows are: percentages and reset times, as plan-paid sessions showed them.
   route("PUT", "/v1/runner/plan-usage", ["runner"], (_r, b) => {
+    if (!b || typeof b !== "object" || Array.isArray(b)) fail(400, "plan usage must be an object");
     const pctOf = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : null);
-    const isoOf = (v: unknown) => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+    // A reset time more than a day past or 60 days ahead is dropped (a date the app could not read).
+    const isoOf = (v: unknown) => store.planResetIso(v);
     const fiveHourPct = pctOf(b.fiveHourPct);
     const sevenDayPct = pctOf(b.sevenDayPct);
     if (fiveHourPct === null && sevenDayPct === null) fail(400, "plan usage needs fiveHourPct or sevenDayPct");

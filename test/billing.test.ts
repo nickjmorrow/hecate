@@ -337,6 +337,33 @@ test("plan usage: read from a rate_limit_event or the SDK's usage request, kept 
   assert.deepEqual(told, [23, 20.4]);
 });
 
+test("a bad event or reply never throws or fails a session: out-of-range reset times are dropped, and a wild resetsAt is not waited on", async () => {
+  const t0 = Date.parse("2026-12-08T12:00:00Z");
+  const ev = (resetsAt: unknown) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.5, resetsAt } });
+  for (const bad of [1e13, -1e13, 1e300, Number.MAX_SAFE_INTEGER, Infinity, NaN, "soon", null, Math.floor(t0 / 1000) + 90 * 86_400, Math.floor(t0 / 1000) - 3 * 86_400]) {
+    const u = planUsageFromEvent(ev(bad), null, t0);
+    assert.equal(u?.fiveHourPct, 50, `the percentage stands for ${String(bad)}`);
+    assert.equal(u?.fiveHourResetsAt, null, `the reset time is dropped for ${String(bad)}`);
+  }
+  assert.equal(planUsageFromEvent(ev(Math.floor(t0 / 1000) + 59 * 86_400), null, t0)?.fiveHourResetsAt, new Date(t0 + 59 * 86_400_000).toISOString());
+  for (const bad of ["+275760-09-13T00:00:00.000Z", "-271821-04-20T00:00:00Z", "2026-12-08T11:00:00Z".replace("2026-12-08", "2026-10-01"), "garbage"]) {
+    const u = planUsageFromUsage({ rate_limits_available: true, rate_limits: { five_hour: { utilization: 10, resets_at: bad } } }, t0);
+    assert.equal(u?.fiveHourPct, 10);
+    assert.equal(u?.fiveHourResetsAt, null, bad);
+  }
+  // The watch swallows an event that makes the callback throw, and the session's own 1e13 limit gives the hour's wait.
+  const logs: string[] = [];
+  const w = new PlanUsageWatch({ onUsage: () => { throw new Error("boom"); }, now: () => t0, log: (s) => logs.push(s) });
+  assert.doesNotThrow(() => w.message(ev(1e13)));
+  assert.doesNotThrow(() => w.message(undefined));
+  assert.doesNotThrow(() => w.message({ type: "rate_limit_event", rate_limit_info: 7 }));
+  assert.match(logs[0], /ignored: boom/);
+  let now = t0;
+  const b = new Billing({ base, apiKey: "key-1", tokenFile: null, now: () => now });
+  assert.doesNotThrow(() => b.planLimited(planLimitIn({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1e13 } })!.resetsAt));
+  assert.equal(b.state().plan, "none"); // no token saved here: the state is reported without a throw
+});
+
 test("the board's spend.plan: null until the runner reports, the values after, a passed window dropped; the app token may not write it", async () => {
   const h = await startHub();
   try {
@@ -349,6 +376,11 @@ test("the board's spend.plan: null until the runner reports, the values after, a
     assert.equal(typeof plan.at, "string");
     assert.equal((await h.runner("PUT", "/v1/runner/plan-usage", { fiveHourPct: null, sevenDayPct: null })).status, 400);
     assert.equal((await h.app("PUT", "/v1/runner/plan-usage", { fiveHourPct: 1 })).status, 403);
+    // A body that is not an object is a 400, never a 500; a reset time the app could not read is dropped.
+    for (const body of [null, 7, "x", [1]]) assert.equal((await h.runner("PUT", "/v1/runner/plan-usage", body as any)).status, 400, JSON.stringify(body));
+    assert.equal((await h.runner("PUT", "/v1/runner/plan-usage", { fiveHourPct: 12, sevenDayPct: 30, fiveHourResetsAt: "+275760-09-13T00:00:00.000Z", sevenDayResetsAt: new Date(Date.now() + 90 * 86_400_000).toISOString() })).status, 200);
+    const wild = (await h.app("GET", "/v1/board")).body.spend.plan;
+    assert.deepEqual([wild.fiveHourPct, wild.sevenDayPct, wild.fiveHourResetsAt, wild.sevenDayResetsAt], [12, 30, null, null]);
     // A window that has reset no longer says how full it is.
     await h.runner("PUT", "/v1/runner/plan-usage", { fiveHourPct: 90, sevenDayPct: 41, fiveHourResetsAt: new Date(Date.now() - 1000).toISOString(), sevenDayResetsAt: week });
     const after = (await h.app("GET", "/v1/board")).body.spend.plan;

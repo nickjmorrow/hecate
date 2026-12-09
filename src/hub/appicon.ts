@@ -47,10 +47,30 @@ export function skippedFolder(name: string): boolean {
 }
 
 /** Folders and files of a web project that may hold its icons: the top level, public/ and static/. */
-const WEB_FOLDERS = ["", "public", "static"];
+async function webFolders(realRoot: string): Promise<string[]> {
+  const found: string[] = [];
+  try {
+    const d = await opendir(realRoot);
+    try {
+      let seen = 0;
+      for await (const e of d) {
+        if (++seen > MAX_ENTRIES) break;
+        // Matched case-folded (Public/, Static/); a link is not a folder here.
+        if (e.isDirectory() && /^(public|static)$/i.test(e.name)) found.push(join(realRoot, e.name));
+      }
+    } finally {
+      await d.close().catch(() => {});
+    }
+  } catch {
+    /* no listing: the top level alone */
+  }
+  return [realRoot, ...found.sort()];
+}
 const MANIFESTS = ["manifest.json", "site.webmanifest", "manifest.webmanifest"];
 /** The smallest edge (px) of an .ico's PNG frame that is served. */
 export const ICO_MIN_PX = 64;
+/** The largest width or height a PNG icon may declare. */
+export const PNG_MAX_PX = 4096;
 /** PNG files and manifest icons looked at in one search. */
 const MAX_WEB_ICONS = 24;
 
@@ -71,7 +91,8 @@ export function pngSize(data: Buffer): { w: number; h: number } | null {
   if (data.length < 24 || !data.subarray(0, PNG.length).equals(PNG) || data.toString("latin1", 12, 16) !== "IHDR") return null;
   const w = data.readUInt32BE(16);
   const h = data.readUInt32BE(20);
-  return w > 0 && h > 0 ? { w, h } : null;
+  // The declared size is capped: a small file may claim to decode to a huge picture.
+  return w > 0 && h > 0 && w <= PNG_MAX_PX && h <= PNG_MAX_PX ? { w, h } : null;
 }
 
 /**
@@ -110,8 +131,7 @@ export function manifestPath(base: string, src: unknown): string | null {
 /** PNG icons a web project carries: apple-touch-icon*.png and favicon*.png, and the PNG entries of its web manifest; the largest wins. */
 async function webPngIcon(realRoot: string): Promise<AppIcon | null> {
   const files = new Set<string>();
-  for (const sub of WEB_FOLDERS) {
-    const dir = sub ? join(realRoot, sub) : realRoot;
+  for (const dir of await webFolders(realRoot)) {
     let names: string[] = [];
     try {
       const d = await opendir(dir);
@@ -159,8 +179,8 @@ async function webPngIcon(realRoot: string): Promise<AppIcon | null> {
 
 /** The largest PNG frame of favicon.ico, public/favicon.ico or static/favicon.ico, served as PNG bytes. */
 async function icoIcon(realRoot: string): Promise<AppIcon | null> {
-  for (const sub of WEB_FOLDERS) {
-    const file = sub ? join(realRoot, sub, "favicon.ico") : join(realRoot, "favicon.ico");
+  for (const dir of await webFolders(realRoot)) {
+    const file = join(dir, "favicon.ico");
     const got = await readUnlinked(file, ICON_MAX_BYTES);
     const frame = got ? icoPngFrame(got.data) : null;
     if (got && frame) return { file, mtimeMs: got.mtimeMs, size: got.size, data: frame };
@@ -183,7 +203,8 @@ export async function readRegular(path: string, max: number, same?: { dev: numbe
   try {
     fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const st = await fh.stat();
-    if (!st.isFile() || st.size > max || (same && (st.dev !== same.dev || st.ino !== same.ino))) return null;
+    // A file with another name for it (a hard link) may be one outside the project: refused.
+    if (!st.isFile() || st.nlink > 1 || st.size > max || (same && (st.dev !== same.dev || st.ino !== same.ino))) return null;
     const data = Buffer.alloc(st.size);
     let got = 0;
     while (got < data.length) {
@@ -216,6 +237,8 @@ async function readInside(realRoot: string, file: string, max: number): Promise<
 async function readPng(realRoot: string, file: string): Promise<AppIcon | null> {
   const got = await readInside(realRoot, file, ICON_MAX_BYTES);
   if (!got || got.size < PNG.length || !got.data.subarray(0, PNG.length).equals(PNG)) return null;
+  const dim = pngSize(got.data);
+  if (dim === null && got.data.length >= 24 && got.data.toString("latin1", 12, 16) === "IHDR") return null; // declares more than PNG_MAX_PX (or zero)
   return { file: got.real, mtimeMs: got.mtimeMs, size: got.size, data: got.data };
 }
 

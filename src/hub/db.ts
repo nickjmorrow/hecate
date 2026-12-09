@@ -1187,12 +1187,22 @@ export class Store {
     const v = JSON.parse(this.setting("planUsage") ?? "null") as Record<string, unknown> | null;
     if (!v || typeof v.at !== "string") return null;
     const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
-    const iso = (x: unknown) => (typeof x === "string" && !Number.isNaN(Date.parse(x)) ? new Date(x).toISOString() : null);
-    const live = (p: unknown, r: unknown) => (num(p) !== null && !(iso(r) && Date.parse(iso(r)!) <= now) ? num(p) : null);
+    const iso = (x: unknown) => this.planResetIso(x, now);
+    // A window whose reset time has passed (however long ago) no longer says how full it is.
+    const live = (p: unknown, r: unknown) => {
+      const t = typeof r === "string" ? Date.parse(r) : NaN;
+      return num(p) !== null && !(Number.isFinite(t) && t <= now) ? num(p) : null;
+    };
     const fiveHourPct = live(v.fiveHourPct, v.fiveHourResetsAt);
     const sevenDayPct = live(v.sevenDayPct, v.sevenDayResetsAt);
     if (fiveHourPct === null && sevenDayPct === null) return null;
     return { fiveHourPct, sevenDayPct, fiveHourResetsAt: iso(v.fiveHourResetsAt), sevenDayResetsAt: iso(v.sevenDayResetsAt), at: v.at };
+  }
+
+  /** A plan reset time as ISO text, or null when it is not a date or lies outside (now minus a day) to (now plus 60 days). Never throws. */
+  planResetIso(x: unknown, now = Date.now()): string | null {
+    const ms = typeof x === "string" ? Date.parse(x) : NaN;
+    return Number.isFinite(ms) && ms >= now - 86_400_000 && ms <= now + 60 * 86_400_000 ? new Date(ms).toISOString() : null;
   }
 
   /** Tokens and sessions his plan covered since a time (what Hecate measured itself). */

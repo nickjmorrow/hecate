@@ -3,7 +3,7 @@
 // tiny generated PNG; nothing of his.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -120,6 +120,63 @@ test("the two real layouts, with the set at level 5, are found; a Mac or iOS set
   iconSet(join(copy, ".worktrees", "kiln-2", "App", "iOS", "Assets.xcassets"), [{ name: "i.png", size: "1x1", data: png(2) }]);
   iconSet(join(copy, ".claude", "worktrees", "agent-1", "Assets.xcassets"), [{ name: "i.png", size: "1x1", data: png(2) }]);
   assert.equal(await searchAppIcon(copy), null, "a worktree copy is not the project's icon");
+});
+
+test("a hard-linked icon file is refused (every reader), a PNG declaring over 4096 px is refused, and a capitalised Public/ is looked in", async () => {
+  const outside = folder();
+  writeFileSync(join(outside, "secret.png"), png(80));
+  writeFileSync(join(outside, "secret.ico"), ico([png(96)]));
+  writeFileSync(join(outside, "secret.json"), JSON.stringify({ images: [{ filename: "i.png", size: "1x1" }] }));
+  const hard = (name: string, where: string, from: string) => linkSync(join(outside, from), join(where, name));
+
+  const set = folder();
+  const s = join(set, "AppIcon.appiconset");
+  mkdirSync(s);
+  hard("i.png", s, "secret.png");
+  writeFileSync(join(s, "Contents.json"), JSON.stringify({ images: [{ filename: "i.png", size: "1x1" }] }));
+  assert.equal(await searchAppIcon(set), null, "a hard-linked file named by Contents.json");
+  const contents = folder();
+  const cs = join(contents, "AppIcon.appiconset");
+  mkdirSync(cs);
+  writeFileSync(join(cs, "i.png"), png(2));
+  hard("Contents.json", cs, "secret.json");
+  assert.equal(await searchAppIcon(contents), null, "a hard-linked Contents.json");
+  const top = folder();
+  hard("icon.png", top, "secret.png");
+  assert.equal(await searchAppIcon(top), null, "a hard-linked icon.png");
+  const fav = folder();
+  hard("favicon.png", fav, "secret.png");
+  assert.equal(await searchAppIcon(fav), null, "a hard-linked favicon.png");
+  const man = folder();
+  writeFileSync(join(man, "manifest.json"), JSON.stringify({ icons: [{ src: "m.png" }] }));
+  hard("m.png", man, "secret.png");
+  assert.equal(await searchAppIcon(man), null, "a hard-linked manifest icon");
+  const ic = folder();
+  hard("favicon.ico", ic, "secret.ico");
+  assert.equal(await searchAppIcon(ic), null, "a hard-linked favicon.ico");
+
+  const wide = png(2);
+  wide.writeUInt32BE(5000, 16);
+  const big = folder();
+  writeFileSync(join(big, "favicon.png"), wide);
+  assert.equal(await searchAppIcon(big), null, "a web PNG declaring 5000 px");
+  const bigSet = folder();
+  iconSet(join(bigSet, "Assets.xcassets"), [{ name: "i.png", size: "1x1", data: wide }]);
+  assert.equal(await searchAppIcon(bigSet), null, "an appiconset PNG declaring 5000 px");
+  const bigIco = folder();
+  writeFileSync(join(bigIco, "favicon.ico"), ico([wide]));
+  assert.equal(await searchAppIcon(bigIco), null, "an ico frame declaring 5000 px");
+  assert.equal(pngSize(png(70))?.w, 70);
+  assert.equal(pngSize(wide), null);
+
+  const cap = folder();
+  mkdirSync(join(cap, "Public"));
+  writeFileSync(join(cap, "Public", "favicon.ico"), ico([png(96)]));
+  assert.equal(pngSizeOf((await searchAppIcon(cap))?.data), 96);
+  const capPng = folder();
+  mkdirSync(join(capPng, "Static"));
+  writeFileSync(join(capPng, "Static", "apple-touch-icon.png"), png(66));
+  assert.equal(pngSizeOf((await searchAppIcon(capPng))?.data), 66);
 });
 
 /** An .ico of the given frames: PNG bytes, or "bmp" for a BMP-style frame. */

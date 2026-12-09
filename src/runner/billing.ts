@@ -188,8 +188,9 @@ export class Billing {
 
   /** The plan reported its limit: the API key pays until it resets. */
   planLimited(resetsAt: number | null) {
+    // A reset time beyond 60 days (or one a Date can't hold) is not believed: the usual hour's wait instead.
     const until =
-      resetsAt && resetsAt > this.now() ? resetsAt : this.now() + PLAN_RETRY_MS;
+      resetsAt && resetsAt > this.now() && resetsAt <= this.now() + RESET_AHEAD_MS ? resetsAt : this.now() + PLAN_RETRY_MS;
     this.blockedUntil = Math.max(this.blockedUntil, until);
     this.o.log?.(
       `the Claude plan reported its limit; the API key pays until ${new Date(this.blockedUntil).toISOString()}`,
@@ -208,7 +209,12 @@ export interface PlanUsage {
 }
 
 const pct = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v * 10) / 10)) : null);
-const isoOf = (ms: number): string | null => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null);
+/** How far back and ahead a reset time may lie (from now) to be believed. */
+export const RESET_PAST_MS = 86_400_000;
+export const RESET_AHEAD_MS = 60 * 86_400_000;
+/** A time in ms as ISO text, or null when it is not a number or lies outside now minus a day to now plus 60 days (never throws). */
+export const isoOf = (ms: unknown, now: number): string | null =>
+  typeof ms === "number" && Number.isFinite(ms) && ms >= now - RESET_PAST_MS && ms <= now + RESET_AHEAD_MS ? new Date(ms).toISOString() : null;
 
 /**
  * Pure: the plan windows in a `rate_limit_event` message (only five_hour and seven_day carry a utilization), merged
@@ -221,7 +227,7 @@ export function planUsageFromEvent(x: any, prev: PlanUsage | null, now: number):
   const kind = i?.rateLimitType;
   if ((kind !== "five_hour" && kind !== "seven_day") || typeof i.utilization !== "number" || !Number.isFinite(i.utilization)) return null;
   const value = pct(i.utilization <= 1 ? i.utilization * 100 : i.utilization);
-  const resets = typeof i.resetsAt === "number" ? isoOf(i.resetsAt * 1000) : null;
+  const resets = isoOf(typeof i.resetsAt === "number" ? i.resetsAt * 1000 : null, now);
   const base: PlanUsage = prev ?? { fiveHourPct: null, sevenDayPct: null, fiveHourResetsAt: null, sevenDayResetsAt: null, at: new Date(now).toISOString() };
   return kind === "five_hour"
     ? { ...base, fiveHourPct: value, fiveHourResetsAt: resets ?? base.fiveHourResetsAt, at: new Date(now).toISOString() }
@@ -236,7 +242,7 @@ export function planUsageFromUsage(r: any, now: number): PlanUsage | null {
   if (!r || r.rate_limits_available !== true || !r.rate_limits || typeof r.rate_limits !== "object") return null;
   const w = (k: string) => {
     const v = r.rate_limits[k];
-    return v && typeof v === "object" ? { pct: pct(v.utilization_precise ?? v.utilization), resets: typeof v.resets_at === "string" && !Number.isNaN(Date.parse(v.resets_at)) ? new Date(v.resets_at).toISOString() : null } : { pct: null, resets: null };
+    return v && typeof v === "object" ? { pct: pct(v.utilization_precise ?? v.utilization), resets: isoOf(typeof v.resets_at === "string" ? Date.parse(v.resets_at) : null, now) } : { pct: null, resets: null };
   };
   const five = w("five_hour");
   const seven = w("seven_day");
@@ -275,7 +281,12 @@ export class PlanUsageWatch {
 
   /** A message from a plan-paid session. */
   message(x: unknown) {
-    this.publish(planUsageFromEvent(x, this.latest, this.now()));
+    // Whatever an event holds, it must never fail the session that carries it.
+    try {
+      this.publish(planUsageFromEvent(x, this.latest, this.now()));
+    } catch (e) {
+      this.o.log?.(`a plan usage event was ignored: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /**
