@@ -169,7 +169,7 @@
             // 360 pt wide; Inbox and Schedules are two more rows of the same height.
             func fit(_ v: some View) -> CGSize { NSHostingView(rootView: v.frame(width: 360).environment(\.colorScheme, .dark)).fittingSize }
             let more = PhoneMoreScreen(summary: PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25), notifications: .constant(true), scrolls: false)
-            #expect(fit(more).height == 445)
+            #expect(fit(more).height == 398)
             #expect(fit(PhoneTabBarA(selection: .chats, boardCount: 3, select: { _ in })).height == 51)
         }
 
@@ -198,9 +198,9 @@
                 }
                 starts.append(hi)
             }
-            #expect(starts.count == 7, "starts \(starts)") // the top of Inbox, Schedules, Work, Board, Costs and How, and the end of How
+            #expect(starts.count == 6, "starts \(starts)") // the top of Inbox, Schedules, Work, Costs and How, and the end of How
             // 47 pt with look A's line heights (44 before main's fonts)
-            if starts.count == 7 { #expect(zip(starts, starts.dropFirst()).allSatisfy { $1 - $0 >= 44 }, "starts \(starts)") }
+            if starts.count == 6 { #expect(zip(starts, starts.dropFirst()).allSatisfy { $1 - $0 >= 44 }, "starts \(starts)") }
         }
     }
 #endif

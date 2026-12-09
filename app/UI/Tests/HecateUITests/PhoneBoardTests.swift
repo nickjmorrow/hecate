@@ -31,7 +31,8 @@ struct PhoneBoardTests {
         let s = PhoneBoard.sections(inbox: inbox, projects: try projects(), now: now)
         #expect(s.questions.map(\.id) == ["q1", "q2"])
         #expect(s.inProgress.map(\.id) == ["kiln", "atlas", "pause"])
-        #expect(s.done.map(\.id) == ["orchard"], "inactive and archived projects are on neither list")
+        #expect(s.done.map(\.id) == ["orchard"])
+        #expect(s.inactive.map(\.id) == ["nap"], "inactive ones are in their own folded section; archived ones nowhere")
     }
 
     @Test func theBadgeLeavesOutSnoozedArchivedAndApprovals() throws {

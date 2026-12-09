@@ -393,8 +393,6 @@ struct PhoneMoreScreen: View {
                         divider
                         row(.graph, "Work", .work, summary.workDetail)
                         divider
-                        row(.board, "Board", .board, summary.boardDetail)
-                        divider
                         row(.costs, "Costs", .costs, summary.costsDetail, mono: true)
                         divider
                         row(.how, "How it works", .how, nil)

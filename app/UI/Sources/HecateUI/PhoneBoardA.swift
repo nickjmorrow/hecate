@@ -25,6 +25,8 @@ enum PhoneBoard {
         var questions: [InboxItem]
         var inProgress: [ProjectRow]
         var done: [ProjectRow]
+        /// Shown folded, after the goals.
+        var inactive: [ProjectRow]
     }
 
     /// The questions waiting on him: open, not snoozed past `now`, and not from an archived project. (An approval is
@@ -36,12 +38,13 @@ enum PhoneBoard {
         }
     }
 
-    /// In progress: working, waiting on him, checking or paused. Done: marked done. Inactive and archived projects are
-    /// left to the Chats tab, which lists every project.
+    /// In progress: working, waiting on him, checking or paused. Done: marked done.
+    /// Inactive ones sit in a folded section at the end; archived ones are left out (the Chats tab lists them).
     static func sections(inbox: [InboxItem], projects: [ProjectRow], now: Date = .now) -> Sections {
         Sections(questions: waiting(inbox: inbox, projects: projects, now: now),
                  inProgress: projects.filter { [.working, .waiting, .checking, .paused].contains($0.shownStatus) },
-                 done: projects.filter { $0.shownStatus == .done })
+                 done: projects.filter { $0.shownStatus == .done },
+                 inactive: projects.filter { $0.shownStatus == .inactive })
     }
 }
 
@@ -53,6 +56,7 @@ struct PhoneBoardSections: View {
     var now: Date = .now
     @Environment(HubStore.self) private var store
     @State private var lock = InboxLock()
+    @State private var inactiveOpen = false
 
     var body: some View {
         // While an answer settles the list stays as it was, so a second tap cannot land on the card that slides up.
@@ -74,8 +78,34 @@ struct PhoneBoardSections: View {
                     VStack(spacing: 8) { ForEach(board.goals) { GoalCardA(goal: $0, compact: true) } }
                 }
             }
+            if !s.inactive.isEmpty { inactive(s.inactive) }
         }
         .environment(lock)
+    }
+
+    /// Folded until he opens it.
+    private func inactive(_ rows: [ProjectRow]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            let toggle = { withAnimation(.easeOut(duration: 0.15)) { inactiveOpen.toggle() } }
+            Button(action: toggle) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right").font(LookA.icon(11, .semibold)).rotationEffect(.degrees(inactiveOpen ? 90 : 0))
+                    Text("Inactive (\(rows.count))").font(LookA.text(12, .medium))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(LookA.label)
+                .padding(.vertical, 6)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .tapTarget(action: toggle)
+            .accessibilityValue(inactiveOpen ? "Showing" : "Hidden")
+            if inactiveOpen {
+                VStack(spacing: 10) {
+                    ForEach(rows) { p in ProjectCardA(project: p, compact: true, picked: false) { open?(p.id) } }
+                }
+            }
+        }
     }
 
     private func questions(_ items: [InboxItem]) -> some View {

@@ -180,7 +180,12 @@
             // More, and the pages it opens (each pushed, so the system's back button is over the page's header).
             try snapshot(shell(.more, PhoneMoreTab(path: .constant(NavigationPath())), store), size, "whole-more", dir)
             try snapshot(shell(.more, PushedForRender { GraphView() }, store), size, "whole-work", dir)
-            try snapshot(shell(.board, PhoneBoardTab(path: .constant([])), store), size, "whole-board", dir)
+            // Board: one ordinary question (a usual answer, first and primary) and one risky one (no usual answer, neutral buttons).
+            var risky = try item("q2", "orchard", "question", "Delete the old build folder?", options: [("Delete it", ""), ("Keep it", "")],
+                                 suggested: "Keep it", minutes: 5)
+            risky.risky = true
+            let boardStore = HubStore(board: board, inbox: [q, risky], live: true)
+            try snapshot(shell(.board, PhoneBoardTab(path: .constant([])), boardStore), size, "whole-board", dir)
             try snapshot(shell(.more, PushedForRender { CostsView() }, store), size, "whole-costs", dir)
             try snapshot(shell(.more, PushedForRender { HowItWorksView() }, store), size, "whole-how", dir)
             // Result and Sent back, under the tab bar.

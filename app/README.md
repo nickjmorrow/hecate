@@ -1,6 +1,6 @@
 # Hecate app
 
-SwiftUI app for Mac and iPhone (macOS 15, iOS 18) on [SharedUI](https://github.com/nickjmorrow/shared-ui) with its `.hecate` system theme. The Mac app is a sidebar shell (`MacShell.swift`); the iPhone app has four tabs (`PhoneShellA.swift`): Orchestrator (first, and what a cold launch opens; the tab is kept per scene with `@SceneStorage`), Board (open questions, in progress, done), Chats and More (Inbox, Schedules, Work, Board, Costs, How it works).
+SwiftUI app for Mac and iPhone (macOS 15, iOS 18) on [SharedUI](https://github.com/nickjmorrow/shared-ui) with its `.hecate` system theme. The Mac app is a sidebar shell (`MacShell.swift`); the iPhone app has four tabs (`PhoneShellA.swift`): Orchestrator (first, and what a cold launch opens; the tab is kept per scene with `@SceneStorage`), Board (open questions, in progress, done, then a folded Inactive), Chats and More (Inbox, Schedules, Work, Costs, How it works).
 
 - **Board:** every project with its state (worked out by the hub from events), what it is doing now, its last change and when, its verdict and cost. A "Live" chip shows the hub's stream is open. Tap a project for its activity as it happens.
 - **Inbox:** every question and approval from every project. Each shows its options with the suggested answer selected; approvals show the exact command, with Allow first. The usual answer is the primary button; on a risky item (the hub's `risky`) none is. "Use all suggestions" answers questions only, never approvals.
