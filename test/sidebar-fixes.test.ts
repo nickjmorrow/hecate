@@ -126,3 +126,40 @@ test("a suggestion answers only a question: an approval asked for its default is
     await h.stop();
   }
 });
+
+test("nothing ships from the hidden home of free chats: no recipe, no ship of a turn, and a ship row already there is never claimed", async () => {
+  const h = await startHub({ projectsDir: join(scratch, "ship-projects") });
+  try {
+    const made = await h.app("POST", "/v1/chats", { kind: "ask", title: "New chat" });
+    const chatId = made.body.chat.chatId;
+    assert.equal((await h.app("PUT", "/v1/projects/chats/ship", { steps: ["echo hi"] })).status, 404);
+    assert.equal((await h.app("GET", "/v1/projects/chats/ship")).status, 404);
+    const task = h.store.addTask({ projectId: "chats", brief: "A turn", chatId });
+    const r = await h.app("POST", `/v1/tasks/${task.id}/ship`, {});
+    assert.ok(r.status >= 400, `refused, got ${r.status}`);
+    const count = () => (h.store.db.prepare("SELECT COUNT(*) AS n FROM ships").get() as any).n;
+    assert.equal(count(), 0);
+    // A row that is already there (older data) is refused when the runner asks, never handed out.
+    h.store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan) VALUES ('old', ?, 'chats', 'button', '[\"echo hi\"]')").run(task.id);
+    const claim = await h.runner("POST", "/v1/ships/claim");
+    assert.equal(claim.body.ship, null);
+    assert.equal((h.store.db.prepare("SELECT state FROM ships WHERE id = 'old'").get() as any).state, "refused");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a project that already sits in the chats folder (old data) is never made to share it with the home", async () => {
+  const projectsDir = join(scratch, "share-projects");
+  const h = await startHub({ projectsDir });
+  try {
+    mkdirSync(projectsDir, { recursive: true });
+    h.store.upsertProject({ id: "orchard", name: "Orchard", path: join(projectsDir, ".chats") });
+    const r = await h.app("POST", "/v1/chats", { kind: "ask", title: "x" });
+    assert.equal(r.status, 409);
+    assert.equal(h.store.homeProject(), null, "no home was made on top of it");
+    assert.equal(h.store.project("orchard")?.path, join(projectsDir, ".chats"));
+  } finally {
+    await h.stop();
+  }
+});

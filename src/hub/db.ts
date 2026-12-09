@@ -1224,6 +1224,10 @@ export class Store {
     return this.tx(() => {
       const found = this.homeProject();
       if (found) return found;
+      // Old data: a project of his already sits in this folder. The home never shares it.
+      const key = folderKey(path);
+      const sharing = this.projects().find((p) => folderKey(p.path) === key);
+      if (sharing) throw new HttpError(409, `a project (${sharing.name}) already uses the folder for free chats: move that project's folder, then make a chat`);
       let id = "chats";
       for (let n = 2; this.project(id); n++) id = `chats-${n}`;
       this.db.prepare("INSERT INTO projects (id, name, path, kind) VALUES (?, 'Chats', ?, 'home')").run(id, path);
