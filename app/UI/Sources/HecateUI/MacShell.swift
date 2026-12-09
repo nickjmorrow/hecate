@@ -194,7 +194,7 @@
                     }
                 }
                 .overlay {
-                    if store.board?.projects.isEmpty ?? false {
+                    if store.board.map({ BoardList.count($0.projects) == 0 }) ?? false {
                         EmptyStateA("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
                     } else if store.board == nil {
                         LoadingOrError()

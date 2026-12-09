@@ -253,7 +253,7 @@ Unmeasured until it is installed on a real machine: the sudo path end to end (si
 ## Tests
 
 ```sh
-npm test                                # node:test: 680 tests in 53 files
+npm test                                # node:test: 687 tests in 53 files
 npm run typecheck
 app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 270 Swift tests
 ```

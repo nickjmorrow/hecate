@@ -304,29 +304,31 @@ struct PhoneMoreSummary: Equatable {
     var projects: Int?
     var monthUsd: Double?
     var capUsd: Double?
+    /// The header's usage line (UsageFooter.headline: the plan's windows, else what was measured, then the API key's dollars if it paid).
+    var usage: String?
 
-    init(active: Int?, projects: Int?, monthUsd: Double?, capUsd: Double?) {
+    init(active: Int?, projects: Int?, monthUsd: Double?, capUsd: Double?, usage: String? = nil) {
         self.active = active
         self.projects = projects
         self.monthUsd = monthUsd
         self.capUsd = capUsd
+        self.usage = usage
     }
 
     @MainActor init(store: HubStore) {
         let all = (store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])
         self.init(active: store.graph == nil ? nil : all.filter { !$0.ended }.count,
-                  projects: store.board?.projects.count,
+                  projects: store.board.map { BoardList.count($0.projects) },
                   monthUsd: store.board?.spend.monthUsd,
-                  capUsd: store.board?.spend.monthCapUsd)
+                  capUsd: store.board?.spend.monthCapUsd,
+                  usage: store.board.flatMap { UsageFooter.headline($0.spend) })
     }
 
     var workDetail: String? { active.map { "\($0) active" } }
     var boardDetail: String? { projects.map { $0 == 1 ? "1 project" : "\($0) projects" } }
-    var costsDetail: String? { monthUsd.map { Money.usd($0) } }
-    var header: String? {
-        guard let monthUsd, let capUsd else { return nil }
-        return PhoneChatLine.spend(month: monthUsd, cap: capUsd)
-    }
+    /// Dollars only for API-key spend this month; on the subscription the row says nothing.
+    var costsDetail: String? { monthUsd.flatMap { $0 > 0 ? Money.usd($0) : nil } }
+    var header: String? { usage }
 }
 
 /// 06: the More tab: a header with the month's spend, a card of rows (Work, Board, Costs, How it works), and the

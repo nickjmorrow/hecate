@@ -439,6 +439,42 @@ let inboxJSON = """
     #expect(HubStore.said(.inactive, ["A", "B", "C", "D"]) == "Marked A, B, and 2 more inactive.")
 }
 
+/// The Mac footer: the plan's windows when known, else what was measured; dollars only for API-key spend, labelled so.
+@Test func usageFooterLines() throws {
+    func spend(plan: String, month: String, usd: Double) throws -> Board.Spend {
+        try fxDecode(Board.Spend.self, #"{"monthUsd":\#(usd),"monthCapUsd":25,"totalUsd":0,"planMonthUsd":9,"billing":{"plan":"ready"},"byModel":[],"recent":[],"plan":\#(plan),"planMonth":\#(month)}"#)
+    }
+    let windows = #"{"fiveHourPct":23.4,"sevenDayPct":41,"fiveHourResetsAt":"2026-12-08T15:00:00.000Z","sevenDayResetsAt":null,"at":"2026-12-08T12:00:00.000Z"}"#
+    let month = #"{"tokens":1234567,"sessions":34}"#
+    #expect(try UsageFooter.lines(spend(plan: windows, month: month, usd: 0)) == ["Plan · 5h 23% · week 41%"])
+    #expect(try UsageFooter.lines(spend(plan: "null", month: month, usd: 0)) == ["This month: 1.2M tokens · 34 sessions (subscription)"])
+    #expect(try UsageFooter.lines(spend(plan: windows, month: month, usd: 1.2)) == ["Plan · 5h 23% · week 41%", "API key $1.20 / $25.00"])
+    #expect(try UsageFooter.lines(spend(plan: "null", month: #"{"tokens":0,"sessions":0}"#, usd: 0)).isEmpty)
+    #expect(UsageFooter.measured(.init(tokens: 900, sessions: 1)) == "This month: 900 tokens · 1 session (subscription)")
+    // The iPhone's headers use the same words, on one line.
+    #expect(try UsageFooter.headline(spend(plan: windows, month: month, usd: 0)) == "Plan · 5h 23% · week 41%")
+    #expect(try UsageFooter.headline(spend(plan: "null", month: month, usd: 0)) == "This month: 1.2M tokens · 34 sessions (subscription)")
+    #expect(try UsageFooter.headline(spend(plan: windows, month: month, usd: 1.2)) == "Plan · 5h 23% · week 41% · API key $1.20 / $25.00")
+    #expect(try UsageFooter.headline(spend(plan: "null", month: #"{"tokens":0,"sessions":0}"#, usd: 0)) == nil)
+    #expect(try PhoneMoreSummary(active: nil, projects: nil, monthUsd: 0, capUsd: 25, usage: UsageFooter.headline(spend(plan: "null", month: month, usd: 0))).header == "This month: 1.2M tokens · 34 sessions (subscription)")
+    // A hub that predates the fields still decodes.
+    let old = try fxDecode(Board.Spend.self, #"{"monthUsd":0,"monthCapUsd":25,"totalUsd":0}"#)
+    #expect(UsageFooter.lines(old).isEmpty)
+}
+
+/// The Board lists and counts only projects that are not archived; inactive ones stay, and the sidebar's own list is untouched.
+@Test func boardLeavesOutArchivedProjects() throws {
+    func row(_ id: String, _ status: String?) -> String {
+        let s = status.map { #","status":{"status":"\#($0)","by":"owner","rule":null,"why":null,"at":"2026-12-01T00:00:00.000Z"}"# } ?? ""
+        return #"{"id":"\#(id)","name":"\#(id)","state":"done","needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0\#(s)}"#
+    }
+    let rows = [row("anvil", "archived"), row("kiln", nil), row("loom", "inactive"), row("mill", "archived")].joined(separator: ",")
+    let projects = try HubJSON.decoder.decode([ProjectRow].self, from: Data("[\(rows)]".utf8))
+    #expect(BoardList.shown(projects).map(\.id) == ["kiln", "loom"])
+    #expect(BoardList.count(projects) == 2)
+    #expect(projects.count == 4, "the full list the sidebar reads is not changed")
+}
+
 #if os(macOS)
     /// The sidebar: active projects first, inactive ones after them, archived ones only in the fold; a filter keeps one status.
     @Test func sidebarSinksInactiveAndFoldsArchived() throws {
