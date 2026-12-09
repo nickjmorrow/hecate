@@ -138,6 +138,20 @@ test("one list with the ship code: every file the reviewer named is risky to edi
   }
 });
 
+test("workspace files, node_modules and Swift macro or plugin targets are risky, in any case", () => {
+  for (const f of [
+    "kiln.code-workspace", "sub/Kiln.code-workspace", "KILN.CODE-WORKSPACE",
+    "node_modules/x/index.js", "sub/node_modules/x/a.js", "NODE_MODULES/x/a.js",
+    "Plugins/Gen/main.swift", "PLUGINS/Gen/main.swift", "pkg/Plugins/a.swift",
+    "Sources/KilnMacros/a.swift", "Sources/KILNMACROS/a.swift", "Sources/KilnPlugin/a.swift", "pkg/Sources/sparkplugin/a.swift", "Sources/Macros/a.swift",
+  ]) {
+    assert.equal(edit("Write", f), true, f);
+  }
+  assert.equal(edit("Write", "Sources/Kiln/a.swift"), false);
+  assert.equal(edit("Write", "src/plugins.ts"), false);
+  assert.equal(edit("Write", "docs/workspace.md"), false);
+});
+
 test("any path component beginning with a dot is risky, at any depth, in any case", () => {
   for (const f of [".mcp.json", ".vscode/x", ".github/x", ".cargo/x", "src/.hidden/a.ts", "src/a/.b/c/d.ts", "src/.a.ts", ".Hidden", "src/.CACHE/x", "x/.y"]) {
     assert.equal(edit("Write", f), true, f);

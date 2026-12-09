@@ -1,6 +1,9 @@
 // Files that decide what runs as him, whatever the recipe says: build scripts, hooks, CI, tool settings, agent instructions.
 // One list for the ship code (src/runner/ship.ts: what a ship must warn about) and for the risky classifier
 // (src/shared/risky.ts: an edit of one of these is never an ordinary approval).
+//
+// This list is known to be incomplete, by nature: tools keep adding files that run code. New classes go here, in this one
+// place, and both the ship warning and the risky classifier pick them up.
 
 /** Claude Code's own settings, hooks, commands, agents and skills, and .mcp.json: they run in his own unsandboxed sessions. */
 export const CLAUDE_CODE_FILES = /(?:^|\/)\.claude\/(?:settings[^/]*\.json|hooks\/|commands\/|agents\/|skills\/)|(?:^|\/)\.mcp\.json$/i;
@@ -29,6 +32,9 @@ export const ALWAYS_RISKY: [RegExp, string][] = [
   [/(?:^|\/)(?:Dockerfile(?:\.[^/]*)?|[^/]*\.Dockerfile|docker-compose[^/]*\.ya?ml|compose(?:\.[^/]*)?\.ya?ml)$/, "container build settings"],
   [/(?:^|\/)(?:requirements[^/]*\.txt|Pipfile|go\.mod|go\.sum)$/, "dependencies (their install scripts run)"],
   [AGENT_INSTRUCTION_FILES, "instructions every agent session reads"],
+  [/(?:^|\/)[^/]*\.code-workspace$/, "editor workspace settings (tasks and launch run)"],
+  [/(?:^|\/)node_modules\//, "installed packages (their code runs)"],
+  [/(?:^|\/)Plugins\/|(?:^|\/)Sources\/[^/]*(?:Macros|Plugin)\//, "Swift macro and plugin targets (they run at build time)"],
 ];
 
 /**
