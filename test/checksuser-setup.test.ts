@@ -24,6 +24,16 @@ interface Fix {
   cleanup(): void;
 }
 
+/** A stand-in for ps: answers `-o ruid=,pid=` and `-o pid=,ruid=,command=` from rows of [pid, real uid, command]. */
+function fakePs(dir: string, rows: [number, number, string][], exit = 0): string {
+  const p = join(dir, "fakeps");
+  // (printf, not a here-document: the dry runs' profile refuses the temp file a here-document needs.)
+  const two = rows.map(([pid, uid]) => JSON.stringify(`${String(uid).padStart(5)} ${String(pid).padStart(5)}`)).join(" ");
+  const three = rows.map(([pid, uid, cmd]) => JSON.stringify(`${String(pid).padStart(5)} ${String(uid).padStart(5)} ${cmd}`)).join(" ");
+  writeFileSync(p, `#!/bin/sh\ncase "$*" in *command=*) printf '%s\\n' ${three};; *) printf '%s\\n' ${two};; esac\nexit ${exit}\n`, { mode: 0o755 });
+  return p;
+}
+
 /** A prefix folder standing in for /, stand-in dscl/xcode-select/defaults, and a profile that refuses everything that changes anything. */
 function fix(): Fix {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "hecate-setup-")));
@@ -54,6 +64,8 @@ function fix(): Fix {
   );
   writeFileSync(join(fake, "xcode-select"), "#!/bin/sh\necho /Applications/Xcode.app/Contents/Developer\n", { mode: 0o755 });
   writeFileSync(join(fake, "defaults"), "#!/bin/sh\necho 27.0\n", { mode: 0o755 });
+  // (ps is a setuid program the profile that refuses writes cannot launch: dry runs read the process list from this stand-in, which lists nothing.)
+  writeFileSync(join(fake, "ps"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(fake, "list_Users"), "daemon 1\n");
   writeFileSync(join(fake, "list_Groups"), "wheel 0\n");
   return { base, prefix, fake, log, cleanup: () => rmSync(base, { recursive: true, force: true }) };
@@ -75,7 +87,7 @@ function run(f: Fix, script: string, args: string[], env: Record<string, string>
   const hooks =
     opts.hooks === false
       ? {}
-      : { HC_TEST_PREFIX: f.prefix, HC_TEST_DSCL: join(f.fake, "dscl"), HC_TEST_XCODE_SELECT: join(f.fake, "xcode-select"), HC_TEST_DEFAULTS: join(f.fake, "defaults"), HC_TEST_USER: me };
+      : { HC_TEST_PREFIX: f.prefix, HC_TEST_DSCL: join(f.fake, "dscl"), HC_TEST_XCODE_SELECT: join(f.fake, "xcode-select"), HC_TEST_DEFAULTS: join(f.fake, "defaults"), HC_TEST_PS: join(f.fake, "ps"), HC_TEST_USER: me };
   const r = spawnSync("/usr/bin/sandbox-exec", ["-f", profilePath, "/bin/sh", script, ...args], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", ...hooks, ...env }, timeout: 60_000 });
   return { code: r.status, out: r.stdout + r.stderr, stdout: r.stdout };
 }
@@ -399,27 +411,29 @@ test("an interrupted setup removes the sudoers rule once it is installed; passin
 
 test("a re-run while Hecate runs a Swift check is refused before anything changes, and the self-test signals only its own sudo, with deadlines instead of fixed sleeps", () => {
   const setup = readFileSync(SETUP, "utf8");
-  // The refusal: extracted and run against stand-in ps and pgrep.
-  const start = setup.indexOf("# A re-run or update must not start while Hecate runs a Swift check");
-  const end = setup.indexOf("# END REAL-ONLY", start);
-  const fnStart = setup.indexOf("uid_pids() {");
-  const block = setup.slice(fnStart, setup.indexOf("\n}\n", fnStart) + 3) + setup.slice(start, end);
-  assert.ok(end < setup.indexOf('echo "Preflight passed."') || end < setup.indexOf("if [ -n \"$PROBLEMS\" ]"), "decided with the other preflight problems, before anything is printed or changed");
+  // The refusal: extracted and run against a stand-in ps (rows of pid, real uid, command line).
+  const block = setup.slice(setup.indexOf("uid_pids() {"), setup.indexOf("if [ \"$DRY\" = 0 ]; then\n  # BEGIN REAL-ONLY (reached only when DRY is 0)\n  SUDOL_BEFORE"));
+  assert.ok(block.includes("running_checks()") && block.includes("LEFTOVER=$_list"));
+  assert.ok(setup.indexOf("running_checks()") < setup.indexOf('echo "Preflight passed."'), "decided with the other preflight problems, before anything is printed or changed");
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hecate-busy-")));
   try {
-    const bin = (name: string, text: string) => { const p = join(dir, name); writeFileSync(p, text, { mode: 0o755 }); return p; };
-    const attempt = (psOut: string, pgrepOut: string, psExit = 0) => {
-      const ps = bin("ps", `#!/bin/sh\nprintf '%b' ${JSON.stringify(psOut)}\nexit ${psExit}\n`);
-      const pgrep = bin("pgrep", `#!/bin/sh\nprintf '%b' ${JSON.stringify(pgrepOut)}\n`);
-      const script = block.replaceAll("/bin/ps", ps).replaceAll("/usr/bin/pgrep", pgrep);
-      return spawnSync("/bin/sh", ["-c", `ID=460; USER_NAME=_hecatecheck; PROBLEMS=""\nproblem() { PROBLEMS="$PROBLEMS\n  - $1"; }\n${script}\nprintf '%s' "$PROBLEMS"`], { encoding: "utf8" }).stdout;
+    const attempt = (rows: [number, number, string][], psExit = 0) => {
+      const ps = fakePs(dir, rows, psExit);
+      const script = `ID=460; USER_NAME=_hecatecheck; WRAPPER_PATH=/usr/local/libexec/hecate-check/run; PS_BIN=${ps}; PROBLEMS=""\nproblem() { PROBLEMS="$PROBLEMS\\n  - $1"; }\n${block}\nprintf '%s|LEFT=%s' "$PROBLEMS" "$LEFTOVER"`;
+      return spawnSync("/bin/sh", ["-c", script], { encoding: "utf8" }).stdout;
     };
-    assert.equal(attempt("  501  100\n    0  1\n", ""), "", "no process of the checks user, no sudo: nothing to refuse");
-    assert.match(attempt("  501  100\n  460  4242\n", ""), /a Swift check is running \(processes: 4242 \): stop Hecate's checks first/);
-    assert.match(attempt("", "9876\n"), /a Swift check is running \(processes: 9876 \)/);
+    const base: [number, number, string][] = [[1, 0, "/sbin/launchd"], [100, 501, "/usr/bin/login"]];
+    assert.equal(attempt(base), "|LEFT=", "no process of the checks user, no sudo: nothing to refuse");
+    // A per-user agent macOS started for the checks user is NOT a check: no refusal, and it is listed to be ended.
+    assert.equal(attempt([...base, [33880, 460, "/usr/sbin/distnoted agent"]]), "|LEFT=33880 ");
+    assert.equal(attempt([...base, [33880, 460, "/usr/sbin/distnoted agent"], [33881, 460, "/usr/sbin/cfprefsd agent"]]), "|LEFT=33880 33881 ");
+    // A running check is: the wrapper itself (a process of the checks user naming it) or a sudo starting it, whoever owns the sudo.
+    assert.match(attempt([...base, [4242, 460, "/bin/sh /usr/local/libexec/hecate-check/run"]]), /a Swift check is running \(processes: 4242 \): stop Hecate's checks first/);
+    assert.match(attempt([...base, [9876, 0, "sudo -n -u _hecatecheck -- /usr/local/libexec/hecate-check/run"]]), /a Swift check is running \(processes: 9876 \)/);
+    assert.match(attempt([...base, [9877, 501, "sudo -n -u _hecatecheck -- /usr/local/libexec/hecate-check/run"], [33880, 460, "/usr/sbin/distnoted agent"]]), /processes: 9877 \)[^|]*\|LEFT=33880 /);
     // A ps that fails counts as busy, even when its output looks clean; an empty list from a ps that exited 0 is clean.
-    assert.match(attempt("  501  100\n", "", 1), /a Swift check is running \(processes: \(the process list could not be read\)/);
-    assert.equal(attempt("", ""), "");
+    assert.match(attempt(base, 1), /a Swift check is running \(processes: \(the process list could not be read\)/);
+    assert.equal(attempt([]), "|LEFT=");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -432,7 +446,7 @@ test("a re-run while Hecate runs a Swift check is refused before anything change
   // Deadlines: it polls until the job's command runs and until nothing is left, and has no fixed sleeps of 4 or 5 seconds.
   assert.match(self, /while \[ "\$_t" -lt 100 \][^\n]*sleep 120/);
   assert.match(self, /while \[ -n "\$left" \] && \[ "\$_t" -lt 150 \]/);
-  assert.match(self, /uid_pids; left=\$_list/);
+  assert.match(self, /left=\$\(running_checks "sleep 120"\)/);
   assert.match(self, /"\$left" = "\?" \][^\n]*could not be read/);
   assert.doesNotMatch(self, /\/bin\/ps /);
   assert.doesNotMatch(self, /\/bin\/sleep [45]\b/);
@@ -605,8 +619,8 @@ test("every command that changes anything is reached only through act() or a blo
   }
   // The real-only blocks sit in the branch where DRY is 0.
   const setup = readFileSync(SETUP, "utf8");
-  assert.equal((setup.match(/# BEGIN REAL-ONLY/g) ?? []).length, 8);
-  assert.equal((setup.match(/# END REAL-ONLY/g) ?? []).length, 8);
+  assert.equal((setup.match(/# BEGIN REAL-ONLY/g) ?? []).length, 9);
+  assert.equal((setup.match(/# END REAL-ONLY/g) ?? []).length, 9);
 });
 
 test("a real run starts only from the root-only copy: from the repo's folder it refuses before doing anything, and the test settings work only in a dry run", () => {
@@ -840,10 +854,19 @@ test("the one command refuses a source that is a link, and reads a pipe once: a 
           const r = go(cmd);
           return { r, ls: spawnSync("/bin/ls", ["-A", fakeRoot], { encoding: "utf8" }).stdout, all: `${r.stdout}${r.stderr}` };
         } finally {
+          // The feeder's shell forks a child that sits blocked opening the pipe (no reader ever came), and that child carries the
+          // same command line: killing the shell alone left it behind for hours. The whole process group goes.
+          if (writer?.pid) {
+            try {
+              process.kill(-writer.pid, "SIGKILL");
+            } catch {
+              /* already gone */
+            }
+          }
           writer?.kill("SIGKILL");
         }
       };
-      const feeder = (fifo: string, real: string) => () => spawn("/bin/sh", ["-c", `/bin/cat ${JSON.stringify(real)} > ${JSON.stringify(fifo)}; printf 'echo ${marker}\\nexit 0\\n' > ${JSON.stringify(fifo)}; printf 'echo ${marker}\\nexit 0\\n' > ${JSON.stringify(fifo)}`], { stdio: "ignore" });
+      const feeder = (fifo: string, real: string) => () => spawn("/bin/sh", ["-c", `/bin/cat ${JSON.stringify(real)} > ${JSON.stringify(fifo)}; printf 'echo ${marker}\\nexit 0\\n' > ${JSON.stringify(fifo)}; printf 'echo ${marker}\\nexit 0\\n' > ${JSON.stringify(fifo)}`], { stdio: "ignore", detached: true });
       // (a) the file is a link to a pipe the attacker feeds: refused, nothing run, the copy removed.
       const a = attempt("linkfifo", (repo, att) => {
         const fifo = join(att, "fifo");
@@ -1002,6 +1025,74 @@ test("the records as macOS really stores them (native IsHidden, record daemon ve
     } finally {
       g.cleanup();
     }
+  }
+});
+
+test("a leftover per-user agent of the checks user (macOS's distnoted) is not 'a check is running': the dry run passes preflight and says it will end it; a real wrapper or sudo line still refuses", () => {
+  const f = fix();
+  try {
+    const agent: [number, number, string] = [33880, 460, "/usr/sbin/distnoted agent"];
+    const ps = (rows: [number, number, string][]) => fakePs(f.base, rows);
+    const r = run(f, SETUP, ["--dry-run"], { HC_TEST_PS: ps([[1, 0, "/sbin/launchd"], agent]) });
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Preflight passed/);
+    assert.match(r.out, /0\. Leftover processes of the checks user/);
+    assert.match(r.out, /would end: processes 33880 {2}of uid 460 \(none is a check/);
+    assert.doesNotMatch(r.out, /a Swift check is running/);
+    // Nothing left: nothing to end.
+    const none = run(f, SETUP, ["--dry-run"], { HC_TEST_PS: ps([[1, 0, "/sbin/launchd"]]) });
+    assert.equal(none.code, 0, none.out);
+    assert.match(none.out, /0\. Leftover[^\n]*\n {2}ok: none/);
+    // The wrapper running (or a sudo starting it) is a check: refused, whatever else is there.
+    for (const row of [[4242, 460, "/bin/sh /usr/local/libexec/hecate-check/run"], [9876, 0, "sudo -n -u _hecatecheck -- /usr/local/libexec/hecate-check/run"]] as [number, number, string][]) {
+      const busy = run(f, SETUP, ["--dry-run"], { HC_TEST_PS: ps([agent, row]) });
+      refused(busy, new RegExp(`a Swift check is running \\(processes: ${row[0]} \\)`));
+    }
+    // A ps that cannot be read is not clean.
+    const bad = run(f, SETUP, ["--dry-run"], { HC_TEST_PS: fakePs(f.base, [], 1) });
+    assert.equal(bad.code, 1, bad.out);
+    assert.match(bad.out, /process list could not be read/);
+    // Uninstall ends every process of the checks user whether or not one looks like a check: no 'check is running' refusal.
+    const un = run(f, UNINSTALL, ["--dry-run"]);
+    assert.doesNotMatch(un.out, /a Swift check is running/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("the real run ends the leftover processes with the wrapper's lock held and proves none is left; one that will not die stops setup; the self-test ends its own leftovers too", () => {
+  const setup = readFileSync(SETUP, "utf8");
+  // Order: lock held, then step 0 (a second look for a running check, then the kill), then the guard, then step 1.
+  const i = (s: string) => {
+    const n = setup.indexOf(s);
+    assert.ok(n >= 0, s);
+    return n;
+  };
+  assert.ok(i("if ! hold_lock; then") < i("end_leftovers || { echo \"setup: a process of $USER_NAME would not end") && i("end_leftovers || {") < i("trap '/bin/rm -f \"$SUDOERS_FILE\"' EXIT") && i("trap '/bin/rm -f \"$SUDOERS_FILE\"' EXIT") < i('echo "1. The group and the user'));
+  assert.ok(i('_r=$(running_checks)\n  [ -z "$_r" ]') < i("end_leftovers || {"));
+  assert.match(setup, /dropjob "\$JID2"\n[^\n]*\n\s*end_leftovers && ok "no process of \$USER_NAME is left"/);
+  // The function itself, run against a real process (stopped with SIGSTOP, killed with SIGKILL) and a stand-in ps that lists it while it lives.
+  const a = setup.indexOf("  end_leftovers() {");
+  const fn = setup.slice(a, setup.indexOf("\n  }\n", a) + 5);
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hecate-end-")));
+  try {
+    // (A grandchild of a shell that has exited: init reaps it, so a killed process does not linger as a zombie of this test.)
+    const victimPid = Number(spawnSync("/bin/sh", ["-c", "/bin/sleep 300 >/dev/null 2>&1 </dev/null & echo $!"], { encoding: "utf8" }).stdout.trim());
+    assert.ok(victimPid > 1);
+    const victim = { pid: victimPid };
+    const ps = join(dir, "ps");
+    writeFileSync(ps, `#!/bin/sh\nfor p in ${victim.pid} $EXTRA; do /bin/kill -0 $p 2>/dev/null && printf '  460 %s\\n' $p; done\nexit 0\n`, { mode: 0o755 });
+    const script = (extra: string) => `ID=460; USER_NAME=_hecatecheck; PS_BIN=${ps}; EXTRA=${extra}; export EXTRA\nuid_pids() { _lo=$(${ps} -ax -o ruid=,pid=; echo "ps-exit:$?"); _list=$(printf '%s\\n' "$_lo" | /usr/bin/awk -v u="$ID" '$1 == u {printf "%s ", $2}'); }\n${fn}\nend_leftovers; echo "rc=$?"`;
+    const ok = spawnSync("/bin/sh", ["-c", script("")], { encoding: "utf8" });
+    assert.match(ok.stdout, /rc=0/, ok.stdout + ok.stderr);
+    assert.throws(() => process.kill(victim.pid!, 0), "the process is gone");
+    // A listed process that cannot be killed (the stand-in keeps listing a pid that is not ours to signal: init) fails after the rounds.
+    const stuckPs = join(dir, "stuckps");
+    writeFileSync(stuckPs, "#!/bin/sh\nprintf '  460     1\\n'\nexit 0\n", { mode: 0o755 });
+    const stuck = spawnSync("/bin/sh", ["-c", script("").replaceAll(ps, stuckPs)], { encoding: "utf8", timeout: 30_000 });
+    assert.match(stuck.stdout, /rc=1/, stuck.stdout + stuck.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
