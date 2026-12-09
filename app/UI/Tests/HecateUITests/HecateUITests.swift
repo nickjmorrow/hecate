@@ -451,6 +451,12 @@ let inboxJSON = """
     #expect(try UsageFooter.lines(spend(plan: windows, month: month, usd: 1.2)) == ["Plan · 5h 23% · week 41%", "API key $1.20 / $25.00"])
     #expect(try UsageFooter.lines(spend(plan: "null", month: #"{"tokens":0,"sessions":0}"#, usd: 0)).isEmpty)
     #expect(UsageFooter.measured(.init(tokens: 900, sessions: 1)) == "This month: 900 tokens · 1 session (subscription)")
+    // The iPhone's headers use the same words, on one line.
+    #expect(try UsageFooter.headline(spend(plan: windows, month: month, usd: 0)) == "Plan · 5h 23% · week 41%")
+    #expect(try UsageFooter.headline(spend(plan: "null", month: month, usd: 0)) == "This month: 1.2M tokens · 34 sessions (subscription)")
+    #expect(try UsageFooter.headline(spend(plan: windows, month: month, usd: 1.2)) == "Plan · 5h 23% · week 41% · API key $1.20 / $25.00")
+    #expect(try UsageFooter.headline(spend(plan: "null", month: #"{"tokens":0,"sessions":0}"#, usd: 0)) == nil)
+    #expect(try PhoneMoreSummary(active: nil, projects: nil, monthUsd: 0, capUsd: 25, usage: UsageFooter.headline(spend(plan: "null", month: month, usd: 0))).header == "This month: 1.2M tokens · 34 sessions (subscription)")
     // A hub that predates the fields still decodes.
     let old = try fxDecode(Board.Spend.self, #"{"monthUsd":0,"monthCapUsd":25,"totalUsd":0}"#)
     #expect(UsageFooter.lines(old).isEmpty)

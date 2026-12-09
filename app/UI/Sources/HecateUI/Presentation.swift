@@ -83,6 +83,12 @@ public enum UsageFooter {
     public static func lines(_ s: Board.Spend) -> [String] {
         [plan(s.plan) ?? measured(s.planMonth), api(s)].compactMap { $0 }
     }
+
+    /// The same lines on one line, for the iPhone's headers; nil when there is nothing to say.
+    public static func headline(_ s: Board.Spend) -> String? {
+        let all = lines(s)
+        return all.isEmpty ? nil : all.joined(separator: " · ")
+    }
 }
 
 public enum Money {
