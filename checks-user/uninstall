@@ -121,19 +121,27 @@ if [ "$DRY" = 1 ]; then
   fi
 fi
 
-dattr() { "$DSCL" . -read "$1" "$2" 2>/dev/null | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/^[^:]*: *//; s/ *$//'; }
+# (The same reading and the same macOS bookkeeping attributes as setup: see setup's comments.)
+dattr() { "$DSCL" . -read "$1" "$2" 2>/dev/null | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/^[^ ]*: *//; s/ *$//'; }
+policy_ok() { # record; prints why the plist is not expected (nothing when it is, or when the record has none)
+  _praw=$("$DSCL" . -read "$1" accountPolicyData 2>/dev/null)
+  [ -n "$_praw" ] || return 0
+  _pj=$(printf '%s\n' "$_praw" | /usr/bin/sed '1d;s/^ //' | /usr/bin/plutil -convert json -o - - 2>/dev/null) || { printf '%s' "plutil cannot read it"; return 0; }
+  printf '%s\n' "$_pj" | /usr/bin/grep -Eq '^\{("(creationTime|failedLoginCount|failedLoginTimestamp)":-?[0-9][0-9.eE+-]*,)*"(creationTime|failedLoginCount|failedLoginTimestamp)":-?[0-9][0-9.eE+-]*\}$' || printf '%s' "it is not a dictionary of creationTime, failedLoginCount and failedLoginTimestamp numbers only"
+}
 dnames() { "$DSCL" . -read "$1" 2>/dev/null | /usr/bin/sed -n 's/^\([A-Za-z0-9:_.-]*\):.*/\1/p'; }
 dexists() { "$DSCL" . -read "$1" RecordName >/dev/null 2>&1; }
 
 USER_REC=/Users/$USER_NAME
 GROUP_REC=/Groups/$USER_NAME
-USER_ALLOWED=" RecordName RecordType UniqueID PrimaryGroupID UserShell NFSHomeDirectory RealName Password IsHidden GeneratedUID AppleMetaNodeLocation "
-GROUP_ALLOWED=" RecordName RecordType PrimaryGroupID Password RealName GeneratedUID AppleMetaNodeLocation "
+USER_ALLOWED=" RecordName RecordType UniqueID PrimaryGroupID UserShell NFSHomeDirectory RealName Password IsHidden GeneratedUID AppleMetaNodeLocation dsAttrTypeNative:IsHidden dsAttrTypeNative:record_daemon_version dsAttrTypeNative:accountPolicyData "
+GROUP_ALLOWED=" RecordName RecordType PrimaryGroupID Password RealName GeneratedUID AppleMetaNodeLocation dsAttrTypeNative:record_daemon_version "
 
 USER_EXISTS=0; GROUP_EXISTS=0
 if dexists "$USER_REC"; then
   USER_EXISTS=1
   for n in $(dnames "$USER_REC"); do case "$USER_ALLOWED" in *" $n "*) ;; *) problem "the user $USER_NAME has an attribute setup did not set: $n";; esac; done
+  _pk=$(policy_ok "$USER_REC"); [ -z "$_pk" ] || problem "the user $USER_NAME's accountPolicyData holds more than macOS's own bookkeeping: $_pk"
   [ "$(dattr "$USER_REC" UniqueID)" = "$ID" ] || problem "the user $USER_NAME does not have uid $ID"
   [ "$(dattr "$USER_REC" Password)" = "*" ] || problem "the user $USER_NAME has a password set"
 fi

@@ -239,6 +239,8 @@ chain_check() {
     if [ -L "$P$_p" ]; then problem "$_p is a link"; return 0; fi
     [ "$(st '%u' "$P$_p")" = "$ROOT_UID_WANT" ] || problem "$_p is not owned by root"
     case "$(st '%Sp' "$P$_p")" in ?????w????|????????w?) problem "$_p is writable by its group or others";; esac
+    # The checks user has to walk down to the wrapper (a folder made under umask 077 is 0700 and would stop it).
+    case "$(st '%Sp' "$P$_p")" in d????????[-T]) problem "$_p cannot be entered by other users (the checks user could not reach the wrapper); fix its mode to 0755";; esac
   done
 }
 
@@ -250,11 +252,28 @@ node() { # path kind owner:group mode
   if [ -L "$1" ]; then problem "${1#"$P"} is a link"; NODE=bad; return 0; fi
   NODE=ok
   _have="$(st '%Su:%Sg' "$1") $(st '%Mp%Lp' "$1")"
-  [ "$_have" = "$3 $4" ] || { problem "${1#"$P"} is $_have, setup makes it $3 $4"; NODE=bad; }
+  _want="$3 $4"
+  # (A dry run with a test's stand-in for root's uid has no root, checks user or wheel to compare names with: modes only.)
+  if [ "$ROOT_UID_WANT" != 0 ]; then _have=${_have#* }; _want=$4; fi
+  [ "$_have" = "$_want" ] || { problem "${1#"$P"} is $_have, setup makes it $_want"; NODE=bad; }
   case "$2" in d) [ -d "$1" ] || { problem "${1#"$P"} is not a folder"; NODE=bad; } ;; f) [ -f "$1" ] || { problem "${1#"$P"} is not a plain file"; NODE=bad; } ;; esac
 }
 
-dattr() { "$DSCL" . -read "$1" "$2" 2>/dev/null | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/^[^:]*: *//; s/ *$//'; }
+# The value of one attribute. dscl answers some attributes under their native name ("dsAttrTypeNative:IsHidden: 1" when asked
+# for IsHidden), so the key is everything up to the first ": ", whatever colons it holds.
+dattr() { "$DSCL" . -read "$1" "$2" 2>/dev/null | /usr/bin/tr '\n' ' ' | /usr/bin/sed 's/^[^ ]*: *//; s/ *$//'; }
+# macOS keeps a few bookkeeping attributes of its own on every record it stores (they are not set by setup, and none of them
+# changes who the user is or what it may do): the native copy of IsHidden (dscl stores IsHidden under that name), the record
+# daemon's version number, and accountPolicyData, a plist of password-policy bookkeeping. policy_ok says the plist holds only
+# the keys macOS writes for an account that never had a password (creation time and login-failure counters).
+policy_ok() { # record; prints why the plist is not expected (nothing when it is, or when the record has none)
+  _praw=$("$DSCL" . -read "$1" accountPolicyData 2>/dev/null)
+  [ -n "$_praw" ] || return 0
+  # The value alone (not the key line), read by plutil: it must parse, the top level must be a dictionary, and every entry
+  # must be a number under one of the three keys (plutil's JSON has no other shape for a nested dictionary, array or string).
+  _pj=$(printf '%s\n' "$_praw" | /usr/bin/sed '1d;s/^ //' | /usr/bin/plutil -convert json -o - - 2>/dev/null) || { printf '%s' "plutil cannot read it"; return 0; }
+  printf '%s\n' "$_pj" | /usr/bin/grep -Eq '^\{("(creationTime|failedLoginCount|failedLoginTimestamp)":-?[0-9][0-9.eE+-]*,)*"(creationTime|failedLoginCount|failedLoginTimestamp)":-?[0-9][0-9.eE+-]*\}$' || printf '%s' "it is not a dictionary of creationTime, failedLoginCount and failedLoginTimestamp numbers only"
+}
 dnames() { "$DSCL" . -read "$1" 2>/dev/null | /usr/bin/sed -n 's/^\([A-Za-z0-9:_.-]*\):.*/\1/p'; }
 dexists() { "$DSCL" . -read "$1" RecordName >/dev/null 2>&1; }
 
@@ -264,8 +283,8 @@ GROUP_REC=/Groups/$USER_NAME
 # In this order: no password and no shell first, the uid last, so the record is never usable before it is closed.
 USER_ATTRS="Password=* UserShell=/usr/bin/false NFSHomeDirectory=/private/var/hecate-check/home RealName=LABEL IsHidden=1 PrimaryGroupID=$ID UniqueID=$ID"
 GROUP_ATTRS="Password=* RealName=LABEL PrimaryGroupID=$ID"
-USER_ALLOWED=" RecordName RecordType UniqueID PrimaryGroupID UserShell NFSHomeDirectory RealName Password IsHidden GeneratedUID AppleMetaNodeLocation "
-GROUP_ALLOWED=" RecordName RecordType PrimaryGroupID Password RealName GeneratedUID AppleMetaNodeLocation "
+USER_ALLOWED=" RecordName RecordType UniqueID PrimaryGroupID UserShell NFSHomeDirectory RealName Password IsHidden GeneratedUID AppleMetaNodeLocation dsAttrTypeNative:IsHidden dsAttrTypeNative:record_daemon_version dsAttrTypeNative:accountPolicyData "
+GROUP_ALLOWED=" RecordName RecordType PrimaryGroupID Password RealName GeneratedUID AppleMetaNodeLocation dsAttrTypeNative:record_daemon_version "
 
 # Records: uid and gid 460 free or ours, and ours holds exactly the attributes setup sets.
 for kind in Users Groups; do
@@ -277,6 +296,7 @@ USER_EXISTS=0; GROUP_EXISTS=0
 if dexists "$USER_REC"; then
   USER_EXISTS=1
   for n in $(dnames "$USER_REC"); do case "$USER_ALLOWED" in *" $n "*) ;; *) problem "the user $USER_NAME has an attribute setup did not set: $n";; esac; done
+  _pk=$(policy_ok "$USER_REC"); [ -z "$_pk" ] || problem "the user $USER_NAME's accountPolicyData holds more than macOS's own bookkeeping: $_pk"
   for kv in $USER_ATTRS; do
     k=${kv%%=*}; want=${kv#*=}
     [ "$k" = RealName ] && want=$LABEL
@@ -350,6 +370,8 @@ else
   for f in "$P/private/etc/sudoers" "$P"/private/etc/sudoers.d/*; do
     [ -f "$f" ] || continue
     [ "$f" = "$SUDOERS_FILE" ] && continue
+    # Our own staged file (a name with a dot is skipped by #includedir) that an earlier run was killed before it could remove.
+    [ "$f" = "$SUDOERS_FILE.new" ] && [ ! -L "$f" ] && continue
     if /usr/bin/grep -Eqi -e "$USER_NAME" -e "hecate-check" "$f" 2>/dev/null; then others="$others $f"; fi
   done
   [ -z "$others" ] || problem "another sudoers file mentions $USER_NAME or the wrapper:$others"
@@ -376,6 +398,27 @@ fi
 for f in "$SRC_RUN" "$SRC_PROFILE"; do
   { [ -f "$f" ] && [ ! -L "$f" ]; } || problem "${f##*/} in $REPO_DIR is not a plain file (a link, say): setup installs plain files only"
 done
+
+# The groups in `id`'s output (text like "uid=460(x) gid=460(x) groups=460(x),12(everyone)") that grant something and so must
+# never be the checks user's. macOS adds a few groups to every local account by itself (everyone, localaccounts, a sharing
+# group, a printing group, groups an installed app adds): they grant nothing a check could use and are accepted.
+# A group is refused by its name or by its number: the fixed numbers below, and the number of each named group as this
+# Mac has it (looked up now), so a renamed group is caught too.
+DENIED_NAMES=" wheel admin staff _developer _lpadmin procmod procview _appserveradm _appserverusr _analyticsusers com.apple.access_ssh com.apple.access_screensharing com.apple.access_remote_ae certusers access_bpf tty operator kmem sys "
+denied_groups() {
+  _dg=" 0 20 80 204 "
+  for _g in $DENIED_NAMES; do
+    _n=$("$DSCL" . -read "/Groups/$_g" PrimaryGroupID 2>/dev/null | /usr/bin/awk '{print $NF}')
+    case "$_n" in ''|*[!0-9]*) ;; *) _dg="$_dg$_n " ;; esac
+  done
+  _oi=$IFS; IFS=,; set -f
+  for _t in ${1#*groups=}; do
+    _num=${_t%%(*}; _nm=${_t#*(}; _nm=${_nm%)}
+    case "$DENIED_NAMES$_dg" in *" $_nm "*) printf '%s ' "$_nm"; continue ;; esac
+    case "$_dg" in *" $_num "*) printf '%s ' "$_nm" ;; esac
+  done
+  set +f; IFS=$_oi
+}
 
 # What the sudoers rule shows for the owner now; after the install, the only difference may be the rule setup writes.
 SUDOL_BEFORE=""
@@ -568,6 +611,9 @@ done
 
 echo "3. The wrapper, its sandbox profile and its config (root:wheel, nobody else can write them)"
 if [ "$PARENT_STATE" = missing ]; then
+  # install -d makes the folders above the last one with the umask applied (0700 under umask 077), so a missing
+  # /usr/local is made on its own, with its own mode, first.
+  [ -e "$P/usr/local" ] || [ -L "$P/usr/local" ] || act /usr/bin/install -d -o root -g wheel -m 0755 "$P/usr/local"
   act /usr/bin/install -d -o root -g wheel -m 0755 "$LIBEXEC_PARENT"
   CREATED_PARENT=1
 else CREATED_PARENT=0; fi
@@ -593,20 +639,38 @@ else
     echo "  ok: ${SUDOERS_FILE#"$P"} (guarded since before step 1)"
   else
     # BEGIN REAL-ONLY (reached only when DRY is 0)
-    STAGE=$(/usr/bin/mktemp /private/var/root/hecate-sudoers.XXXXXX) || exit 1
-    printf '%s\n' "$SUDOERS_TEXT" > "$STAGE"
-    act /usr/sbin/chown root:wheel "$STAGE"
-    act /bin/chmod 0440 "$STAGE"
-    /usr/sbin/visudo -cf "$STAGE" >/dev/null || { /bin/rm -f "$STAGE"; echo "setup: visudo refused the staged sudoers file; nothing was installed" >&2; exit 1; }
-    # From here until every check below has passed, an interrupt, a failed step or a failed check removes the rule again
-    # (set before the rename, so no gap is left between installing and guarding it).
-    trap '/bin/rm -f "$SUDOERS_FILE" "$SUDOERS_FILE.new"' EXIT
-    trap 'exit 1' INT TERM HUP
-    # A name with a dot is skipped by #includedir, so the file is inert until the final rename.
-    act /bin/cp "$STAGE" "$SUDOERS_FILE.new"
-    act /bin/mv -f "$SUDOERS_FILE.new" "$SUDOERS_FILE"
-    /bin/rm -f "$STAGE"
-    /usr/sbin/visudo -c >/dev/null || { echo "setup: visudo -c now fails with the new file; removing it" >&2; /bin/rm -f "$SUDOERS_FILE"; exit 1; }
+    # (A function so a test can run exactly this text under umask 077 with stand-ins for the paths.)
+    install_sudoers() {
+      STAGE=$(/usr/bin/mktemp /private/var/root/hecate-sudoers.XXXXXX) || exit 1
+      printf '%s\n' "$SUDOERS_TEXT" > "$STAGE"
+      act /usr/sbin/chown root:wheel "$STAGE"
+      act /bin/chmod 0440 "$STAGE"
+      /usr/sbin/visudo -cf "$STAGE" >/dev/null || { /bin/rm -f "$STAGE"; echo "setup: visudo refused the staged sudoers file; nothing was installed" >&2; exit 1; }
+      # From here until every check below has passed, an interrupt, a failed step or a failed check removes the rule again
+      # (set before the rename, so no gap is left between installing and guarding it).
+      trap '/bin/rm -f "$SUDOERS_FILE" "$SUDOERS_FILE.new"' EXIT
+      trap 'exit 1' INT TERM HUP
+      # A name with a dot is skipped by #includedir, so the file is inert until the final rename. cp makes the new file with
+      # the staged file's mode MASKED BY THE UMASK (0440 under umask 077 comes out 0400, and visudo refuses that), so the
+      # owner and mode are set on the new file itself, and checked, before it is moved into place.
+      /bin/rm -f "$SUDOERS_FILE.new"
+      act /bin/cp "$STAGE" "$SUDOERS_FILE.new"
+      act /usr/sbin/chown root:wheel "$SUDOERS_FILE.new"
+      act /bin/chmod 0440 "$SUDOERS_FILE.new"
+      _have=$(/usr/bin/stat -f '%Su:%Sg %Mp%Lp' "$SUDOERS_FILE.new" 2>&1)
+      [ "$_have" = "root:wheel 0440" ] || { echo "setup: the new sudoers file is '$_have', not 'root:wheel 0440'; nothing was moved into place" >&2; /bin/rm -f "$STAGE" "$SUDOERS_FILE.new"; exit 1; }
+      # No ACL entry either (ls -le prints one under the mode line for each).
+      # (ls must succeed, line 1 must not end its mode field with "+", and no line may follow: any of these refuses.)
+      _lsout=$(/bin/ls -led "$SUDOERS_FILE.new" 2>&1) || { echo "setup: ls could not read the new sudoers file ($_lsout); nothing was moved into place" >&2; /bin/rm -f "$STAGE" "$SUDOERS_FILE.new"; exit 1; }
+      _lsmode=$(printf '%s\n' "$_lsout" | /usr/bin/sed -n 1p | /usr/bin/awk '{print $1}')
+      _acl=$(printf '%s\n' "$_lsout" | /usr/bin/sed -n '2,$p')
+      case "$_lsmode" in *+) _acl="${_acl:-the mode field ends with +}" ;; esac
+      [ -z "$_acl" ] || { echo "setup: the new sudoers file has an ACL ($_acl); nothing was moved into place" >&2; /bin/rm -f "$STAGE" "$SUDOERS_FILE.new"; exit 1; }
+      act /bin/mv -f "$SUDOERS_FILE.new" "$SUDOERS_FILE"
+      /bin/rm -f "$STAGE"
+      /usr/sbin/visudo -c >/dev/null || { echo "setup: visudo -c now fails with the new file; removing it" >&2; /bin/rm -f "$SUDOERS_FILE"; exit 1; }
+    }
+    install_sudoers
     # END REAL-ONLY
   fi
 fi
@@ -619,7 +683,7 @@ fi
 
 echo "5. Checks afterwards"
 if [ "$DRY" = 1 ]; then
-  echo "  would check: id $USER_NAME shows uid $ID, gid $ID and no other group"
+  echo "  would check: id $USER_NAME shows uid $ID, gid $ID first, and none of the groups that grant something (admin, wheel, staff, _developer, ...; groups macOS adds on its own, like everyone, localaccounts, sharing and printing ones, are accepted)"
   echo "  would check: dsmemberutil checkmembership says $USER_NAME is not a member of staff, admin or _developer"
   echo "  would check: sudo -l -U $OWNER, taken before the install and after it, differs by exactly the rule above, its Defaults line and the header sudo prints for it (and blank lines); loses none; any other new line is a FAIL (unchanged when the rule was installed already)"
   echo "  (until every check below has passed, an interrupt (Ctrl-C, TERM, HUP) or a failed step also removes $SUDOERS_FILE again)"
@@ -638,6 +702,8 @@ else
   bad() { echo "  FAIL: $1"; FAILED=1; }
   idout=$(/usr/bin/id "$USER_NAME" 2>&1)
   case "$idout" in "uid=$ID($USER_NAME) gid=$ID($USER_NAME) groups=$ID($USER_NAME)"*) ok "id: $idout" ;; *) bad "id $USER_NAME says: $idout" ;; esac
+  _denied=$(denied_groups "$idout")
+  if [ -z "$_denied" ]; then ok "none of the groups that grant something is in id's list (any others are ones macOS added on its own)"; else bad "$USER_NAME is in a group that grants something: $_denied"; fi
   for g in staff admin _developer; do
     /usr/sbin/dsmemberutil checkmembership -U "$USER_NAME" -G "$g" 2>&1 | /usr/bin/grep -q "not a member" && ok "not a member of $g" || bad "$USER_NAME is (or may be) a member of $g"
   done
