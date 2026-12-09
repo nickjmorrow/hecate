@@ -175,7 +175,7 @@ export function landedSubject(store: Store, taskId: string): { commit: string; f
 }
 
 /** What he is told when two projects share one folder (made before a folder could belong to only one project). */
-export const sharedNote = (other: string) => `This folder is also used by project ${other}; change one of them before shipping or landing here.`;
+export const sharedNote = (other: string) => `This folder is also used by project ${other}; move ${other}'s folder to one of its own (or this project's), then shipping and landing here go on.`;
 
 /** Why the task can't be shipped now, in words; null when it can. */
 export function cannotShip(store: Store, taskId: string): string | null {

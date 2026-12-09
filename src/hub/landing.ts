@@ -244,7 +244,17 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
         const j = JSON.parse(String(row.land_before)) as { merge?: unknown; autoLanded?: unknown };
         const list = autoList(j.autoLanded);
         if (list.length && typeof j.merge === "string" && SHA.test(j.merge)) {
-          // An earlier stop of this chat keeps its own row (its files stay unseen); only a stop of this same merge is replaced.
+          // An earlier stop of this chat keeps its own row (its files stay unseen); a second stop of this same merge joins the
+          // row it has (the two lists are merged, never one replaced by the other).
+          const same = store.db.prepare("SELECT auto_landed FROM landing_stops WHERE chat_id = ? AND merge_commit = ?").get(chatId, j.merge) as { auto_landed: string } | undefined;
+          if (same) {
+            try {
+              const have = new Set(list.map((x) => x.file));
+              for (const x of autoList(JSON.parse(same.auto_landed))) if (!have.has(x.file)) list.push(x);
+            } catch {
+              // an unreadable old list is replaced by this one
+            }
+          }
           store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ? AND merge_commit = ?").run(chatId, j.merge);
           store.db.prepare("INSERT INTO landing_stops (id, project_id, chat_id, merge_commit, auto_landed) VALUES (?, ?, ?, ?, ?)").run(randomUUID(), chat.projectId, chatId, j.merge, JSON.stringify(list));
         }
@@ -267,6 +277,7 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
         .run(`Stopped: ${reason}`, JSON.stringify({ ...landOk(row ?? {}), asked: [], unrunAsked: null }), chatId);
     }
     store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
+    store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp LIKE ? AND status = 'open'").run(`landheld:${chatId}:%`);
     store.addInbox({
       projectId: chat.projectId,
       taskId: null,
@@ -367,6 +378,7 @@ export function okLanding(store: Store, chatId: string, commit?: string, task?: 
       .prepare("UPDATE chats SET state = 'ready', ready_at = COALESCE(ready_at, ?), land_ok = ?, land_note = NULL, land_checked_at = NULL WHERE id = ?")
       .run(now(), JSON.stringify({ asked: [], ok: [...new Set([...held.ok, ...held.asked])], unrunAsked: null, unrunOk }), chatId);
     store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
+    store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp LIKE ? AND status = 'open'").run(`landheld:${chatId}:%`);
     return store.chat(chatId)!;
   });
 }
@@ -531,19 +543,25 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     if (!fresh) {
       // A journaled landing in a folder two projects share is held with the journal kept, and he is told (once): it finishes
       // when one of the projects is moved.
+      // Settling a journal only finishes or puts back what the interrupted landing began, so it goes on in a shared folder when
+      // no ship of either project is queued or running (two old journals could otherwise never be moved or settled).
       const twin = store.sharedFolder(projectId);
-      if (twin) {
+      if (twin && !shipPending(store, twin.id)) {
+        // settles below, like any journaled landing
+      } else if (twin) {
         const note = `Landing interrupted · ${sharedNote(twin.name)}`;
         setWaiting(store, chat, note, r.ready_task == null ? null : String(r.ready_task));
-        const group = `landheld:${chat.id}`; // not "land:", which is the answer path of a landing question
-        if (!store.db.prepare("SELECT 1 FROM inbox WHERE grp = ? AND status = 'open'").get(group)) {
+        // Asked once per hold (per twin): any item in the group, open or answered, means he was asked. Not "land:", which is
+        // the answer path of a landing question.
+        const group = `landheld:${chat.id}:${twin.id}`;
+        if (!store.db.prepare("SELECT 1 FROM inbox WHERE grp = ? AND status != 'cancelled'").get(group)) {
           store.addInbox({
             projectId,
             taskId: null,
             group,
             kind: "question",
             title: `${chat.title}: a landing is held, its folder is shared`,
-            detail: `${sharedNote(twin.name)}\n\nThe landing was interrupted part way and is kept as it is; it finishes once the folder belongs to one project.`,
+            detail: `${sharedNote(twin.name)}\n\nThe landing was interrupted part way and is kept as it is; it finishes once ${twin.name} has a folder of its own.`,
             options: [
               { label: "OK", text: "Got it" },
               { label: "Dismiss", text: "Dismiss this" },
@@ -785,6 +803,7 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         if (!keepStop) store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ?").run(chatId);
         store.db.prepare("UPDATE chats SET state = 'landed', land_before = NULL, land_note = NULL WHERE id = ?").run(chatId);
         store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
+        store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp LIKE ? AND status = 'open'").run(`landheld:${chatId}:%`);
         const made = landing(store, id)!;
         store.addEvent({
           projectId: chat.projectId,

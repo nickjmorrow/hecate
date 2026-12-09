@@ -1038,7 +1038,13 @@ export class Store {
         const busy =
           this.db.prepare("SELECT 1 FROM chats WHERE project_id = ? AND (state = 'landing' OR land_before IS NOT NULL OR land_claim IS NOT NULL)").get(p.id) ??
           this.db.prepare("SELECT 1 FROM ships WHERE project_id = ? AND state IN ('queued','running')").get(p.id);
-        if (busy) throw new HttpError(409, "This project's folder can't be changed while a landing or a ship is under way; wait for it to finish");
+        if (busy) {
+          const twin = this.sharedFolder(p.id);
+          throw new HttpError(
+            409,
+            `This project's folder can't be changed while a landing or a ship is under way; wait for it to finish${twin ? `. It shares its folder with project ${twin.name}: move ${twin.name}'s folder instead` : ""}`,
+          );
+        }
       }
       if (!mine || folderKey(mine.path) !== key) {
         for (const other of this.db.prepare("SELECT id, name, path FROM projects WHERE id != ?").all(p.id) as { id: string; name: string; path: string }[]) {

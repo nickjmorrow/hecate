@@ -3013,7 +3013,12 @@ test("a journaled landing that stops (any settle stop) keeps each stop's auto-la
     const ci = { file: ".github/workflows/ci.yml", why: "runs on its own", raw: "runs on its own", digest: `.github/workflows/ci.yml:100644:${"d".repeat(40)}` };
     reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c3", before: "a".repeat(40), merge: "f".repeat(40), touched: [ci.file], branch: "main", autoLanded: [ci] });
     reportLanding(t.h.store, b.id, { outcome: "stopped", claim: "c3", note: notes[3] });
-    assert.deepEqual((await unseenStops()).map((w) => w.file).sort(), [".github/workflows/ci.yml", "scripts/deploy.sh"], "both stops' files stay unseen");
+    // The same merge stopped a second time (another settle try) with another file: its row gains the file, nothing is lost.
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c4', land_claim_at = ?, land_auto = 1 WHERE id = ?").run(new Date().toISOString(), b.id);
+    const mk = { file: "Makefile", why: "runs on its own", raw: "runs on its own", digest: `Makefile:100644:${"e".repeat(40)}` };
+    reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c4", before: "a".repeat(40), merge: "f".repeat(40), touched: [mk.file], branch: "main", autoLanded: [mk] });
+    reportLanding(t.h.store, b.id, { outcome: "stopped", claim: "c4", note: notes[3] });
+    assert.deepEqual((await unseenStops()).map((w) => w.file).sort(), [".github/workflows/ci.yml", "Makefile", "scripts/deploy.sh"], "both stops' files stay unseen, and a repeat of one merge keeps both its lists");
     assert.equal((await autoShip(t.h.store, task))?.state, "refused");
     // Confirming a Ship that covers only the second one leaves the first unseen.
     const second = (await unseenStops()).find((w) => w.file === ci.file)!;
@@ -3027,7 +3032,7 @@ test("a journaled landing that stops (any settle stop) keeps each stop's auto-la
     db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c2', land_claim_at = ?, land_auto = 1 WHERE id = ?").run(new Date().toISOString(), b.id);
     reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c2", before: "a".repeat(40), merge: "e".repeat(40), touched: ["B.md"], branch: "main", autoLanded: [] });
     reportLanding(t.h.store, b.id, { outcome: "landed", claim: "c2", mergeCommit: "e".repeat(40), before: "a".repeat(40), touched: ["B.md"], branch: "main" });
-    assert.deepEqual((await autoLandedUnseen(t.h.store, "landstops")).map((w) => w.file).sort(), [".github/workflows/ci.yml", "scripts/deploy.sh"], "still unseen after a later landing that doesn't touch them");
+    assert.deepEqual((await autoLandedUnseen(t.h.store, "landstops")).map((w) => w.file).sort(), [".github/workflows/ci.yml", "Makefile", "scripts/deploy.sh"], "still unseen after a later landing that doesn't touch them");
     assert.equal((await autoShip(t.h.store, task))?.state, "refused", "auto-ship still refuses");
     db.prepare("UPDATE ships SET state = 'running' WHERE id = 'hold'").run();
     // Seen in Ship (a ship he pressed, confirming that record), it no longer counts.
@@ -3062,7 +3067,7 @@ test("a journaled landing that stops (any settle stop) keeps each stop's auto-la
     db.prepare("INSERT INTO projects (id, name, path) VALUES ('landtwin', 'Twin', ?)").run(path);
     db.prepare("UPDATE chats SET state = 'ready', land_claim = NULL, land_before = NULL, land_checked_at = NULL WHERE id = ?").run(b.id);
     assert.equal(await claimLanding(t.h.store, quiet, null), null, "no landing in a shared folder");
-    assert.match((await t.chatNow(b.id)).landNote ?? "", /also used by project Twin; change one/);
+    assert.match((await t.chatNow(b.id)).landNote ?? "", /also used by project Twin; move Twin's folder/);
     db.prepare("DELETE FROM projects WHERE id = 'landtwin'").run();
 
     // A journal left with no claim (a runner restart clears claims) still holds the project's ships until it is settled,
@@ -3075,20 +3080,49 @@ test("a journaled landing that stops (any settle stop) keeps each stop's auto-la
     // A journaled landing in a folder two projects share is held with the journal kept, a note on the chat and an inbox item.
     db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'q2'").run();
     db.prepare("INSERT INTO projects (id, name, path) VALUES ('landtwin', 'Twin', ?)").run(path);
+    // The twin has a ship waiting, so the journal is held (with no ship in either project it would settle, below).
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('tq', ?, 'landtwin', 'button', 'queued', '[]', '{}')").run(task);
+    let pushes = 0;
+    t.h.store.onInbox(() => {
+      pushes++;
+    });
+    const held = () => (db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE grp = ?").get(`landheld:${b.id}:landtwin`) as { n: number }).n;
     assert.equal(await claimLanding(t.h.store, quiet, null), null);
-    assert.match((await t.chatNow(b.id)).landNote ?? "", /Landing interrupted · This folder is also used by project Twin/);
+    assert.match((await t.chatNow(b.id)).landNote ?? "", /Landing interrupted · This folder is also used by project Twin; move Twin's folder/);
     assert.equal((db.prepare("SELECT land_before FROM chats WHERE id = ?").get(b.id) as { land_before: string | null }).land_before, journal, "the journal is kept");
-    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE grp = ? AND status = 'open'").get(`landheld:${b.id}`) as { n: number }).n, 1, "and he is told");
-    await claimLanding(t.h.store, { ...quiet, retryMs: 0 }, null);
-    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE grp = ? AND status = 'open'").get(`landheld:${b.id}`) as { n: number }).n, 1, "once");
-    // A project's folder can't be changed while a landing is journaled (settling uses the folder it has now).
+    assert.equal(held(), 1, "and he is told");
+    // He answers it; the next passes (every few seconds) do not ask again, and no new push goes out.
+    db.prepare("UPDATE inbox SET status = 'answered', answer = 'Dismiss', answered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE grp = ?").run(`landheld:${b.id}:landtwin`);
+    const before = pushes;
+    for (let i = 0; i < 3; i++) await claimLanding(t.h.store, { ...quiet, retryMs: 0 }, null);
+    assert.equal(held(), 1, "once per hold, answered or not");
+    assert.equal(pushes, before, "no new push");
+    // The landing stopping or landing cancels an open item of the hold.
+    db.prepare("UPDATE inbox SET status = 'open', answer = NULL, answered_at = NULL WHERE grp = ?").run(`landheld:${b.id}:landtwin`);
+    db.prepare("UPDATE chats SET land_claim = 'c7' WHERE id = ?").run(b.id);
+    reportLanding(t.h.store, b.id, { outcome: "stopped", claim: "c7", note: "a landing was cut short; look at your folder" });
+    assert.equal((db.prepare("SELECT status FROM inbox WHERE grp = ?").get(`landheld:${b.id}:landtwin`) as { status: string }).status, "cancelled", "a stop cancels it");
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c8', land_before = ? WHERE id = ?").run(journal, b.id);
+    db.prepare("UPDATE inbox SET status = 'open', answer = NULL, answered_at = NULL WHERE grp = ?").run(`landheld:${b.id}:landtwin`);
+    db.prepare("DELETE FROM landings WHERE chat_id = ?").run(b.id); // (this chat's earlier landing in this test was made up)
+    reportLanding(t.h.store, b.id, { outcome: "landed", claim: "c8", mergeCommit: "b".repeat(40), before: "a".repeat(40), touched: ["B.md"], branch: "main" });
+    assert.equal((db.prepare("SELECT status FROM inbox WHERE grp = ?").get(`landheld:${b.id}:landtwin`) as { status: string }).status, "cancelled", "a landing cancels it");
+    // A project's folder can't be changed while a landing is journaled, and the refusal names the project to move instead.
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = NULL, land_before = ? WHERE id = ?").run(journal, b.id);
     mkdirSync(`${path}-moved`, { recursive: true });
-    db.prepare("DELETE FROM projects WHERE id = 'landtwin'").run();
     const moved = await t.h.app("PUT", "/v1/projects/landstops", { name: "landstops", path: `${path}-moved` });
     assert.equal(moved.status, 409, JSON.stringify(moved.body));
-    assert.match(JSON.stringify(moved.body), /can't be changed while a landing or a ship is under way/);
+    assert.match(JSON.stringify(moved.body), /can't be changed while a landing or a ship is under way.*shares its folder with project Twin: move Twin's folder instead/);
     assert.equal((db.prepare("SELECT path FROM projects WHERE id = 'landstops'").get() as { path: string }).path, path, "the folder is unchanged");
-    db.prepare("UPDATE chats SET state = 'open', land_before = NULL, land_note = NULL WHERE id = ?").run(b.id);
+    // With no ship in either project the journal settles in the shared folder (two old journals could never be moved otherwise).
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'tq'").run();
+    const settled = await claimLanding(t.h.store, { ...quiet, retryMs: 0 }, null);
+    assert.ok(settled, "a journaled landing is handed out in a shared folder when no ship is pending");
+    // And the twin can be moved out of the way.
+    mkdirSync(`${path}-twin`, { recursive: true });
+    assert.equal((await t.h.app("PUT", "/v1/projects/landtwin", { name: "Twin", path: `${path}-twin` })).status, 200);
+    assert.equal(t.h.store.sharedFolder("landstops"), null);
+    db.prepare("UPDATE chats SET state = 'open', land_claim = NULL, land_before = NULL, land_note = NULL WHERE id = ?").run(b.id);
   } finally {
     await t.stop();
   }

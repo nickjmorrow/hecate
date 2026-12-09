@@ -59,7 +59,7 @@ test("the owner's PUT refuses a duplicate folder; a database that already has tw
     assert.equal(h.store.sharedFolder("pots-old")?.id, "pots");
     assert.match(cannotShip(h.store, "no-such-task") ?? "", /no such task/);
     const task = h.store.addTask({ projectId: "pots-old", brief: "x" });
-    assert.match(cannotShip(h.store, task.id) ?? "", /This folder is also used by project Pots; change one/, "a ship is refused with the note");
+    assert.match(cannotShip(h.store, task.id) ?? "", /This folder is also used by project Pots; move Pots's folder/, "a ship is refused with the note");
     h.store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('q', ?, 'pots-old', 'button', 'queued', '[]', '{}')").run(task.id);
     assert.equal(claimShip(h.store), null, "a queued ship in a shared folder is not run");
     const refused = h.store.db.prepare("SELECT state, note FROM ships WHERE id = 'q'").get() as { state: string; note: string };
