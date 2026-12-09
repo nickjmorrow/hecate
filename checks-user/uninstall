@@ -17,7 +17,9 @@
 USER_NAME=_hecatecheck
 ID=460
 LABEL="Hecate checks"
-REPO_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+REPO_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P) || { echo "uninstall: cannot find its own folder" >&2; exit 2; }
+# Never rely on the caller's folder (see setup).
+cd / 2>/dev/null || exit 2
 
 DRY=0
 while [ "$#" -gt 0 ]; do

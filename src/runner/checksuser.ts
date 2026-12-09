@@ -283,7 +283,7 @@ function exec(file: string, args: string[]): Promise<{ code: number | null }> {
 /** `sudo -n -u _hecatecheck <wrapper>` with the job id on stdin: no arguments, no terminal, output through pipes. */
 function runWrapper(env: ChecksUserEnv, id: string, job: string, killAfterMs: number, signal?: AbortSignal): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
-    const child = spawn(env.sudo, ["-n", "-u", env.user, "--", join(env.libexec, "run")], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: "/usr/bin:/bin" } });
+    const child = spawn(env.sudo, ["-n", "-u", env.user, "--", join(env.libexec, "run")], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: "/usr/bin:/bin" }, cwd: "/" });
     let out = "";
     const take = (c: Buffer) => {
       if (out.length < MAX_OUT) out += c.toString();
