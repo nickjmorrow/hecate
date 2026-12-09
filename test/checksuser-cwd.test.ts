@@ -18,12 +18,14 @@ function brokenCwd() {
   const parent = join(base, "home");
   const child = join(parent, "work");
   mkdirSync(child, { recursive: true });
-  return { base, parent, child, restore: () => { chmodSync(parent, 0o700); rmSync(base, { recursive: true, force: true }); } };
+  // The folder itself is closed too (his home is drwxr-x--- for another user): macOS cp -R fails with "cp: current working
+  // directory: Permission denied" when its own cwd cannot be read, which is what stopped his first self-test.
+  return { base, parent, child, restore: () => { chmodSync(parent, 0o700); chmodSync(child, 0o700); rmSync(base, { recursive: true, force: true }); } };
 }
 
 /** Runs `sh <script> <args>` with the broken folder as cwd. */
 function inBroken(b: ReturnType<typeof brokenCwd>, script: string, args: string[], input?: string, env: Record<string, string> = {}) {
-  const r = spawnSync("/bin/sh", ["-c", 'cd "$1" && /bin/chmod 000 "$2" && shift 2 && exec /bin/sh "$@"', "sh", b.child, b.parent, script, ...args], { input, encoding: "utf8", env: { PATH: "/usr/bin:/bin", ...env }, timeout: 120_000 });
+  const r = spawnSync("/bin/sh", ["-c", 'cd "$1" && /bin/chmod 000 "$1" "$2" && shift 2 && exec /bin/sh "$@"', "sh", b.child, b.parent, script, ...args], { input, encoding: "utf8", env: { PATH: "/usr/bin:/bin", ...env }, timeout: 120_000 });
   return { code: r.status, out: r.stdout + r.stderr };
 }
 
@@ -77,6 +79,49 @@ test("setup's and uninstall's dry runs print no getcwd complaint from a cwd that
   }
   // Hecate's own call into the wrapper does not inherit the hub's folder either.
   assert.match(readFileSync(join(SOURCE, "..", "src/runner/checksuser.ts"), "utf8"), /env: \{ PATH: "\/usr\/bin:\/bin" \}, cwd: "\/" \}\);\n\s+let out = ""/);
+});
+
+test("the control: from such a cwd the real cp -R fails the way his first self-test did", () => {
+  const b = brokenCwd();
+  try {
+    writeFileSync(join(b.base, "a"), "x");
+    const probe = join(b.base, "probe.sh");
+    writeFileSync(probe, `/bin/cp -cRP ${b.base}/a ${b.base}/dst 2>&1; echo rc=$?\n`);
+    const r = inBroken(b, probe, []);
+    assert.match(r.out, /cp: current working directory: Permission denied/);
+  } finally {
+    b.restore();
+  }
+});
+
+test("setup's post-check membership loop, started from that cwd after setup's own first lines, runs; from the caller's cwd it does not", () => {
+  const text = readFileSync(join(SOURCE, "setup"), "utf8");
+  const a = text.indexOf("  for g in staff admin _developer; do");
+  const loop = text.slice(a, text.indexOf("\n  done\n", a) + 7);
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hecate-dsmcwd-")));
+  const b = brokenCwd();
+  try {
+    // A dsmemberutil stand-in that, like cp, cannot work from a folder it cannot read; otherwise it prints the real "no".
+    const tool = join(dir, "dsmemberutil");
+    writeFileSync(tool, "#!/bin/sh\n/bin/pwd -P >/dev/null 2>&1 || { echo 'cannot read the current directory' >&2; exit 1; }\necho 'user is not a member of the group'\n", { mode: 0o755 });
+    // setup's own opening line that leaves the caller's folder, copied from the script (main has none), then the loop.
+    const cdLine = text.split("\n").find((l) => /^cd \/ /.test(l)) ?? "";
+    const body = ["USER_NAME=_hecatecheck", 'ok() { echo "PASS $1"; }; bad() { echo "FAIL $1"; }', cdLine, loop.replace(/\/usr\/(?:s?bin)\/dsmemberutil/g, tool)].join("\n");
+    const script = join(dir, "post.sh");
+    writeFileSync(script, body);
+    const r = inBroken(b, script, []);
+    assert.deepEqual(r.out.split("\n").filter((l) => /^(PASS|FAIL) /.test(l)).map((l) => l.split(" ")[0]), ["PASS", "PASS", "PASS"], r.out);
+    // Control: without the opening line the same loop fails from that folder.
+    chmodSync(b.parent, 0o700);
+    chmodSync(b.child, 0o700);
+    writeFileSync(script, body.replace(cdLine, ""));
+    const c = inBroken(b, script, []);
+    assert.deepEqual(c.out.split("\n").filter((l) => /^(PASS|FAIL) /.test(l)).map((l) => l.split(" ")[0]), ["FAIL", "FAIL", "FAIL"], c.out);
+    assert.ok(cdLine.startsWith("cd /"), "setup has the opening line");
+  } finally {
+    b.restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the wrapper says why a tree could not be copied, once, in one line", () => {

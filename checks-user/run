@@ -343,8 +343,8 @@ case "$_files" in ''|*[!0-9]*) refuse "the tree's entries could not be counted";
 /bin/mkdir "$W/home" "$W/tmp" "$W/shots" || cannot "the work folder could not be made"
 # cp's first error line is kept (one line, printable characters only, 200 at most) so a failure says why, once.
 if ! _cperr=$(/bin/cp -cRP "$J/tree" "$W/src" 2>&1 >/dev/null); then
-  _cpl=$(printf '%s\n' "$_cperr" | /usr/bin/head -n 1 | /usr/bin/cut -c1-200)
-  cannot "the tree could not be copied: $(printf '%s' "$_cpl" | /usr/bin/tr -c '[:print:]' '?')"
+  _cpl=$(printf '%s\n' "$_cperr" | /usr/bin/head -n 1 | LC_ALL=C /usr/bin/cut -c1-200)
+  cannot "the tree could not be copied: $(printf '%s' "$_cpl" | LC_ALL=C /usr/bin/tr -c '[:print:]' '?')"
 fi
 
 # job.json: copied once, then read with plutil. Every field is data and is checked for shape.
