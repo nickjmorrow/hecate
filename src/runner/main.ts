@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
-import { DEFAULTS, EFFORT_DEFAULTS, expand, home, loadConfig, orchestratorToken, runnerToken, type Config, type EffortConfig } from "../hub/config.ts";
+import { DEFAULTS, EFFORT_DEFAULTS, expand, home, loadConfig, orchestratorToken, runnerToken, scopedOrchestratorToken, type Config, type EffortConfig } from "../hub/config.ts";
 import type { MemorySettings } from "./memory.ts";
 import { startFakeModel } from "../stub/fake-model.ts";
 import { HubClient } from "./hub-client.ts";
@@ -72,7 +72,11 @@ export interface StartRunner {
   /** Where build chats' clones live (the config's clonesDir; default its default). */
   clonesDir?: string;
   /** The orchestrator agent: its token (for its tools only). Left out, it does not run. */
-  orchestrator?: { token: string };
+  orchestrator?: {
+    token: string;
+    /** A project chat's orchestrator token (limited by the hub to that project). Left out: project chats' orchestrators do not run. */
+    scopedToken?: (projectId: string) => string;
+  };
   /** When the orchestrator's conversation is summarised or started afresh (default: the config's defaults). */
   orchestratorMemory?: MemorySettings;
   /** Reasoning effort per role (default: the config's defaults). */
@@ -265,12 +269,28 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
   };
   const orchAbort = new AbortController();
   let orchBusy: Promise<unknown> | null = null;
+  // At most two orchestrator turns run at once: the global one, and one project's (they take turns, oldest message first).
+  let projBusy: Promise<unknown> | null = null;
+  const orchCommon = { classifiers, billing, memory: o.orchestratorMemory ?? memorySettings(DEFAULTS), effort: (o.effort ?? EFFORT_DEFAULTS).orchestrator, limits: orchLimits, log };
+  const projectTurn = async (scopedToken: (projectId: string) => string) => {
+    const id = (await hub.orchestratorScopes()).scopes[0];
+    if (!id) return;
+    const project = await hub.project(id);
+    await orchestratorTick({ ...orchCommon, hub: hub.scoped(id), tools: new HubClient(o.hubUrl, scopedToken(id)), home: orchestratorHome(home(), id), project: { id, name: project.name } }, orchAbort);
+  };
   const orchPoll = orchestrator
     ? setInterval(() => {
-        if (stopped || draining || orchBusy || !ready) return;
-        orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), classifiers, billing, home: orchestratorHome(home()), memory: o.orchestratorMemory ?? memorySettings(DEFAULTS), effort: (o.effort ?? EFFORT_DEFAULTS).orchestrator, limits: orchLimits, log }, orchAbort)
-          .catch((e) => log(`orchestrator: ${e instanceof Error ? e.message : e}`))
-          .finally(() => (orchBusy = null));
+        if (stopped || draining || !ready) return;
+        if (!orchBusy) {
+          orchBusy = orchestratorTick({ ...orchCommon, hub, tools: new HubClient(o.hubUrl, orchestrator.token), home: orchestratorHome(home()) }, orchAbort)
+            .catch((e) => log(`orchestrator: ${e instanceof Error ? e.message : e}`))
+            .finally(() => (orchBusy = null));
+        }
+        if (!projBusy && orchestrator.scopedToken) {
+          projBusy = projectTurn(orchestrator.scopedToken)
+            .catch((e) => log(`project orchestrator: ${e instanceof Error ? e.message : e}`))
+            .finally(() => (projBusy = null));
+        }
       }, o.pollMs ?? 1000)
     : null;
 
@@ -281,8 +301,8 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
       if (!on) return 0;
       await Promise.all(ticking); // a claim already asked for lands in `running` before the count
       // The orchestrator's poll looks for work every second; a look ends at once, a turn doesn't.
-      if (orchBusy) await Promise.race([orchBusy, new Promise((r) => setTimeout(r, ORCH_LOOK_MS))]);
-      return running.size + shipping.size + (orchBusy ? 1 : 0) + (landingNow ? 1 : 0);
+      if (orchBusy || projBusy) await Promise.race([Promise.all([orchBusy, projBusy]), new Promise((r) => setTimeout(r, ORCH_LOOK_MS))]);
+      return running.size + shipping.size + (orchBusy ? 1 : 0) + (projBusy ? 1 : 0) + (landingNow ? 1 : 0);
     },
     async stop() {
       stopped = true;
@@ -294,6 +314,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
       for (const r of [...running.values(), ...shipping.values()]) r.abort.abort();
       await Promise.all([...running.values(), ...shipping.values()].map((r) => r.done));
       await orchBusy;
+      await projBusy;
       await sweeping;
       await landingNow;
     },
@@ -345,7 +366,7 @@ if (import.meta.main) {
     maxParallel: config.maxConcurrent,
     agentCommitIdentity: config.agentCommitIdentity,
     clonesDir: expand(config.clonesDir),
-    orchestrator: { token: orchestratorToken() },
+    orchestrator: { token: orchestratorToken(), scopedToken: scopedOrchestratorToken },
     orchestratorMemory: memorySettings(config),
     effort: config.effort,
     perTaskCapUsd: config.perTaskCapUsd,

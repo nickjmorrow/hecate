@@ -9,12 +9,22 @@ export class HubClient {
   readonly url: string;
   private readonly token: string;
 
-  constructor(url: string, token: string) {
+  /** A project's chat (its own orchestrator): the runner's orchestrator calls then name this project. '' is the global one. */
+  readonly scope: string;
+
+  constructor(url: string, token: string, scope = "") {
     this.url = url.replace(/\/$/, "");
     this.token = token;
+    this.scope = scope;
+  }
+
+  /** The same client, asking the hub about one project's orchestrator (its conversation, its cursor, its turn). */
+  scoped(scope: string): HubClient {
+    return new HubClient(this.url, this.token, scope);
   }
 
   async call<T = any>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    if (this.scope && /^\/v1\/(?:orchestrator\/|budget\?for=orchestrator)/.test(path)) path += `${path.includes("?") ? "&" : "?"}scope=${encodeURIComponent(this.scope)}`;
     const res = await fetch(this.url + path, {
       method,
       headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
@@ -155,6 +165,18 @@ export class HubClient {
   putModels(models: ModelEntry[]) {
     return this.call("PUT", "/v1/runner/models", { models });
   }
+  /** The project chats with something waiting for their orchestrator, oldest first. */
+  orchestratorScopes(): Promise<{ scopes: string[] }> {
+    return this.call("GET", "/v1/orchestrator/scopes");
+  }
+  /** Notes a stage of a task (worker_start, check_end, verifier_start, ...) for timing a request end to end. */
+  phase(taskId: string, name: string) {
+    return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/phase`, { name });
+  }
+  /** Asks whether a finished quick edit may have the light check: the hub decides, from the files the diff touched. */
+  quickPath(taskId: string, files: string[], changedLines: number | null): Promise<{ light: boolean; reason: string }> {
+    return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/quick-path`, { files, changedLines });
+  }
   orchestratorPending(): Promise<Pending> {
     return this.call("GET", "/v1/orchestrator/pending");
   }
@@ -186,6 +208,12 @@ export class HubClient {
   }
   orchestratorStart(brief: { projectId: string; objective: string; acceptance: string; owns: string[]; outOfScope?: string[]; budgetUsd?: number; attachments?: string[]; model?: string; requestId?: string | null }) {
     return this.call("POST", "/v1/orchestrator/tasks", brief);
+  }
+  orchestratorQuick(q: { projectId: string; change: string; files: string[]; acceptance?: string; requestId?: string | null }) {
+    return this.call("POST", "/v1/orchestrator/quick", q);
+  }
+  orchestratorRecord(projectId: string) {
+    return this.call("GET", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}/record`);
   }
   orchestratorMessage(projectId: string, text: string) {
     return this.call("POST", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}/messages`, { text });

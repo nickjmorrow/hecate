@@ -9,6 +9,9 @@ import { join } from "node:path";
 import { contextTokens, RECORD_MARK } from "./memory.ts";
 import { z } from "zod";
 import { dueWarnings, limitsBrief, statusLine, VERIFIER_MAX_TURNS, WORKER_MAX_TURNS, type Cap, type Limits } from "./limits.ts";
+
+/** Turns the light verifier of a quick edit gets (the full one gets VERIFIER_MAX_TURNS). */
+export const LIGHT_VERIFIER_MAX_TURNS = 6;
 import type { EffortConfig } from "../hub/config.ts";
 import {
   createSdkMcpServer,
@@ -546,7 +549,7 @@ function gitStepMessage(step: GitStep, base: string, chat: ProjectChat): string 
 async function runSession(
   s: RunnerSettings,
   /** `fence`: folders it may never write besides the private paths (for a chat's clone: his folder and the other clones). */
-  ctx: { project: Project; task: Task; hubSessionId: string; role: "worker" | "verifier"; model: ModelPick; fence?: string[] },
+  ctx: { project: Project; task: Task; hubSessionId: string; role: "worker" | "verifier"; model: ModelPick; fence?: string[]; /** A quick edit's light verifier: few turns, low effort. */ light?: boolean },
   prompt: string,
   opts: {
     resume: string | null;
@@ -771,12 +774,12 @@ async function runSession(
   // His skills' extra files (and imports) are read in place from the copy: those folders only, read-only.
   const setupDir = ownerSetup ? (cred.env.CLAUDE_CONFIG_DIR ?? join(s.hecateHome, "claude")) : null;
   guardCtx.setupDir = setupDir;
-  const maxTurns = role === "worker" ? WORKER_MAX_TURNS : VERIFIER_MAX_TURNS;
+  const maxTurns = role === "worker" ? WORKER_MAX_TURNS : ctx.light ? LIGHT_VERIFIER_MAX_TURNS : VERIFIER_MAX_TURNS;
   // The limits as they apply to this run; on his plan Claude Code is given no dollar cap, so none is shown.
   limits = opts.chat ? null : { maxTurns, workMs: opts.limits?.workMs ?? null, idleMs: opts.limits?.idleMs ?? null, spendUsd: cred.paidBy === "api" ? opts.budgetUsd : null };
   const append = (role === "verifier" ? VERIFIER_APPEND : opts.chat ? CHAT_APPEND : WORKER_APPEND) + (limits ? `\n${limitsBrief(role, limits)}` : "");
   // His own chat keeps whatever effort he set in Claude Code.
-  const effort = opts.chat ? undefined : (s.effort?.[role] ?? undefined);
+  const effort = opts.chat ? undefined : ctx.light ? ("low" as const) : (s.effort?.[role] ?? undefined);
   const q = query({
     prompt: opts.conversation ?? prompt,
     options: {
@@ -932,6 +935,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   const { hub } = s;
   const listed = await hub.project(task.projectId);
   const base = { projectId: listed.id, taskId: task.id };
+  /** Notes a stage of this task for timing it end to end (never fails the task). */
+  const phase = (name: string) => hub.phase(task.id, name).catch(() => undefined);
   // Hecate's own repo: the running hub and runner live in that checkout, so the task works in a clone of its own.
   const ownRepo = s.ownRepo === undefined ? OWN_REPO : s.ownRepo;
   const isSelf = ownRepo !== null && isOwnRepo(listed.path, ownRepo);
@@ -1208,7 +1213,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       // A git step that left no conflicts needs no agent in its first round: straight to the check and verifier.
       const skipWorker = round === 0 && !!state.gitPrep && state.gitPrep.conflicts.length === 0;
       skipped = skipWorker;
-      const r: SessionResult = skipWorker ? stepResult(task.gitStep!) : await runSession(s, { project, task, hubSessionId: worker.id, role: "worker", model: workerModel, fence }, prompt, {
+      if (!skipWorker) await phase("worker_start");
+      const r: SessionResult = skipWorker ? stepResult(task.gitStep!) : await runSession(s, { project, task, hubSessionId: worker.id, role: "worker", model: workerModel, fence, light: !!task.spec?.quick }, prompt, {
         resume: sdkSessionId,
         budgetUsd: budget.remainingUsd,
         abort,
@@ -1253,6 +1259,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       runStarted = 0;
       grant = null;
       stopSession = null;
+      if (!skipWorker) await phase("worker_end");
       const unread = conversation.unread();
       if (unread.length) await giveBack(unread);
       if (!skipWorker) {
@@ -1452,6 +1459,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       // What of the check couldn't run here (a chat's check that builds Swift): decided from the command, never by running it.
       const notRun: string[] = [];
+      await phase("check_start");
       const det = await projectCheck(worker.id, baseline, judged, notRun, tree && { tree, commit: frozen?.commit ?? start.commit ?? "" });
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);
@@ -1489,6 +1497,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       // What didn't run, in its own field: the checks above hold only what ran (the part left out is never recorded as run).
       if (notRun.length) result.notRun = notRun;
+      await phase("check_end");
       if (stoppedByOwner || abort.signal.aborted) {
         await stopped(state);
         return;
@@ -1544,8 +1553,24 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
             return;
           }
         }
+        // A quick edit's light check: the HUB decides, from the files the diff touched (read from git above, not from the
+        // worker's words or the orchestrator's request), whether it qualifies. Anything that runs, anything outside the
+        // named files and anything over 20 lines gets the full verifier, as every other task does. In place only.
+        let light = false;
+        if (task.spec?.quick && !inClone && !isSelf && judgedFiles && diff && !diff.truncated) {
+          const counted = diff.files.every((f) => f.added !== null && f.removed !== null && !f.hadOwnerEdits);
+          const lines = counted ? diff.files.reduce((a, f) => a + (f.added ?? 0) + (f.removed ?? 0), 0) : null;
+          light = (await hub.quickPath(task.id, judgedFiles, lines).catch(() => ({ light: false, reason: "the hub could not be asked" }))).light;
+        } else if (task.spec?.quick) await hub.quickPath(task.id, judgedFiles ?? [], null).catch(() => undefined); // not eligible here: noted as the full check
         const reviewer = await hub.newSession(project.id, task.id, "verifier");
         const vPrompt = [
+          ...(light
+            ? [
+                "This is a small edit made by a quick worker. Judge it from the diff below alone: do not explore the project, read at most the changed files if the diff is unclear, and answer in a few turns.",
+                "Pass it only if the diff does what the brief says, changes nothing else, and breaks nothing you can see in the diff.",
+                "",
+              ]
+            : []),
           "The brief the worker was given:",
           task.brief,
           "",
@@ -1554,10 +1579,11 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           ...(result.checks.length || notRun.length ? [] : ["This project has no check command.", ""]),
           `Files changed since the task started: ${result.filesChanged.join(", ") || "(none, or not a git repository)"}`,
           "",
-          summary ?? (await gitSummary(s, project.path)),
+          ...(light ? ["The diff:", diff!.text] : [summary ?? (await gitSummary(s, project.path))]),
         ].join("\n");
+        await phase("verifier_start");
         const review = async (sessionId: string) => {
-          const v = await runSession(s, { project: reviewed, task, hubSessionId: sessionId, role: "verifier", model: verifierModel, fence }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
+          const v = await runSession(s, { project: reviewed, task, hubSessionId: sessionId, role: "verifier", model: verifierModel, fence, light }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
           await hub.cost({ ...base, sessionId, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: v.model ?? verifierModel.model, paidBy: v.paidBy });
           await hub.event({ ...base, sessionId, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd ?? 0, isError: v.isError } });
           return v;
@@ -1576,6 +1602,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
             v = await review((await hub.newSession(project.id, task.id, "verifier")).id);
           }
         }
+        await phase("verifier_end");
         if (stoppedByOwner || abort.signal.aborted) {
           await stopped(state);
           return;
@@ -1586,7 +1613,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         }
         // The reviewer ran out of turns: no verdict, which is a limit hit, not a failed check to send back.
         if (v.subtype === "error_max_turns") {
-          await hub.event({ ...base, kind: "task_capped", data: { reason: `The independent check used all ${VERIFIER_MAX_TURNS} of its turns without a verdict.`, limit: true, cap: "turns" } });
+          await hub.event({ ...base, kind: "task_capped", data: { reason: `The independent check used all ${light ? LIGHT_VERIFIER_MAX_TURNS : VERIFIER_MAX_TURNS} of its turns without a verdict.`, limit: true, cap: "turns" } });
           return;
         }
         verdict = v.isError ? { pass: false, reasons: [`The verifier could not finish: ${oneLine(v.text, 200)}`], checked: [] } : readVerdict(v.structured);
