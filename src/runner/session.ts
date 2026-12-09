@@ -825,6 +825,7 @@ async function runSession(
     for await (const m of q as AsyncIterable<SDKMessage>) {
       opts.onMessage?.();
       const x = m as any;
+      if (cred.paidBy === "plan") s.billing.usage.message(x);
       const limit: PlanLimit | null = cred.paidBy === "plan" && !planLimited ? planLimitIn(x) : null;
       if (limit) {
         if (!planSeen) s.billing.planLimited(limit.resetsAt);
@@ -867,6 +868,8 @@ async function runSession(
         const total = Number(x.total_cost_usd ?? 0);
         spentUsd += turnCostUsd ?? (lastTotal === null ? (opts.resume ? 0 : total) : Math.max(0, total - lastTotal));
         lastTotal = total;
+        // The plan's windows after a turn (at most once a minute; without the SDK call the rate_limit_event values stand).
+        if (cred.paidBy === "plan") void s.billing.usage.ask(q as any);
         await opts.onTurn?.({
           contextTokens: context,
           contextWindow: Number.isSafeInteger(window) && window > 0 ? window : null,

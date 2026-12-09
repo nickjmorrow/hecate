@@ -865,6 +865,17 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return { ok: true };
   });
 
+  // How full the plan's windows are: percentages and reset times, as plan-paid sessions showed them.
+  route("PUT", "/v1/runner/plan-usage", ["runner"], (_r, b) => {
+    const pctOf = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : null);
+    const isoOf = (v: unknown) => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+    const fiveHourPct = pctOf(b.fiveHourPct);
+    const sevenDayPct = pctOf(b.sevenDayPct);
+    if (fiveHourPct === null && sevenDayPct === null) fail(400, "plan usage needs fiveHourPct or sevenDayPct");
+    store.setSetting("planUsage", JSON.stringify({ fiveHourPct, sevenDayPct, fiveHourResetsAt: isoOf(b.fiveHourResetsAt), sevenDayResetsAt: isoOf(b.sevenDayResetsAt), at: new Date().toISOString() }));
+    return { ok: true };
+  });
+
   // Models: the list the Agent SDK offers (the runner reports it), and his choices, each "auto" or a model id.
   const choice = (v: unknown) => given(v) ?? AUTO;
   route("PUT", "/v1/runner/models", ["runner"], (_r, b) => {

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Billing, PLAN_RETRY_MS, planLimitIn } from "../src/runner/billing.ts";
+import { Billing, PLAN_RETRY_MS, PlanUsageWatch, USAGE_ASK_MS, planLimitIn, planUsageFromEvent, planUsageFromUsage } from "../src/runner/billing.ts";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { RULES } from "../src/shared/models.ts";
@@ -293,4 +293,68 @@ test("with room on the plan, it pays for the whole task, past a spent cap", { ti
   assert.ok(board.spend.planMonthUsd > 0);
   assert.ok(board.spend.recent.every((r: any) => r.paidBy === "plan"));
   assert.equal(board.spend.billing.plan, "ready");
+});
+
+test("plan usage: read from a rate_limit_event or the SDK's usage request, kept by the watch, and null for an API key", async () => {
+  const t0 = Date.parse("2026-12-08T12:00:00Z");
+  const five = { type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.23, resetsAt: Math.floor(t0 / 1000) + 3600 } };
+  const week = { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 41, resetsAt: Math.floor(t0 / 1000) + 86_400 } };
+  const a = planUsageFromEvent(five, null, t0)!;
+  assert.equal(a.fiveHourPct, 23);
+  assert.equal(a.sevenDayPct, null);
+  assert.equal(a.fiveHourResetsAt, new Date(t0 + 3_600_000).toISOString());
+  const b = planUsageFromEvent(week, a, t0)!;
+  assert.deepEqual([b.fiveHourPct, b.sevenDayPct], [23, 41], "a percent above 1 is taken as it is; the other window is kept");
+  assert.equal(planUsageFromEvent({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "overage", utilization: 0.5 } }, null, t0), null);
+  assert.equal(planUsageFromEvent({ type: "assistant" }, null, t0), null);
+  assert.equal(planUsageFromEvent({ type: "rate_limit_event", rate_limit_info: { rateLimitType: "five_hour", utilization: "x" } }, null, t0), null);
+
+  const reply = { rate_limits_available: true, rate_limits: { five_hour: { utilization: 20, utilization_precise: 20.4, resets_at: "2026-12-08T15:00:00Z" }, seven_day: { utilization: 55, resets_at: "2026-12-12T00:00:00Z" }, seven_day_opus: null } };
+  const c = planUsageFromUsage(reply, t0)!;
+  assert.deepEqual([c.fiveHourPct, c.sevenDayPct, c.fiveHourResetsAt], [20.4, 55, "2026-12-08T15:00:00.000Z"]);
+  assert.equal(planUsageFromUsage({ rate_limits_available: false, rate_limits: null }, t0), null, "an API key has no plan limits");
+  assert.equal(planUsageFromUsage({ rate_limits_available: true, rate_limits: { five_hour: null } }, t0), null);
+
+  // The watch: tells of a change only, asks the SDK at most once a minute, and survives a missing or failing call.
+  let now = t0;
+  const told: (number | null)[] = [];
+  const logs: string[] = [];
+  const w = new PlanUsageWatch({ onUsage: (u) => told.push(u.fiveHourPct), now: () => now, log: (s) => logs.push(s) });
+  w.message(five);
+  w.message(five);
+  assert.deepEqual(told, [23]);
+  let asked = 0;
+  const q = { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => (asked++, reply) };
+  await w.ask(q);
+  await w.ask(q);
+  assert.equal(asked, 1);
+  assert.deepEqual(told, [23, 20.4]);
+  now += USAGE_ASK_MS;
+  await w.ask({ usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => { throw new Error("gone"); } });
+  assert.match(logs[0], /usage request failed: gone/);
+  now += USAGE_ASK_MS;
+  await w.ask({}); // an SDK without the call: nothing happens
+  assert.deepEqual(told, [23, 20.4]);
+});
+
+test("the board's spend.plan: null until the runner reports, the values after, a passed window dropped; the app token may not write it", async () => {
+  const h = await startHub();
+  try {
+    assert.equal((await h.app("GET", "/v1/board")).body.spend.plan, null);
+    const soon = new Date(Date.now() + 3_600_000).toISOString();
+    const week = new Date(Date.now() + 86_400_000).toISOString();
+    assert.equal((await h.runner("PUT", "/v1/runner/plan-usage", { fiveHourPct: 23, sevenDayPct: 41, fiveHourResetsAt: soon, sevenDayResetsAt: week, at: "x" })).status, 200);
+    const plan = (await h.app("GET", "/v1/board")).body.spend.plan;
+    assert.deepEqual([plan.fiveHourPct, plan.sevenDayPct, plan.fiveHourResetsAt, plan.sevenDayResetsAt], [23, 41, soon, week]);
+    assert.equal(typeof plan.at, "string");
+    assert.equal((await h.runner("PUT", "/v1/runner/plan-usage", { fiveHourPct: null, sevenDayPct: null })).status, 400);
+    assert.equal((await h.app("PUT", "/v1/runner/plan-usage", { fiveHourPct: 1 })).status, 403);
+    // A window that has reset no longer says how full it is.
+    await h.runner("PUT", "/v1/runner/plan-usage", { fiveHourPct: 90, sevenDayPct: 41, fiveHourResetsAt: new Date(Date.now() - 1000).toISOString(), sevenDayResetsAt: week });
+    const after = (await h.app("GET", "/v1/board")).body.spend.plan;
+    assert.deepEqual([after.fiveHourPct, after.sevenDayPct], [null, 41]);
+    assert.deepEqual((await h.app("GET", "/v1/board")).body.spend.planMonth, { tokens: 0, sessions: 0 });
+  } finally {
+    await h.stop();
+  }
 });

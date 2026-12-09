@@ -315,7 +315,7 @@ struct PhoneMoreSummary: Equatable {
     @MainActor init(store: HubStore) {
         let all = (store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])
         self.init(active: store.graph == nil ? nil : all.filter { !$0.ended }.count,
-                  projects: store.board?.projects.count,
+                  projects: store.board.map { BoardList.count($0.projects) },
                   monthUsd: store.board?.spend.monthUsd,
                   capUsd: store.board?.spend.monthCapUsd)
     }

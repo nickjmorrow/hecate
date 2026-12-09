@@ -1179,6 +1179,30 @@ export class Store {
     return { plan, until: plan === "limited" ? (b?.until ?? null) : null, problem: b?.problem ?? null };
   }
 
+  /**
+   * How full his plan's 5-hour and 7-day windows were, as the runner last reported them, or null when never. A window
+   * whose reset time has passed no longer says how full it is (its percentage is dropped); with neither left, null.
+   */
+  planUsage(now = Date.now()): { fiveHourPct: number | null; sevenDayPct: number | null; fiveHourResetsAt: string | null; sevenDayResetsAt: string | null; at: string } | null {
+    const v = JSON.parse(this.setting("planUsage") ?? "null") as Record<string, unknown> | null;
+    if (!v || typeof v.at !== "string") return null;
+    const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+    const iso = (x: unknown) => (typeof x === "string" && !Number.isNaN(Date.parse(x)) ? new Date(x).toISOString() : null);
+    const live = (p: unknown, r: unknown) => (num(p) !== null && !(iso(r) && Date.parse(iso(r)!) <= now) ? num(p) : null);
+    const fiveHourPct = live(v.fiveHourPct, v.fiveHourResetsAt);
+    const sevenDayPct = live(v.sevenDayPct, v.sevenDayResetsAt);
+    if (fiveHourPct === null && sevenDayPct === null) return null;
+    return { fiveHourPct, sevenDayPct, fiveHourResetsAt: iso(v.fiveHourResetsAt), sevenDayResetsAt: iso(v.sevenDayResetsAt), at: v.at };
+  }
+
+  /** Tokens and sessions his plan covered since a time (what Hecate measured itself). */
+  planMonth(since: string): { tokens: number; sessions: number } {
+    const r = this.db
+      .prepare("SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS t, COUNT(DISTINCT COALESCE(session_id, id)) AS n FROM costs WHERE at >= ? AND paid_by = 'plan'")
+      .get(since) as Row;
+    return { tokens: Number(r.t), sessions: Number(r.n) };
+  }
+
   /** The models the Agent SDK offers, as the runner last reported them (empty until it has). */
   modelCatalog(): ModelEntry[] {
     const v = this.setting("models");

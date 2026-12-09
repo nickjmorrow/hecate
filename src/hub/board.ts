@@ -218,6 +218,10 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       totalUsd: store.spent({}),
       // What his Claude plan covered, valued at API prices: never counted against the caps.
       planMonthUsd: store.spent({ since, paidBy: "plan" }),
+      /** What Hecate measured of his plan this month (tokens and sessions), for when the plan's own windows are not known. */
+      planMonth: store.planMonth(since),
+      /** How full his plan's 5-hour and 7-day windows are, as Claude Code last reported them, or null. */
+      plan: store.planUsage(now),
       byModel: store.usageByModel(since),
       recent: store.recentSessions(),
       billing: store.billing(),
