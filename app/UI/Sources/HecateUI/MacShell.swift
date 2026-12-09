@@ -69,9 +69,10 @@
                 case .finder: ProjectFinder(projects: store.board?.projects ?? []) { pick = .project($0) }
                 }
             }
-            // After an automatic reload: back to the screen he was on.
-            .onAppear { if let saved = Place.shared.takePick().flatMap(MacPick.init(saved:)) { pick = saved } }
-            .onChange(of: pick, initial: true) { Place.shared.pick = pick.saved }
+            // After an automatic reload, or a reopened window: back to the screen he was on; a fresh launch: the orchestrator.
+            // Read before the first pick is recorded, so the default never overwrites a place that was kept.
+            .onAppear { pick = MacPick.start(reloaded: Place.shared.takePick(), lastSeen: Place.shared.pick) }
+            .onChange(of: pick) { Place.shared.pick = pick.saved }
             .onChange(of: pick) {
                 switch pick {
                 case let .tab(t): if t != tab { tab = t }

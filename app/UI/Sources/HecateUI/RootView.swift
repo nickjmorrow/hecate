@@ -9,13 +9,22 @@ public struct RootView: View {
     @Environment(HubStore.self) private var store
     @State private var tab: AppTab = .orchestrator
     #if !os(macOS)
-        @State private var phoneTab: PhoneTab = .chats
-        /// The screen pushed inside More (a link to Work, Board, Costs or How it works opens it).
+        /// The tab he is on, kept per scene (`PhoneTab.rawValue`). Empty on a cold launch, which opens the orchestrator;
+        /// coming back from the background, or the system restoring the scene, keeps his tab.
+        @SceneStorage("hecate.phoneTab") private var savedPhoneTab = ""
+        /// The screen pushed inside More (a link to Inbox, Schedules, Work, Costs or How it works opens it).
         @State private var morePath = NavigationPath()
         @State private var keyboardUp = false
         /// The chats pushed in the Chats tab, popped when its tab is picked again.
         @State private var chatsPath: [PhoneChatRoute] = []
+        /// The project chats opened from the Board tab, popped the same way.
+        @State private var boardPath: [PhoneChatRoute] = []
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        private var phoneTab: PhoneTab {
+            get { PhoneTab.start(restored: savedPhoneTab) }
+            nonmutating set { savedPhoneTab = newValue.rawValue }
+        }
     #endif
 
     public init() {}
@@ -51,16 +60,18 @@ public struct RootView: View {
     }
 
     #if !os(macOS)
-        /// iPhone: the drawing's tab bar (Chats, Schedules, Inbox, More; PhoneTabBarA) under the screens. There is no
+        /// iPhone: the drawing's tab bar (Orchestrator, Board, Chats, More; PhoneTabBarA) under the screens. There is no
         /// TabView: on iOS 27 the system's bar (and its glass pill) still drew behind ours even when hidden with
         /// `.toolbarVisibility`, so the four tabs are kept alive in a ZStack and the selected one is shown. Each keeps its
         /// NavigationStack and state as before. The bar steps aside while the keyboard is up and under a pushed chat (the design draws none there).
         private var tabs: some View {
-            PhoneShellLayout(selection: phoneTab, inboxCount: store.inbox.count, barHidden: keyboardUp || (phoneTab == .chats && !chatsPath.isEmpty), select: pick) {
+            let waiting = PhoneBoard.waiting(inbox: store.inbox, projects: store.board?.projects ?? []).count
+            let pushed = (phoneTab == .chats && !chatsPath.isEmpty) || (phoneTab == .board && !boardPath.isEmpty)
+            return PhoneShellLayout(selection: phoneTab, boardCount: waiting, barHidden: keyboardUp || pushed, select: pick) {
                 ZStack {
+                    keptAlive(.orchestrator) { PhoneOrchestratorTab() }
+                    keptAlive(.board) { PhoneBoardTab(path: $boardPath) }
                     keptAlive(.chats) { PhoneChatsTab(path: $chatsPath) }
-                    keptAlive(.schedules) { PhoneSchedulesTab() }
-                    keptAlive(.inbox) { NavigationStack { InboxView() } }
                     keptAlive(.more) { PhoneMoreTab(path: $morePath) }
                 }
             }
@@ -81,11 +92,12 @@ public struct RootView: View {
         }
 
         /// Picking the tab that is already open pops it back to its first screen, as the system's bar does. A tab already
-        /// at its first screen is left alone (Schedules and Inbox open only sheets, which cover the bar).
+        /// at its first screen is left alone.
         private func pick(_ tab: PhoneTab) {
             if tab == phoneTab {
                 if tab == .more, !morePath.isEmpty { morePath = NavigationPath() }
                 if tab == .chats, !chatsPath.isEmpty { chatsPath = [] }
+                if tab == .board, !boardPath.isEmpty { boardPath = [] }
             }
             phoneTab = tab
         }

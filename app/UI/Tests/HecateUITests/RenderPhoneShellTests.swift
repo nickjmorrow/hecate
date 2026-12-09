@@ -17,7 +17,7 @@
             NavigationStack {
                 VStack(spacing: 0) {
                     PhoneMoreScreen(summary: PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25), notifications: $notifications, scrolls: false)
-                    PhoneTabBarA(selection: tab, inboxCount: 3, select: { _ in }).padding(.bottom, 14)
+                    PhoneTabBarA(selection: tab, boardCount: 3, select: { _ in }).padding(.bottom, 14)
                 }
                 .background(LookA.window)
             }
@@ -54,13 +54,50 @@
         #expect(PhoneMoreSummary(active: nil, projects: nil, monthUsd: nil, capUsd: nil).header == nil)
     }
 
-    @Test func inboxTabIsNamedWithItsCount() {
-        #expect(PhoneTab.inbox.accessibilityName(waiting: 3) == "Inbox, 3 waiting")
-        #expect(PhoneTab.inbox.accessibilityName(waiting: 0) == "Inbox")
-        #expect(PhoneTab.chats.accessibilityName(waiting: 3) == "Chats")
+    @Test func moreListsInboxFirstThenSchedules() {
+        let s = PhoneMoreSummary(active: 2, projects: 5, monthUsd: 0, capUsd: 25, inbox: 3)
+        #expect(s.inboxDetail == "3 waiting")
+        #expect(PhoneMoreSummary(active: nil, projects: nil, monthUsd: nil, capUsd: nil, inbox: 0).inboxDetail == nil)
+        #expect(PhoneMoreSummary(active: nil, projects: nil, monthUsd: nil, capUsd: nil).inboxDetail == nil)
     }
 
-    @Test func tabOrderIsTheDrawings() {
-        #expect(PhoneTab.allCases.map(\.title) == ["Chats", "Schedules", "Inbox", "More"])
+    @Test func boardTabIsNamedWithItsCount() {
+        #expect(PhoneTab.board.accessibilityName(waiting: 3) == "Board, 3 waiting")
+        #expect(PhoneTab.board.accessibilityName(waiting: 0) == "Board")
+        #expect(PhoneTab.chats.accessibilityName(waiting: 3) == "Chats")
+        #expect(PhoneTab.orchestrator.accessibilityName(waiting: 3) == "Orchestrator")
+    }
+
+    @Test func tabOrderAndTitles() {
+        #expect(PhoneTab.allCases == [.orchestrator, .board, .chats, .more])
+        #expect(PhoneTab.allCases.map(\.title) == ["Orchestrator", "Board", "Chats", "More"])
+    }
+
+    @Test func aColdLaunchOpensTheOrchestratorAndARestoredTabIsKept() {
+        #expect(PhoneTab.start(restored: nil) == .orchestrator)
+        #expect(PhoneTab.start(restored: "") == .orchestrator)
+        #expect(PhoneTab.start(restored: "nonsense") == .orchestrator)
+        for tab in PhoneTab.allCases { #expect(PhoneTab.start(restored: tab.rawValue) == tab) }
+    }
+
+    @Test func linksOpenTheirNewHomes() {
+        #expect(PhoneTab.opening(.orchestrator).0 == .orchestrator)
+        #expect(PhoneTab.opening(.board).0 == .board)
+        #expect(PhoneTab.opening(.board).1 == nil)
+        // The old Inbox and Schedules tabs are now rows inside More.
+        let inbox = PhoneTab.opening(.inbox)
+        #expect(inbox.0 == .more && inbox.1 == .inbox)
+        let schedules = PhoneTab.opening(.schedules)
+        #expect(schedules.0 == .more && schedules.1 == .schedules)
+        for t in [AppTab.graph, .costs, .how] { #expect(PhoneTab.opening(t).0 == .more && PhoneTab.opening(t).1 == t) }
+        for name in ["orchestrator", "board", "inbox", "schedules", "graph", "costs", "how"] {
+            let url = URL(string: "hecate://open?tab=\(name)")!
+            #expect(AppTab(url: url).map { PhoneTab.opening($0) } != nil, "\(name) still opens something")
+        }
+    }
+
+    @Test func theBoardListsQuestionsThenInProgressThenDone() {
+        #expect(PhoneBoard.order == [.questions, .inProgress, .done])
+        #expect(PhoneBoard.order.map(\.title) == ["Open questions", "In progress", "Done"])
     }
 #endif

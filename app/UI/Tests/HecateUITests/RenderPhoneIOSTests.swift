@@ -69,7 +69,7 @@
         let size = CGSize(width: 360, height: 694)
         let chats = VStack(spacing: 0) {
             PhoneChatsTab(path: .constant([]))
-            PhoneTabBarA(selection: .chats, inboxCount: 1, select: { _ in }).padding(.bottom, 14)
+            PhoneTabBarA(selection: .chats, boardCount: 1, select: { _ in }).padding(.bottom, 14)
         }
         .background(LookA.window).environment(store)
         try snapshot(chats, size, "chats-iphone", dir)
@@ -117,7 +117,7 @@
         let size = UIScreen.main.bounds.size
         // A pushed chat has no tab bar under it (RootView hides it; the design draws none); a Result page keeps it.
         func shell(_ tab: PhoneTab, barHidden: Bool = false, _ content: some View) -> some View {
-            PhoneShellLayout(selection: tab, inboxCount: 1, barHidden: barHidden, select: { _ in }) { content }
+            PhoneShellLayout(selection: tab, boardCount: 1, barHidden: barHidden, select: { _ in }) { content }
                 .background(LookA.window).environment(store)
         }
         try snapshot(shell(.chats, barHidden: true, PhoneChatsTab(path: .constant([.orchestrator]))), size, "shell-orchestrator-\(device)", dir)

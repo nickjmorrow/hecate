@@ -1,0 +1,153 @@
+import SharedUI
+import SwiftUI
+
+// The iPhone's Board tab, top to bottom: the questions waiting on him (answered in place, on the Inbox's own card and
+// its usual-answer / risky button logic), then the projects in progress, then the ones that are done. Goals follow.
+
+/// What the Board shows and counts. Plain, so tests can try it with made-up data.
+enum PhoneBoard {
+    enum Section: CaseIterable {
+        case questions, inProgress, done
+
+        var title: String {
+            switch self {
+            case .questions: "Open questions"
+            case .inProgress: "In progress"
+            case .done: "Done"
+            }
+        }
+    }
+
+    /// The order the page lists its sections in.
+    static let order: [Section] = [.questions, .inProgress, .done]
+
+    struct Sections: Equatable {
+        var questions: [InboxItem]
+        var inProgress: [ProjectRow]
+        var done: [ProjectRow]
+    }
+
+    /// The questions waiting on him: open, not snoozed past `now`, and not from an archived project. (An approval is
+    /// answered in the Inbox; a one-off chat's question has no project to be archived and stays.)
+    static func waiting(inbox: [InboxItem], projects: [ProjectRow], now: Date = .now) -> [InboxItem] {
+        let archived = Set(projects.filter { $0.shownStatus == .archived }.map(\.id))
+        return inbox.filter { item in
+            item.kind == .question && item.status == .open && !archived.contains(item.projectId) && !(item.snoozedUntil.map { $0 > now } ?? false)
+        }
+    }
+
+    /// In progress: working, waiting on him, checking or paused. Done: marked done. Inactive and archived projects are
+    /// left to the Chats tab, which lists every project.
+    static func sections(inbox: [InboxItem], projects: [ProjectRow], now: Date = .now) -> Sections {
+        Sections(questions: waiting(inbox: inbox, projects: projects, now: now),
+                 inProgress: projects.filter { [.working, .waiting, .checking, .paused].contains($0.shownStatus) },
+                 done: projects.filter { $0.shownStatus == .done })
+    }
+}
+
+/// The Board's body on iPhone: its sections in `PhoneBoard.order`, then goals.
+struct PhoneBoardSections: View {
+    let board: Board
+    /// Opens a project's chat.
+    var open: ((String) -> Void)?
+    var now: Date = .now
+    @Environment(HubStore.self) private var store
+    @State private var lock = InboxLock()
+
+    var body: some View {
+        // While an answer settles the list stays as it was, so a second tap cannot land on the card that slides up.
+        let s = PhoneBoard.sections(inbox: lock.frozen ?? store.inbox, projects: board.projects, now: now)
+        PageBodyA(compact: true) {
+            if !board.runner.online {
+                NoteA(title: "The runner is not running", message: "Live sessions show as stuck until it is back.")
+            }
+            ForEach(PhoneBoard.order, id: \.self) { section in
+                switch section {
+                case .questions: questions(s.questions)
+                case .inProgress: projects(section, s.inProgress)
+                case .done: projects(section, s.done)
+                }
+            }
+            if !board.goals.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeadA(title: "Goals")
+                    VStack(spacing: 8) { ForEach(board.goals) { GoalCardA(goal: $0, compact: true) } }
+                }
+            }
+        }
+        .environment(lock)
+    }
+
+    private func questions(_ items: [InboxItem]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeadA(title: PhoneBoard.Section.questions.title, sub: items.isEmpty ? nil : "\(items.count)")
+            if items.isEmpty {
+                Text("Nothing is waiting on you.").lookAText(13, line: LookA.line(13)).foregroundStyle(LookA.muted)
+            } else {
+                VStack(spacing: 12) { ForEach(items) { InboxCard(item: $0, compact: true).id($0.id) } }
+            }
+        }
+    }
+
+    @ViewBuilder private func projects(_ section: PhoneBoard.Section, _ rows: [ProjectRow]) -> some View {
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeadA(title: section.title, sub: "\(rows.count)")
+                VStack(spacing: 10) {
+                    ForEach(rows) { p in ProjectCardA(project: p, compact: true, picked: false) { open?(p.id) } }
+                }
+            }
+        }
+    }
+}
+
+#if !os(macOS)
+    /// The Board tab: the Board page in its own stack; a project picked opens its chat, the same one the Chats tab opens.
+    struct PhoneBoardTab: View {
+        @Environment(\.tabIsVisible) private var tabIsVisible
+        @Environment(HubStore.self) private var store
+        @Binding var path: [PhoneChatRoute]
+
+        var body: some View {
+            NavigationStack(path: $path) {
+                BoardView(open: { path.append(.project($0)) })
+                    .toolbar(.hidden, for: .navigationBar)
+                    .task(id: tabIsVisible) {
+                        guard tabIsVisible else { return }
+                        await store.refresh()
+                    }
+                    .navigationDestination(for: PhoneChatRoute.self) { route in
+                        if case let .project(id) = route { PhoneProjectChat(projectID: id) }
+                    }
+            }
+        }
+    }
+
+    /// The Orchestrator tab: the global orchestrator's chat, the one the Chats list pins at its top.
+    struct PhoneOrchestratorTab: View {
+        var body: some View {
+            NavigationStack {
+                PhoneOrchestratorChat().toolbar(.hidden, for: .navigationBar)
+            }
+        }
+    }
+
+    /// Inbox and Schedules, pushed from More: their own screens under a clear bar that holds the back button.
+    struct PhoneMorePage: View {
+        let tab: AppTab
+
+        var body: some View {
+            Group {
+                switch tab {
+                case .inbox: InboxScreen(compact: true)
+                case .schedules: SchedulesScreen(compact: true)
+                default: EmptyView()
+                }
+            }
+            .background(LookA.window, ignoresSafeAreaEdges: .all)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar(removing: .title)
+        }
+    }
+#endif

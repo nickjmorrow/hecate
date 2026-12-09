@@ -158,7 +158,7 @@
             let store = fxStore(board: board, inbox: [], chat: [], graph: try graph())
             store.setup = try setup()
             func shell(_ tab: PhoneTab, inbox: Int = 3, barHidden: Bool = false, _ content: some View, _ s: HubStore) -> some View {
-                PhoneShellLayout(selection: tab, inboxCount: inbox, barHidden: barHidden, select: { _ in }) { content }
+                PhoneShellLayout(selection: tab, boardCount: inbox, barHidden: barHidden, select: { _ in }) { content }
                     .background(LookA.window).environment(s)
             }
             // Inbox: open questions and approvals, then the answered ones.
@@ -171,16 +171,16 @@
             let done2 = try item("a0", "demo", "approval", "Write GREETING.md in repo root", options: [("Allow", ""), ("Deny", "")], suggested: "Deny",
                                  minutes: 180, answer: "Allowed", answeredMinutes: 120)
             let inboxStore = HubStore(board: board, inbox: [q, a1], answered: [done1, done2])
-            try snapshot(shell(.inbox, InboxScreen(compact: true, now: .now), inboxStore), size, "whole-inbox", dir)
+            try snapshot(shell(.more, InboxScreen(compact: true, now: .now), inboxStore), size, "whole-inbox", dir)
             // Schedules.
             struct Out: Decodable { let schedules: [Schedule] }
             let list = try HubJSON.decoder.decode(Out.self, from: Data(wholeSchedules.utf8)).schedules
             let schedStore = HubStore(board: board, inbox: [], schedules: list)
-            try snapshot(shell(.schedules, SchedulesScreen(compact: true, now: now), schedStore), size, "whole-schedules", dir)
+            try snapshot(shell(.more, SchedulesScreen(compact: true, now: now), schedStore), size, "whole-schedules", dir)
             // More, and the pages it opens (each pushed, so the system's back button is over the page's header).
             try snapshot(shell(.more, PhoneMoreTab(path: .constant(NavigationPath())), store), size, "whole-more", dir)
             try snapshot(shell(.more, PushedForRender { GraphView() }, store), size, "whole-work", dir)
-            try snapshot(shell(.more, PushedForRender { BoardView(open: { _ in }) }, store), size, "whole-board", dir)
+            try snapshot(shell(.board, PhoneBoardTab(path: .constant([])), store), size, "whole-board", dir)
             try snapshot(shell(.more, PushedForRender { CostsView() }, store), size, "whole-costs", dir)
             try snapshot(shell(.more, PushedForRender { HowItWorksView() }, store), size, "whole-how", dir)
             // Result and Sent back, under the tab bar.

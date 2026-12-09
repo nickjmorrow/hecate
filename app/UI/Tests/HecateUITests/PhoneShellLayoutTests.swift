@@ -19,7 +19,7 @@
             Color.clear.onAppear { frame.rect = g.frame(in: .global) }.onChange(of: g.size) { frame.rect = g.frame(in: .global) }
         })
         let size = CGSize(width: 390, height: 800)
-        let host = NSHostingView(rootView: PhoneShellLayout(selection: .chats, inboxCount: 0, barHidden: barHidden, select: { _ in }) { content })
+        let host = NSHostingView(rootView: PhoneShellLayout(selection: .chats, boardCount: 0, barHidden: barHidden, select: { _ in }) { content })
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -10000, y: -10000), size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host // never ordered front: it stays off-screen
         host.frame = CGRect(origin: .zero, size: size)
