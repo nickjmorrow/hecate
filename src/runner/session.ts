@@ -25,7 +25,7 @@ import { commitDiff, taskDiff } from "./diff.ts";
 import { runParts, runViaChecksUser } from "./checksuser.ts";
 import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, ownerHasSwiftMarker, type DependencySetup, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
-import { CHECK_TIMEOUT_MS, changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, runCheck, notRunReason, notRunText, splitCheck, startPoint, weakenedCheckFiles, type CheckFiles } from "./check.ts";
+import { CHECK_TIMEOUT_MS, baselineFiles, changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, unknownBaseline, runCheck, notRunReason, notRunText, splitCheck, startPoint, weakenedCheckFiles, type CheckFiles, type StartPoint } from "./check.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
@@ -816,6 +816,19 @@ async function runSession(
   return result!;
 }
 
+/**
+ * Where a task starts and the check files as they were then (what firstState reads). In a chat's clone the baseline is
+ * Hecate's recorded commit (HEAD was pinned to it), not the working tree: whatever a failed turn left uncommitted there is not
+ * part of it. In his folder the working tree is the baseline, his edits included. A failed read of the recorded commit is not
+ * retried against the working tree (see readCheckFilesAt): he is asked. A HEAD git couldn't read is an unknown start in a
+ * clone, not an empty one (baselineFiles).
+ */
+export async function startAndBaseline(s: { privatePaths: string[]; hubPort: number }, path: string, inClone: boolean, checkedBy: string | null | undefined, startOverride?: StartPoint) {
+  const start = startOverride ?? (await startPoint(s, path));
+  const files = checkedBy ? await baselineFiles(s, path, start, inClone, checkedBy) : null;
+  return { start, files };
+}
+
 export async function runTask(task: Task, s: RunnerSettings, abort: AbortController): Promise<void> {
   const { hub } = s;
   const listed = await hub.project(task.projectId);
@@ -916,6 +929,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   let stoppedByOwner = false;
   /** The check files as they were at the start (or as he last accepted them). */
   let checkBaseline: { files: CheckFiles | null } = { files: null };
+  /** Check files the worker changed and he let the check run on: such a check isn't an independent one (kept in the task's state). */
+  let acceptedCheckFiles: string[] = [];
   // Where the task started, and the files the check made when the worker tried to finish (not the worker's work).
   let checkStart: Parameters<typeof changedFiles>[2] | null = null;
   const checkMade = new Set<string>();
@@ -1042,6 +1057,16 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       state.gitPrep = { base: step.base, conflicts: step.conflicts };
       if (task.gitStep.op === "catch_up") caughtUpTo = step.base;
       if (step.conflicts.length) prompt = gitStepPrompt(task.gitStep, step.base, step.conflicts, prompt);
+      // The merge (or revert) brought his own folder's files in: the check files as they now stand are the baseline, so a
+      // file that came from his folder is never taken for the agent's change (only what the agent does after this counts).
+      if (checkedBy) {
+        // A catch-up: from commits only, the recorded one with his tip it brought in over it (the merge itself may not be
+        // committed yet). An Undo's revert has no tip of his: the clone as the step left it, which a new turn had cleared first.
+        // If git can't show those commits the baseline says so and he is asked; it never falls back to the working tree
+        // there. The working tree is read only with no recorded commit to read (an Undo's revert).
+        const files = task.gitStep.op === "catch_up" && state.start.commit ? await readCheckFilesAt(s, project.path, [state.start.commit, step.base], checkedBy) : readCheckFiles(project.path, checkedBy);
+        state.checkFiles = toPairs(files);
+      }
     }
     state.interrupted = false;
     await hub.setState(task.id, state);
@@ -1054,6 +1079,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     // The start is kept in the hub, so a resumed run still judges only this task's work and the check as it was.
     const baseline = { files: fromPairs(state.checkFiles) };
     checkBaseline = baseline;
+    acceptedCheckFiles = state.checkFilesAccepted ?? [];
     const start = { commit: state.start.commit, dirty: new Map(state.start.dirty) };
     checkStart = start;
     // The task as first put to the agent: a send-back after a git step that needed no agent has no session to
@@ -1485,6 +1511,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
               // What that commit changes, as hashed from the checked files: his folder lands it only if git there agrees.
               ...("manifest" in made && made.commit && made.manifest ? { chatManifest: made.manifest } : {}),
               // Only the parts that could run did: the hub holds the commit for his OK, whatever the rest said.
+              // Check files he let the check run on after the agent changed them: a check run that way doesn't count as one.
+              ...(acceptedCheckFiles.length ? { checkFilesAccepted: acceptedCheckFiles } : {}),
               ...(notRun.length ? { checkNotRun: notRunReason(notRun, result.checks.map((c) => c.command)) } : {}),
               ...(task.gitStep ? {} : { builderModel: workerModel.model }),
               ...(state.gitPrep && task.gitStep?.op === "catch_up" ? { gitBase: state.gitPrep.base } : {}),
@@ -1532,7 +1560,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
    */
   async function projectCheck(sessionId: string, baseline: { files: CheckFiles | null }, dir: string, notRun: string[], judgedAs: { tree: JudgedTree; commit: string } | null = null): Promise<{ ok: boolean; text: string; ms?: number; ran?: string } | null> {
     if (!baseline.files) return null;
-    const changed = weakenedCheckFiles(baseline.files, dir);
+    const changed = weakenedCheckFiles(baseline.files, dir, checkedBy);
     if (changed.length) {
       await hub.event({ ...base, sessionId, kind: "check_files_changed", data: { files: changed, text: changed.join("\n") } });
       const item = await hub.openItem({
@@ -1572,6 +1600,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       // He accepted these changes: later rounds (and a resumed run) compare against them.
       baseline.files = readCheckFiles(dir, checkedBy);
+      acceptedCheckFiles = [...new Set([...acceptedCheckFiles, ...changed])].slice(0, 50);
       await saveBaseline(baseline.files);
     }
     if (!project.checkCommand) return null;
@@ -1636,7 +1665,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   /** The project's check and the brief's acceptance command, as the worker tries to finish; the first failure. */
   async function doneCheck(): Promise<{ ok: boolean; text: string; ms?: number } | null> {
     // A check the worker has changed is not run here: the independent check asks him about it first.
-    if (checkBaseline.files && weakenedCheckFiles(checkBaseline.files, project.path).length) return null;
+    if (checkBaseline.files && weakenedCheckFiles(checkBaseline.files, project.path, checkedBy).length) return null;
     const from = checkStart;
     const before = new Set((from && (await changedFiles(s, project.path, from))) || []);
     try {
@@ -1668,8 +1697,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
 
   /** The task's first run: where it starts and the check files as they are, read before the worker can touch them. */
   async function firstState(): Promise<TaskState> {
-    const files = checkedBy ? readCheckFiles(project.path, checkedBy) : null;
-    const start = await startPoint(s, project.path);
+    const { start, files } = await startAndBaseline(s, project.path, inClone, checkedBy);
     // The identity is read by git outside the sandbox: in a copy, only from its own .git.
     if (start.commit !== null) copyGitOwn();
     // A chat's clone holds no edits of his: whatever differs from Hecate's last commit there (an earlier turn's work,
@@ -1680,7 +1708,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
 
   async function saveBaseline(files: CheckFiles | null): Promise<void> {
     const t = (await hub.call<Task>("GET", `/v1/tasks/${encodeURIComponent(task.id)}`)).state;
-    if (t) await hub.setState(task.id, { ...t, checkFiles: toPairs(files) });
+    if (t) await hub.setState(task.id, { ...t, checkFiles: toPairs(files), checkFilesAccepted: acceptedCheckFiles });
   }
 
   /** What the resumed session is told, from his answers, and the one call an Allow grants. */

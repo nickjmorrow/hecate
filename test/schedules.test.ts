@@ -1,7 +1,7 @@
 import { settleAutoShips } from "../src/hub/ship.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -31,7 +31,8 @@ async function start(now = "2026-12-07T15:00:00Z", config: Partial<typeof DEFAUL
     return out;
   };
   store.upsertProject({ id: "kiln", name: "Kiln", path: dir });
-  store.upsertProject({ id: "atlas", name: "Atlas", path: dir });
+  mkdirSync(join(dir, "atlas")); // one folder, one project
+  store.upsertProject({ id: "atlas", name: "Atlas", path: join(dir, "atlas") });
   return {
     store,
     app: (m: string, p: string, b?: unknown) => call(APP, m, p, b),

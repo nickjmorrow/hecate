@@ -13,4 +13,6 @@ process.env.HOME = process.env.HECATE_USER_HOME;
 process.env.HECATE_HOME ||= join(standIn, "hecate");
 process.env.HECATE_CLAUDE_SOURCE ||= join(standIn, "claude");
 process.env.HECATE_CLAUDE_JSON ||= join(standIn, "claude.json");
+// The seams that exist only for tests (see shipHooks in src/hub/ship.ts) are switched on here and nowhere else.
+process.env.HECATE_TEST_HOOKS = "1";
 process.on("exit", () => rmSync(standIn, { recursive: true, force: true }));

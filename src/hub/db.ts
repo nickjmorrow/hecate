@@ -6,8 +6,8 @@ import type { UpdateNote } from "./updates.ts";
 import { DEFAULTS, type ChatLimits } from "./config.ts";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, existsSync, linkSync, lstatSync, openSync, readdirSync, renameSync, unlinkSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { chmodSync, closeSync, existsSync, linkSync, lstatSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   CHAT_ENDS,
   CHAT_KINDS,
@@ -70,6 +70,10 @@ const LANDING_COLUMNS: [string, string][] = [
   ["head_commit", "TEXT"],
   ["land_ok", "TEXT"],
   ["land_claim", "TEXT"],
+  // When the live claim was handed out: a claim older than its lease (LAND_LEASE_MS in ship.ts) is stale and cleared.
+  ["land_claim_at", "TEXT"],
+  // 1 when the setting was "auto" as this claim was handed out: the files a landing may name as landed automatically.
+  ["land_auto", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 /**
@@ -212,9 +216,29 @@ CREATE TABLE IF NOT EXISTS landings (
   landed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   undo_chat_id TEXT REFERENCES chats(id),
   undone_by TEXT REFERENCES landings(id),
-  undoes TEXT REFERENCES landings(id)
+  undoes TEXT REFERENCES landings(id),
+  -- Risky files that landed without his OK because "land automatically" was on: [{file, why}], null when none.
+  auto_landed TEXT CHECK (auto_landed IS NULL OR json_valid(auto_landed)),
+  auto_checked INTEGER,
+  -- The folder (folderKey) its files went into.
+  folder TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS landings_one_per_chat ON landings(chat_id);
+
+-- A landing that was journaled and then stopped without a verified put-back (its files may be in his folder): the files it
+-- landed on his setting, kept as unseen until he sees them in Ship (or the chat's landing is recorded).
+CREATE TABLE IF NOT EXISTS landing_stops (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  chat_id TEXT NOT NULL,
+  merge_commit TEXT NOT NULL,
+  auto_landed TEXT NOT NULL CHECK (json_valid(auto_landed)),
+  stopped_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  folder TEXT
+);
+-- One row per stopped landing (its merge commit), so several stops of one chat each keep their own files, each seen on its own.
+DROP INDEX IF EXISTS landing_stops_one_per_chat;
+CREATE UNIQUE INDEX IF NOT EXISTS landing_stops_one_per_stop ON landing_stops(chat_id, merge_commit);
 
 -- Every commit Hecate made on a build chat's branch (from its own fresh index, with parents it chose). A landing
 -- brings in only a chain of these: a commit the agent made itself never reaches his folder.
@@ -235,6 +259,9 @@ CREATE TABLE IF NOT EXISTS chat_commits (
   check_cmd TEXT,
   -- The task that last judged this commit: his OK of the unrun hold names it, so a new turn voids it.
   unrun_task TEXT,
+  -- 1 when, by the latest judgement of this commit, at least one check (the project's or the acceptance command) ran
+  -- and every one that ran passed. Files that run on their own land by his setting only then.
+  check_ran INTEGER NOT NULL DEFAULT 0 CHECK (check_ran IN (0,1)),
   PRIMARY KEY (chat_id, commit_id)
 );
 CREATE INDEX IF NOT EXISTS landings_by_project ON landings(project_id, landed_at);
@@ -646,6 +673,27 @@ function removeDeadTemps(copy: string): void {
   }
 }
 
+/** A folder's identity: its real path where it exists (links and the file system's own spelling resolved), else the resolved path, in Unicode NFC. */
+export function folderKey(path: string): string {
+  let p = resolve(path);
+  // The deepest part that exists is resolved (its own spelling, links followed); what is not there yet stays as given, and
+  // on macOS (whose volumes ignore case by default) is compared without case, as the volume will when it is made.
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      p = realpathSync.native(p);
+      break;
+    } catch {
+      const up = dirname(p);
+      if (up === p) break;
+      rest.unshift(basename(p));
+      p = up;
+    }
+  }
+  if (rest.length) p = join(p, ...rest.map((r) => (process.platform === "darwin" ? r.toLowerCase() : r)));
+  return p.normalize("NFC");
+}
+
 export class Store {
   readonly db: DatabaseSync;
   /** Called (not awaited) with each inbox item as it opens; phone push listens here. */
@@ -661,6 +709,18 @@ export class Store {
     this.migrate();
     this.db.exec(SCHEMA);
     this.migrateChats();
+    // Nothing is changed or deleted: two projects on one folder (made before this was refused) are only reported.
+    for (const g of this.duplicateFolders()) console.error(`db: projects ${g.join(", ")} share one folder; a landing and a ship of one would not wait for the other's`);
+  }
+
+  /** Groups of project ids whose folders are the same folder (real path, Unicode-normalised). */
+  duplicateFolders(): string[][] {
+    const by = new Map<string, string[]>();
+    for (const p of this.db.prepare("SELECT id, path FROM projects ORDER BY rowid").all() as { id: string; path: string }[]) {
+      const k = folderKey(p.path);
+      by.set(k, [...(by.get(k) ?? []), p.id]);
+    }
+    return [...by.values()].filter((g) => g.length > 1);
   }
 
   /**
@@ -848,6 +908,21 @@ export class Store {
     addColumn("chat_commits", commitCols, "unrun", "TEXT");
     addColumn("chat_commits", commitCols, "check_cmd", "TEXT");
     addColumn("chat_commits", commitCols, "unrun_task", "TEXT");
+    addColumn("chat_commits", commitCols, "check_ran", "INTEGER NOT NULL DEFAULT 0 CHECK (check_ran IN (0,1))");
+    const landingCols = this.db.prepare("PRAGMA table_info(landings)").all() as Row[];
+    addColumn("landings", landingCols, "auto_landed", "TEXT CHECK (auto_landed IS NULL OR json_valid(auto_landed))");
+    addColumn("landings", landingCols, "auto_checked", "INTEGER");
+    // The folder (folderKey) a landing, or a stopped landing, put its files in: its project may later move away or another
+    // project take that folder, and what is unseen there stays unseen for whoever ships from it.
+    const stopCols = this.db.prepare("PRAGMA table_info(landing_stops)").all() as Row[];
+    if (landingCols.length) addColumn("landings", landingCols, "folder", "TEXT");
+    if (stopCols.length) addColumn("landing_stops", stopCols, "folder", "TEXT");
+    for (const table of ["landings", "landing_stops"]) {
+      if (!(table === "landings" ? landingCols : stopCols).length) continue;
+      for (const r of this.db.prepare(`SELECT x.id, p.path FROM ${table} x JOIN projects p ON p.id = x.project_id WHERE x.folder IS NULL`).all() as { id: string; path: string }[]) {
+        this.db.prepare(`UPDATE ${table} SET folder = ? WHERE id = ?`).run(folderKey(r.path), r.id);
+      }
+    }
     const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];
     if (projects.length && !projects.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");
@@ -996,14 +1071,57 @@ export class Store {
   // Projects and goals
 
   upsertProject(p: { id: string; name: string; path: string; checkCommand?: string | null; budgetUsd?: number | null; sort?: number }): Project {
-    this.db
-      .prepare(
-        `INSERT INTO projects (id, name, path, check_command, budget_usd, sort) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, path = excluded.path,
-           check_command = excluded.check_command, budget_usd = excluded.budget_usd, sort = excluded.sort`,
-      )
-      .run(p.id, p.name, p.path, p.checkCommand ?? null, p.budgetUsd ?? null, p.sort ?? 0);
-    return this.project(p.id)!;
+    // One folder, one project: a landing and a ship each wait only for the other of the same project, so two projects on
+    // one folder could overlap. The folder is compared by its real path with Unicode normalisation (NFC/NFD spellings).
+    // The check and the write are one transaction. A project whose folder is not being changed may always be saved (a name, a
+    // budget), so an existing duplicate can still be edited, while landings and ships stay held in it (sharedFolder).
+    return this.tx(() => {
+      const key = folderKey(p.path);
+      const mine = this.db.prepare("SELECT path FROM projects WHERE id = ?").get(p.id) as { path: string } | undefined;
+      if (mine && folderKey(mine.path) !== key) {
+        // A landing settles, and a ship runs, in the folder the project has now: moving it under them would write elsewhere.
+        const busy =
+          this.db.prepare("SELECT 1 FROM chats WHERE project_id = ? AND (state = 'landing' OR land_before IS NOT NULL OR land_claim IS NOT NULL)").get(p.id) ??
+          this.db.prepare("SELECT 1 FROM ships WHERE project_id = ? AND state IN ('queued','running')").get(p.id);
+        if (busy) {
+          const twin = this.sharedFolder(p.id);
+          throw new HttpError(
+            409,
+            `This project's folder can't be changed while a landing or a ship is under way; wait for it to finish${twin ? `. It shares its folder with project ${twin.name}: move ${twin.name}'s folder instead` : ""}`,
+          );
+        }
+      }
+      if (!mine || folderKey(mine.path) !== key) {
+        for (const other of this.db.prepare("SELECT id, name, path FROM projects WHERE id != ?").all(p.id) as { id: string; name: string; path: string }[]) {
+          if (folderKey(other.path) === key) throw new HttpError(409, `${other.name} is already the project in this folder`);
+        }
+      }
+      this.db
+        .prepare(
+          `INSERT INTO projects (id, name, path, check_command, budget_usd, sort) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET name = excluded.name, path = excluded.path,
+             check_command = excluded.check_command, budget_usd = excluded.budget_usd, sort = excluded.sort`,
+        )
+        .run(p.id, p.name, p.path, p.checkCommand ?? null, p.budgetUsd ?? null, p.sort ?? 0);
+      return this.project(p.id)!;
+    });
+  }
+
+  /** Another project in the same folder (an old duplicate), if there is one: its landings and ships are held until one is changed. */
+  sharedFolder(projectId: string): { id: string; name: string } | null {
+    return this.sharedFolders(projectId)[0] ?? null;
+  }
+
+  /** Every other project in the project's folder. */
+  sharedFolders(projectId: string): { id: string; name: string }[] {
+    const me = this.db.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string } | undefined;
+    if (!me) return [];
+    const key = folderKey(me.path);
+    const out: { id: string; name: string }[] = [];
+    for (const o of this.db.prepare("SELECT id, name, path FROM projects WHERE id != ? ORDER BY rowid").all(projectId) as { id: string; name: string; path: string }[]) {
+      if (folderKey(o.path) === key) out.push({ id: o.id, name: o.name });
+    }
+    return out;
   }
 
   project(id: string): Project | null {

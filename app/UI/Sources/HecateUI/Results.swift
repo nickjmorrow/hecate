@@ -200,6 +200,21 @@ public struct ShipRecipe: Decodable, Equatable, Sendable {
 public struct ShipWarningFile: Decodable, Equatable, Sendable {
     public var file: String
     public var why: String
+    /// For a file that landed on his setting without his OK: the landing that brought it and the file's blob there. Ship
+    /// sends back exactly what it showed, so a landing that arrived since is never taken as seen.
+    public var autoLanded: AutoLandedRef?
+
+    public struct AutoLandedRef: Decodable, Equatable, Sendable {
+        public var landing: String
+        public var digest: String
+    }
+}
+
+extension ShipWarningFile {
+    /// What the hub gets back for the auto-landed entries shown: (path, landing id, digest), exactly as listed.
+    static func seen(_ files: [ShipWarningFile]) -> [[String: String]] {
+        files.compactMap { f in f.autoLanded.map { ["file": f.file, "landing": $0.landing, "digest": $0.digest] } }
+    }
 }
 
 /// The words the ship screens use, apart from the views so tests can reach them.
@@ -453,9 +468,10 @@ extension HubClient {
 
     /// Starts a ship for a task, naming the warned files he confirmed (the hub refuses, 409, while any warned file
     /// isn't named). The hub says in plain words why it can't.
-    func ship(task id: String, confirmed: [String] = []) async throws -> Ship {
+    func ship(task id: String, confirmed: [ShipWarningFile] = []) async throws -> Ship {
         struct Out: Decodable { let ship: Ship }
-        return try await send(request("POST", "/v1/tasks/\(id)/ship", body: ["confirmed": confirmed]), as: Out.self).ship
+        let body: [String: Any] = ["confirmed": confirmed.map(\.file), "seen": ShipWarningFile.seen(confirmed)]
+        return try await send(request("POST", "/v1/tasks/\(id)/ship", body: body), as: Out.self).ship
     }
 
     /// Sends a task back with comments: the hub starts a new task from them.
@@ -687,13 +703,15 @@ final class ResultModel {
                 shipWarning = try await client.shipsAndWarning(task: id).warning
                 if !shipWarning.isEmpty { return true }
             }
-            let s = try await client.ship(task: id, confirmed: (confirmed ?? []).map(\.file))
+            let s = try await client.ship(task: id, confirmed: confirmed ?? [])
             shipError = nil
             ships.removeAll { $0.id == s.id }
             ships.insert(s, at: 0)
             kick += 1
         } catch {
             shipError = error.plainWords
+            // Whatever the hub refused (something new landed, say), the sheet shows what it lists now.
+            if let fresh = try? await client.shipsAndWarning(task: id).warning { shipWarning = fresh }
         }
         return false
     }

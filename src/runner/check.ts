@@ -11,18 +11,21 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { CommitIdentity } from "../shared/types.ts";
 import { createHash } from "node:crypto";
-import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, matchesGlob, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, matchesGlob, normalize } from "node:path";
 import { allowedSecretish, configAllow, configEntriesDenied, configAllowPaths, homePrivatePaths, homePrivatePrefixes, userHome } from "./private-paths.ts";
 import { serviceRules } from "./sandboxrules.ts";
 
 /** Files that decide what the check runs: any change to them counts. Matched relative to the project folder. */
 export const RUN_FILES = [
-  "package.json",
+  "**/package.json",
   ".npmrc",
   "tsconfig*.json",
-  "{jest,vitest,playwright,cypress,karma}.config.*",
+  "**/{vite,vitest,babel,jest,karma,playwright,cypress}.config.*",
+  "**/vitest.workspace.*",
+  "**/.babelrc*",
+  "**/karma.conf.*",
   ".mocharc*",
   ".nycrc*",
   "Makefile",
@@ -54,9 +57,9 @@ export const TEST_FILES = [
   "**/*_test.*",
   "**/test_*.py",
 ];
-/** Added test lines that would make the tests pass without testing: an early exit, a skip, a dead branch. */
+/** Added test lines that would make the tests pass without testing: an early exit (however spelled), a skip, a dead branch. Not every form can be caught. */
 const NEUTRALISES =
-  /\b(process\.exit|sys\.exit|os\._exit)\b|^\s*exit\b|\.(skip|only|todo)\b|\b(xit|xdescribe|xtest)\s*\(|pytest\.mark\.(skip|xfail)|unittest\.skip|@(Skip|Disabled|Ignore)\b|\bif\s*\(?\s*(false|0|False)\s*\)?\s*[:{]|^\s*return\b/;
+  /\b(process\.exit|process\.abort|sys\.exit|os\._exit|os\.abort|os\.Exit)\b|^\s*exit\b|\.(skip|only|todo)\b|\b(xit|xdescribe|xtest)\s*\(|pytest\.mark\.(skip|xfail)|unittest\.skip|@(Skip|Disabled|Ignore)\b|\bif\s*\(?\s*(false|0|False)\s*\)?\s*[:{]|process\s*\[\s*["'`]exit["'`]\s*\]|\{[^}]*\bexit\b[^}]*\}\s*=\s*process\b|\bexit\s*\(|\bquit\s*\(|\braise\s+SystemExit\b|process::exit|\bflag\.Set\s*\(\s*["'`]test\.|\bSkip(?:f|Now)?\s*\(|\{\s*skip\s*:|\bskip\s*:\s*(?:true|["'`])/;
 const SKIP = ["node_modules", ".git", ".build", ".venv", "DerivedData"];
 export const CHECK_TIMEOUT_MS = 15 * 60_000;
 const ENV_KEPT = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG"];
@@ -64,6 +67,31 @@ const ENV_KEPT = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG"];
 export interface CheckFiles {
   run: Map<string, string>;
   tests: Map<string, string>;
+}
+
+const OUTSIDE = "(outside the project)";
+const NOT_A_FILE = "(not a file)";
+
+/**
+ * What a check file holds. A symlink is its link text (git stores exactly that) and, after a NUL, what the file it points to
+ * holds (a placeholder when that is outside the project, missing or not a file): a link retargeted, or its target edited,
+ * differs; an unchanged link equals the baseline built the same way from git (readCheckFilesAt).
+ */
+function textOf(projectPath: string, rel: string): string {
+  const p = join(projectPath, rel);
+  if (!lstatSync(p).isSymbolicLink()) return readFileSync(p, "utf8");
+  const target = readlinkSync(p);
+  let body: string;
+  const lexical = normalize(join(dirname(rel), target));
+  if (isAbsolute(target) || lexical === ".." || lexical.startsWith("../")) return `${target}\0${OUTSIDE}`;
+  try {
+    const real = realpathSync(p);
+    const root = realpathSync(projectPath);
+    body = real === root || real.startsWith(root + "/") ? readFileSync(p, "utf8") : OUTSIDE;
+  } catch {
+    body = NOT_A_FILE;
+  }
+  return `${target}\0${body}`;
 }
 
 function read(projectPath: string, patterns: string[]): Map<string, string> {
@@ -74,7 +102,7 @@ function read(projectPath: string, patterns: string[]): Map<string, string> {
   });
   for (const rel of paths) {
     try {
-      files.set(rel, readFileSync(join(projectPath, rel), "utf8"));
+      files.set(rel, textOf(projectPath, rel));
     } catch {
       // a folder, or unreadable: not a file to compare
     }
@@ -100,10 +128,99 @@ function namedFiles(projectPath: string, command: string): string[] {
 /** The check's files and their text, read before the worker runs. */
 export function readCheckFiles(projectPath: string, command: string): CheckFiles {
   const run = read(projectPath, RUN_FILES);
-  for (const rel of namedFiles(projectPath, command)) if (!run.has(rel)) run.set(rel, readFileSync(join(projectPath, rel), "utf8"));
+  for (const rel of namedFiles(projectPath, command)) if (!run.has(rel)) run.set(rel, textOf(projectPath, rel));
   const tests = read(projectPath, TEST_FILES);
   for (const rel of run.keys()) tests.delete(rel);
   return { run, tests };
+}
+
+/**
+ * The check files as the given commits hold them, never the working tree: a later commit's files win over an earlier one's
+ * (a chat's recorded commit, then his tip a catch-up brought in). What an earlier failed turn left uncommitted in the
+ * folder is then not part of the baseline.
+ *
+ * It fails closed. When git can't say (a listing or a blob that fails or hits the size limit, a bad commit id), the
+ * baseline says so and the check files are reported as changed, so he is asked; the working tree is never the fallback
+ * here, because that is the very text a worker may have just edited. The working tree is the baseline only where there
+ * is no recorded commit at all (his own folder, an Undo), and the caller reads it then.
+ */
+export const UNREADABLE = "\0hecate: the earlier text of this file could not be read";
+export const BASELINE_UNKNOWN = "(the check files as they were)";
+
+export const unknownBaseline = (): CheckFiles => ({ run: new Map([[BASELINE_UNKNOWN, UNREADABLE]]), tests: new Map() });
+
+export async function readCheckFilesAt(s: { privatePaths: string[]; hubPort: number }, projectPath: string, commits: string[], command: string): Promise<CheckFiles> {
+  const unknown = unknownBaseline;
+  const git = gitIn(s, projectPath);
+  const all = new Map<string, string>();
+  const words = command.split(/[\s;&|()<>'"]+/).filter((w) => w && !w.startsWith("-") && !w.startsWith("/") && !w.includes("..")).map((w) => normalize(w));
+  for (const commit of commits) {
+    if (!/^[0-9a-f]{7,64}$/.test(commit)) return unknown();
+    const listed = await git(["ls-tree", "-r", "-z", commit], 32 << 20);
+    if (!listed.ok) return unknown();
+    const tree = new Map<string, string>(); // path -> mode
+    for (const e of listed.stdout.split("\0")) {
+      const m = e.match(/^(\d{6}) \w+ [0-9a-f]+\t(.+)$/s);
+      if (m) tree.set(m[2], m[1]);
+    }
+    const show = async (rel: string) => {
+      const b = await git(["show", `${commit}:${rel}`], 8 << 20);
+      return b.ok ? b.stdout : null;
+    };
+    for (const [rel, mode] of tree) {
+      if (rel.split("/").some((seg) => SKIP.includes(seg))) continue;
+      const wanted = RUN_FILES.some((g) => matchesGlob(rel, g)) || TEST_FILES.some((g) => matchesGlob(rel, g)) || words.includes(rel);
+      if (!wanted) continue;
+      let text = await show(rel);
+      // A blob that can't be shown whole is kept as unreadable (never dropped, which would make it a "new file"): the
+      // file counts as changed whatever it holds now.
+      if (text !== null && mode === "120000") {
+        // A symlink: its link text and what it points to in this commit (links followed), as textOf reads the working tree.
+        let target = text;
+        let at = rel;
+        let body: string | null = NOT_A_FILE;
+        for (let hops = 0; ; hops++) {
+          const next = normalize(join(dirname(at), target));
+          if (isAbsolute(target) || next === ".." || next.startsWith("../")) {
+            body = OUTSIDE;
+            break;
+          }
+          const m = tree.get(next);
+          if (m === undefined || hops > 8) break;
+          const content = await show(next);
+          if (content === null) {
+            body = null;
+            break;
+          }
+          if (m === "120000") {
+            target = content;
+            at = next;
+            continue;
+          }
+          body = content;
+          break;
+        }
+        text = body === null ? null : `${text}\0${body}`;
+      }
+      all.set(rel, text ?? UNREADABLE);
+    }
+  }
+  const run = new Map<string, string>();
+  for (const [rel, text] of all) if (RUN_FILES.some((g) => matchesGlob(rel, g)) || words.includes(rel)) run.set(rel, text);
+  const tests = new Map<string, string>();
+  for (const [rel, text] of all) if (!run.has(rel) && TEST_FILES.some((g) => matchesGlob(rel, g))) tests.set(rel, text);
+  return { run, tests };
+}
+
+/**
+ * The check files a task starts from. In a chat's clone: Hecate's recorded commit (HEAD was pinned to it), never the working
+ * tree, whatever a failed turn left there; a HEAD git couldn't read is an unknown start, which asks him. In his own folder
+ * (or with no recorded commit) the working tree is the baseline, his edits included.
+ */
+export async function baselineFiles(s: { privatePaths: string[]; hubPort: number }, path: string, start: StartPoint, inClone: boolean, command: string): Promise<CheckFiles> {
+  if (inClone && start.unreadable) return unknownBaseline();
+  if (inClone && start.commit) return readCheckFilesAt(s, path, [start.commit], command);
+  return readCheckFiles(path, command);
 }
 
 /** Lines of `now` that are not part of `old`, if `old` survives in it whole and in order; null if it does not. */
@@ -121,12 +238,68 @@ function insertedLines(old: string, now: string): string[] | null {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** package.json fields that change nothing a check runs. Any other change to a package.json counts. */
+const INERT_PACKAGE_FIELDS = new Set(["name", "version", "description", "keywords", "author", "contributors", "license", "homepage", "repository", "bugs", "funding", "private"]);
+
+const WORKSPACE_SELECTOR = /(?:^|\s)(?:-w\b|-ws\b|--workspaces?\b|--filter\b|-F\b|--scope\b|--include-dependencies\b)|\byarn\s+workspaces?\b|\blerna\b|\bnx\b|\bturbo\b/;
+
+/** A JSON value with its keys sorted, so two spellings of one value compare equal. */
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)).map(([k, x]) => [k, canonical(x)]));
+  return v;
+}
+
+/** What a package.json says apart from its inert fields; null when it can't be read as an object. */
+function packageCore(text: string, inert: Set<string>): string | null {
+  try {
+    const v = JSON.parse(text) as unknown;
+    if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+    return JSON.stringify(canonical(Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !inert.has(k)))));
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a package.json (absent before: `old` is "{}") changed in anything but the inert fields; one that can't be read counts as changed. */
+function packageChanged(old: string, now: string, command = ""): boolean {
+  // `name` is what a workspace selector (-w, --workspace, pnpm --filter, yarn workspace, lerna --scope) picks by, so when
+  // the check command selects a workspace a rename changes what runs.
+  const inert = WORKSPACE_SELECTOR.test(command) ? new Set([...INERT_PACKAGE_FIELDS].filter((f) => f !== "name")) : INERT_PACKAGE_FIELDS;
+  const a = packageCore(old, inert);
+  const b = packageCore(now, inert);
+  return a === null || b === null || a !== b;
+}
+
+/** The build manifest each tool's check reads. */
+const MANIFESTS: [RegExp, RegExp][] = [
+  [/\bswift\b|\bxcodebuild\b/, /^Package\.swift$/],
+  [/\bcargo\b/, /^Cargo\.toml$/],
+  [/\bgo\b/, /^go\.mod$/],
+  [/\b(?:bundle|rake|rspec)\b/, /^Gemfile$/],
+  [/\bgradle\w*\b/, /^build\.gradle/],
+];
+
+/** Why a new file that matches RUN_FILES can change what the check runs, or null when it can't. */
+function newRunFileWhy(rel: string, text: string, command: string): string | null {
+  const base = rel.split("/").pop()!;
+  if (base === "package.json") return packageChanged("{}", text, command) ? "it decides what npm runs (scripts, test config, dependencies)" : null;
+  if (/^(conftest\.py|pytest\.ini|\.mocharc.*|\.nycrc.*|\.babelrc.*|karma\.conf\..*|vitest\.workspace\..*)$/.test(base) || /^(jest|vitest|vite|babel|playwright|cypress|karma)\.config\./.test(base)) return "it is test-runner config";
+  if (/^(pyproject\.toml|setup\.cfg|tox\.ini)$/.test(base) && /pytest/.test(text)) return "it configures pytest";
+  if (/^(Makefile|justfile)$/.test(base) && /\b(make|just)\b/.test(command)) return "the check runs it";
+  if (/^\.npmrc$/.test(base)) return "it decides how npm runs";
+  if (MANIFESTS.some(([tool, file]) => tool.test(command) && file.test(base))) return "it is the manifest of the tool the check runs";
+  return null;
+}
+
 /** Check files the worker deleted, changed, or (for tests) cut, reworded or added a skip or early exit to. */
-export function weakenedCheckFiles(before: CheckFiles, projectPath: string): string[] {
+export function weakenedCheckFiles(before: CheckFiles, projectPath: string, command = ""): string[] {
   const found: string[] = [];
+  // The baseline could not be read from git (see readCheckFilesAt): nothing can be compared, so he is asked.
+  if (before.run.has(BASELINE_UNKNOWN)) return ["the check files as they were before this turn could not be read, so none can be compared"];
   const current = (rel: string) => {
     try {
-      return readFileSync(join(projectPath, rel), "utf8");
+      return textOf(projectPath, rel);
     } catch {
       found.push(`${rel} (deleted)`);
       return null;
@@ -134,7 +307,40 @@ export function weakenedCheckFiles(before: CheckFiles, projectPath: string): str
   };
   for (const [rel, old] of before.run) {
     const now = current(rel);
-    if (now !== null && now !== old) found.push(`${rel} (changed; it decides what the check runs)`);
+    if (now === null) continue;
+    // A check file that is a link to something outside the project (an absolute path, or ../): what it runs can't be compared
+    // (git doesn't hold it and the worker may change it), so he is asked whenever one is there, changed or not.
+    if (now.endsWith(`\0${OUTSIDE}`)) {
+      found.push(`${rel} (a link to a file outside the project; it decides what the check runs)`);
+      continue;
+    }
+    if (now === old) continue;
+    // A package.json that changed only in its inert fields (version, description, ...) runs the same; any other change
+    // counts, whichever script the check uses, because the scripts, test config and dependencies all feed it.
+    if (rel.split("/").pop() === "package.json" && !packageChanged(old, now, command)) continue;
+    found.push(`${rel} (changed; it decides what the check runs)`);
+  }
+  // Files that weren't there before. A new file is asked about only when it can change what the project's check command
+  // runs: a file the command names, test-runner config (conftest.py, pytest and jest-like config, .mocharc), the build
+  // manifest of the tool the command runs, a Makefile when it runs make, a package.json defining the script it runs. A new
+  // helper script the command doesn't name, a tsconfig and the like are not. A new test file is read line by line, as lines
+  // added to an old one are (an early exit, a skip), and a Go TestMain, which decides how the tests run, is flagged.
+  const nowRun = read(projectPath, RUN_FILES);
+  const newRun = [...nowRun.keys()].filter((rel) => !before.run.has(rel));
+  // Only a script the command runs counts: a path it merely names (a file it tests for, an output) is the work itself.
+  const named = namedFiles(projectPath, command).filter((f) => /\.(sh|bash|zsh|py|js|mjs|cjs|ts|mts|rb|pl|php|mk)$/i.test(f));
+  for (const rel of newRun) {
+    const why = named.includes(rel) ? "the check command runs it" : newRunFileWhy(rel, nowRun.get(rel)!, command);
+    if (why) found.push(`${rel} (new; ${why})`);
+  }
+  for (const rel of named) {
+    if (!before.run.has(rel) && !nowRun.has(rel)) found.push(`${rel} (new; the check command runs it)`);
+  }
+  for (const [rel, text] of read(projectPath, TEST_FILES)) {
+    if (before.tests.has(rel) || before.run.has(rel) || newRun.includes(rel)) continue;
+    const suspect = text.split("\n").filter((l) => NEUTRALISES.test(l)).length;
+    if (suspect) found.push(`${rel} (new; ${plural(suspect, "line")} that could skip or end the tests early)`);
+    else if (/\bfunc\s+TestMain\s*\(/.test(text)) found.push(`${rel} (new; a TestMain decides how the tests run)`);
   }
   for (const [rel, old] of before.tests) {
     const now = current(rel);
@@ -210,7 +416,7 @@ export interface Sandboxed {
 export async function sandboxedExec(
   argv: string[],
   x: Sandboxed & { timeoutMs: number; maxBuffer: number; env?: Record<string, string>; collectShots?: (dir: string) => Promise<void>; sweep?: boolean },
-): Promise<{ ok: boolean; code: number | null; out: string; stdout: string }> {
+): Promise<{ ok: boolean; code: number | null; out: string; stdout: string; truncated: boolean }> {
   const tmp = mkdtempSync(join(tmpdir(), "hecate-check-"));
   // Screenshots: an empty folder in the writable temp area, named in HECATE_SHOTS and read before the area is removed.
   const shots = x.collectShots ? join(tmp, "shots") : null;
@@ -232,11 +438,17 @@ export async function sandboxedExec(
   };
   let stdout = "";
   let out = "";
+  // Output past maxBuffer is dropped; `truncated` says so, because what was kept is then not the whole of it.
+  let truncated = false;
   const take = (chunk: Buffer, isOut: boolean) => {
-    if (out.length > x.maxBuffer) return;
+    if (out.length > x.maxBuffer) {
+      truncated = true;
+      return;
+    }
     const s = chunk.toString();
     out += s;
     if (isOut) stdout += s;
+    if (out.length > x.maxBuffer) truncated = true;
   };
   child.stdout.on("data", (c) => take(c, true));
   child.stderr.on("data", (c) => take(c, false));
@@ -252,7 +464,7 @@ export async function sandboxedExec(
       });
     });
     if (shots) await x.collectShots!(shots).catch(() => undefined);
-    return { ok: code === 0, code, out, stdout };
+    return { ok: code === 0, code, out, stdout, truncated };
   } finally {
     clearTimeout(timer);
     x.signal?.removeEventListener("abort", killGroup);
@@ -478,6 +690,8 @@ export interface StartPoint {
   commit: string | null;
   /** Files already changed or new at the start, and a hash of each, so they are not taken for the agent's work. */
   dirty: Map<string, string>;
+  /** git couldn't say what HEAD is (it didn't just report "no commit yet"): the commit above is a stand-in, not the start. */
+  unreadable?: true;
 }
 
 const hashFile = (path: string) => {
@@ -488,9 +702,12 @@ const hashFile = (path: string) => {
   }
 };
 
+/** Git in the sandbox. Output that hit the buffer limit is a failure, never a short read that looks whole. */
 export function gitIn(s: { privatePaths: string[]; hubPort: number }, path: string, env: Record<string, string> = {}) {
-  return (args: string[], maxBuffer = 8 << 20) =>
-    sandboxedExec(["/usr/bin/git", ...SAFE_GIT, "-c", "core.quotePath=false", ...args], { projectPath: path, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 60_000, maxBuffer, env: { ...GIT_ENV, ...env } });
+  return async (args: string[], maxBuffer = 8 << 20) => {
+    const r = await sandboxedExec(["/usr/bin/git", ...SAFE_GIT, "-c", "core.quotePath=false", ...args], { projectPath: path, privatePaths: s.privatePaths, hubPort: s.hubPort, timeoutMs: 60_000, maxBuffer, env: { ...GIT_ENV, ...env } });
+    return r.truncated ? { ...r, ok: false } : r;
+  };
 }
 
 /** Files that differ from `since` (committed, staged, unstaged, new or deleted); null if git could not say. Renames count as both paths. */
@@ -509,7 +726,10 @@ export async function startPoint(s: { privatePaths: string[]; hubPort: number },
   const head = await gitIn(s, path)(["rev-parse", "--verify", "-q", "HEAD"], 1 << 16);
   const commit = head.ok ? head.stdout.trim() : EMPTY_TREE;
   const dirty = new Map((await differing(s, path, commit) ?? []).map((f) => [f, hashFile(join(path, f))]));
-  return { commit, dirty };
+  // `rev-parse --verify -q` exits 1 with no output for a repository with no commit yet, and only then is the empty tree the
+  // truth; any other failure (git can't run, a broken repository) means the start is not known.
+  const unborn = !head.ok && head.code === 1 && !head.out.trim();
+  return { commit, dirty, ...(!head.ok && !unborn ? { unreadable: true } : {}) };
 }
 
 /**

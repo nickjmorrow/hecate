@@ -194,6 +194,10 @@ export interface Landing {
   undoneBy: string | null;
   /** For an Undo's own landing: the landing it undid. */
   undoes: string | null;
+  /** Files on Ship's risky list that landed without waiting for his OK (his setting "land automatically"), each with why it is on the list. */
+  autoLanded: { file: string; why: string }[];
+  /** The landing's note for the row: names each of those files and why, or null when none landed that way. */
+  note: string | null;
 }
 
 /** Who a task's commit is by, and how it is signed: the repo's own settings, read before the agent ran. */
@@ -217,6 +221,8 @@ export interface TaskState {
   start: { commit: string | null; dirty: [string, string][]; who?: CommitIdentity | null };
   /** The files that define the check, as they were at the start (or as he last accepted them). */
   checkFiles: { run: [string, string][]; tests: [string, string][] } | null;
+  /** Check files the worker changed that he let the check run on (a check run that way doesn't count as having run). */
+  checkFilesAccepted?: string[];
   /** Which round of the work this is (a send-back starts the next). */
   round: number;
   /** Set while the task waits for him: the inbox items, and for an approval the exact call he is asked about. */

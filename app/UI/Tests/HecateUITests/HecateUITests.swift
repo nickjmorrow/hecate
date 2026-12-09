@@ -83,6 +83,18 @@ let inboxJSON = """
     #expect(Pairing(url: URL(string: "hecate://pair?hub=file%3A%2F%2F%2Fetc&token=a")!) == nil)
 }
 
+@Test func aLandedEventReadsLandedWithItsNoteAndNothingWhenThereIsNone() throws {
+    let note = "Landed without waiting for your OK, as your setting says. .github/workflows/ci.yml: runs on every push (CI workflow)"
+    let json = #"{"seq":2,"at":"2026-12-08T10:00:00.000Z","kind":"landed","data":{"chatId":"c","note":"\#(note)"}}"#
+    let landed = try HubJSON.decoder.decode(HubEvent.self, from: Data(json.utf8))
+    #expect(EventText.line(landed).title == "Landed")
+    #expect(EventText.line(landed).detail == note)
+    #expect(EventText.tone(landed) == .done)
+    let plain = try HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":3,"at":"2026-12-08T10:00:00.000Z","kind":"landed","data":{"chatId":"c"}}"#.utf8))
+    #expect(EventText.line(plain).title == "Landed")
+    #expect(EventText.line(plain).detail == nil)
+}
+
 @Test func eventLines() throws {
     let e = try HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":1,"at":"2026-12-06T04:25:09.603Z","kind":"inbox_answered","data":{"answer":"Howdy","usedDefault":false}}"#.utf8))
     #expect(EventText.line(e).title == "You answered")
@@ -487,6 +499,61 @@ let inboxJSON = """
         #expect(note.isWarning && note.shortTo == "4f2a91c")
     }
 #endif
+
+@Test func theLandingSettingSaysTheVerifierIsTheOnlyGateAndWhatStillWaits() {
+    #expect(RiskyLandingText.help.contains("verifier is the only gate"))
+    #expect(RiskyLandingText.off.hasPrefix("Off"))
+    // What always waits is the hub's list, shown as it came, with the Swift project files; nothing before the hub answers.
+    let waits = RiskyLandingText.alwaysWaits(["files its ship recipe runs", "CLAUDE.md"])
+    #expect(waits.contains("files its ship recipe runs; CLAUDE.md"))
+    #expect(waits.contains("Swift project file"))
+    #expect(RiskyLandingText.alwaysWaits([]).isEmpty)
+}
+
+@Test func theLandingDetailListsEveryFileAndWhyWritesOutHiddenCharactersAndOffersOneUndo() throws {
+    let json = #"{"id":"l1","title":"Pipeline","files":["a","b"],"undoneBy":null,"undoChatId":null,"note":"Landed without waiting for your OK, as your setting says. No check ran on this work; only the independent verifier read it. x","autoLanded":[{"file":".github/workflows/ci.yml","why":"runs on every push (CI workflow)"},{"file":"x\u202Ey.sh","why":"executable\nfile"},{"file":"f3","why":"c"},{"file":"f4","why":"c"},{"file":"f5","why":"c"},{"file":"f6","why":"c"}]}"#
+    let m = LandingDetailModel(record: try HubJSON.decoder.decode(LandingRecord.self, from: Data(json.utf8)))
+    #expect(m.lines.count == 6, "every file, not the first few")
+    #expect(m.lines[0].file == ".github/workflows/ci.yml" && m.lines[0].why == "runs on every push (CI workflow)")
+    #expect(m.lines[1].file == "x\\u{202e}y.sh" && m.lines[1].why == "executable\\u{a}file")
+    #expect(m.summary == "6 files landed without waiting for your OK, as your setting says.")
+    #expect(m.noCheckLine == "No check ran on this work; only the independent verifier read it.")
+    #expect(m.canUndo && m.undoWords == "Undo this landing")
+    let undone = LandingDetailModel(record: try HubJSON.decoder.decode(LandingRecord.self, from: Data(#"{"id":"l2","title":"T","files":[],"undoneBy":"l3","undoChatId":null,"note":null,"autoLanded":[]}"#.utf8)))
+    #expect(!undone.canUndo && undone.undoWords == "Undone" && undone.noCheckLine == nil && undone.lines.isEmpty)
+}
+
+@Test func theLandingDetailEscapesTheTitleAndSaysWhenNoCheckRanOnTheRecipesFiles() throws {
+    let json = #"{"id":"l9","title":"Fix\u202Ethe thing","files":[],"undoneBy":null,"undoChatId":null,"note":"Landed without waiting for your OK, as your setting says. The check doesn't test what the ship recipe does with these files. Only the independent verifier read them. a.sh: x","autoLanded":[]}"#
+    let m = LandingDetailModel(record: try HubJSON.decoder.decode(LandingRecord.self, from: Data(json.utf8)))
+    #expect(m.heading == "Landed: Fix\\u{202e}the thing")
+    #expect(m.noCheckLine == "The check doesn't test what the ship recipe does with these files. Only the independent verifier read them.")
+}
+
+@Test func theLandingDetailWritesOutInvisibleLookAlikesAndDoublesABackslash() {
+    for (raw, written) in [("a\u{115F}b", "a\\u{115f}b"), ("a\u{1160}b", "a\\u{1160}b"), ("a\u{3164}b", "a\\u{3164}b"), ("a\u{FFA0}b", "a\\u{ffa0}b"),
+                           ("a\u{2800}b", "a\\u{2800}b"), ("a\u{00A0}b", "a\\u{a0}b"), ("a\u{200B}b", "a\\u{200b}b"), ("a\u{034F}b", "a\\u{34f}b")] {
+        #expect(LandingDetailModel.plain(raw) == written)
+    }
+    #expect(LandingDetailModel.plain("a\\u{a}b") == "a\\\\u{a}b", "a literal backslash is doubled")
+    #expect(LandingDetailModel.plain("a\\u{a}b") != LandingDetailModel.plain("a\nb"))
+    #expect(LandingDetailModel.plain("a b.yml") == "a b.yml")
+}
+
+@Test func aLandedEventIsARowInTheConversationThatOpensTheLanding() throws {
+    let landed = try HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":7,"at":"2026-12-08T10:00:00.000Z","kind":"landed","data":{"chatId":"c","landingId":"l1","note":"Landed without waiting for your OK, as your setting says. ci.yml: runs on every push (CI workflow)"}}"#.utf8))
+    let items = Transcript.items([landed])
+    #expect(items.count == 1)
+    guard case let .note(id, title, detail, kind) = items[0] else { Issue.record("not a note row"); return }
+    #expect(id == 7 && title == "Landed" && kind == "landed")
+    #expect(detail?.contains("ci.yml: runs on every push") == true && detail?.contains("Use the link below to see every file, and Undo.") == true)
+    #expect(Transcript.landingId(landed) == "l1", "the row opens this landing")
+    // A landed event with no landing to open has no tap line, and other events never open one.
+    let bare = try HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":8,"at":"2026-12-08T10:00:00.000Z","kind":"landed","data":{"chatId":"c"}}"#.utf8))
+    #expect(Transcript.landingId(bare) == nil)
+    guard case let .note(_, _, bareDetail, _) = Transcript.items([bare])[0] else { Issue.record("not a note row"); return }
+    #expect(bareDetail?.contains("link below") != true)
+}
 
 @Test func decodesWhatWorkersWouldGetAndSaysTheFilterIsAHeuristic() throws {
     let json = #"{"files":["CLAUDE.md","skills/atlas/SKILL.md"],"skipped":[{"path":"rules/old.md","reason":"looks like it holds a secret"}],"skills":["atlas"],"rules":0,"claudeMd":true}"#

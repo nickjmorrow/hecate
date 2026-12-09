@@ -44,7 +44,11 @@ function repo(files: Record<string, string> = { "README.md": "Kiln\n" }) {
 type H = Awaited<ReturnType<typeof startHub>>;
 
 /** A project and a task the runner reported done after a pass verdict (or a fail, with pass false). */
-async function doneTask(h: H, id: string, path: string, x: { pass?: boolean; commit?: string; branch?: string; changed?: string[] } = {}) {
+/** A folder of its own under scratch for a project (one folder, one project). */
+const own1 = (id: string) => { const d = join(scratch, `p-${id}`); mkdirSync(d, { recursive: true }); return d; };
+
+async function doneTask(h: H, id: string, path0: string, x: { pass?: boolean; commit?: string; branch?: string; changed?: string[] } = {}) {
+  const path = path0 === scratch ? own1(id) : path0;
   if (!h.store.project(id)) await h.app("PUT", `/v1/projects/${id}`, { name: id[0].toUpperCase() + id.slice(1), path });
   const task = (await h.app("POST", `/v1/projects/${id}/tasks`, { brief: "Make the thing" })).body;
   // What the runner records when a task starts: git's settings and hooks in the project, as they are now.
@@ -89,7 +93,7 @@ const never: Lookup = async () => {
 test("a recipe is his: checked when he sets it, and the runner can read it but never write it", async () => {
   const h = await startHub();
   try {
-    await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: scratch });
+    await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: own1("kiln") });
     const bad: [unknown, RegExp][] = [
       [{ steps: "npm test", autoShip: false }, /steps must be a list/],
       [{ steps: Array(13).fill("make"), autoShip: false }, /up to 12/],
@@ -175,7 +179,7 @@ test("a ship is refused while the task hasn't passed, the project has no steps, 
 test("auto-ship queues a passed task's ship only when he turned it on", async () => {
   const h = await startHub();
   try {
-    await h.app("PUT", "/v1/projects/demo", { name: "Demo", path: scratch });
+    await h.app("PUT", "/v1/projects/demo", { name: "Demo", path: own1("demo") });
     await setRecipe(h, "demo", ["true"]);
     const off = await doneTask(h, "demo", scratch);
     assert.deepEqual((await h.app("GET", `/v1/tasks/${off}/ships`)).body.ships, [], "off by default");
@@ -193,7 +197,7 @@ test("auto-ship queues a passed task's ship only when he turned it on", async ()
     assert.deepEqual((await h.app("GET", `/v1/tasks/${chat.id}/ships`)).body.ships, [], "never a chat's reply");
 
     // On, but no steps: nothing to run.
-    await h.app("PUT", "/v1/projects/atlas", { name: "Atlas", path: scratch });
+    await h.app("PUT", "/v1/projects/atlas", { name: "Atlas", path: own1("atlas") });
     await setRecipe(h, "atlas", [], { autoShip: true });
     const empty = await doneTask(h, "atlas", scratch);
     assert.deepEqual((await h.app("GET", `/v1/tasks/${empty}/ships`)).body.ships, []);
@@ -362,7 +366,7 @@ test("Hecate's own repo gets its first recipe once, from the hub; an emptied one
     // Skipped (tests): nothing seeded.
     let s = await start(null);
     await s.call("PUT", "/v1/projects/hecate", { name: "Hecate", path: own });
-    await s.call("PUT", "/v1/projects/orchard", { name: "Orchard", path: scratch });
+    await s.call("PUT", "/v1/projects/orchard", { name: "Orchard", path: own1("orchard") });
     assert.deepEqual((await s.call("GET", "/v1/projects/hecate/ship")).steps, []);
     await s.hub.close();
 
