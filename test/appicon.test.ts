@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
-import { ICON_MAX_BYTES, MAX_DIRS, appIconInfo, clearAppIconCache, listedIcons, readRegular, searchAppIcon, settleAppIcons } from "../src/hub/appicon.ts";
+import { ICON_MAX_BYTES, MAX_DIRS, appIconInfo, clearAppIconCache, icoPngFrame, listedIcons, manifestPath, pngSize, readRegular, searchAppIcon, settleAppIcons } from "../src/hub/appicon.ts";
 import { APP, startHub } from "./helpers.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "hecate-appicon-"));
@@ -94,12 +94,155 @@ test("without an appiconset, a top-level icon.png or AppIcon.png is used; an app
 
 test("the search is bounded: too deep, node_modules, .git, build output and *.noindex are not looked in", async () => {
   const dir = folder();
-  iconSet(join(dir, "a", "b", "c", "d", "e"), [{ name: "i.png", size: "1x1", data: png(2) }]);
-  for (const skipped of ["node_modules/pkg", ".git/x", "build/out", "build-ios/out", "Derived.noindex/x"]) iconSet(join(dir, skipped), [{ name: "i.png", size: "1x1", data: png(2) }]);
+  iconSet(join(dir, "a", "b", "c", "d", "e", "f"), [{ name: "i.png", size: "1x1", data: png(2) }]); // the set at level 7: too deep
+  for (const skipped of ["node_modules/pkg", ".git/x", "build/out", "build-ios/out", "Derived.noindex/x", ".worktrees/kiln-2/app", ".claude/worktrees/x"]) iconSet(join(dir, skipped), [{ name: "i.png", size: "1x1", data: png(2) }]);
   assert.equal(await searchAppIcon(dir), null);
   const near = folder();
-  iconSet(join(near, "a", "b", "c"), [{ name: "i.png", size: "1x1", data: png(2) }]); // the set itself at level 4: the deepest allowed
+  iconSet(join(near, "a", "b", "c", "d", "e"), [{ name: "i.png", size: "1x1", data: png(2) }]); // the set itself at level 6: the deepest allowed
   assert.ok(await searchAppIcon(near));
+});
+
+test("the two real layouts, with the set at level 5, are found; a Mac or iOS set beats another; a worktree copy is skipped", async () => {
+  const ios = folder();
+  const want = png(3, [1, 1, 1]);
+  iconSet(join(ios, "app", "App", "iOS", "Assets.xcassets"), [{ name: "i.png", size: "1024x1024", data: want }]);
+  assert.deepEqual((await searchAppIcon(ios))?.data, want);
+  const mac = folder();
+  iconSet(join(mac, "apple", "App", "Mac", "Assets.xcassets"), [{ name: "i.png", size: "1024x1024", data: want }]);
+  assert.deepEqual((await searchAppIcon(mac))?.data, want);
+
+  const both = folder();
+  iconSet(join(both, "Shared", "Assets.xcassets"), [{ name: "i.png", size: "1024x1024", data: png(2, [9, 9, 9]) }]); // shallower, but not the app's own
+  iconSet(join(both, "app", "App", "iOS", "Assets.xcassets"), [{ name: "i.png", size: "1024x1024", data: want }]);
+  assert.deepEqual((await searchAppIcon(both))?.data, want);
+
+  const copy = folder();
+  iconSet(join(copy, ".worktrees", "kiln-2", "App", "iOS", "Assets.xcassets"), [{ name: "i.png", size: "1x1", data: png(2) }]);
+  iconSet(join(copy, ".claude", "worktrees", "agent-1", "Assets.xcassets"), [{ name: "i.png", size: "1x1", data: png(2) }]);
+  assert.equal(await searchAppIcon(copy), null, "a worktree copy is not the project's icon");
+});
+
+/** An .ico of the given frames: PNG bytes, or "bmp" for a BMP-style frame. */
+function ico(frames: (Buffer | "bmp")[]): Buffer {
+  const head = Buffer.alloc(6 + frames.length * 16);
+  head.writeUInt16LE(1, 2);
+  head.writeUInt16LE(frames.length, 4);
+  let offset = head.length;
+  const bodies = frames.map((f) => (f === "bmp" ? Buffer.concat([Buffer.from([40, 0, 0, 0]), Buffer.alloc(60, 7)]) : f));
+  bodies.forEach((b, i) => {
+    const at = 6 + i * 16;
+    head.writeUInt8(0, at); // 0 means 256: the directory is not trusted
+    head.writeUInt32LE(b.length, at + 8);
+    head.writeUInt32LE(offset, at + 12);
+    offset += b.length;
+  });
+  return Buffer.concat([head, ...bodies]);
+}
+
+test("web icons: a PNG favicon or apple-touch-icon, the largest manifest PNG (inside the folder only), then a PNG frame in an .ico; SVG is not drawn", async () => {
+  const touch = folder();
+  mkdirSync(join(touch, "public"));
+  writeFileSync(join(touch, "public", "apple-touch-icon.png"), png(70, [4, 4, 4]));
+  writeFileSync(join(touch, "public", "favicon-16.png"), png(16));
+  assert.deepEqual(pngSizeOf((await searchAppIcon(touch))?.data), 70);
+
+  const fav = folder();
+  writeFileSync(join(fav, "favicon.png"), png(20));
+  assert.deepEqual(pngSizeOf((await searchAppIcon(fav))?.data), 20);
+
+  const man = folder();
+  mkdirSync(join(man, "static", "img"), { recursive: true });
+  writeFileSync(join(man, "static", "img", "small.png"), png(30));
+  writeFileSync(join(man, "static", "img", "big.png"), png(90));
+  writeFileSync(join(man, "static", "site.webmanifest"), JSON.stringify({ icons: [{ src: "img/small.png", sizes: "30x30" }, { src: "./img/big.png", sizes: "90x90", type: "image/png" }, { src: "img/mark.svg" }] }));
+  assert.equal(pngSizeOf((await searchAppIcon(man))?.data), 90);
+
+  // A manifest src that is absolute, climbs out, is a URL or leads through a link is never read.
+  const outside = folder();
+  writeFileSync(join(outside, "secret.png"), png(80));
+  const esc = folder();
+  mkdirSync(join(esc, "public"));
+  writeFileSync(join(esc, "public", "manifest.json"), JSON.stringify({
+    icons: [{ src: "../../" + outside.split("/").slice(-1)[0] + "/secret.png" }, { src: join(outside, "secret.png") }, { src: "https://example.test/a.png" }, { src: "file://" + join(outside, "secret.png") }, { src: "link.png" }, { src: "linked/secret.png" }],
+  }));
+  symlinkSync(join(outside, "secret.png"), join(esc, "public", "link.png"));
+  symlinkSync(outside, join(esc, "public", "linked"));
+  assert.equal(await searchAppIcon(esc), null, "no src escapes the folder");
+  assert.equal(manifestPath("/p", "/abs.png"), null);
+  assert.equal(manifestPath("/p", "a/../../b.png"), null);
+  assert.equal(manifestPath("/p", "img/a.png"), "/p/img/a.png");
+
+  // A symlinked favicon.png is refused.
+  const link = folder();
+  symlinkSync(join(outside, "secret.png"), join(link, "favicon.png"));
+  assert.equal(await searchAppIcon(link), null);
+
+  // An SVG alone is not drawn.
+  const svg = folder();
+  writeFileSync(join(svg, "favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
+  assert.equal(await searchAppIcon(svg), null);
+
+  // The order: appiconset, then PNG web icons, then the .ico.
+  const order = folder();
+  writeFileSync(join(order, "favicon.ico"), ico([png(128, [1, 2, 3])]));
+  assert.equal(pngSizeOf((await searchAppIcon(order))?.data), 128, "an ico alone");
+  writeFileSync(join(order, "favicon.png"), png(40));
+  assert.equal(pngSizeOf((await searchAppIcon(order))?.data), 40, "a PNG web icon before the ico");
+  iconSet(join(order, "App", "iOS", "Assets.xcassets"), [{ name: "i.png", size: "1024x1024", data: png(5) }]);
+  assert.equal(pngSizeOf((await searchAppIcon(order))?.data), 5, "the appiconset before both");
+});
+
+function pngSizeOf(data: Buffer | undefined): number | null {
+  return data ? (pngSize(data)?.w ?? null) : null;
+}
+
+test("an .ico: its largest PNG frame of 64 px or more is served; BMP-only and small frames fall back; lying or cut headers and a link are refused", async () => {
+  const good = folder();
+  mkdirSync(join(good, "public"));
+  writeFileSync(join(good, "public", "favicon.ico"), ico(["bmp", png(32), png(96, [3, 3, 3]), png(64)]));
+  const hit = await searchAppIcon(good);
+  assert.equal(pngSizeOf(hit?.data), 96);
+  assert.deepEqual(hit?.data.subarray(0, 8), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+
+  const bmp = folder();
+  writeFileSync(join(bmp, "favicon.ico"), ico(["bmp", "bmp"]));
+  assert.equal(await searchAppIcon(bmp), null, "BMP frames only");
+  const small = folder();
+  writeFileSync(join(small, "favicon.ico"), ico([png(32), png(16)]));
+  assert.equal(await searchAppIcon(small), null, "no frame of 64 px");
+
+  const whole = ico([png(80)]);
+  assert.equal(icoPngFrame(whole.subarray(0, 10)), null, "cut in the directory");
+  assert.equal(icoPngFrame(whole.subarray(0, whole.length - 20)), null, "cut in the frame");
+  const lyingCount = Buffer.from(whole);
+  lyingCount.writeUInt16LE(60000, 4);
+  assert.equal(icoPngFrame(lyingCount), null, "a count past the file");
+  const lyingSize = Buffer.from(whole);
+  lyingSize.writeUInt32LE(0xffffffff, 6 + 8);
+  assert.equal(icoPngFrame(lyingSize), null, "a size past the file");
+  const lyingOffset = Buffer.from(whole);
+  lyingOffset.writeUInt32LE(2, 6 + 12);
+  assert.equal(icoPngFrame(lyingOffset), null, "an offset inside the directory");
+  const wrapOffset = Buffer.from(whole);
+  wrapOffset.writeUInt32LE(0xfffffff0, 6 + 12);
+  assert.equal(icoPngFrame(wrapOffset), null, "an offset that wraps");
+  assert.equal(icoPngFrame(Buffer.alloc(0)), null);
+  assert.equal(icoPngFrame(Buffer.from("not an icon at all, just text")), null);
+  const lying = folder();
+  writeFileSync(join(lying, "favicon.ico"), lyingSize);
+  assert.equal(await searchAppIcon(lying), null, "refused through the search, without a crash");
+
+  const outside = folder();
+  writeFileSync(join(outside, "real.ico"), ico([png(96)]));
+  const link = folder();
+  symlinkSync(join(outside, "real.ico"), join(link, "favicon.ico"));
+  assert.equal(await searchAppIcon(link), null, "a symlinked ico");
+
+  // Only the three places are looked in.
+  const elsewhere = folder();
+  mkdirSync(join(elsewhere, "assets"));
+  writeFileSync(join(elsewhere, "assets", "favicon.ico"), ico([png(96)]));
+  assert.equal(await searchAppIcon(elsewhere), null);
 });
 
 test("a link pointing outside the project is refused, whether it is the file, the appiconset folder or the top-level icon", async () => {

@@ -1,5 +1,7 @@
 // A project's own app icon, found in its folder, for the owner's sidebar. The hub only looks: an AppIcon.appiconset (the
-// largest PNG its Contents.json lists), else a top-level icon.png or AppIcon.png. The search is bounded (depth, folders
+// largest PNG its Contents.json lists; a Mac or iOS one first), else a top-level icon.png or AppIcon.png, else a web project's
+// PNG icons (apple-touch-icon*, favicon*, web manifest entries; top level, public/, static/), else the largest PNG frame
+// (64 px or more) of a favicon.ico. SVG is never drawn. The search is bounded (depth, folders
 // visited, entries read per folder, file size), skips folders that only hold build output, and never reads a file whose
 // real place is outside the project's folder, so a link in a project cannot make the hub serve some other file.
 //
@@ -14,7 +16,7 @@ import { join, sep } from "node:path";
 import { HttpError, type Store } from "./db.ts";
 
 /** The deepest level an AppIcon.appiconset may sit at (the project folder is level 0). */
-export const ICON_DEPTH = 4;
+export const ICON_DEPTH = 6;
 /** The largest icon file read, in bytes. */
 export const ICON_MAX_BYTES = 2 * 1024 * 1024;
 /** The largest Contents.json read, in bytes. */
@@ -37,7 +39,138 @@ export interface AppIcon {
 /** Folders that hold build output or someone else's code: never searched. */
 export function skippedFolder(name: string): boolean {
   const n = name.toLowerCase();
-  return n === "node_modules" || n === ".git" || n === ".build" || n.startsWith("build") || n.endsWith(".noindex");
+  return (
+    n === "node_modules" || n === ".git" || n === ".build" || n.startsWith("build") || n.endsWith(".noindex") ||
+    // Copies of the project (agent worktrees) and dependency or build caches: never the project's own icon.
+    n === ".worktrees" || n === "worktrees" || n === ".claude" || n === "deriveddata" || n === "pods" || n === "carthage"
+  );
+}
+
+/** Folders and files of a web project that may hold its icons: the top level, public/ and static/. */
+const WEB_FOLDERS = ["", "public", "static"];
+const MANIFESTS = ["manifest.json", "site.webmanifest", "manifest.webmanifest"];
+/** The smallest edge (px) of an .ico's PNG frame that is served. */
+export const ICO_MIN_PX = 64;
+/** PNG files and manifest icons looked at in one search. */
+const MAX_WEB_ICONS = 24;
+
+/** A path of a project exactly as named, with no link anywhere in it (its real path is itself), read as readRegular does. */
+async function readUnlinked(file: string, max: number): Promise<{ data: Buffer; mtimeMs: number; size: number } | null> {
+  try {
+    if ((await realpath(file)) !== file) return null;
+    const before = await lstat(file);
+    if (!before.isFile()) return null;
+    return await readRegular(file, max, { dev: before.dev, ino: before.ino });
+  } catch {
+    return null;
+  }
+}
+
+/** A PNG's width and height from its IHDR, or null when the bytes are not a PNG with one. */
+export function pngSize(data: Buffer): { w: number; h: number } | null {
+  if (data.length < 24 || !data.subarray(0, PNG.length).equals(PNG) || data.toString("latin1", 12, 16) !== "IHDR") return null;
+  const w = data.readUInt32BE(16);
+  const h = data.readUInt32BE(20);
+  return w > 0 && h > 0 ? { w, h } : null;
+}
+
+/**
+ * The largest PNG frame (at least ICO_MIN_PX each way) of an .ico file's bytes, as PNG bytes, or null. The directory is
+ * bounds-checked: every entry must lie after the directory and inside the file, and the size is taken from the PNG's own
+ * header, not from the directory. BMP frames are ignored.
+ */
+export function icoPngFrame(ico: Buffer): Buffer | null {
+  if (ico.length < 6 || ico.readUInt16LE(0) !== 0 || ico.readUInt16LE(2) !== 1) return null;
+  const count = ico.readUInt16LE(4);
+  const dirEnd = 6 + count * 16;
+  if (count === 0 || dirEnd > ico.length) return null;
+  let best: { px: number; data: Buffer } | null = null;
+  for (let i = 0; i < count; i++) {
+    const at = 6 + i * 16;
+    const size = ico.readUInt32LE(at + 8);
+    const offset = ico.readUInt32LE(at + 12);
+    if (size < 24 || offset < dirEnd || offset > ico.length || size > ico.length - offset) continue;
+    const frame = ico.subarray(offset, offset + size);
+    const dim = pngSize(frame);
+    if (!dim || dim.w < ICO_MIN_PX || dim.h < ICO_MIN_PX) continue;
+    const px = Math.min(dim.w, dim.h);
+    if (!best || px > best.px) best = { px, data: Buffer.from(frame) };
+  }
+  return best?.data ?? null;
+}
+
+/** A manifest icon's `src` as a path under `base`, or null when it is a URL, absolute, backslashed or climbs out with "..". */
+export function manifestPath(base: string, src: unknown): string | null {
+  if (typeof src !== "string" || !src || src.includes("\\") || src.includes("\0") || src.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(src) || src.includes("?") || src.includes("#")) return null;
+  const parts = src.split("/").filter((s) => s !== "" && s !== ".");
+  if (!parts.length || parts.includes("..")) return null;
+  return join(base, ...parts);
+}
+
+/** PNG icons a web project carries: apple-touch-icon*.png and favicon*.png, and the PNG entries of its web manifest; the largest wins. */
+async function webPngIcon(realRoot: string): Promise<AppIcon | null> {
+  const files = new Set<string>();
+  for (const sub of WEB_FOLDERS) {
+    const dir = sub ? join(realRoot, sub) : realRoot;
+    let names: string[] = [];
+    try {
+      const d = await opendir(dir);
+      try {
+        for await (const e of d) {
+          if (names.length >= MAX_ENTRIES) break;
+          if (e.isFile()) names.push(e.name);
+        }
+      } finally {
+        await d.close().catch(() => {});
+      }
+    } catch {
+      continue;
+    }
+    names = names.sort();
+    for (const name of names) {
+      if (/^(apple-touch-icon|favicon)[\w.@-]*\.png$/i.test(name) && files.size < MAX_WEB_ICONS) files.add(join(dir, name));
+    }
+    for (const m of MANIFESTS) {
+      if (!names.includes(m)) continue;
+      const got = await readUnlinked(join(dir, m), CONTENTS_MAX_BYTES);
+      let icons: unknown;
+      try {
+        icons = got ? (JSON.parse(got.data.toString("utf8")) as { icons?: unknown }).icons : null;
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(icons)) continue;
+      for (const i of icons.slice(0, MAX_WEB_ICONS)) {
+        const p = manifestPath(dir, (i as { src?: unknown } | null)?.src);
+        if (p && /\.png$/i.test(p) && files.size < MAX_WEB_ICONS) files.add(p);
+      }
+    }
+  }
+  let best: { px: number; icon: AppIcon } | null = null;
+  for (const file of [...files].sort()) {
+    const got = await readUnlinked(file, ICON_MAX_BYTES);
+    const dim = got ? pngSize(got.data) : null;
+    if (!got || !dim) continue;
+    const px = Math.min(dim.w, dim.h);
+    if (!best || px > best.px) best = { px, icon: { file, mtimeMs: got.mtimeMs, size: got.size, data: got.data } };
+  }
+  return best?.icon ?? null;
+}
+
+/** The largest PNG frame of favicon.ico, public/favicon.ico or static/favicon.ico, served as PNG bytes. */
+async function icoIcon(realRoot: string): Promise<AppIcon | null> {
+  for (const sub of WEB_FOLDERS) {
+    const file = sub ? join(realRoot, sub, "favicon.ico") : join(realRoot, "favicon.ico");
+    const got = await readUnlinked(file, ICON_MAX_BYTES);
+    const frame = got ? icoPngFrame(got.data) : null;
+    if (got && frame) return { file, mtimeMs: got.mtimeMs, size: got.size, data: frame };
+  }
+  return null;
+}
+
+/** Whether an appiconset sits under a Mac or iOS folder of the project (those are the app's own icon). */
+function preferredSet(realRoot: string, dir: string): boolean {
+  return dir.slice(realRoot.length).split(sep).some((s) => /^(mac|ios|macos)$/i.test(s));
 }
 
 /**
@@ -127,6 +260,7 @@ export async function searchAppIcon(root: string): Promise<AppIcon | null> {
   }
   let level = [realRoot];
   let visited = 0;
+  const found: { set: string; depth: number }[] = [];
   walk: for (let depth = 0; depth < ICON_DEPTH && level.length; depth++) {
     const sets: string[] = [];
     const next: string[] = [];
@@ -153,17 +287,20 @@ export async function searchAppIcon(root: string): Promise<AppIcon | null> {
         else if (depth + 1 < ICON_DEPTH && !skippedFolder(e.name)) next.push(join(dir, e.name));
       }
     }
-    for (const set of sets) {
-      const hit = await fromAppIconSet(realRoot, set);
-      if (hit) return hit;
-    }
+    found.push(...sets.map((set) => ({ set, depth })));
     level = next;
+  }
+  // The Mac or iOS app's own set first, then the shallowest.
+  found.sort((a, b) => Number(preferredSet(realRoot, b.set)) - Number(preferredSet(realRoot, a.set)) || a.depth - b.depth);
+  for (const { set } of found) {
+    const hit = await fromAppIconSet(realRoot, set);
+    if (hit) return hit;
   }
   for (const name of ["icon.png", "AppIcon.png"]) {
     const hit = await readPng(realRoot, join(realRoot, name));
     if (hit) return hit;
   }
-  return null;
+  return (await webPngIcon(realRoot)) ?? (await icoIcon(realRoot));
 }
 
 const cache = new Map<string, { at: number; hit: AppIcon | null }>();
