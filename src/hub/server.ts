@@ -930,7 +930,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   sidebarRoutes(route, store, config);
   route("GET", "/v1/projects/:id/icon.png", ["app"], async (_r, _b, p) => new RawBody("image/png", await appIconBytes(store, p.id))); // his devices only
   route("GET", "/v1/graph", ["app"], () => graphView(store));
-  // The agent-setup review (off until harness.tendUrl is set): app role only, nothing of a card kept.
+  // The agent-setup review (off until harness.reviewUrl is set): app role only, nothing of a card kept.
   const harness = harnessRoutes(route, store, config, opts.harness);
 
   const server = createServer(async (req, res) => {

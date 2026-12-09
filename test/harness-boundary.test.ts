@@ -1,5 +1,5 @@
 // The security boundary for agent-setup changes is the device-signed decision, checked by the review service's hub and the
-// GitHub check (ops/tend/sign.py `verify`, ops/tend/verify_pr.py `check_commit`, workflow tend-signed). These tests show the
+// GitHub check (the review service's signature check and its pull-request check). These tests show the
 // Hecate side of it: the hub never holds or makes a signing key, and an agent holding every local file Hecate has cannot
 // make a decision that verifies. All keys here are generated at run time; the fixture items are made up.
 import { test } from "node:test";
@@ -12,9 +12,9 @@ import { join } from "node:path";
 import { startHub, APP, RUNNER, ORCH } from "./helpers.ts";
 import { issueToken, loadConfig, orchestratorToken, runnerToken } from "../src/hub/config.ts";
 
-/** The key id Tend uses: the first 16 hex characters of the SHA-256 of the public key's DER (SPKI) bytes. */
+/** The key id the review service uses: the first 16 hex characters of the SHA-256 of the public key's DER (SPKI) bytes. */
 const keyIdOf = (pub: KeyObject) => createHash("sha256").update(pub.export({ type: "spki", format: "der" })).digest("hex").slice(0, 16);
-/** ECDSA P-256 over SHA-256 with a DER signature: what `openssl dgst -sha256 -verify` checks in Tend. */
+/** ECDSA P-256 over SHA-256 with a DER signature: what `openssl dgst -sha256 -verify` checks in the review service. */
 const verifies = (pub: KeyObject, raw: Buffer, sig: Buffer) => {
   try {
     return createVerify("sha256").update(raw).verify({ key: pub, dsaEncoding: "der" }, sig);
@@ -24,8 +24,8 @@ const verifies = (pub: KeyObject, raw: Buffer, sig: Buffer) => {
 };
 const signWith = (priv: KeyObject, raw: Buffer) => createSign("sha256").update(raw).sign({ key: priv, dsaEncoding: "der" });
 
-/** A review service that holds only the enrolled public key and verifies each decision the way Tend does. */
-async function verifyingTend(enrolled: KeyObject) {
+/** A review service that holds only the enrolled public key and verifies each decision the way the real one does. */
+async function verifyingReview(enrolled: KeyObject) {
   const id = keyIdOf(enrolled);
   const results: { device: string; ok: boolean }[] = [];
   const server: Server = createServer(async (req, res) => {
@@ -74,8 +74,8 @@ function keyFromBytes(seed: Buffer): KeyObject {
 }
 
 test("boundary: every harness route refuses the runner and orchestrator tokens, including a decision and a send", async () => {
-  const tend = await verifyingTend(generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey);
-  const hub = await startHub({ harness: { tendUrl: tend.url, pollMinutes: 0, jobSources: [] } } as any);
+  const review = await verifyingReview(generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey);
+  const hub = await startHub({ harness: { reviewUrl: review.url, pollMinutes: 0, jobSources: [] } } as any);
   try {
     // The list is read from the hub's own routes, so a route added later is tested without touching this file.
     const routes: [string, string][] = [];
@@ -89,10 +89,10 @@ test("boundary: every harness route refuses the runner and orchestrator tokens, 
       assert.equal((await hub.runner(m, p, body)).status, 403, `runner ${p}`);
       assert.equal((await hub.orch(m, p, body)).status, 403, `orchestrator ${p}`);
     }
-    assert.equal(tend.results.length, 0);
+    assert.equal(review.results.length, 0);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
@@ -126,8 +126,8 @@ test("boundary: the hub's harness code holds and makes no signing key", () => {
 test("boundary: a decision reaches the service only as the app's signed body, relayed unchanged, and only the device's key verifies", async () => {
   const device = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const id = keyIdOf(device.publicKey);
-  const tend = await verifyingTend(device.publicKey);
-  const hub = await startHub({ harness: { tendUrl: tend.url, pollMinutes: 0, jobSources: [] } } as any);
+  const review = await verifyingReview(device.publicKey);
+  const hub = await startHub({ harness: { reviewUrl: review.url, pollMinutes: 0, jobSources: [] } } as any);
   try {
     const raw = statementFor(id);
     const good = { statement: raw.toString("base64"), signature: signWith(device.privateKey, raw).toString("base64") };
@@ -136,10 +136,10 @@ test("boundary: a decision reaches the service only as the app's signed body, re
     const altered = Buffer.from(raw.toString("utf8").replace('"keep"', '"drop"'));
     const r = await hub.app("POST", "/v1/harness/decisions", { statement: altered.toString("base64"), signature: good.signature });
     assert.equal(r.status, 403);
-    assert.deepEqual(tend.results.map((x) => x.ok), [true, false]);
+    assert.deepEqual(review.results.map((x) => x.ok), [true, false]);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
@@ -148,12 +148,12 @@ test("boundary: with every local file a stand-in home has (config, tokens, datab
   // never written to the stand-in home.
   const device = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const id = keyIdOf(device.publicKey);
-  const tend = await verifyingTend(device.publicKey);
-  const hub = await startHub({ harness: { tendUrl: tend.url, pollMinutes: 0, jobSources: [] } } as any);
+  const review = await verifyingReview(device.publicKey);
+  const hub = await startHub({ harness: { reviewUrl: review.url, pollMinutes: 0, jobSources: [] } } as any);
   const home = mkdtempSync(join(tmpdir(), "hecate-home-"));
   try {
     mkdirSync(join(home, "ship-guard"));
-    writeFileSync(join(home, "config.json"), JSON.stringify({ harness: { tendUrl: tend.url } }));
+    writeFileSync(join(home, "config.json"), JSON.stringify({ harness: { reviewUrl: review.url } }));
     writeFileSync(join(home, "tokens"), [APP, RUNNER, ORCH].join("\n"));
     writeFileSync(join(home, "ship-guard", "state"), "{}");
     // What Hecate itself writes into its home: its tokens (as it stores them) and the config it reads.
@@ -163,7 +163,7 @@ test("boundary: with every local file a stand-in home has (config, tokens, datab
       issueToken("stand-in app", "app");
       runnerToken();
       orchestratorToken();
-      assert.equal(loadConfig().harness.tendUrl, tend.url);
+      assert.equal(loadConfig().harness.reviewUrl, review.url);
     } finally {
       if (before === undefined) delete process.env.HECATE_HOME;
       else process.env.HECATE_HOME = before;
@@ -178,7 +178,7 @@ test("boundary: with every local file a stand-in home has (config, tokens, datab
     for (const f of files) for (const re of keyShapes) assert.doesNotMatch(f.bytes.toString("latin1"), re, f.path);
 
     // Everything an agent can read, as seed material for a guessed key.
-    const seeds = [...files.map((f) => f.bytes), ...[APP, RUNNER, ORCH, id, tend.url].map((s) => Buffer.from(s))];
+    const seeds = [...files.map((f) => f.bytes), ...[APP, RUNNER, ORCH, id, review.url].map((s) => Buffer.from(s))];
     const raw = statementFor(id); // names the enrolled device, as a forger would
     let tried = 0;
     for (const seed of seeds) {
@@ -192,13 +192,13 @@ test("boundary: with every local file a stand-in home has (config, tokens, datab
     assert.ok(tried >= 8);
     // Also: a signature under a different key naming another device is no better, and an empty one fails too.
     assert.equal(verifies(device.publicKey, raw, Buffer.alloc(0)), false);
-    assert.equal(tend.results.every((x) => x.ok === false), true);
+    assert.equal(review.results.every((x) => x.ok === false), true);
     // The one with the device key (the Enclave, on the phone or Mac) does verify under the same check.
     assert.equal(verifies(device.publicKey, raw, signWith(device.privateKey, raw)), true);
     assert.equal(device.publicKey.asymmetricKeyDetails?.namedCurve, "prime256v1");
   } finally {
     rmSync(home, { recursive: true, force: true });
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });

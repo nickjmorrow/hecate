@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classify, describeCall } from "../src/runner/guard.ts";
+import { LEGACY_REVIEW_NAME as D } from "../src/legacy.ts";
 import { endsWithQuestion, failureHash, failureLine, readVerdict } from "../src/runner/session.ts";
 
 const ctx = { projectPath: "/Users/me/Projects/app", hecateHome: "/Users/me/.hecate", hubPort: 8803, home: "/Users/me" };
@@ -128,38 +129,38 @@ test("no agent may ship or merge his harness changes: the two tools on any serve
     "python3 ops/changes.py ship --hash abc",
     "python3 ops/changes.py merge",
     "echo hi && python3 ops/changes.py  merge",
-    "python3 -m ops.tend.batch send",
-    "python3 -m ops.tend.batch  send --now",
-    "python3 ops/tend/batch.py send",
-    "./ops/tend/batch.py send",
+    `python3 -m ops.${D}.batch send`,
+    `python3 -m ops.${D}.batch  send --now`,
+    `python3 ops/${D}/batch.py send`,
+    `./ops/${D}/batch.py send`,
     "bash -c 'python3 ops/ship.py ship'",
     // The ways round the plain form: a module, uv, a quoted or flag-first subcommand, another folder, other flags first.
     "python3 -m ops.ship merge",
     // Case, no boundary before the module, an escaped line break before the verb.
     "python3 OPS/SHIP.PY Merge",
     "python3 -mops.ship merge",
-    "python3 -mops.tend.batch send",
+    `python3 -mops.${D}.batch send`,
     "python3 ops/ship.py \\\n  merge --pr 4",
-    "python3 ops/tend/batch.py --config c \\\n send",
+    `python3 ops/${D}/batch.py --config c \\\n send`,
     "uv run python -m ops.ship merge",
     "python3 -m ops.changes ship --hash abc",
     "python3 ops/ship.py 'merge'",
     "python3 ops/ship.py --verbose merge",
     "python3 ops/changes.py --repo . \"ship\"",
-    "cd ops/tend && python3 batch.py send",
-    "python3 -m ops.tend.batch --config c send",
-    "python3 ops/tend/batch.py --dry-run=no send",
+    `cd ops/${D} && python3 batch.py send`,
+    `python3 -m ops.${D}.batch --config c send`,
+    `python3 ops/${D}/batch.py --dry-run=no send`,
   ]) {
     const r = classify("Bash", { command: c }, ctx);
     assert.equal(r.action, "deny", c);
     assert.match(r.reason, /no agent may/, c);
   }
   // Default-deny: naming a harness script is enough, even for its harmless subcommands (a false refusal, accepted and documented).
-  for (const c of ["python3 ops/ship.py --help", "python3 ops/changes.py edit --id R1", "python3 -m ops.tend.batch status", "git commit -m 'fix ship.py'"]) {
+  for (const c of ["python3 ops/ship.py --help", "python3 ops/changes.py edit --id R1", `python3 -m ops.${D}.batch status`, "git commit -m 'fix ship.py'"]) {
     assert.equal(classify("Bash", { command: c }, ctx).action, "deny", c);
   }
   // A command that doesn't name one is untouched, and a plain read of one passes.
-  for (const c of ["ls ops/tend", "cat ops/ship.py", "cat ops/changes.py ops/ship.py", "grep -n merge ops/changes.py ops/ship.py", "git log -- ops/changes.py ops/ship.py", "git log ops/ship.py --grep merge", "head ops/ship.py ops/merge.md", "tail -n 20 ops/tend/batch.py ops/tend/send.md", "git diff ops/ship.py", "git show HEAD:ops/ship.py", "git blame ops/ship.py", "git status", "git log --oneline -n5 ops/ship.py", "git log -5 --stat ops/ship.py", "git diff -p --follow -- ops/ship.py", "grep -r props src/*.ts", "grep -rn changes src/*.ts", "grep shipping docs/*.md", "ls batch*", "rg -n changes src/{a,b}.ts", "git add src/*.ts", "ls src/*", "cat test/*.test.ts","ls src/*", "cat test/*.test.ts","grep -rniw merge ops/changes.py ops/ship.py", "grep -A3 merge ops/ship.py"]) {
+  for (const c of [`ls ops/${D}`, "cat ops/ship.py", "cat ops/changes.py ops/ship.py", "grep -n merge ops/changes.py ops/ship.py", "git log -- ops/changes.py ops/ship.py", "git log ops/ship.py --grep merge", "head ops/ship.py ops/merge.md", `tail -n 20 ops/${D}/batch.py ops/${D}/send.md`, "git diff ops/ship.py", "git show HEAD:ops/ship.py", "git blame ops/ship.py", "git status", "git log --oneline -n5 ops/ship.py", "git log -5 --stat ops/ship.py", "git diff -p --follow -- ops/ship.py", "grep -r props src/*.ts", "grep -rn changes src/*.ts", "grep shipping docs/*.md", "ls batch*", "rg -n changes src/{a,b}.ts", "git add src/*.ts", "ls src/*", "cat test/*.test.ts","ls src/*", "cat test/*.test.ts","grep -rniw merge ops/changes.py ops/ship.py", "grep -A3 merge ops/ship.py"]) {
     assert.notEqual(classify("Bash", { command: c }, ctx).action, "deny", c);
   }
 });
@@ -250,7 +251,7 @@ test("a command naming the harness scripts is refused unless it is a plain read:
     "echo $(python3 ops/ship.py merge)",
     "echo `python3 ops/ship.py merge`",
     "cat <(python3 ops/ship.py merge)",
-    "cat x >(python3 ops/tend/batch.py send)",
+    `cat x >(python3 ops/${D}/batch.py send)`,
     "grep x $(python3 -m ops.changes ship)",
     "git status $(python3 ops/ship.py merge)",
   ];

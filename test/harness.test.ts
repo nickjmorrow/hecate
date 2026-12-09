@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { readFileSync, readdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { LEGACY_REVIEW_NAME } from "../src/legacy.ts";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +15,7 @@ import { harnessTitle } from "../src/hub/harness.ts";
 import { harnessUrlOk, loadConfig } from "../src/hub/config.ts";
 
 /** Config for a hub whose review service is at `url`, with its own look off unless asked. */
-const on = (url: string, more: Record<string, unknown> = {}) => ({ harness: { tendUrl: url, pollMinutes: 0, jobSources: [], ...more } }) as any;
+const on = (url: string, more: Record<string, unknown> = {}) => ({ harness: { reviewUrl: url, pollMinutes: 0, jobSources: [], ...more } }) as any;
 
 const H1 = "a1".repeat(32);
 const H2 = "b2".repeat(32);
@@ -40,7 +41,7 @@ interface Seen {
 }
 
 /** A stand-in review service. `answer` decides each reply; every request it gets is recorded. */
-async function fakeTend(answer: (s: Seen) => { status: number; body: unknown } = () => ({ status: 200, body: {} })) {
+async function fakeReview(answer: (s: Seen) => { status: number; body: unknown } = () => ({ status: 200, body: {} })) {
   const seen: Seen[] = [];
   const server: Server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -75,7 +76,7 @@ const PATHS: [string, string][] = [
   ["POST", "/v1/harness/send"],
 ];
 
-test("with harness.tendUrl unset the feature is off: 404, nothing stored, nothing opened", async () => {
+test("with harness.reviewUrl unset the feature is off: 404, nothing stored, nothing opened", async () => {
   const hub = await startHub();
   try {
     for (const [m, p] of PATHS) {
@@ -86,15 +87,15 @@ test("with harness.tendUrl unset the feature is off: 404, nothing stored, nothin
     assert.equal(hub.store.inbox("all", 200, true).length, 0);
     assert.equal((hub.store.db.prepare("SELECT COUNT(*) AS n FROM harness_cards").get() as { n: number }).n, 0);
     // An empty address in config.json is the same as none.
-    assert.equal(loadConfig().harness.tendUrl, "");
+    assert.equal(loadConfig().harness.reviewUrl, "");
   } finally {
     await hub.stop();
   }
 });
 
 test("only the app role may use the harness routes: runner and orchestrator tokens get 403, no token 401, and nothing reaches the service", async () => {
-  const tend = await fakeTend(answerSet());
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview(answerSet());
+  const hub = await startHub(on(review.url));
   try {
     for (const [m, p] of PATHS) {
       const body = m === "POST" ? { statement: "x", signature: "y" } : undefined;
@@ -102,40 +103,40 @@ test("only the app role may use the harness routes: runner and orchestrator toke
       assert.equal((await hub.orch(m, p, body)).status, 403, `orchestrator ${p}`);
       assert.equal((await hub.anon(m, p, body)).status, 401, `no token ${p}`);
     }
-    assert.equal(tend.seen.length, 0);
+    assert.equal(review.seen.length, 0);
     assert.equal((await hub.app("GET", "/v1/harness/status")).status, 200); // the app token does
-    assert.equal(tend.seen.length, 1);
+    assert.equal(review.seen.length, 1);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("changes, log and status are passed through; the hub sends the service no credentials", async () => {
-  const tend = await fakeTend(answerSet());
-  const hub = await startHub(on(tend.url + "/"));
+  const review = await fakeReview(answerSet());
+  const hub = await startHub(on(review.url + "/"));
   try {
     assert.deepEqual((await hub.app("GET", "/v1/harness/changes")).body, CHANGES);
     assert.equal((await hub.app("GET", "/v1/harness/log")).body.cards[0].change_hash, H3);
     assert.deepEqual((await hub.app("GET", "/v1/harness/status")).body, { kept_waiting: 1, next_batch: "Friday", sending: false, jobs: [], hecateJobSources: [] });
-    assert.deepEqual(tend.seen.map((s) => `${s.method} ${s.url}`), ["GET /v1/changes", "GET /v1/log", "GET /v1/status"]);
-    for (const s of tend.seen) assert.equal(s.headers.authorization, undefined);
+    assert.deepEqual(review.seen.map((s) => `${s.method} ${s.url}`), ["GET /v1/changes", "GET /v1/log", "GET /v1/status"]);
+    for (const s of review.seen) assert.equal(s.headers.authorization, undefined);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("a decision is relayed byte for byte: the same two fields, never read, never signed, nothing added", async () => {
-  const tend = await fakeTend(answerSet());
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview(answerSet());
+  const hub = await startHub(on(review.url));
   try {
     const statement = Buffer.from(JSON.stringify({ at: "2026-12-08T09:00:00Z", decision: "reword", device: "feedfacefeedface", item: "K-one", lane: "full", note: "say \"please\" — nicely / slowly", patch: H1, v: 1 })).toString("base64");
     const signature = Buffer.from([0x30, 0x45, 0x02, 0x21, 0x00, 0xff, 0x80, 0x01]).toString("base64");
     const r = await hub.app("POST", "/v1/harness/decisions", { statement, signature, extra: "dropped", signed: "no" });
     assert.equal(r.status, 200);
     assert.deepEqual(r.body, { ok: true });
-    const got = tend.seen.find((s) => s.url === "/v1/decisions")!;
+    const got = review.seen.find((s) => s.url === "/v1/decisions")!;
     const sent = JSON.parse(got.body.toString("utf8"));
     assert.deepEqual(Object.keys(sent).sort(), ["signature", "statement"]);
     assert.equal(sent.statement, statement);
@@ -145,10 +146,10 @@ test("a decision is relayed byte for byte: the same two fields, never read, neve
     // Not text: refused before it goes anywhere.
     assert.equal((await hub.app("POST", "/v1/harness/decisions", { statement, signature: 5 })).status, 400);
     assert.equal((await hub.app("POST", "/v1/harness/decisions", { signature })).status, 400);
-    assert.equal(tend.seen.filter((s) => s.url === "/v1/decisions").length, 1);
+    assert.equal(review.seen.filter((s) => s.url === "/v1/decisions").length, 1);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
@@ -157,8 +158,8 @@ test("409 and 403 from the service reach the app unchanged, for a decision and f
     "/v1/decisions": { status: 409, body: { error: "the change moved on" } },
     "/v1/send": { status: 409, body: { error: "a batch is already going" } },
   };
-  const tend = await fakeTend((s) => replies[s.url] ?? answerSet()(s));
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview((s) => replies[s.url] ?? answerSet()(s));
+  const hub = await startHub(on(review.url));
   try {
     const decision = { statement: Buffer.from("s").toString("base64"), signature: Buffer.from("g").toString("base64") };
     assert.deepEqual(await hub.app("POST", "/v1/harness/decisions", decision), { status: 409, body: { error: "the change moved on" } });
@@ -169,18 +170,18 @@ test("409 and 403 from the service reach the app unchanged, for a decision and f
     assert.deepEqual(await hub.app("POST", "/v1/harness/send", {}), { status: 202, body: { started: true } });
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("a service that is down or answers with something unreadable is a 502 in fixed words", async () => {
-  const tend = await fakeTend(() => ({ status: 200, body: "<html>not json" }));
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview(() => ({ status: 200, body: "<html>not json" }));
+  const hub = await startHub(on(review.url));
   try {
     const bad = await hub.app("GET", "/v1/harness/changes");
     assert.equal(bad.status, 502);
     assert.match(bad.body.error, /can't read/);
-    await tend.close();
+    await review.close();
     const down = await hub.app("GET", "/v1/harness/changes");
     assert.equal(down.status, 502);
     assert.equal(down.body.error, "the agent-setup review can't be reached");
@@ -192,8 +193,8 @@ test("a service that is down or answers with something unreadable is a 502 in fi
 
 test("the inbox gets one harness row with a count only, kept current, and it can't be answered", async () => {
   const state = { cards: [...CHANGES.cards], decided: {} as Record<string, string> };
-  const tend = await fakeTend((s) => (s.url === "/v1/changes" ? { status: 200, body: { base: "x", ...state } } : answerSet()(s)));
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview((s) => (s.url === "/v1/changes" ? { status: 200, body: { base: "x", ...state } } : answerSet()(s)));
+  const hub = await startHub(on(review.url));
   try {
     await hub.app("GET", "/v1/harness/changes");
     let open = hub.store.inbox("open", 200, true);
@@ -227,14 +228,14 @@ test("the inbox gets one harness row with a count only, kept current, and it can
     assert.deepEqual((hub.store.db.prepare("SELECT DISTINCT state FROM harness_cards").all() as any[]).map((r) => r.state), ["gone"]);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("a card with a bad hash is never stored, and a log card is not counted as waiting", async () => {
   const cards = [card("one", H1, "- a\n", "- b\n"), card("bad", "'); DROP TABLE inbox; --", "- a\n", "- c\n"), card("log", H3, "- a\n", "- d\n", { lane: "log" })];
-  const tend = await fakeTend((s) => (s.url === "/v1/changes" ? { status: 200, body: { base: "x", cards, decided: {} } } : answerSet()(s)));
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview((s) => (s.url === "/v1/changes" ? { status: 200, body: { base: "x", cards, decided: {} } } : answerSet()(s)));
+  const hub = await startHub(on(review.url));
   try {
     // startHub doesn't expose the harness handle: a request is the same look.
     await hub.app("GET", "/v1/harness/changes");
@@ -242,7 +243,7 @@ test("a card with a bad hash is never stored, and a log card is not counted as w
     assert.deepEqual((hub.store.db.prepare("SELECT change_hash FROM harness_cards ORDER BY change_hash").all() as any[]).map((r) => r.change_hash), [H1, H3]);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
@@ -260,12 +261,12 @@ test("no card text is stored in the database or logged", async () => {
   const saved = { log: console.log, error: console.error, warn: console.warn, info: console.info, out: process.stdout.write, err: process.stderr.write };
   const grab = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
   // The service answers a decision with an error that echoes card text, and a send with a server error doing the same.
-  const tend = await fakeTend((s) => {
+  const review = await fakeReview((s) => {
     if (s.url === "/v1/decisions") return { status: 500, body: { error: `could not apply: ${TEXT[0]}` } };
     if (s.url === "/v1/send") return { status: 409, body: { error: TEXT[1] } };
     return answerSet()(s);
   });
-  const hub = await startHub(on(tend.url));
+  const hub = await startHub(on(review.url));
   console.log = console.error = console.warn = console.info = grab;
   process.stdout.write = ((c: unknown) => (logged.push(String(c)), true)) as typeof process.stdout.write;
   process.stderr.write = ((c: unknown) => (logged.push(String(c)), true)) as typeof process.stderr.write;
@@ -300,7 +301,7 @@ test("no card text is stored in the database or logged", async () => {
     assert.equal(hub.store.inbox("open", 200, true)[0].title, "2 agent-setup changes to review");
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
@@ -350,13 +351,13 @@ test("harness settings in config.json are checked", () => {
   const write = (v: unknown) => import("node:fs").then((fs) => fs.writeFileSync(join(dir, "config.json"), JSON.stringify(v)));
   return (async () => {
     try {
-      await write({ harness: { tendUrl: "http://127.0.0.1:9" } });
-      assert.equal(loadConfig().harness.tendUrl, "http://127.0.0.1:9");
+      await write({ harness: { reviewUrl: "http://127.0.0.1:9" } });
+      assert.equal(loadConfig().harness.reviewUrl, "http://127.0.0.1:9");
       assert.equal(loadConfig().harness.pollMinutes, 5);
       assert.deepEqual(loadConfig().harness.jobSources, []);
       await write({ harness: { jobSources: ["kiln-nightly"] } });
       assert.deepEqual(loadConfig().harness.jobSources, ["kiln-nightly"]);
-      for (const bad of [{ harness: { tendUrl: "ftp://x" } }, { harness: { tendUrl: "http://example.com" } }, { harness: { tendUrl: 5 } }, { harness: { nope: 1 } }, { harness: [] }, { harness: { pollMinutes: -1 } }, { harness: { jobSources: [3] } }, { harness: { jobSources: "x" } }]) {
+      for (const bad of [{ harness: { reviewUrl: "ftp://x" } }, { harness: { reviewUrl: "http://example.com" } }, { harness: { reviewUrl: 5 } }, { harness: { nope: 1 } }, { harness: [] }, { harness: { pollMinutes: -1 } }, { harness: { jobSources: [3] } }, { harness: { jobSources: "x" } }]) {
         await write(bad);
         assert.throws(() => loadConfig(), /harness/, JSON.stringify(bad));
       }
@@ -368,6 +369,30 @@ test("harness settings in config.json are checked", () => {
   })();
 });
 
+
+test("the old config key still works as a fallback, and reviewUrl wins when both are set", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hecate-config-"));
+  const was = process.env.HECATE_HOME;
+  process.env.HECATE_HOME = dir;
+  const old = `${LEGACY_REVIEW_NAME}Url`;
+  const write = (v: unknown) => writeFileSync(join(dir, "config.json"), JSON.stringify(v));
+  try {
+    write({ harness: { reviewUrl: "http://127.0.0.1:11" } });
+    assert.equal(loadConfig().harness.reviewUrl, "http://127.0.0.1:11");
+    write({ harness: { [old]: "http://127.0.0.1:12", pollMinutes: 7 } });
+    assert.equal(loadConfig().harness.reviewUrl, "http://127.0.0.1:12");
+    assert.equal(loadConfig().harness.pollMinutes, 7);
+    assert.equal((loadConfig().harness as unknown as Record<string, unknown>)[old], undefined);
+    write({ harness: { [old]: "http://127.0.0.1:12", reviewUrl: "http://127.0.0.1:11" } });
+    assert.equal(loadConfig().harness.reviewUrl, "http://127.0.0.1:11");
+    write({ harness: { [old]: "ftp://x" } });
+    assert.throws(() => loadConfig(), /harness\.reviewUrl/);
+  } finally {
+    if (was === undefined) delete process.env.HECATE_HOME;
+    else process.env.HECATE_HOME = was;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("plain http is allowed only on this Mac, a private network or a tailnet; https anywhere; no credentials in the address", () => {
   // Addresses are built from parts: the point is the ranges, and no literal here should read as a real host.
@@ -382,8 +407,8 @@ test("plain http is allowed only on this Mac, a private network or a tailnet; ht
 });
 
 test("a redirect from the service is never followed", async () => {
-  const other = await fakeTend(() => ({ status: 200, body: CHANGES }));
-  const tend = await fakeTend(() => ({ status: 200, body: {} }));
+  const other = await fakeReview(() => ({ status: 200, body: CHANGES }));
+  const review = await fakeReview(() => ({ status: 200, body: {} }));
   // A service that answers every request with a redirect to somewhere else.
   const redirecting = createServer((_req, res) => (res.writeHead(307, { location: other.url + "/v1/changes" }), res.end()));
   await new Promise<void>((r) => redirecting.listen(0, "127.0.0.1", r));
@@ -398,27 +423,27 @@ test("a redirect from the service is never followed", async () => {
     await hub.stop();
     await new Promise<void>((r) => (redirecting.closeAllConnections(), redirecting.close(() => r())));
     await other.close();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("an answer over the read cap is a 502, not read into memory", async () => {
-  const tend = await fakeTend(() => ({ status: 200, body: JSON.stringify({ filler: "x".repeat(4_200_000) }) }));
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview(() => ({ status: 200, body: JSON.stringify({ filler: "x".repeat(4_200_000) }) }));
+  const hub = await startHub(on(review.url));
   try {
     const r = await hub.app("GET", "/v1/harness/changes");
     assert.equal(r.status, 502);
     assert.match(r.body.error, /more than the hub will read/);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("the service's own host guard (403 forbidden) is a 502 and never settles a queued decision; a signature 403 passes as 403", async () => {
   let reply: { status: number; body: unknown } = { status: 403, body: { error: "forbidden" } };
-  const tend = await fakeTend((s) => (s.url === "/v1/decisions" || s.url === "/v1/send" ? reply : answerSet()(s)));
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview((s) => (s.url === "/v1/decisions" || s.url === "/v1/send" ? reply : answerSet()(s)));
+  const hub = await startHub(on(review.url));
   try {
     const decision = { statement: "c3Q=", signature: "c2ln" };
     for (const [p, b] of [["/v1/harness/decisions", decision], ["/v1/harness/send", {}]] as const) {
@@ -430,40 +455,40 @@ test("the service's own host guard (403 forbidden) is a 502 and never settles a 
     assert.equal((await hub.app("POST", "/v1/harness/decisions", decision)).status, 403);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("a decision over the service's 64 KB body limit is refused with a plain 400 and never relayed", async () => {
-  const tend = await fakeTend(answerSet());
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview(answerSet());
+  const hub = await startHub(on(review.url));
   try {
     const big = await hub.app("POST", "/v1/harness/decisions", { statement: "A".repeat(70_000), signature: "c2ln" });
     assert.equal(big.status, 400);
     assert.match(big.body.error, /64 KB/);
     assert.equal((await hub.app("POST", "/v1/harness/decisions", { statement: "A".repeat(60_000), signature: "c2ln" })).status, 200);
-    assert.equal(tend.seen.filter((s) => s.url === "/v1/decisions").length, 1);
+    assert.equal(review.seen.filter((s) => s.url === "/v1/decisions").length, 1);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("harness.jobSources from config.json is served with the status, the rest of it untouched", async () => {
-  const tend = await fakeTend(answerSet());
-  const hub = await startHub(on(tend.url, { jobSources: ["kiln-nightly", "atlas-weekly"] }));
+  const review = await fakeReview(answerSet());
+  const hub = await startHub(on(review.url, { jobSources: ["kiln-nightly", "atlas-weekly"] }));
   try {
     const r = await hub.app("GET", "/v1/harness/status");
     assert.deepEqual(r.body, { kept_waiting: 1, next_batch: "Friday", sending: false, jobs: [], hecateJobSources: ["kiln-nightly", "atlas-weekly"] });
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("the harness row reaches only an app that asks for it, and never the runner or the counts the orchestrator reads", async () => {
-  const tend = await fakeTend(answerSet());
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview(answerSet());
+  const hub = await startHub(on(review.url));
   try {
     await hub.app("GET", "/v1/harness/changes");
     assert.equal(hub.store.inbox("open").length, 0); // what the hub itself counts (board, orchestrator backlog and waiting) leaves it out
@@ -476,20 +501,20 @@ test("the harness row reaches only an app that asks for it, and never the runner
     assert.equal((await hub.app("GET", "/v1/inbox?harness=1&status=all")).body.length, 1);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("with its own look on, the hub reads the service at start and the inbox is right without an app", async () => {
-  const tend = await fakeTend(answerSet());
-  const hub = await startHub(on(tend.url, { pollMinutes: 5 }));
+  const review = await fakeReview(answerSet());
+  const hub = await startHub(on(review.url, { pollMinutes: 5 }));
   try {
     const { until } = await import("./helpers.ts");
     await until(() => hub.store.inbox("open", 200, true).length === 1);
     assert.equal(hub.store.inbox("open", 200, true)[0].title, "2 agent-setup changes to review");
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
@@ -556,21 +581,21 @@ test("a database that already breaks foreign keys is left as it is, with a clear
 });
 
 test("waitingCount (what the orchestrator reads) leaves the harness row out", async () => {
-  const tend = await fakeTend(answerSet());
-  const hub = await startHub(on(tend.url));
+  const review = await fakeReview(answerSet());
+  const hub = await startHub(on(review.url));
   try {
     await hub.app("GET", "/v1/harness/changes");
     assert.equal(hub.store.inbox("open", 200, true).length, 1);
     assert.equal(hub.store.waitingCount(), 0);
   } finally {
     await hub.stop();
-    await tend.close();
+    await review.close();
   }
 });
 
 test("when the inbox couldn't be widened, the harness routes still pass cards through, with one log line, not a 500", async () => {
   const dir = mkdtempSync(join(tmpdir(), "hecate-trouble-"));
-  const tend = await fakeTend(answerSet());
+  const review = await fakeReview(answerSet());
   const logged: string[] = [];
   const was = console.error;
   try {
@@ -581,7 +606,7 @@ test("when the inbox couldn't be widened, the harness routes still pass cards th
     const store = new Store(join(dir, "hub.sqlite"));
     const { createHub } = await import("../src/hub/server.ts");
     const { DEFAULTS } = await import("../src/hub/config.ts");
-    const hub = createHub({ store, config: { ...DEFAULTS, ...on(tend.url) }, auth: (t) => (t === "tok" ? "app" : null) });
+    const hub = createHub({ store, config: { ...DEFAULTS, ...on(review.url) }, auth: (t) => (t === "tok" ? "app" : null) });
     await new Promise<void>((r) => hub.server.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${(hub.server.address() as { port: number }).port}/v1/harness/changes`;
     for (let i = 0; i < 2; i++) {
@@ -594,7 +619,7 @@ test("when the inbox couldn't be widened, the harness routes still pass cards th
     assert.equal(logged.filter((l) => /inbox row could not be kept/.test(l)).length, 1, logged.join("|"));
   } finally {
     console.error = was;
-    await tend.close();
+    await review.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
