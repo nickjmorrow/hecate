@@ -301,12 +301,15 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     public var image: String?
     /// Set while the question is snoozed (the hub leaves a snoozed question out of this list until then).
     public var snoozedUntil: Date?
+    /// The hub's word that no answer is the usual one (a ship, a secret, a path outside the project, a delete...). An older hub
+    /// sends none: see `isRisky`.
+    public var risky: Bool?
 
     /// What the item's heading calls where it came from when no project of his is named.
     public var fallbackName: String { chatId != nil ? "Chats" : projectId }
 
     private enum Keys: String, CodingKey {
-        case id, projectId, chatId, kind, title, detail, command, options, defaultLabel, status, answer, usedDefault, createdAt, answeredAt, image, snoozedUntil
+        case id, projectId, chatId, kind, title, detail, command, options, defaultLabel, status, answer, usedDefault, createdAt, answeredAt, image, snoozedUntil, risky
     }
 
     /// projectId is optional on the wire (a one-off chat's item has none; an older hub always sent one).
@@ -328,6 +331,7 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
         answeredAt = try c.decodeIfPresent(Date.self, forKey: .answeredAt)
         image = try c.decodeIfPresent(String.self, forKey: .image)
         snoozedUntil = try c.decodeIfPresent(Date.self, forKey: .snoozedUntil)
+        risky = try c.decodeIfPresent(Bool.self, forKey: .risky)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -348,6 +352,7 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(answeredAt, forKey: .answeredAt)
         try c.encodeIfPresent(image, forKey: .image)
         try c.encodeIfPresent(snoozedUntil, forKey: .snoozedUntil)
+        try c.encodeIfPresent(risky, forKey: .risky)
     }
 }
 

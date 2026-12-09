@@ -1,0 +1,106 @@
+import Foundation
+import Testing
+@testable import HecateUI
+
+// The usual answer first and primary; Deny plain; no usual answer on a risky item (the hub's `risky`).
+
+private func make(_ kind: String, _ options: [String], default def: String, risky: Bool?) throws -> InboxItem {
+    let opts = options.map { #"{"label":"\#($0)","text":""}"# }.joined(separator: ",")
+    let command = kind == "approval" ? #""command":"npm test","# : ""
+    let flag = risky.map { #""risky":\#($0),"# } ?? ""
+    let json = #"{"id":"i1","projectId":"kiln","kind":"\#(kind)","title":"Fire the kiln?",\#(command)\#(flag)"options":[\#(opts)],"defaultLabel":"\#(def)","status":"open","usedDefault":false,"createdAt":"2026-12-06T04:25:09.603Z"}"#
+    return try HubJSON.decoder.decode(InboxItem.self, from: Data(json.utf8))
+}
+
+private func labels(_ options: [Option]) -> [String] { options.map(\.label) }
+
+@Suite struct AnswerOrderTests {
+    // MARK: Ordinary approvals
+
+    @Test func anOrdinaryApprovalPutsAllowFirstAndPrimaryWhateverTheHubsDefault() throws {
+        // The hub stores Deny as an approval's default; the usual answer is still Allow.
+        for order in [["Allow", "Deny"], ["Deny", "Allow"]] {
+            let item = try make("approval", order, default: "Deny", risky: false)
+            #expect(labels(item.answersInOrder) == ["Allow", "Deny"])
+            #expect(item.usualAnswer?.label == "Allow")
+            #expect(item.isUsual(Option(label: "Allow", text: "")))
+            #expect(!item.isUsual(Option(label: "Deny", text: "")), "Deny is never primary on an ordinary approval")
+        }
+    }
+
+    // MARK: Risky items
+
+    @Test func aRiskyApprovalHasNoPrimaryButTheSameOrder() throws {
+        let item = try make("approval", ["Deny", "Allow"], default: "Deny", risky: true)
+        #expect(labels(item.answersInOrder) == ["Allow", "Deny"], "the order is the ordinary one")
+        #expect(item.usualAnswer == nil)
+        #expect(item.options.allSatisfy { !item.isUsual($0) }, "no button is prominent, so none is the Return key's")
+    }
+
+    @Test func aRiskyQuestionHasNoUsualAnswerAndNoSuggestion() throws {
+        let item = try make("question", ["Land it", "Leave it", "Close"], default: "Leave it", risky: true)
+        #expect(labels(item.answersInOrder) == ["Leave it", "Land it", "Close"])
+        #expect(item.usualAnswer == nil)
+        #expect(item.suggestedAnswer == nil, "it is not offered to Use suggested answers")
+        #expect(item.options.allSatisfy { !item.isUsual($0) })
+    }
+
+    @Test func aMissingRiskyFromAnOlderHubMakesAnApprovalRiskyAndAQuestionOrdinary() throws {
+        #expect(try make("approval", ["Allow", "Deny"], default: "Deny", risky: nil).usualAnswer == nil)
+        #expect(try make("question", ["Yes", "No"], default: "Yes", risky: nil).usualAnswer?.label == "Yes")
+    }
+
+    // MARK: Questions
+
+    @Test func anOrdinaryQuestionPutsItsDefaultFirstAndPrimary() throws {
+        let item = try make("question", ["Slow", "Fast", "Medium"], default: "Fast", risky: false)
+        #expect(labels(item.answersInOrder) == ["Fast", "Slow", "Medium"], "the others keep their own order")
+        #expect(item.usualAnswer?.label == "Fast")
+        #expect(item.suggestedAnswer?.label == "Fast")
+        #expect(item.isUsual(item.options[1]) && !item.isUsual(item.options[0]))
+    }
+
+    @Test func aQuestionWhoseDefaultNamesNoOptionKeepsItsOrderWithNoPrimary() throws {
+        let item = try make("question", ["Slow", "Fast"], default: "none", risky: false)
+        #expect(labels(item.answersInOrder) == ["Slow", "Fast"])
+        #expect(item.usualAnswer == nil && item.suggestedAnswer == nil)
+    }
+
+    @Test func aQuestionWhoseDefaultIsNamedDenyStillGetsNoSpecialStyleBeyondBeingTheDefault() throws {
+        // Only the hub's own approval default is "Deny"; a question the agent wrote with a Deny option is ordinary.
+        let item = try make("question", ["Allow", "Deny"], default: "Allow", risky: false)
+        #expect(item.usualAnswer?.label == "Allow")
+    }
+
+    // MARK: The board and pushes
+
+    @Test func theBoardListsTheDefaultFirstAndPicksNothingOutWhenRisky() throws {
+        let q = try fxDecode(BoardQuestion.self, #"{"id":"q1","projectId":"kiln","project":"Kiln","title":"Glaze?","options":["Yes","No","Later"],"defaultLabel":"No","createdAt":"2026-12-07T11:00:00.000Z","stale":false}"#)
+        #expect(q.answersInOrder == ["No", "Yes", "Later"])
+        #expect(q.usualAnswer(risky: false) == "No")
+        #expect(q.usualAnswer(risky: true) == nil)
+        #expect(q.risky == nil, "an older board sends none")
+        let withRisk = try fxDecode(BoardQuestion.self, #"{"id":"q1","projectId":"kiln","title":"Glaze?","options":["Yes","No"],"defaultLabel":"No","createdAt":"2026-12-07T11:00:00.000Z","stale":false,"risky":true}"#)
+        #expect(withRisk.risky == true)
+    }
+
+    @Test func aPushOffersAnOrdinaryQuestionItsOptionsDefaultFirstAndARiskyOneOnlyOpen() throws {
+        let ordinary = NotifyActions.plan(for: try make("question", ["Yes", "No"], default: "No", risky: false))
+        let risky = NotifyActions.plan(for: try make("question", ["Yes", "No"], default: "No", risky: true))
+        #expect(ordinary.labels == ["No", "Yes"])
+        #expect(risky.labels.isEmpty && risky.actions == [NotifyActions.open])
+        let approval = NotifyActions.plan(for: try make("approval", ["Allow", "Deny"], default: "Deny", risky: false))
+        #expect(approval.actions.map(\.title) == ["Yes", "No", "Open"], "Allow is first, as ever")
+    }
+
+    // MARK: Deny is never loud
+
+    @Test func noItemsPrimaryAnswerIsEverDeny() throws {
+        for kind in ["approval", "question"] {
+            for risky in [false, true, nil] as [Bool?] {
+                let item = try make(kind, ["Deny", "Allow"], default: "Deny", risky: risky)
+                if kind == "approval" { #expect(item.usualAnswer?.label != "Deny") }
+            }
+        }
+    }
+}

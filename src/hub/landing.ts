@@ -12,6 +12,7 @@ import { CHAT_ENDS, TASK_ENDS, type HubEvent, type InboxItem, type Landing, type
 import { HttpError, folderKey, type Store } from "./db.ts";
 import type { Config, Role } from "./config.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
+import { isRisky } from "../shared/risky.ts";
 import { LAND_LEASE_MS, recipe, sharedNote } from "./ship.ts";
 import { alwaysWaitsText, fileAlwaysWaits, plain } from "../runner/landwaits.ts";
 
@@ -299,6 +300,8 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
       defaultLabel: LAND_LEAVE,
       // The commit the question was asked for: his answer lands exactly it, and only if the chat is still ready with it.
       command: unrun ? asked!.unrun : null,
+      // Landing files that can change what runs as him, which he has not seen: no answer is the usual one.
+      risky: isRisky({ kind: "question", projectPath: null, unseenLanded: !!asked }),
     });
     store.addEvent({ projectId: chat.projectId, taskId, kind: "land_stopped", data: { chatId, title: chat.title, reason, ...(asked ? { needsOk: asked.files, ...(unrun ? { checkNotRun: true } : {}) } : {}) } });
   });

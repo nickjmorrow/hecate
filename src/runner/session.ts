@@ -32,6 +32,7 @@ import { runParts, runViaChecksUser } from "./checksuser.ts";
 import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, ownerHasSwiftMarker, type DependencySetup, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
 import { CHECK_TIMEOUT_MS, baselineFiles, changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, unknownBaseline, runCheck, notRunReason, notRunText, splitCheck, startPoint, weakenedCheckFiles, type CheckFiles, type StartPoint } from "./check.ts";
+import { forRisk } from "../shared/risky.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
@@ -617,7 +618,8 @@ async function runSession(
   const askApproval = async (tool: string, input: Record<string, unknown>, title: string, command: string, detail: string, group: string) => {
     const hash = callHash(tool, input);
     park({ kind: "approval", itemIds: [], tool, command, title, inputHash: hash });
-    const item = await hub.openItem({ ...ids, group, kind: "approval", title, detail, command, options: APPROVAL_OPTIONS, defaultLabel: APPROVAL_DEFAULT, callTool: tool, callHash: hash });
+    const judged = forRisk(tool, input);
+    const item = await hub.openItem({ ...ids, group, kind: "approval", title, detail, command, options: APPROVAL_OPTIONS, defaultLabel: APPROVAL_DEFAULT, callTool: tool, callHash: hash, callInput: judged.input, callTruncated: judged.truncated });
     parked!.itemIds.push(item.id);
   };
 

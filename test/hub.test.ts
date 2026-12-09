@@ -102,6 +102,25 @@ test("only an app token can answer; the runner's wait wakes on the answer", asyn
   }
 });
 
+test("the hub decides what is risky; a risky flag in the body is ignored", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/demo", { name: "Demo", path: "/tmp/demo" });
+    const opts = [
+      { label: "Allow", text: "" },
+      { label: "Deny", text: "" },
+    ];
+    const ordinary = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "approval", title: "Test", command: "git status", callTool: "Bash", options: opts, defaultLabel: "Deny" })).body;
+    const rm = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "approval", title: "Clean", command: "rm -rf build", callTool: "Bash", options: opts, defaultLabel: "Deny", risky: false })).body;
+    const nameless = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "approval", title: "Check files changed", command: "npm test", options: opts, defaultLabel: "Deny" })).body;
+    const q = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "question", title: "Which?", options: opts, defaultLabel: "Allow", risky: true })).body;
+    assert.deepEqual([ordinary.risky, rm.risky, nameless.risky, q.risky], [false, true, true, false]);
+    assert.equal((await h.app("GET", "/v1/inbox")).body.find((i: any) => i.id === rm.id).risky, true);
+  } finally {
+    await h.stop();
+  }
+});
+
 test("use all defaults answers questions but never approvals", async () => {
   const h = await startHub();
   try {

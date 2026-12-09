@@ -180,6 +180,7 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       title: i.title,
       options: i.options.map((o) => o.label),
       defaultLabel: i.defaultLabel,
+      risky: i.risky,
       createdAt: i.createdAt,
       stale: Date.parse(i.createdAt) < staleBefore,
     }));

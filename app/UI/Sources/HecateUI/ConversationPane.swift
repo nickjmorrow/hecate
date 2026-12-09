@@ -75,7 +75,8 @@
             let rest = [working ? p.stateAt.map { Self.elapsed($0) } : nil, working ? Money.usd(p.costUsd) : nil].compactMap { $0 }
             let extra = [.stuck, .stopped, .capped].contains(p.state) ? p.state.label.lowercased() : nil
             let subtitle = ([extra] + rest).compactMap { $0 }.joined(separator: " · ")
-            return HeaderA(title: p.name, subtitle: subtitle.isEmpty ? nil : subtitle, live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p))) {
+            return HeaderA(title: p.name, subtitle: subtitle.isEmpty ? nil : subtitle, live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p)),
+                           icon: AnyView(ProjectIconA(project: p, scale: ProjectIconA.titleScale))) {
                 HStack(spacing: 14) {
                     Text([working ? nil : Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
                     ChatsButtonA(projectID: p.id, open: $openChat)

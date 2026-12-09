@@ -110,4 +110,36 @@ private func project(_ id: String, _ name: String, icon: String? = nil, appIcon:
         host.cacheDisplay(in: host.bounds, to: rep)
         try #require(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: dir).appendingPathComponent("project-icons-sidebar-mac.png"))
     }
+
+    /// The icon beside the project's name in a header is the sidebar's icon, larger by `titleScale`.
+    @MainActor
+    @Test func theTitleBarIconIsTheSidebarsIconAtATitleSize() throws {
+        SharedTheme.appDefault = .hecate
+        let store = fxStore(board: nil, inbox: [])
+        func size(_ scale: CGFloat, _ p: ProjectRow) -> CGSize {
+            NSHostingView(rootView: ProjectIconA(project: p, scale: scale).environment(store)).fittingSize
+        }
+        for p in try [project("kiln", "Kiln", icon: "hammer"), project("kiln", "Kiln"), project("kiln", "Kiln", appIcon: true, at: 5)] {
+            #expect(size(1, p) == CGSize(width: 16, height: 14), "the sidebar's size is unchanged")
+            let big = size(ProjectIconA.titleScale, p)
+            #expect(big.height > 14 && big.height <= 22, "a title bar's size, not a banner")
+            #expect(abs(big.width - 16 * ProjectIconA.titleScale) < 1, "a hosting view rounds to whole points")
+        }
+    }
+
+    /// Opening a project shows its icon beside its name in the header.
+    @MainActor
+    @Test func theProjectHeaderCarriesItsIconBesideTheName() throws {
+        SharedTheme.appDefault = .hecate
+        LookAFonts.register()
+        let kiln = try project("kiln", "Kiln", icon: "hammer")
+        let store = fxStore(board: nil, inbox: [])
+        func width(_ icon: AnyView?) -> CGFloat {
+            let header = HeaderA(title: kiln.name, icon: icon) { EmptyView() }.environment(store)
+            return NSHostingView(rootView: header.fixedSize(horizontal: true, vertical: false)).fittingSize.width
+        }
+        let plain = width(nil)
+        let with = width(AnyView(ProjectIconA(project: kiln, scale: ProjectIconA.titleScale)))
+        #expect(with > plain + 16, "the icon takes room before the title")
+    }
 #endif

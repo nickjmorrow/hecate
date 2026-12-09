@@ -73,17 +73,21 @@ public extension ProjectRow {
 }
 
 /// A project's icon at the sidebar's size: 16 pt wide and 14 pt high, as tall as the SF Symbol it replaces, so a row is
-/// no taller for it.
+/// no taller for it. `scale` draws the same icon larger (a title bar's 1.4).
 struct ProjectIconA: View {
     @Environment(HubStore.self) private var store
     let project: ProjectRow
+    var scale: CGFloat = 1
     @State private var fetched: Data?
 
     static let side: CGFloat = 14
+    /// The size beside a title in a header, on the Mac and on the iPhone.
+    static let titleScale: CGFloat = 1.4
+    private var side: CGFloat { Self.side * scale }
 
     var body: some View {
         content
-            .frame(width: 16, height: Self.side)
+            .frame(width: 16 * scale, height: side)
             .accessibilityHidden(true)
             .task(id: project.appIconKey) {
                 fetched = nil
@@ -95,12 +99,12 @@ struct ProjectIconA: View {
     @ViewBuilder private var content: some View {
         switch ProjectIcon.of(project) {
         case let .symbol(name):
-            Image(systemName: name).font(LookA.icon(11)).foregroundStyle(LookA.secondary)
+            Image(systemName: name).font(LookA.icon(11 * scale)).foregroundStyle(LookA.secondary)
         case .app:
             // The letter tile stands in until the picture arrives (or when the hub cannot give it).
             if let data = fetched ?? project.appIconKey.flatMap({ AppIconCache.shared.data(for: $0) }), let image = AppIconCache.image(data) {
-                image.resizable().interpolation(.high).scaledToFit().frame(width: Self.side, height: Self.side)
-                    .clipShape(.rect(cornerRadius: Radius.xs, style: .continuous))
+                image.resizable().interpolation(.high).scaledToFit().frame(width: side, height: side)
+                    .clipShape(.rect(cornerRadius: Radius.xs * scale, style: .continuous))
             } else {
                 tile(project)
             }
@@ -110,8 +114,8 @@ struct ProjectIconA: View {
     }
 
     private func tile(_ p: ProjectRow) -> some View {
-        Text(String(ProjectIcon.firstLetter(p.name))).font(LookA.text(9, .semibold)).foregroundStyle(LookA.white)
-            .frame(width: Self.side, height: Self.side)
-            .background(ProjectIcon.palette[ProjectIcon.tile(for: p.id)], in: .rect(cornerRadius: Radius.xs, style: .continuous))
+        Text(String(ProjectIcon.firstLetter(p.name))).font(LookA.text(9 * scale, .semibold)).foregroundStyle(LookA.white)
+            .frame(width: side, height: side)
+            .background(ProjectIcon.palette[ProjectIcon.tile(for: p.id)], in: .rect(cornerRadius: Radius.xs * scale, style: .continuous))
     }
 }
