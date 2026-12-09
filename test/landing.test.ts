@@ -23,7 +23,7 @@ import { riskyChanges } from "../src/runner/ship.ts";
 import { ALWAYS_WAITS, alwaysWaitsText, fileAlwaysWaits, landsAutomatically, plain, type AlwaysWaits } from "../src/runner/landwaits.ts";
 import { autoLandedNote, claimLanding, ensureRiskyLanding, reportLanding, riskyLanding } from "../src/hub/landing.ts";
 import { autoLandedUnseen, autoShip, claimShip, requestShip, shipHooks, shipWarning, unconfirmed, unseenLandings } from "../src/hub/ship.ts";
-import { Store } from "../src/hub/db.ts";
+import { Store, folderKey } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
 import { DEFAULTS } from "../src/hub/config.ts";
 import { ownsMeet } from "../src/hub/db.ts";
@@ -3186,6 +3186,44 @@ test("what landed unseen in a folder stays unseen for whoever ships from it: a p
     assert.equal(await claimLanding(t.h.store, quiet, null), null, "a twin's landing with a live claim holds the settle");
     db.prepare("UPDATE chats SET land_claim = NULL, state = 'closed', land_before = NULL WHERE id = 'twinchat'").run();
     assert.ok(await claimLanding(t.h.store, quiet, null), "with neither, it settles");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a stop or landing counts for whoever is in its recorded folder (case-folded on macOS), and a twin's journal under way counts", { timeout: 900_000 }, async () => {
+  const t = await setup("foldermatch", { risky: "auto" });
+  try {
+    const db = t.h.store.db;
+    const a = await t.chat("First");
+    await t.build(a.id, "one", "A.md");
+    await t.waitState(a.id, ["landed"], 400_000);
+    const folder = (db.prepare("SELECT path FROM projects WHERE id = 'foldermatch'").get() as { path: string }).path;
+    const files = (id: string) => unseenLandings(t.h.store, id).flatMap((l) => l.files.map((f) => f.file));
+    mkdirSync(`${folder}-other`);
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('matchother', 'Other', ?)").run(`${folder}-other`);
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('matchq', 'Q', ?)").run(folder);
+    const key = folderKey(folder);
+    const stop = (folderValue: string | null) =>
+      db.prepare("INSERT OR REPLACE INTO landing_stops (id, project_id, chat_id, merge_commit, auto_landed, folder) VALUES ('s1', 'matchother', ?, ?, ?, ?)").run(a.id, "b".repeat(40), JSON.stringify([{ file: "Makefile", why: "runs on its own" }]), folderValue);
+    // A stop recorded in F counts for Q in F (by folder), for its own project, and for no one else.
+    stop(key);
+    assert.deepEqual(files("matchq"), ["Makefile"], "Q in the stop's folder counts it");
+    assert.deepEqual(files("matchother"), ["Makefile"], "its own project does");
+    // With no folder recorded it counts for its project alone.
+    stop(null);
+    assert.deepEqual(files("matchq"), [], "no folder recorded: not Q's");
+    assert.deepEqual(files("matchother"), ["Makefile"]);
+    // Case: on macOS a case-only change of the folder (or a parent) is the same folder.
+    stop(key.toUpperCase());
+    assert.deepEqual(files("matchq"), process.platform === "darwin" ? ["Makefile"] : [], "a case-only difference matches on macOS only");
+    db.prepare("DELETE FROM landing_stops").run();
+    // A twin's landing under way (its chat holds land_before) counts for every project in the folder, and for no other.
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('matchtwin', 'Twin', ?)").run(folder);
+    const journal = JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["Makefile"], autoLanded: [{ file: "Makefile", why: "runs on its own" }] });
+    db.prepare("INSERT INTO chats (id, project_id, kind, title, state, land_claim, land_before, in_place) VALUES ('matchtwinchat', 'matchtwin', 'build', 'T', 'landing', 'live', ?, 0)").run(journal);
+    assert.deepEqual(files("matchq"), ["Makefile"], "Q counts its twin's landing under way");
+    assert.deepEqual(files("matchother"), [], "a project in another folder does not");
   } finally {
     await t.stop();
   }
