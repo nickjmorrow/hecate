@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { ICON_MAX_BYTES, appIconInfo, clearAppIconCache, listedIcons, searchAppIcon } from "../src/hub/appicon.ts";
+import { execFileSync } from "node:child_process";
+import { ICON_MAX_BYTES, MAX_DIRS, appIconInfo, clearAppIconCache, listedIcons, readRegular, searchAppIcon, settleAppIcons } from "../src/hub/appicon.ts";
 import { APP, startHub } from "./helpers.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "hecate-appicon-"));
@@ -60,7 +61,7 @@ function iconSet(where: string, files: { name: string; size: string; scale?: str
   return set;
 }
 
-test("an appiconset in a project is found, and its largest listed PNG is the one served", () => {
+test("an appiconset in a project is found, and its largest listed PNG is the one served", async () => {
   const dir = folder();
   const small = png(2, [1, 2, 3]);
   const big = png(4, [9, 8, 7]);
@@ -69,39 +70,39 @@ test("an appiconset in a project is found, and its largest listed PNG is the one
     { name: "marketing.png", size: "1024x1024", data: big },
     { name: "mid.png", size: "60x60", scale: "3x", data: small },
   ]);
-  const hit = searchAppIcon(dir);
+  const hit = await searchAppIcon(dir);
   assert.ok(hit);
   assert.deepEqual(hit.data, big);
   assert.deepEqual(listedIcons({ images: [{ filename: "a.png", size: "20x20", scale: "2x" }, { filename: "b.png", size: "20x20", scale: "3x" }, { filename: "../c.png", size: "9000x9000" }, { size: "1x1" }] }), ["b.png", "a.png"]);
 });
 
-test("without an appiconset, a top-level icon.png or AppIcon.png is used; an appiconset still wins", () => {
+test("without an appiconset, a top-level icon.png or AppIcon.png is used; an appiconset still wins", async () => {
   const a = folder();
   writeFileSync(join(a, "icon.png"), png(2));
-  assert.ok(searchAppIcon(a));
+  assert.ok(await searchAppIcon(a));
   const b = folder();
   writeFileSync(join(b, "AppIcon.png"), png(2, [5, 5, 5]));
-  assert.ok(searchAppIcon(b));
+  assert.ok(await searchAppIcon(b));
   const c = folder();
   writeFileSync(join(c, "icon.png"), png(2, [5, 5, 5]));
   const wanted = png(3, [7, 7, 7]);
   iconSet(join(c, "Assets.xcassets"), [{ name: "i.png", size: "1024x1024", data: wanted }]);
-  assert.deepEqual(searchAppIcon(c)?.data, wanted);
-  assert.equal(searchAppIcon(folder()), null, "an empty project has none");
-  assert.equal(searchAppIcon(join(scratch, "no-such-folder")), null);
+  assert.deepEqual((await searchAppIcon(c))?.data, wanted);
+  assert.equal(await searchAppIcon(folder()), null, "an empty project has none");
+  assert.equal(await searchAppIcon(join(scratch, "no-such-folder")), null);
 });
 
-test("the search is bounded: too deep, node_modules, .git, build output and *.noindex are not looked in", () => {
+test("the search is bounded: too deep, node_modules, .git, build output and *.noindex are not looked in", async () => {
   const dir = folder();
   iconSet(join(dir, "a", "b", "c", "d", "e"), [{ name: "i.png", size: "1x1", data: png(2) }]);
   for (const skipped of ["node_modules/pkg", ".git/x", "build/out", "build-ios/out", "Derived.noindex/x"]) iconSet(join(dir, skipped), [{ name: "i.png", size: "1x1", data: png(2) }]);
-  assert.equal(searchAppIcon(dir), null);
+  assert.equal(await searchAppIcon(dir), null);
   const near = folder();
   iconSet(join(near, "a", "b", "c"), [{ name: "i.png", size: "1x1", data: png(2) }]); // the set itself at level 4: the deepest allowed
-  assert.ok(searchAppIcon(near));
+  assert.ok(await searchAppIcon(near));
 });
 
-test("a link pointing outside the project is refused, whether it is the file, the appiconset folder or the top-level icon", () => {
+test("a link pointing outside the project is refused, whether it is the file, the appiconset folder or the top-level icon", async () => {
   const outside = folder();
   writeFileSync(join(outside, "secret.png"), png(2));
   const outsideSet = iconSet(join(outside, "elsewhere"), [{ name: "i.png", size: "1x1", data: png(2) }]);
@@ -110,19 +111,19 @@ test("a link pointing outside the project is refused, whether it is the file, th
   const set = iconSet(join(fileLink, "Assets.xcassets"), [{ name: "i.png", size: "1x1", data: png(2) }]);
   rmSync(join(set, "i.png"));
   symlinkSync(join(outside, "secret.png"), join(set, "i.png"));
-  assert.equal(searchAppIcon(fileLink), null, "a file link out");
+  assert.equal(await searchAppIcon(fileLink), null, "a file link out");
 
   const dirLink = folder();
   symlinkSync(outsideSet, join(dirLink, "AppIcon.appiconset"));
-  assert.equal(searchAppIcon(dirLink), null, "a folder link out");
+  assert.equal(await searchAppIcon(dirLink), null, "a folder link out");
 
   const folderAbove = folder();
   symlinkSync(join(outside, "elsewhere"), join(folderAbove, "assets"));
-  assert.equal(searchAppIcon(folderAbove), null, "a link to a folder holding an appiconset");
+  assert.equal(await searchAppIcon(folderAbove), null, "a link to a folder holding an appiconset");
 
   const top = folder();
   symlinkSync(join(outside, "secret.png"), join(top, "icon.png"));
-  assert.equal(searchAppIcon(top), null, "a top-level link out");
+  assert.equal(await searchAppIcon(top), null, "a top-level link out");
 
   const contentsLink = folder();
   const cSet = join(contentsLink, "AppIcon.appiconset");
@@ -130,35 +131,35 @@ test("a link pointing outside the project is refused, whether it is the file, th
   writeFileSync(join(cSet, "i.png"), png(2));
   writeFileSync(join(outside, "Contents.json"), JSON.stringify({ images: [{ filename: "i.png", size: "1x1" }] }));
   symlinkSync(join(outside, "Contents.json"), join(cSet, "Contents.json"));
-  assert.equal(searchAppIcon(contentsLink), null, "a Contents.json link out");
+  assert.equal(await searchAppIcon(contentsLink), null, "a Contents.json link out");
 
   // A link that stays inside the project is fine.
   const inside = folder();
   writeFileSync(join(inside, "real.png"), png(2));
   symlinkSync(join(inside, "real.png"), join(inside, "icon.png"));
-  assert.ok(searchAppIcon(inside));
+  assert.ok(await searchAppIcon(inside));
 });
 
-test("a file over 2 MB, a file that is not a PNG and one with a PNG name but other bytes are refused", () => {
+test("a file over 2 MB, a file that is not a PNG and one with a PNG name but other bytes are refused", async () => {
   const big = folder();
   writeFileSync(join(big, "icon.png"), Buffer.concat([png(2), Buffer.alloc(ICON_MAX_BYTES)]));
-  assert.equal(searchAppIcon(big), null, "oversize");
+  assert.equal(await searchAppIcon(big), null, "oversize");
   const jpeg = folder();
   writeFileSync(join(jpeg, "icon.png"), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]));
-  assert.equal(searchAppIcon(jpeg), null, "a JPEG named .png");
+  assert.equal(await searchAppIcon(jpeg), null, "a JPEG named .png");
   const text = folder();
   iconSet(join(text, "x"), [{ name: "i.png", size: "1x1", data: Buffer.from("not an image at all") }]);
-  assert.equal(searchAppIcon(text), null, "text");
+  assert.equal(await searchAppIcon(text), null, "text");
   const wrongType = folder();
   const set = iconSet(join(wrongType, "x"), [{ name: "i.png", size: "1x1", data: png(2) }]);
   writeFileSync(join(set, "Contents.json"), JSON.stringify({ images: [{ filename: "i.jpg", size: "1x1" }] }));
   writeFileSync(join(set, "i.jpg"), png(2));
-  assert.equal(searchAppIcon(wrongType), null, "only .png files are listed");
+  assert.equal(await searchAppIcon(wrongType), null, "only .png files are listed");
   // A refused largest file falls back to the next one listed.
   const next = folder();
   const good = png(3, [1, 1, 1]);
   iconSet(join(next, "x"), [{ name: "huge.png", size: "1024x1024", data: Buffer.from("nope") }, { name: "ok.png", size: "512x512", data: good }]);
-  assert.deepEqual(searchAppIcon(next)?.data, good);
+  assert.deepEqual((await searchAppIcon(next))?.data, good);
 });
 
 test("the route: his devices get the PNG, the runner and orchestrator 403, no token 401, none 404, the hidden home 404; a replaced file shows at once", async () => {
@@ -207,6 +208,97 @@ test("the route: his devices get the PNG, the runner and orchestrator 403, no to
     assert.equal((await get(`/v1/projects/${home.id}/icon.png`, APP)).status, 404);
     assert.deepEqual(appIconInfo({ path: home.path, kind: "home" }), { appIcon: false, appIconAt: null });
     assert.equal((await h.app("GET", "/v1/board")).body.projects.some((p: any) => p.id === home.id), false);
+  } finally {
+    await h.stop();
+  }
+});
+
+const fifo = (path: string) => execFileSync("mkfifo", [path]);
+
+test("a named pipe where a file should be is never opened: Contents.json, icon.png, or the PNG Contents.json names", async () => {
+  const a = folder();
+  const setA = join(a, "AppIcon.appiconset");
+  mkdirSync(setA);
+  fifo(join(setA, "Contents.json"));
+  assert.equal(await searchAppIcon(a), null, "a pipe named Contents.json");
+
+  const b = folder();
+  fifo(join(b, "icon.png"));
+  assert.equal(await searchAppIcon(b), null, "a pipe named icon.png");
+
+  const c = folder();
+  const setC = join(c, "AppIcon.appiconset");
+  mkdirSync(setC);
+  fifo(join(setC, "big.png"));
+  writeFileSync(join(setC, "Contents.json"), JSON.stringify({ images: [{ filename: "big.png", size: "1024x1024" }] }));
+  assert.equal(await searchAppIcon(c), null, "a pipe named in Contents.json");
+
+  // The same through the hub: nothing stalls, the board and /v1/health answer at once, and none of them has an icon.
+  clearAppIconCache();
+  const h = await startHub({ projectsDir: join(scratch, "projects") });
+  try {
+    for (const [id, dir] of [["pa", a], ["pb", b], ["pc", c]]) assert.equal((await h.app("PUT", `/v1/projects/${id}`, { name: id, path: dir })).status, 200);
+    const t = Date.now();
+    for (const id of ["pa", "pb", "pc"]) {
+      const res = await fetch(`${h.url}/v1/projects/${id}/icon.png`, { headers: { authorization: `Bearer ${APP}` } });
+      assert.equal(res.status, 404);
+      assert.equal((await fetch(`${h.url}/v1/health`)).status, 200);
+    }
+    const rows = (await h.app("GET", "/v1/board")).body.projects;
+    assert.ok(rows.every((p: any) => p.appIcon === false));
+    assert.equal((await fetch(`${h.url}/v1/health`)).status, 200);
+    assert.ok(Date.now() - t < 1000, "the hub kept answering");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("readRegular refuses a link (even one inside the project), a pipe, a folder and a file that is not the one that was looked at", async () => {
+  const dir = folder();
+  writeFileSync(join(dir, "real.png"), png(2));
+  symlinkSync(join(dir, "real.png"), join(dir, "link.png"));
+  fifo(join(dir, "pipe.png"));
+  assert.ok(await readRegular(join(dir, "real.png"), ICON_MAX_BYTES));
+  assert.equal(await readRegular(join(dir, "link.png"), ICON_MAX_BYTES), null, "a link swapped in for the file");
+  assert.equal(await readRegular(join(dir, "pipe.png"), ICON_MAX_BYTES), null);
+  assert.equal(await readRegular(dir, ICON_MAX_BYTES), null);
+  assert.equal(await readRegular(join(dir, "real.png"), 10), null, "over the cap");
+  assert.equal(await readRegular(join(dir, "real.png"), ICON_MAX_BYTES, { dev: 1, ino: 1 }), null, "another file than the one looked at");
+});
+
+test("the board answers at once from the last result and searches beside the request, even in a huge tree", async () => {
+  clearAppIconCache();
+  const huge = folder();
+  for (let i = 0; i < MAX_DIRS + 200; i++) mkdirSync(join(huge, `d${String(i).padStart(5, "0")}`));
+  for (let i = 0; i < 1500; i++) writeFileSync(join(huge, `f${i}.txt`), "");
+  const found = folder();
+  iconSet(join(found, "Assets.xcassets"), [{ name: "i.png", size: "1024x1024", data: png(2) }]);
+
+  const t = Date.now();
+  assert.deepEqual(appIconInfo({ path: found, kind: "project" }), { appIcon: false, appIconAt: null }, "none known the first time");
+  appIconInfo({ path: huge, kind: "project" });
+  appIconInfo({ path: huge, kind: "project" }); // one search per project at a time
+  assert.ok(Date.now() - t < 50, "the call itself never walks a folder");
+  await settleAppIcons();
+  assert.equal(appIconInfo({ path: found, kind: "project" }).appIcon, true, "the next look has it");
+  assert.equal(appIconInfo({ path: huge, kind: "project" }).appIcon, false);
+  await settleAppIcons();
+
+  // Going past the folder limit still looks at the top-level files.
+  writeFileSync(join(huge, "icon.png"), png(2));
+  assert.ok(await searchAppIcon(huge), "a top-level icon.png in a tree too big to finish");
+
+  // Through the hub, the board is quick while the search runs beside it.
+  clearAppIconCache();
+  const h = await startHub({ projectsDir: join(scratch, "projects") });
+  try {
+    assert.equal((await h.app("PUT", "/v1/projects/big", { name: "Big", path: huge })).status, 200);
+    const start = Date.now();
+    const rows = (await h.app("GET", "/v1/board")).body.projects;
+    assert.ok(Date.now() - start < 1000);
+    assert.equal(rows.find((p: any) => p.id === "big").appIcon, false, "first sight: none yet");
+    await settleAppIcons();
+    assert.equal((await h.app("GET", "/v1/board")).body.projects.find((p: any) => p.id === "big").appIcon, true);
   } finally {
     await h.stop();
   }
