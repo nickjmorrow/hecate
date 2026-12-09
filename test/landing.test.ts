@@ -22,7 +22,7 @@ import { removeCopy } from "../src/runner/selfrepo.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { ALWAYS_WAITS, alwaysWaitsText, fileAlwaysWaits, landsAutomatically, plain, type AlwaysWaits } from "../src/runner/landwaits.ts";
 import { autoLandedNote, claimLanding, ensureRiskyLanding, reportLanding, riskyLanding } from "../src/hub/landing.ts";
-import { autoLandedUnseen, autoShip, claimShip, requestShip, shipHooks, shipWarning, unconfirmed } from "../src/hub/ship.ts";
+import { autoLandedUnseen, autoShip, claimShip, requestShip, shipHooks, shipWarning, unconfirmed, unseenLandings } from "../src/hub/ship.ts";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
 import { DEFAULTS } from "../src/hub/config.ts";
@@ -3123,6 +3123,61 @@ test("a journaled landing that stops (any settle stop) keeps each stop's auto-la
     assert.equal((await t.h.app("PUT", "/v1/projects/landtwin", { name: "Twin", path: `${path}-twin` })).status, 200);
     assert.equal(t.h.store.sharedFolder("landstops"), null);
     db.prepare("UPDATE chats SET state = 'open', land_claim = NULL, land_before = NULL, land_note = NULL WHERE id = ?").run(b.id);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("what landed unseen in a folder stays unseen for whoever ships from it: a project that moved away, a twin, a new project at the old folder; a third project's ship holds a journal too", { timeout: 900_000 }, async () => {
+  const t = await setup("folderunseen", { risky: "auto" });
+  try {
+    const db = t.h.store.db;
+    const a = await t.chat("First");
+    const task = await t.build(a.id, "one", "A.md");
+    await t.waitState(a.id, ["landed"], 400_000);
+    const folder = (db.prepare("SELECT path FROM projects WHERE id = 'folderunseen'").get() as { path: string }).path;
+    // P (folderunseen) auto-landed a risky file in this folder, still unseen; Q shares the folder (an old duplicate).
+    db.prepare("UPDATE landings SET auto_landed = ? WHERE chat_id = ?").run(JSON.stringify([{ file: "scripts/deploy.sh", why: "runs when the project ships" }]), a.id);
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('folderq', 'Q', ?)").run(folder);
+    const qTask = t.h.store.addTask({ projectId: "folderq", brief: "x" }).id;
+    assert.deepEqual(unseenLandings(t.h.store, "folderq").flatMap((l) => l.files.map((f) => f.file)), ["scripts/deploy.sh"], "Q sees it while P is still there");
+    // P is not busy, so it may move away; Q then owns the folder alone.
+    mkdirSync(`${folder}-p2`, { recursive: true });
+    assert.equal((await t.h.app("PUT", "/v1/projects/folderunseen", { name: "folderunseen", path: `${folder}-p2` })).status, 200);
+    assert.equal(t.h.store.sharedFolder("folderq"), null);
+    assert.deepEqual(unseenLandings(t.h.store, "folderq").flatMap((l) => l.files.map((f) => f.file)), ["scripts/deploy.sh"], "P's file is still unseen for Q");
+    assert.ok((await shipWarning(t.h.store, qTask)).some((w) => w.file === "scripts/deploy.sh" && w.autoLanded), "so Q's Ship lists it (and auto-ship refuses)");
+    // A new project taking the old folder after the move.
+    db.prepare("UPDATE projects SET path = ? WHERE id = 'folderq'").run(`${folder}-q`);
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('folderr', 'R', ?)").run(folder);
+    assert.deepEqual(unseenLandings(t.h.store, "folderr").flatMap((l) => l.files.map((f) => f.file)), ["scripts/deploy.sh"], "a new project at the old folder sees it");
+    // P itself, in its new folder, still counts it (it was recorded under P).
+    assert.equal(unseenLandings(t.h.store, "folderunseen").length, 1);
+    // Once a Ship confirms it, it is seen for everyone in that folder.
+    const id = unseenLandings(t.h.store, "folderr")[0].id;
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('sx', ?, 'folderr', 'button', 'failed', '[]', ?)").run(task, JSON.stringify({ files: ["scripts/deploy.sh"], digests: {}, landings: [id] }));
+    assert.deepEqual(unseenLandings(t.h.store, "folderr"), []);
+    assert.deepEqual(unseenLandings(t.h.store, "folderunseen"), []);
+    db.prepare("DELETE FROM ships WHERE id = 'sx'").run();
+    db.prepare("DELETE FROM projects WHERE id = 'folderr'").run();
+
+    // Three projects in one folder: a ship pending in the third holds a journaled settle in the first, and a twin's live claim holds it too.
+    db.prepare("UPDATE projects SET path = ? WHERE id = 'folderunseen'").run(folder);
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('twin1', 'T1', ?), ('twin2', 'T2', ?)").run(folder, folder);
+    const b = await t.chat("Second");
+    await t.build(b.id, "two", "B.md");
+    await t.waitChat(b.id, (c) => c.state === "ready" || c.state === "landed", 60_000);
+    const journal = JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["B.md"], autoLanded: [] });
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = NULL, land_before = ?, land_note = NULL WHERE id = ?").run(journal, b.id);
+    const quiet = { retryMs: 0, folderBusy: async () => null };
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('t2q', ?, 'twin2', 'button', 'queued', '[]', '{}')").run(task);
+    assert.equal(await claimLanding(t.h.store, quiet, null), null, "a ship pending in the third project holds the settle");
+    assert.equal((db.prepare("SELECT land_claim FROM chats WHERE id = ?").get(b.id) as { land_claim: string | null }).land_claim, null);
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 't2q'").run();
+    db.prepare("INSERT INTO chats (id, project_id, kind, title, state, land_claim, land_before, in_place) VALUES ('twinchat', 'twin1', 'build', 'T', 'landing', 'live', ?, 0)").run(journal);
+    assert.equal(await claimLanding(t.h.store, quiet, null), null, "a twin's landing with a live claim holds the settle");
+    db.prepare("UPDATE chats SET land_claim = NULL, state = 'closed', land_before = NULL WHERE id = 'twinchat'").run();
+    assert.ok(await claimLanding(t.h.store, quiet, null), "with neither, it settles");
   } finally {
     await t.stop();
   }

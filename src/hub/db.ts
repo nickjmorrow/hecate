@@ -193,7 +193,9 @@ CREATE TABLE IF NOT EXISTS landings (
   undoes TEXT REFERENCES landings(id),
   -- Risky files that landed without his OK because "land automatically" was on: [{file, why}], null when none.
   auto_landed TEXT CHECK (auto_landed IS NULL OR json_valid(auto_landed)),
-  auto_checked INTEGER
+  auto_checked INTEGER,
+  -- The folder (folderKey) its files went into.
+  folder TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS landings_one_per_chat ON landings(chat_id);
 
@@ -205,7 +207,8 @@ CREATE TABLE IF NOT EXISTS landing_stops (
   chat_id TEXT NOT NULL,
   merge_commit TEXT NOT NULL,
   auto_landed TEXT NOT NULL CHECK (json_valid(auto_landed)),
-  stopped_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  stopped_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  folder TEXT
 );
 -- One row per stopped landing (its merge commit), so several stops of one chat each keep their own files, each seen on its own.
 DROP INDEX IF EXISTS landing_stops_one_per_chat;
@@ -879,6 +882,17 @@ export class Store {
     const landingCols = this.db.prepare("PRAGMA table_info(landings)").all() as Row[];
     addColumn("landings", landingCols, "auto_landed", "TEXT CHECK (auto_landed IS NULL OR json_valid(auto_landed))");
     addColumn("landings", landingCols, "auto_checked", "INTEGER");
+    // The folder (folderKey) a landing, or a stopped landing, put its files in: its project may later move away or another
+    // project take that folder, and what is unseen there stays unseen for whoever ships from it.
+    const stopCols = this.db.prepare("PRAGMA table_info(landing_stops)").all() as Row[];
+    if (landingCols.length) addColumn("landings", landingCols, "folder", "TEXT");
+    if (stopCols.length) addColumn("landing_stops", stopCols, "folder", "TEXT");
+    for (const table of ["landings", "landing_stops"]) {
+      if (!(table === "landings" ? landingCols : stopCols).length) continue;
+      for (const r of this.db.prepare(`SELECT x.id, p.path FROM ${table} x JOIN projects p ON p.id = x.project_id WHERE x.folder IS NULL`).all() as { id: string; path: string }[]) {
+        this.db.prepare(`UPDATE ${table} SET folder = ? WHERE id = ?`).run(folderKey(r.path), r.id);
+      }
+    }
     const projects = this.db.prepare("PRAGMA table_info(projects)").all() as Row[];
     if (projects.length && !projects.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");
@@ -1064,13 +1078,19 @@ export class Store {
 
   /** Another project in the same folder (an old duplicate), if there is one: its landings and ships are held until one is changed. */
   sharedFolder(projectId: string): { id: string; name: string } | null {
+    return this.sharedFolders(projectId)[0] ?? null;
+  }
+
+  /** Every other project in the project's folder. */
+  sharedFolders(projectId: string): { id: string; name: string }[] {
     const me = this.db.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string } | undefined;
-    if (!me) return null;
+    if (!me) return [];
     const key = folderKey(me.path);
-    for (const o of this.db.prepare("SELECT id, name, path FROM projects WHERE id != ?").all(projectId) as { id: string; name: string; path: string }[]) {
-      if (folderKey(o.path) === key) return { id: o.id, name: o.name };
+    const out: { id: string; name: string }[] = [];
+    for (const o of this.db.prepare("SELECT id, name, path FROM projects WHERE id != ? ORDER BY rowid").all(projectId) as { id: string; name: string; path: string }[]) {
+      if (folderKey(o.path) === key) out.push({ id: o.id, name: o.name });
     }
-    return null;
+    return out;
   }
 
   project(id: string): Project | null {

@@ -5,7 +5,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { HttpError, type Store } from "./db.ts";
+import { HttpError, folderKey, type Store } from "./db.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
 import { SAFE_GIT } from "../runner/check.ts";
 import { hitKey } from "../runner/ship-rules.ts";
@@ -336,8 +336,13 @@ export function approveGitMeta(store: Store, projectId: string, meta: GitMeta, o
  * before the ship's time".
  */
 export function unseenLandings(store: Store, projectId: string): { id: string; merge: string; files: { file: string; why: string }[] }[] {
+  // What landed in this folder counts for whoever ships from it, whichever project it was recorded under: a project may have
+  // moved away since (or been given the folder of another), and its landings' files are still in this folder.
+  const mine = store.project(projectId);
+  const folder = mine ? folderKey(mine.path) : null;
   const seenIds = new Set<string>();
-  for (const r of store.db.prepare("SELECT confirmed FROM ships WHERE project_id = ? AND via = 'button'").all(projectId) as { confirmed: string }[]) {
+  // (Landing ids are unique, so a confirmation of one by any project's Ship marks it seen.)
+  for (const r of store.db.prepare("SELECT confirmed FROM ships WHERE via = 'button' AND confirmed != '{}'").all() as { confirmed: string }[]) {
     try {
       const v = JSON.parse(r.confirmed);
       for (const id of Array.isArray(v?.landings) ? v.landings : []) if (typeof id === "string") seenIds.add(id);
@@ -349,9 +354,9 @@ export function unseenLandings(store: Store, projectId: string): { id: string; m
     .prepare(
       `SELECT l.id, l.merge_commit, l.auto_landed, l.undone_by, u.files AS undo_files
          FROM landings l LEFT JOIN landings u ON u.id = l.undone_by
-         WHERE l.project_id = ? AND l.auto_landed IS NOT NULL ORDER BY l.landed_at, l.rowid`,
+         WHERE (l.project_id = ? OR l.folder = ?) AND l.auto_landed IS NOT NULL ORDER BY l.landed_at, l.rowid`,
     )
-    .all(projectId) as { id: string; merge_commit: string; auto_landed: string; undone_by: string | null; undo_files: string | null }[];
+    .all(projectId, folder) as { id: string; merge_commit: string; auto_landed: string; undone_by: string | null; undo_files: string | null }[];
   const out: { id: string; merge: string; files: { file: string; why: string }[] }[] = [];
   for (const r of rows) {
     if (seenIds.has(r.id)) continue;
@@ -376,7 +381,7 @@ export function unseenLandings(store: Store, projectId: string): { id: string; m
   }
   // A landing that was journaled and stopped without a verified put-back (landing_stops): its files may be in his folder, and
   // nothing else records them. It has an id of its own, so Ship can show it and his confirmation marks it seen.
-  for (const st of store.db.prepare("SELECT id, merge_commit, auto_landed FROM landing_stops WHERE project_id = ? ORDER BY stopped_at, rowid").all(projectId) as { id: string; merge_commit: string; auto_landed: string }[]) {
+  for (const st of store.db.prepare("SELECT id, merge_commit, auto_landed FROM landing_stops WHERE project_id = ? OR folder = ? ORDER BY stopped_at, rowid").all(projectId, folder) as { id: string; merge_commit: string; auto_landed: string }[]) {
     const id = `stopped:${st.id}`;
     if (seenIds.has(id)) continue;
     try {
@@ -389,7 +394,7 @@ export function unseenLandings(store: Store, projectId: string): { id: string; m
   }
   // A landing under way (its journal is written, the landing is not recorded yet) counts as unseen too: its files are
   // about to be in his folder, and a ship that ran now could run them. It has no landing id yet, so it can't be confirmed.
-  for (const c of store.db.prepare("SELECT id, land_before FROM chats WHERE project_id = ? AND land_before IS NOT NULL ORDER BY rowid").all(projectId) as { id: string; land_before: string }[]) {
+  for (const c of (store.db.prepare("SELECT c.id, c.land_before, c.project_id, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.land_before IS NOT NULL ORDER BY c.rowid").all() as { id: string; land_before: string; project_id: string; path: string }[]).filter((c) => c.project_id === projectId || folderKey(c.path) === folder)) {
     try {
       const j = JSON.parse(c.land_before) as { merge?: unknown; autoLanded?: unknown };
       const files = (Array.isArray(j.autoLanded) ? j.autoLanded : []).filter((x) => typeof x?.file === "string").map((x) => ({ file: String(x.file), why: String(x.why ?? "") }));

@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { unrunDigest } from "../runner/check.ts";
 import { validCheckFile } from "../runner/judged.ts";
 import { CHAT_ENDS, TASK_ENDS, type HubEvent, type InboxItem, type Landing, type ProjectChat } from "../shared/types.ts";
-import { HttpError, type Store } from "./db.ts";
+import { HttpError, folderKey, type Store } from "./db.ts";
 import type { Config, Role } from "./config.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
 import { LAND_LEASE_MS, recipe, sharedNote } from "./ship.ts";
@@ -256,7 +256,9 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
             }
           }
           store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ? AND merge_commit = ?").run(chatId, j.merge);
-          store.db.prepare("INSERT INTO landing_stops (id, project_id, chat_id, merge_commit, auto_landed) VALUES (?, ?, ?, ?, ?)").run(randomUUID(), chat.projectId, chatId, j.merge, JSON.stringify(list));
+          store.db
+            .prepare("INSERT INTO landing_stops (id, project_id, chat_id, merge_commit, auto_landed, folder) VALUES (?, ?, ?, ?, ?, ?)")
+            .run(randomUUID(), chat.projectId, chatId, j.merge, JSON.stringify(list), folderKey(String(store.project(chat.projectId)?.path ?? "")));
         }
       } catch {
         // a journal that can't be read names no files
@@ -545,8 +547,13 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       // when one of the projects is moved.
       // Settling a journal only finishes or puts back what the interrupted landing began, so it goes on in a shared folder when
       // no ship of either project is queued or running (two old journals could otherwise never be moved or settled).
-      const twin = store.sharedFolder(projectId);
-      if (twin && !shipPending(store, twin.id)) {
+      // Every project in the folder counts: none may have a ship pending or a landing being settled right now.
+      const twins = store.sharedFolders(projectId);
+      const twin = twins[0];
+      const twinBusy = twins.some(
+        (t) => shipPending(store, t.id) || store.db.prepare("SELECT 1 FROM chats WHERE project_id = ? AND state = 'landing' AND land_claim IS NOT NULL").get(t.id),
+      );
+      if (twin && !twinBusy) {
         // settles below, like any journaled landing
       } else if (twin) {
         const note = `Landing interrupted · ${sharedNote(twin.name)}`;
@@ -798,6 +805,7 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         store.db
           .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, undoes, auto_landed, auto_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
           .run(id, chat.projectId, chatId, taskId, chat.title, b.mergeCommit, b.before, String(row.ready_commit), branch, JSON.stringify(files(b.touched)), chat.undoOf, auto.length ? JSON.stringify(auto) : null, auto.length ? (checkRan(store, chatId, row.ready_commit) ? 1 : 0) : null);
+        store.db.prepare("UPDATE landings SET folder = ? WHERE id = ?").run(folderKey(String(store.project(chat.projectId)?.path ?? "")), id);
         if (chat.undoOf) store.db.prepare("UPDATE landings SET undone_by = ? WHERE id = ? AND undone_by IS NULL").run(id, chat.undoOf);
         // The landing is recorded now (with its own auto_landed list): what an earlier stop of it kept is replaced by it.
         if (!keepStop) store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ?").run(chatId);
