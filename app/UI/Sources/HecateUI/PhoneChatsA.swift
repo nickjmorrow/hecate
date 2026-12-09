@@ -236,16 +236,17 @@ extension HubStore {
             let asking = store.inbox.first { $0.projectId == p.id }
             return row(.project(p.id), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking,
                        name: p.name, time: PhoneChatLine.time(p).map { PhoneChatLine.short($0) },
-                       preview: PhoneChatLine.preview(p, asking: asking), pinned: false)
+                       preview: PhoneChatLine.preview(p, asking: asking), pinned: false, project: p)
                 .opacity(dimmed ? 0.6 : 1)
         }
 
-        private func row(_ route: PhoneChatRoute, dot: ThemeExtra, live: Bool, name: String, time: String?, preview: String, pinned: Bool) -> some View {
+        private func row(_ route: PhoneChatRoute, dot: ThemeExtra, live: Bool, name: String, time: String?, preview: String, pinned: Bool, project: ProjectRow? = nil) -> some View {
             NavigationLink(value: route) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         HStack(spacing: 8) {
                             PhoneDot(color: dot, live: live)
+                            if let project { ProjectIconA(project: project) }
                             Text(name).lookARole(.secondary, .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
                         }
                         Spacer(minLength: 8)
