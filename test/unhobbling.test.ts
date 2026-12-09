@@ -188,6 +188,37 @@ test("the hub files a problem for a running task's own session, as information, 
   }
 });
 
+test("a worker's record holds its own task's answers even with more than 200 other answered items", async () => {
+  const h = await startHub();
+  try {
+    for (const id of ["kiln", "atlas"]) {
+      mkdirSync(join(h.dir, id));
+      await h.app("PUT", `/v1/projects/${id}`, { name: id === "kiln" ? "Kiln" : "Atlas", path: join(h.dir, id) });
+    }
+    const task = (await h.app("POST", "/v1/projects/kiln/tasks", { brief: "Fix the glaze timer" })).body;
+    const other = (await h.app("POST", "/v1/projects/atlas/tasks", { brief: "Draw the map" })).body;
+    const options = [{ label: "Yes", text: "Do it." }, { label: "No", text: "Leave it." }];
+    const units = [{ label: "Seconds", text: "Count in seconds." }, { label: "Minutes", text: "Count in minutes." }];
+    const mine = h.store.addInbox({ projectId: "kiln", taskId: task.id, kind: "question", title: "Use seconds or minutes?", options: units, defaultLabel: "Seconds" });
+    h.store.answer(mine.id, "Minutes", false);
+    // Then 210 answers on another task, all newer: the newest 200 across projects no longer hold his answer.
+    for (let i = 0; i < 210; i++) {
+      const q = h.store.addInbox({ projectId: "atlas", taskId: other.id, kind: "question", title: `Map question ${i}`, options, defaultLabel: "Yes" });
+      h.store.answer(q.id, "Yes", true);
+    }
+    const latest = (await h.runner("GET", "/v1/inbox?status=answered&limit=200")).body as { id: string }[];
+    assert.ok(!latest.some((i) => i.id === mine.id), "the old way would have lost it");
+    const got = await h.runner("GET", `/v1/tasks/${task.id}/answers`);
+    assert.equal(got.status, 200);
+    assert.deepEqual(got.body.map((i: { id: string; answer: string }) => [i.id, i.answer]), [[mine.id, "Minutes"]]);
+    assert.equal((await h.runner("GET", `/v1/tasks/${other.id}/answers`)).body.length, 20, "at most 20, newest first");
+    assert.equal((await h.app("GET", `/v1/tasks/${task.id}/answers`)).status, 403, "the runner's route only");
+    assert.equal((await h.runner("GET", "/v1/tasks/no-such-task/answers")).status, 404);
+  } finally {
+    await h.stop();
+  }
+});
+
 test("a cap hit is its own outcome: capped on the board, the status rule, the stage graph and the next task's notes", async () => {
   const at = "2026-12-08T10:00:00.000Z";
   const ev = (seq: number, kind: string, data: Record<string, unknown> = {}) => ({ seq, at, projectId: "kiln", taskId: "t1", sessionId: null, kind, data }) as never;

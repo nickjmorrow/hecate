@@ -23,6 +23,12 @@ import Testing
     #expect(problem.heading == "Kiln · environment · reviewer")
     #expect(problem.text == "The test runner has no network for the registry.")
 
+    // A problem from a project that is gone has no name: the board still decodes, and the heading names its id.
+    let gone = try HubJSON.decoder.decode(Board.self, from: Data(json.replacingOccurrences(of: #""project":"Kiln""#, with: #""project":null"#).utf8))
+    #expect(gone.projects.count == 1)
+    #expect(gone.problems?.first?.project == nil)
+    #expect(gone.problems?.first?.heading == "kiln · environment · reviewer")
+
     // An older hub sends no problems.
     let older = try HubJSON.decoder.decode(Board.self, from: Data(json.replacingOccurrences(of: #""problems""#, with: #""other""#).utf8))
     #expect(older.problems == nil)

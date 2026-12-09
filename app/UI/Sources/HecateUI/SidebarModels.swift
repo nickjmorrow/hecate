@@ -23,7 +23,8 @@ public struct BoardProblem: Codable, Equatable, Identifiable, Sendable {
     public var seq: Int
     public var at: Date
     public var projectId: String
-    public var project: String
+    /// The project's name; null when the project is gone (the heading then names its id).
+    public var project: String?
     public var taskId: String?
     /// "worker" or "verifier".
     public var role: String
@@ -33,7 +34,7 @@ public struct BoardProblem: Codable, Equatable, Identifiable, Sendable {
     public var id: Int { seq }
 
     /// "Kiln · environment · reviewer".
-    public var heading: String { [project, kind, role == "verifier" ? "reviewer" : "agent"].joined(separator: " · ") }
+    public var heading: String { [project ?? projectId, kind, role == "verifier" ? "reviewer" : "agent"].joined(separator: " · ") }
 }
 
 /// How much of its context window a chat's latest turn used, as the runner last reported it.

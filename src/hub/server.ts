@@ -669,6 +669,12 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       .map((i) => ({ ...i, stale: i.status === "open" && Date.parse(i.createdAt) < before }));
   });
 
+  /** A task's own answered questions, newest first, however many other answers there are (the worker's record). */
+  route("GET", "/v1/tasks/:id/answers", ["runner"], (_r, _b, p) => {
+    if (!store.task(p.id)) fail(404, "no such task");
+    return store.answeredForTask(p.id);
+  });
+
   /** "Snooze 1h": a question waits an hour (or `minutes`, up to a day) before it shows again. */
   route("POST", "/v1/inbox/:id/snooze", ["app"], (_r, b, p) => {
     const minutes = b.minutes === undefined ? 60 : Number(b.minutes);
