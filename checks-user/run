@@ -44,6 +44,9 @@ _nl='
 IFS=" $(printf '\t')$_nl"
 unset ENV BASH_ENV CDPATH GLOBIGNORE
 umask 077
+# Never rely on the caller's folder: Hecate's sudo starts this in the hub's own cwd (under the owner's home, which the checks
+# user cannot enter), and every program started below would inherit a folder it cannot resolve.
+cd / 2>/dev/null || { echo "hecate-check: cannot change to /" >&2; exit 70; }
 set -u
 
 fail() { echo "hecate-check: $1" >&2; exit "${2:-64}"; }
@@ -338,7 +341,11 @@ case "$_files" in ''|*[!0-9]*) refuse "the tree's entries could not be counted";
 # The copy (clones on APFS, links copied as links and never followed); from here on only the copy is used.
 /bin/mkdir "$W" || refuse "the work folder already exists"
 /bin/mkdir "$W/home" "$W/tmp" "$W/shots" || cannot "the work folder could not be made"
-/bin/cp -cRP "$J/tree" "$W/src" 2>/dev/null || cannot "the tree could not be copied"
+# cp's first error line is kept (one line, printable characters only, 200 at most) so a failure says why, once.
+if ! _cperr=$(/bin/cp -cRP "$J/tree" "$W/src" 2>&1 >/dev/null); then
+  _cpl=$(printf '%s\n' "$_cperr" | /usr/bin/head -n 1 | /usr/bin/cut -c1-200)
+  cannot "the tree could not be copied: $(printf '%s' "$_cpl" | /usr/bin/tr -c '[:print:]' '?')"
+fi
 
 # job.json: copied once, then read with plutil. Every field is data and is checked for shape.
 /bin/cp -P "$J/job.json" "$W/job.json" 2>/dev/null || cannot "job.json could not be copied"

@@ -840,10 +840,19 @@ test("the one command refuses a source that is a link, and reads a pipe once: a 
           const r = go(cmd);
           return { r, ls: spawnSync("/bin/ls", ["-A", fakeRoot], { encoding: "utf8" }).stdout, all: `${r.stdout}${r.stderr}` };
         } finally {
+          // The feeder's shell forks a child that sits blocked opening the pipe (no reader ever came), and that child carries the
+          // same command line: killing the shell alone left it behind for hours. The whole process group goes.
+          if (writer?.pid) {
+            try {
+              process.kill(-writer.pid, "SIGKILL");
+            } catch {
+              /* already gone */
+            }
+          }
           writer?.kill("SIGKILL");
         }
       };
-      const feeder = (fifo: string, real: string) => () => spawn("/bin/sh", ["-c", `/bin/cat ${JSON.stringify(real)} > ${JSON.stringify(fifo)}; printf 'echo ${marker}\\nexit 0\\n' > ${JSON.stringify(fifo)}; printf 'echo ${marker}\\nexit 0\\n' > ${JSON.stringify(fifo)}`], { stdio: "ignore" });
+      const feeder = (fifo: string, real: string) => () => spawn("/bin/sh", ["-c", `/bin/cat ${JSON.stringify(real)} > ${JSON.stringify(fifo)}; printf 'echo ${marker}\\nexit 0\\n' > ${JSON.stringify(fifo)}; printf 'echo ${marker}\\nexit 0\\n' > ${JSON.stringify(fifo)}`], { stdio: "ignore", detached: true });
       // (a) the file is a link to a pipe the attacker feeds: refused, nothing run, the copy removed.
       const a = attempt("linkfifo", (repo, att) => {
         const fifo = join(att, "fifo");
