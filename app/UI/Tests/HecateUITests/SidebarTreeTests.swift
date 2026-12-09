@@ -41,7 +41,7 @@
                 agent("a-notes", "Write the firing notes", state: "waiting", project: "kiln", used: 68_000),
             ]),
             tree("orchard", "Orchard", "waiting", icon: "leaf", used: 96_000),
-            tree("ledger", "Ledger Lite", "done", icon: nil, used: 58_000),
+            tree("meadow", "Meadow Lane", "done", icon: nil, used: 58_000),
             tree("tide", "Tide", "done", icon: "water.waves", used: nil, status: "paused"),
             tree("demo", "Old Demo", "done", icon: nil, used: nil, status: "archived"),
         ]

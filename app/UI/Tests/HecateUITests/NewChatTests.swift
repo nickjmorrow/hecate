@@ -68,8 +68,16 @@
                 reply(open ? """
                 [{"id":"q1","projectId":"kiln","kind":"question","title":"Glaze the mugs blue?","detail":null,"command":null,
                   "options":[{"label":"Yes","text":"Do it."},{"label":"No","text":"Don't."}],"defaultLabel":"No","status":"open","answer":null,
-                  "usedDefault":false,"createdAt":"2026-12-07T11:00:00.000Z","answeredAt":null}]
+                  "usedDefault":false,"createdAt":"2026-12-07T11:00:00.000Z","answeredAt":null},
+                 {"id":"q2","projectId":"kiln","kind":"question","title":"Which kiln schedule?","detail":null,"command":null,
+                  "options":[{"label":"Slow","text":"Slow."},{"label":"Fast","text":"Fast."}],"defaultLabel":"none","status":"open","answer":null,
+                  "usedDefault":false,"createdAt":"2026-12-07T11:01:00.000Z","answeredAt":null},
+                 {"id":"a1","projectId":"kiln","kind":"approval","title":"Run the migration","detail":null,"command":"npm run migrate",
+                  "options":[{"label":"Deny","text":"No."},{"label":"Allow","text":"Yes."}],"defaultLabel":"Deny","status":"open","answer":null,
+                  "usedDefault":false,"createdAt":"2026-12-07T11:02:00.000Z","answeredAt":null}]
                 """ : "[]")
+            case "POST /v1/inbox/q1/answer", "POST /v1/inbox/q2/answer", "POST /v1/inbox/a1/answer":
+                reply(#"{"id":"x","projectId":"kiln","kind":"question","title":"t","detail":null,"command":null,"options":[],"defaultLabel":"none","status":"answered","answer":"No","usedDefault":true,"createdAt":"2026-12-07T11:00:00.000Z","answeredAt":"2026-12-07T12:00:00.000Z"}"#)
             case "GET /v1/chat", "GET /v1/schedules": reply("[]")
             case "POST /v1/chats": reply(#"{"projectId":"chats","chat":\#(Self.chat)}"#)
             case "POST /v1/inbox/defaults": reply(#"{"answered":1}"#)
@@ -126,14 +134,57 @@
             #expect(SidebarHub.count("POST /v1/chats") == 1)
         }
 
-        @Test func clearOnTheInboxAnswersTheOpenQuestionsWithTheirSuggestions() async throws {
+        /// Only an open question with a suggestion qualifies: not the question without one, not the approval.
+        @Test func onlyAQuestionWithASuggestionIsOffered() async throws {
+            let (_, _, store) = try await shell()
+            #expect(store.inbox.map(\.id) == ["q1", "q2", "a1"])
+            #expect(store.inbox.filter { $0.suggestedAnswer != nil }.map(\.id) == ["q1"])
+            #expect(store.inbox.first { $0.id == "q1" }?.suggestedAnswer?.label == "No")
+        }
+
+        @Test func theButtonOpensTheConfirmAndSendsNothingYet() async throws {
             // The button shows while the pointer is over the Inbox row (a hover a test window cannot make), so it is clicked on its own.
             let (_, _, store) = try await shell()
-            #expect(store.inbox.count == 1)
-            let screen = Probe.Screen(InboxClearA().environment(store), size: CGSize(width: 100, height: 40), settle: 0.2)
-            screen.click(50, 20)
-            await until("the defaults call") { SidebarHub.count("POST /v1/inbox/defaults") == 1 }
-            #expect(SidebarHub.count("POST /v1/inbox/defaults") == 1)
+            final class Flag { var on = false }
+            let flag = Flag()
+            let screen = Probe.Screen(InboxClearA(confirming: Binding(get: { flag.on }, set: { flag.on = $0 })).environment(store),
+                                      size: CGSize(width: 200, height: 40), settle: 0.2)
+            screen.click(100, 20)
+            #expect(flag.on)
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(SidebarHub.count("POST /v1/inbox/q1/answer") == 0)
+            #expect(SidebarHub.count("POST /v1/inbox/defaults") == 0, "the all-at-once call is never used")
+        }
+
+        @Test func theConfirmListsTheQuestionAndItsSuggestionAndCancelSendsNothing() async throws {
+            LookAFonts.register()
+            let (_, _, store) = try await shell()
+            let items = store.inbox.filter { $0.suggestedAnswer != nil }
+            var cancelled = 0, confirmed = 0
+            let view = SuggestedAnswersConfirmA(items: items, cancel: { cancelled += 1 }, confirm: { confirmed += 1 })
+            let screen = Probe.Screen(view.background(LookA.window).environment(store), size: CGSize(width: 300, height: 120), settle: 0.3)
+            if let dir = ProcessInfo.processInfo.environment["HECATE_RENDER_DIR"] {
+                let rep = try #require(screen.host.bitmapImageRepForCachingDisplay(in: screen.host.bounds))
+                screen.host.cacheDisplay(in: screen.host.bounds, to: rep)
+                try #require(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: dir).appendingPathComponent("inbox-confirm-mac.png"))
+            }
+            // Cancel is the left of the two buttons at the foot.
+            screen.click(172, 82)
+            #expect(cancelled == 1 && confirmed == 0)
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(SidebarHub.count("POST /v1/inbox/q1/answer") == 0)
+            screen.click(251, 82)
+            #expect(confirmed == 1)
+        }
+
+        @Test func confirmingAnswersExactlyTheListedQuestionsAndNothingElse() async throws {
+            let (_, _, store) = try await shell()
+            // Even a list that wrongly held the other question and the approval answers only the one with a suggestion.
+            await store.useSuggested(store.inbox)
+            #expect(SidebarHub.count("POST /v1/inbox/q1/answer") == 1)
+            #expect(SidebarHub.count("POST /v1/inbox/q2/answer") == 0)
+            #expect(SidebarHub.count("POST /v1/inbox/a1/answer") == 0)
+            #expect(SidebarHub.count("POST /v1/inbox/defaults") == 0)
         }
 
         @Test func aMessageToAChatGoesToThatChatsOwnRoute() async throws {

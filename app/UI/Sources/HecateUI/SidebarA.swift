@@ -46,6 +46,7 @@
         /// The row a ⇧-click range starts from.
         @State private var anchor: String?
         @State private var hoverInbox = false
+        @State private var confirmingInbox = false
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
@@ -133,11 +134,11 @@
         }
 
         private var inboxRow: some View {
-            let questions = store.inbox.filter { $0.kind == .question && $0.status == .open }.count
+            let suggestible = store.inbox.contains { $0.suggestedAnswer != nil }
             return NavRowB(picked: pick == .tab(.inbox), action: { pick = .tab(.inbox) }, name: "Inbox", onHover: { hoverInbox = $0 }) {
                 Image(systemName: "tray").font(LookA.icon(11)).foregroundStyle(LookA.secondary).frame(width: 16)
             } meta: {
-                if hoverInbox, questions > 0 { InboxClearA() }
+                if hoverInbox || confirmingInbox, suggestible { InboxClearA(confirming: $confirmingInbox) }
                 if !store.inbox.isEmpty {
                     PillTag(text: "\(store.inbox.count)", color: LookA.working).accessibilityLabel("\(store.inbox.count) waiting")
                 }
@@ -330,21 +331,76 @@
         }
     }
 
-    /// Inbox's hover button: answers every open question with its suggested answer in one click. Approvals are left for him.
+    extension InboxItem {
+        /// The suggested answer of an open question that has one (a question whose default names none of its options has none).
+        var suggestedAnswer: Option? {
+            guard kind == .question, status == .open else { return nil }
+            return options.first { $0.label == defaultLabel }
+        }
+    }
+
+    extension HubStore {
+        /// Answers exactly these questions with their suggestions, one call each (the list he confirmed). An item that has no
+        /// suggestion, or is not an open question (an approval), is skipped here too, so no list can make this allow or deny.
+        func useSuggested(_ items: [InboxItem]) async {
+            for item in items where item.suggestedAnswer != nil { await useDefault(item) }
+        }
+    }
+
+    /// Inbox's hover button: "Use suggested answers". It opens a one-step confirm that lists each question it will answer and
+    /// the suggestion; nothing is sent until he confirms. Approvals and questions without a suggestion are never touched.
     struct InboxClearA: View {
         @Environment(HubStore.self) private var store
+        /// Held by the sidebar, so the row keeps showing the button while the confirm is open.
+        @Binding var confirming: Bool
 
         var body: some View {
-            Button { Task { await store.useAllDefaults() } } label: {
-                Text("Clear").font(LookA.text(10, .semibold)).foregroundStyle(LookA.ink)
+            let items = store.inbox.filter { $0.suggestedAnswer != nil }
+            Button { confirming = true } label: {
+                Text("Use suggested answers").font(LookA.text(10, .semibold)).foregroundStyle(LookA.ink)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(StatusLook.control, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(store.sending.contains("all"))
-            .help("Answer every open question with its suggested answer. Approvals stay for you.")
-            .accessibilityLabel("Clear the inbox's questions")
+            .help("Answer the open questions that have a suggestion with it. You confirm the list first; approvals are never touched.")
+            .accessibilityLabel("Use suggested answers")
+            .popover(isPresented: $confirming, arrowEdge: .trailing) {
+                SuggestedAnswersConfirmA(items: items, cancel: { confirming = false }) {
+                    confirming = false
+                    Task { await store.useSuggested(items) }
+                }
+            }
+        }
+    }
+
+    /// The confirm: each question and the answer it gets, one line each, then Cancel and "Answer N".
+    struct SuggestedAnswersConfirmA: View {
+        let items: [InboxItem]
+        let cancel: () -> Void
+        let confirm: () -> Void
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Answer \(items.count) with the suggestion").font(LookA.text(11, .semibold)).foregroundStyle(LookA.ink)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(items) { item in
+                        HStack(spacing: 4) {
+                            Text(item.title).foregroundStyle(LookA.row)
+                            Text("→").foregroundStyle(LookA.muted)
+                            Text(item.suggestedAnswer?.label ?? "").font(LookA.text(11, .semibold)).foregroundStyle(LookA.ink).layoutPriority(1)
+                        }
+                        .font(LookA.text(11)).lineLimit(1).truncationMode(.tail)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel", action: cancel).buttonStyle(SchedButtonStyle(kind: .secondary))
+                    Button("Answer \(items.count)", action: confirm).buttonStyle(SchedButtonStyle(kind: .secondary))
+                }
+            }
+            .padding(12).frame(width: 300)
         }
     }
 
