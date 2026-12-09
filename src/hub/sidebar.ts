@@ -109,6 +109,30 @@ export function sidebarRoutes(route: RouteFn, store: Store, config: Config): voi
     return { projectId: home.id, chat: agents(store, home.id).find((a) => a.chatId === chat.id) };
   });
 
+  // One chat's own conversation: the events of its turns, oldest first (the newest `latest`, 1 to 1000, default 200).
+  route("GET", "/v1/chats/:id/events", ["app"], (_r, _b, p, url) => {
+    if (!store.chat(p.id)) fail(404, "no such chat");
+    const n = Number(url.searchParams.get("latest") ?? 200);
+    if (!Number.isInteger(n) || n < 1 || n > 1000) fail(400, "latest must be 1 to 1000");
+    return store.chatEvents(p.id, n);
+  });
+  // He types to one chat: its open turn gets the message; with none open, the text starts a new turn of that chat.
+  route("POST", "/v1/chats/:id/messages", ["app"], (_r, b, p) => {
+    const chat = store.chat(p.id) ?? fail(404, "no such chat");
+    if (CHAT_ENDS.includes(chat.state)) fail(409, `the chat is ${chat.state}`);
+    const text = typeof b.text === "string" ? b.text.trim() : "";
+    if (!text) fail(400, "text is required");
+    if (text.length > 20_000) fail(400, "text is longer than 20000 characters");
+    return store.tx(() => {
+      const open = store.chatOpenTask(chat.id);
+      if (open) {
+        store.addMessage(open, text);
+        return { taskId: open.id, started: false };
+      }
+      return { taskId: store.addTask({ projectId: chat.projectId, brief: text, chatId: chat.id }).id, started: true };
+    });
+  });
+
   // His icon for a project. His devices only: the runner and the orchestrator have no way to it, and nor has the
   // general project update (which names the fields it writes and leaves the icon alone).
   route("PUT", "/v1/projects/:id/icon", ["app"], (_r, b, p) => {

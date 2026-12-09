@@ -1166,6 +1166,15 @@ export class Store {
     ).map(toEvent);
   }
 
+  /** The newest `limit` events of the tasks of one chat, oldest first: that chat's own conversation. */
+  chatEvents(chatId: string, limit: number): HubEvent[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM (SELECT * FROM events WHERE task_id IN (SELECT id FROM tasks WHERE chat_id = ?) ORDER BY seq DESC LIMIT ?) ORDER BY seq")
+        .all(chatId, limit) as Row[]
+    ).map(toEvent);
+  }
+
   /** Events that can change a board row, newest last. Text and tool chatter are left out. */
   stateEvents(projectId: string, limit = 50): HubEvent[] {
     return (
@@ -1453,6 +1462,14 @@ export class Store {
         openTask: task ? { id: task.id, brief: task.brief.split("\n")[0].slice(0, 200), running: task.claimedAt !== null, waitingForOwner: !!task.state?.park } : null,
       };
     });
+  }
+
+  /** The chat's newest turn that has not ended (queued or running), if any. */
+  chatOpenTask(chatId: string): Task | null {
+    const r = this.db
+      .prepare(`SELECT * FROM tasks t WHERE chat_id = ? AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends})) ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+      .get(chatId) as Row | undefined;
+    return r ? toTask(r) : null;
   }
 
   /** The project's newest task that has not ended (queued or running), if any. */
