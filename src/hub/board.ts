@@ -1,7 +1,7 @@
 // The board: each project's state worked out from its events, stamped with the hub's clock.
 // Nothing here is typed by an agent; an agent's words only ever appear as "doing" and "last done".
 import { agents, freeChats } from "./sidebar.ts";
-import { CHAT_ENDS, TASK_ENDS as TASK_END_KINDS, type BoardQuestion, type HubEvent, type ProjectState } from "../shared/types.ts";
+import { CHAT_ENDS, PROBLEM_KINDS, TASK_ENDS as TASK_END_KINDS, type BoardProblem, type BoardQuestion, type HubEvent, type ProblemKind, type ProjectState } from "../shared/types.ts";
 import type { Store } from "./db.ts";
 import { statusOf, suggestions } from "./status.ts";
 
@@ -99,6 +99,11 @@ export function derive(events: HubEvent[], openItems: number, runnerOnline: bool
         doing = null;
         set("stopped", e.at);
         break;
+      case "task_capped":
+        endReason = String(e.data.reason ?? "") || null;
+        doing = null;
+        set("capped", e.at);
+        break;
       default:
         break;
     }
@@ -176,6 +181,9 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       stale: Date.parse(i.createdAt) < staleBefore,
     }));
 
+  // Problems agents reported in the last PROBLEMS_SHOWN_HOURS, newest first: information for him, never a question.
+  const problems = recentProblems(store, now);
+
   const doneIn = store.db.prepare(
     `SELECT 1 FROM events e JOIN tasks t ON t.id = e.task_id
      WHERE t.goal_id = ? AND t.project_id = ? AND e.kind = 'task_done' LIMIT 1`,
@@ -215,6 +223,33 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
     /** Free-standing chats that are not over (chats of no project). */
     chats: freeChats(store).filter((a) => !CHAT_ENDS.includes(a.chatState)),
     questions,
+    problems,
     goals,
   };
+}
+
+/** How far back the board lists problems agents reported, and how many at most. */
+export const PROBLEMS_SHOWN_HOURS = 24;
+export const MAX_BOARD_PROBLEMS = 20;
+
+/** Problems agents reported recently (report_problem), newest first. */
+export function recentProblems(store: Store, now = Date.now()): BoardProblem[] {
+  const since = new Date(now - PROBLEMS_SHOWN_HOURS * 3_600_000).toISOString();
+  const rows = store.db
+    .prepare("SELECT seq, at, project_id, task_id, data FROM events WHERE kind = 'agent_problem' AND at >= ? ORDER BY seq DESC LIMIT ?")
+    .all(since, MAX_BOARD_PROBLEMS) as Record<string, unknown>[];
+  return rows.map((r) => {
+    const d = JSON.parse(String(r.data)) as Record<string, unknown>;
+    const projectId = String(r.project_id);
+    return {
+      seq: Number(r.seq),
+      at: String(r.at),
+      projectId,
+      project: store.project(projectId)?.name ?? null,
+      taskId: r.task_id == null ? null : String(r.task_id),
+      role: d.role === "verifier" ? "verifier" : "worker",
+      kind: (PROBLEM_KINDS as readonly string[]).includes(String(d.kind)) ? (d.kind as ProblemKind) : "other",
+      text: String(d.text ?? ""),
+    };
+  });
 }

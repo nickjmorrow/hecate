@@ -126,7 +126,7 @@ enum PageTone {
     static func of(_ state: ProjectState) -> PageTone {
         switch state {
         case .working, .checking: .working
-        case .waiting, .stuck: .waiting
+        case .waiting, .stuck, .capped: .waiting
         case .done: .done
         case .failed: .failed
         case .idle, .queued, .paused, .stopped: .neutral

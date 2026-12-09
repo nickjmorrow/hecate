@@ -97,6 +97,7 @@ enum ScheduleText {
         case "done": return Result(tone: .passed, label: "Last passed", detail: detail)
         case "failed": return Result(tone: .failed, label: "Last failed", detail: detail)
         case "blocked": return Result(tone: .waiting, label: "Last blocked", detail: detail)
+        case "capped": return Result(tone: .waiting, label: "Last hit a limit", detail: detail)
         case "stopped": return Result(tone: .quiet, label: "Last stopped", detail: detail)
         case "running": return Result(tone: .working, label: "Running", detail: note)
         default: return Result(tone: .quiet, label: "Queued", detail: note)

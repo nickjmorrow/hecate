@@ -95,7 +95,7 @@ enum LookA {
     static func color(_ state: ProjectState) -> ThemeExtra {
         switch state {
         case .working, .checking: working
-        case .waiting, .stuck: waiting
+        case .waiting, .stuck, .capped: waiting
         case .done: done
         case .failed: failed
         case .idle, .queued, .paused, .stopped: stopped

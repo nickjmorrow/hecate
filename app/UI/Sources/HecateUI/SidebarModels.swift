@@ -17,6 +17,25 @@ public struct BoardQuestion: Codable, Equatable, Identifiable, Sendable {
     public var stale: Bool
 }
 
+/// A problem an agent reported (its report_problem tool), as the board lists it for a day: information, never a
+/// question, and nothing waits on it.
+public struct BoardProblem: Codable, Equatable, Identifiable, Sendable {
+    public var seq: Int
+    public var at: Date
+    public var projectId: String
+    public var project: String
+    public var taskId: String?
+    /// "worker" or "verifier".
+    public var role: String
+    /// environment, tool, permissions, brief or other.
+    public var kind: String
+    public var text: String
+    public var id: Int { seq }
+
+    /// "Kiln · environment · reviewer".
+    public var heading: String { [project, kind, role == "verifier" ? "reviewer" : "agent"].joined(separator: " · ") }
+}
+
 /// How much of its context window a chat's latest turn used, as the runner last reported it.
 public struct ChatContext: Codable, Equatable, Sendable {
     public var usedTokens: Int

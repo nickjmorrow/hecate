@@ -19,6 +19,8 @@ enum PhoneChatLine {
             return said.map { "Queued · \($0)" } ?? "Queued"
         case .stuck:
             return "Stuck: \(p.endReason ?? said ?? "no progress")"
+        case .capped:
+            return "Hit a limit: \(p.endReason ?? "it stopped at one of its limits")"
         case .paused:
             return said.map { "Paused · \($0)" } ?? "Paused"
         case .waiting:
@@ -108,7 +110,7 @@ extension HubStore {
         static func color(_ state: ProjectState) -> ThemeExtra {
             switch state {
             case .working, .checking: working
-            case .waiting, .stuck: waiting
+            case .waiting, .stuck, .capped: waiting
             case .done: done
             case .failed: failed
             case .idle, .queued, .paused, .stopped: muted
@@ -492,7 +494,7 @@ extension HubStore {
             let open = taskOpen(p)
             var stop: (() -> Void)?
             if open, let task = p.taskId, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
-            let detail: ProjectState? = [.failed, .stuck, .stopped, .queued].contains(p.state) ? p.state : nil
+            let detail: ProjectState? = [.failed, .stuck, .stopped, .capped, .queued].contains(p.state) ? p.state : nil
             return PhoneChatScroll(trailingKey: "\(items.count)-\(p.state.rawValue)", empty: items.isEmpty,
                                    emptyTitle: "No conversation yet", emptyMessage: "Type below to give \(p.name) a task.") {
                 if let suggestion = p.suggestion {
@@ -561,7 +563,7 @@ extension HubStore {
             case let .note(id, title, detail, kind):
                 VStack(alignment: .leading, spacing: 4) {
                     PhoneToolRow(symbol: Self.noteSymbol(kind), title: title, detail: detail)
-                    if kind == "task_done" || kind == "task_failed", let task = feed.event(id)?.taskId { openResult(task) }
+                    if kind == "task_done" || kind == "task_failed" || kind == "task_capped", let task = feed.event(id)?.taskId { openResult(task) }
                     if let landing = feed.event(id).flatMap(Transcript.landingId) { LandingLink(landingId: landing, selected: $openLanding).padding(.leading, 10) }
                 }
             }

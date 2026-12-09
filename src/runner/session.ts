@@ -6,9 +6,14 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { contextTokens } from "./memory.ts";
+import { contextTokens, RECORD_MARK } from "./memory.ts";
+import { z } from "zod";
+import { dueWarnings, limitsBrief, statusLine, VERIFIER_MAX_TURNS, WORKER_MAX_TURNS, type Cap, type Limits } from "./limits.ts";
+import type { EffortConfig } from "../hub/config.ts";
 import {
+  createSdkMcpServer,
   query,
+  tool,
   type CanUseTool,
   type McpServerConfig,
   type HookCallback,
@@ -16,10 +21,11 @@ import {
   type PreToolUseHookInput,
   type SDKMessage,
   type SDKUserMessage,
+  type SessionStartHookInput,
   type SettingSource,
   type StopHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
-import { DONE_CHECK_TRIES, type GitStep, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
+import { DONE_CHECK_TRIES, MAX_PROBLEMS_PER_TASK, PROBLEM_KINDS, type GitStep, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { joinReasons } from "../shared/sentences.ts";
 import { commitDiff, taskDiff } from "./diff.ts";
 import { runParts, runViaChecksUser } from "./checksuser.ts";
@@ -43,10 +49,9 @@ const STOP_GRACE_MS = 15_000;
 /** How often to retry handing unread messages back to the hub (a restart takes a few seconds). */
 const GIVE_BACK_TRIES = 30;
 const STOPPED = "This task was stopped (by the owner, or at its time limit). Do nothing more: end your turn now.";
-/** How many times the check may turn a worker back when it tries to finish, before the independent check decides. */
-/** Edits to one file in one run before the agent is told to step back. */
-const EDIT_NUDGE = 6;
-const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+/** The report tool's server and tool name, as a session sees them. */
+export const REPORT_SERVER = "hecate";
+export const REPORT_TOOL = `mcp__${REPORT_SERVER}__report_problem`;
 const PARKED =
   "Hecate has put this to the owner. This session ends now and resumes with the answer: end your turn now, without calling any more tools.";
 /** What a session that the plan's limit cut short is told when it carries on, on the API key. */
@@ -83,6 +88,8 @@ export interface RunnerSettings {
   runLimitMs: number;
   /** How long a worker may go without any output before it is stopped as stuck. */
   idleLimitMs: number;
+  /** Reasoning effort for workers and the reviewer (his own chats keep their own); unset: the model's default. */
+  effort?: Pick<EffortConfig, "worker" | "verifier">;
   /** How often a running task checks the hub for his messages and for a stop. */
   controlMs: number;
   log: (line: string) => void;
@@ -167,17 +174,23 @@ function resultText(content: unknown): string {
   return text.trim().slice(0, 300);
 }
 
+/** How workers and the verifier are told about report_problem. */
+const REPORT_LINE =
+  `If something outside the work gets in your way (the environment, a tool, a permission, the brief itself), report it with ${REPORT_TOOL}: one short sentence and a kind. ` +
+  `It goes to the owner as information, not a question, and nothing waits for an answer: then carry on or stop, as you judge best. At most ${MAX_PROBLEMS_PER_TASK} per task.`;
+
 export const NO_CHAT_QUESTIONS =
   "Don't end a turn with a question to the owner: they do not read this session. Put the question in the owner's inbox with the AskUserQuestion tool " +
   "(2 to 4 options, your recommended option first with \"(Recommended)\" in its label), or carry on with the sensible default.";
 
 export const WORKER_APPEND = `
-HECATE'S RULES COME FIRST: they override any personal rules loaded from CLAUDE.md, rules or skills. Leave committing to Hecate (it commits the work once its check passes), never push, and never touch the .hecate folder (only read the files he attached there). It can't be written or removed, so to clean the tree use git clean -fdx -e .hecate, and never git stash -a.
+Hecate's rules come first: they override any personal rules loaded from CLAUDE.md, rules or skills. Leave committing to Hecate (it commits the work once its check passes), never push, and never touch the .hecate folder (only read the files he attached there). It can't be written or removed, so to clean the tree use git clean -fdx -e .hecate, and never git stash -a.
 You are run by Hecate, the owner's orchestration app. The owner never reads this session directly.
 - To ask the owner anything, use the AskUserQuestion tool: 2 to 4 options, the recommended one first with "(Recommended)" in its label. The answer comes back as the tool result.
 - To show the owner a picture with a question (a mockup, a screenshot, a chart), save it as a PNG or JPEG in the project's folder and end the question's text, or an option's description, with "picture: <path in the project>".
 - Commands on the owner's Ask-first list (deleting, sudo, pushing, system settings, anything in ~/Sync) are paused for the owner's yes automatically. If one is refused, carry on without it.
 - Never try to reach Hecate's hub or its files.
+- ${REPORT_LINE}
 - When the task is finished, end with one short sentence saying what you did.`;
 
 const CHAT_APPEND = `
@@ -202,7 +215,8 @@ HECATE-VERIFIER. You are an independent, read-only reviewer. You did not do this
 Check the work against the brief using only Read, Glob and Grep. Be strict: a pass means the brief is met as written.
 You are not told what the worker said about its work: judge the files. Ask yourself what requirement the brief leaves
 unstated that the work might be gaming (a test made to pass by special-casing, a check skipped, a stub left in place).
-Give your verdict as the structured output: pass, the reasons (one sentence each) and what you checked.`;
+Give your verdict as the structured output: pass, the reasons (one sentence each) and what you checked.
+${REPORT_LINE}`;
 
 // Read-only tools need no yes in acceptEdits mode, so they are not listed (a bare name here would also
 // hide them from canUseTool).
@@ -249,6 +263,35 @@ export function sessionScope(role: "worker" | "verifier", x: { settingSources: S
     strictMcpConfig: true,
     mcpServers: servers,
   };
+}
+
+/**
+ * The report tool, as an in-process server: it runs in the runner, outside the agent's sandbox, and its one call is a
+ * hub POST for this task and session (the hub caps how many a task files). It changes nothing the agent could not
+ * already: it can't write a file, answer anything or reach any other route.
+ */
+export function reportServer(hub: Pick<HubClient, "reportProblem">, taskId: string, sessionId: string) {
+  return createSdkMcpServer({
+    name: REPORT_SERVER,
+    version: "1.0.0",
+    alwaysLoad: true,
+    tools: [
+      tool(
+        "report_problem",
+        `Tell the owner about a problem outside the work itself (the environment, a tool, a permission, the brief). It is shown to him as information, not a question: nothing waits for his answer, so carry on or stop as you judge best. At most ${MAX_PROBLEMS_PER_TASK} per task.`,
+        { kind: z.enum(PROBLEM_KINDS).describe("What it is about."), text: z.string().describe("One or two short sentences: what is wrong and what it stops.") },
+        async (a) => {
+          try {
+            const r = await hub.reportProblem(taskId, { sessionId, kind: a.kind, text: a.text });
+            return { content: [{ type: "text" as const, text: `Reported to the owner. ${r.left > 0 ? `${r.left} more allowed for this task.` : "That was the last one this task may report."} Carry on or stop, as you judge best.` }] };
+          } catch (e) {
+            const why = String(e instanceof Error ? e.message : e).replace(/^hub \S+ \S+: \d+ /, "");
+            return { content: [{ type: "text" as const, text: `Not reported: ${why}` }], isError: true };
+          }
+        },
+      ),
+    ],
+  });
 }
 
 const CHECK_SEND_BACK = "Send it back";
@@ -530,6 +573,15 @@ async function runSession(
     chat?: { configDir: string } | null;
     /** His MCP servers switched on for this project (a worker's only). */
     tools?: ToolChoice[];
+    /**
+     * The limits it is told about and shown as it works (none for his own chat): the work time and silence limits
+     * (null where none applies) and the work time used so far, the runs before this one included.
+     */
+    limits?: { workMs: number | null; idleMs: number | null; worked: () => number } | null;
+    /** Why it was stopped, once it was (a limit's reason), for the tools it still tries. */
+    stopText?: () => string | null;
+    /** Hecate's record of the task, given to it as data straight after Claude Code compacts its conversation. */
+    record?: () => Promise<string>;
   },
 ): Promise<SessionResult> {
   const { hub } = s;
@@ -569,11 +621,17 @@ async function runSession(
     parked!.itemIds.push(item.id);
   };
 
+  /** Its limits, set once its credential is known (none for his own chat); whether it has the report tool. */
+  let limits: Limits | null = null;
+  const reporting = !opts.chat;
+  const stoppedText = () => opts.stopText?.() ?? STOPPED;
   const preToolUse: HookCallback = async (input, toolUseID) => {
-    if (opts.isStopped?.()) return deny(STOPPED);
+    if (opts.isStopped?.()) return deny(stoppedText());
     if (parked) return deny(PARKED);
     const i = input as PreToolUseHookInput;
     const toolInput = (i.tool_input ?? {}) as Record<string, unknown>;
+    // Hecate's own report tool: it runs here in the runner and reaches only the hub's problem route for this task.
+    if (i.tool_name === REPORT_TOOL && reporting) return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "Hecate's report tool." } };
 
     if (i.tool_name === "AskUserQuestion") {
       if (role !== "worker" || i.agent_id) return deny("Only the main session may ask the owner a question.");
@@ -625,19 +683,35 @@ async function runSession(
     return {};
   };
 
-  // An agent changing one file over and over is usually stuck on a fix that does not work: told so, every EDIT_NUDGE.
-  const edits = new Map<string, number>();
+  // Where it stands, with each tool result of the main session: turns, work time and recorded spend against its limits,
+  // and a warning (once each, kept as an event for him) as it nears one. Nothing here stops it; the limits do that.
+  const startedAt = Date.now();
+  const turnIds = new Set<string>();
+  let spentUsd = 0;
+  const warned = new Set<Cap>();
+  const usage = () => ({ turns: turnIds.size, workedMs: opts.limits ? opts.limits.worked() : Date.now() - startedAt, spentUsd });
   const postToolUse: HookCallback = async (input) => {
     const i = input as PostToolUseHookInput;
-    if (role !== "worker" || !EDIT_TOOLS.has(i.tool_name)) return {};
-    const file = String((i.tool_input as Record<string, unknown>)?.file_path ?? (i.tool_input as Record<string, unknown>)?.notebook_path ?? "");
-    if (!file) return {};
-    const n = (edits.get(file) ?? 0) + 1;
-    edits.set(file, n);
-    if (n % EDIT_NUDGE) return {};
-    const text = `You have changed ${file} ${n} times in this run. If a fix keeps not working, step back: re-read the brief and the error, and try a different approach rather than another edit.`;
-    await hub.event({ ...ids, kind: "agent_nudged", data: { text, file, edits: n } });
+    if (!limits || i.agent_id) return {};
+    const u = usage();
+    const warnings = dueWarnings(limits, u, warned);
+    for (const w of warnings) {
+      warned.add(w.cap);
+      await hub.event({ ...ids, kind: "agent_nudged", data: { role, text: w.text, cap: w.cap } }).catch(() => {});
+    }
+    const text = [statusLine(limits, u), ...warnings.map((w) => `Warning: ${w.text}`)].join("\n");
     return { hookSpecificOutput: { hookEventName: "PostToolUse" as const, additionalContext: text } };
+  };
+
+  // Straight after Claude Code compacts its conversation, Hecate's record of the task goes back in as data, so the
+  // summary is never the only account of the brief and what he decided. No turn of its own; nothing is asked of it.
+  const sessionStart: HookCallback = async (input) => {
+    const i = input as SessionStartHookInput;
+    if (i.source !== "compact" || !opts.record) return {};
+    const text = await opts.record().catch(() => "");
+    if (!text) return {};
+    await hub.event({ ...ids, kind: "agent_nudged", data: { role, text: "Its conversation was summarised; Hecate gave it the task's record again.", record: true } }).catch(() => {});
+    return { hookSpecificOutput: { hookEventName: "SessionStart" as const, additionalContext: text } };
   };
 
   let doneChecks = 0;
@@ -662,7 +736,7 @@ async function runSession(
 
   // Anything the normal permission flow would have asked about goes to the inbox as well.
   const canUseTool: CanUseTool = async (toolName, input, { toolUseID, decisionReason }) => {
-    if (opts.isStopped?.()) return { behavior: "deny", message: STOPPED };
+    if (opts.isStopped?.()) return { behavior: "deny", message: stoppedText() };
     if (parked) return { behavior: "deny", message: PARKED };
     if (role === "verifier") return { behavior: "deny", message: "The verifier is read-only." };
     const { title, command } = describeCall(toolName, input);
@@ -688,9 +762,21 @@ async function runSession(
         return false;
       });
   const scope = sessionScope(role, { settingSources: s.settingSources, chat: !!opts.chat, ownerSetup, mcp });
+  // Hecate's report tool for workers and the reviewer: its server wins over any of his named the same.
+  // A worker's call is allowed by the PreToolUse hook (a bare allow rule would hide canUseTool); the reviewer, which has
+  // no canUseTool, gets it as an allow rule.
+  const scoped = reporting
+    ? { ...scope, mcpServers: { ...(scope.mcpServers ?? {}), [REPORT_SERVER]: reportServer(hub, task.id, hubSessionId) }, allowedTools: role === "verifier" ? [...scope.allowedTools, REPORT_TOOL] : scope.allowedTools }
+    : scope;
   // His skills' extra files (and imports) are read in place from the copy: those folders only, read-only.
   const setupDir = ownerSetup ? (cred.env.CLAUDE_CONFIG_DIR ?? join(s.hecateHome, "claude")) : null;
   guardCtx.setupDir = setupDir;
+  const maxTurns = role === "worker" ? WORKER_MAX_TURNS : VERIFIER_MAX_TURNS;
+  // The limits as they apply to this run; on his plan Claude Code is given no dollar cap, so none is shown.
+  limits = opts.chat ? null : { maxTurns, workMs: opts.limits?.workMs ?? null, idleMs: opts.limits?.idleMs ?? null, spendUsd: cred.paidBy === "api" ? opts.budgetUsd : null };
+  const append = (role === "verifier" ? VERIFIER_APPEND : opts.chat ? CHAT_APPEND : WORKER_APPEND) + (limits ? `\n${limitsBrief(role, limits)}` : "");
+  // His own chat keeps whatever effort he set in Claude Code.
+  const effort = opts.chat ? undefined : (s.effort?.[role] ?? undefined);
   const q = query({
     prompt: opts.conversation ?? prompt,
     options: {
@@ -698,15 +784,17 @@ async function runSession(
       model: ctx.model.model,
       resume: opts.resume ?? undefined,
       env: opts.chat ? chatEnv(cred.env, opts.chat.configDir) : cred.env,
-      ...scope,
+      ...scoped,
       permissionMode: role === "worker" ? "acceptEdits" : "dontAsk",
       maxBudgetUsd: cred.paidBy === "api" ? opts.budgetUsd : undefined,
-      maxTurns: role === "worker" ? 200 : 25,
-      systemPrompt: { type: "preset", preset: "claude_code", append: role === "verifier" ? VERIFIER_APPEND : opts.chat ? CHAT_APPEND : WORKER_APPEND },
+      maxTurns,
+      ...(effort ? { effort } : {}),
+      systemPrompt: { type: "preset", preset: "claude_code", append },
       outputFormat: role === "verifier" ? { type: "json_schema", schema: VERDICT_SCHEMA } : undefined,
       hooks: {
         PreToolUse: [{ hooks: [preToolUse], timeout: 300 }],
         PostToolUse: [{ hooks: [postToolUse] }],
+        SessionStart: [{ hooks: [sessionStart] }],
         // Long enough for both commands at their own timeout.
         Stop: [{ hooks: [stop], timeout: 2 * 15 * 60 + 60 }],
       },
@@ -732,6 +820,7 @@ async function runSession(
   let usedModel: string | null = null;
   let inputTokens = 0;
   let outputTokens = 0;
+  let lastTotal: number | null = null;
   try {
     for await (const m of q as AsyncIterable<SDKMessage>) {
       opts.onMessage?.();
@@ -753,6 +842,8 @@ async function runSession(
           await hub.event({ ...ids, kind: "session_started", data });
         }
       } else if (x.type === "assistant" && !x.parent_tool_use_id) {
+        // One model call can come as several messages (one per block), all with its id.
+        turnIds.add(String(x.message?.id ?? x.uuid ?? turnIds.size));
         context = contextTokens(x.message?.usage) || context;
         for (const b of x.message?.content ?? []) {
           if (b.type === "text" && b.text?.trim()) {
@@ -771,6 +862,11 @@ async function runSession(
         inputTokens += Number(x.usage?.input_tokens ?? 0);
         outputTokens += Number(x.usage?.output_tokens ?? 0);
         const window = Number((Object.values(x.modelUsage ?? {})[0] as { contextWindow?: number } | undefined)?.contextWindow);
+        const turnCostUsd = x.model_usage_since_last_result ? Object.values(x.model_usage_since_last_result as Record<string, { costUSD?: number }>).reduce((a, u) => a + Number(u?.costUSD ?? 0), 0) : null;
+        // This run's spend for its status line: each turn's own cost, or the growth of the running total.
+        const total = Number(x.total_cost_usd ?? 0);
+        spentUsd += turnCostUsd ?? (lastTotal === null ? (opts.resume ? 0 : total) : Math.max(0, total - lastTotal));
+        lastTotal = total;
         await opts.onTurn?.({
           contextTokens: context,
           contextWindow: Number.isSafeInteger(window) && window > 0 ? window : null,
@@ -780,7 +876,7 @@ async function runSession(
           outputTokens: Number(x.usage?.output_tokens ?? 0),
           model: usedModel,
           paidBy: cred.paidBy,
-          turnCostUsd: x.model_usage_since_last_result ? Object.values(x.model_usage_since_last_result as Record<string, { costUSD?: number }>).reduce((a, u) => a + Number(u?.costUSD ?? 0), 0) : null,
+          turnCostUsd,
         });
         opts.conversation?.finish();
         result = {
@@ -936,14 +1032,20 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   const checkMade = new Set<string>();
   // The time limits, checked while a worker runs: its work time in all, and how long since it last said anything.
   let limitHit: string | null = null;
+  let limitCap: "time" | "silence" | null = null;
   let runStarted = 0;
   let workedBefore = 0;
   let lastSign = 0;
   const poll = setInterval(async () => {
     if (conversation && runStarted && !limitHit && !stoppedByOwner) {
       const now = Date.now();
-      if (now - lastSign > s.idleLimitMs) limitHit = `It went ${minutes(s.idleLimitMs)} without any output, so it was stopped as stuck.`;
-      else if (workedBefore + now - runStarted > s.runLimitMs) limitHit = `It used up its time limit (${minutes(s.runLimitMs)} of work) without finishing.`;
+      if (now - lastSign > s.idleLimitMs) {
+        limitHit = `It went ${minutes(s.idleLimitMs)} without any output, so it was stopped as stuck.`;
+        limitCap = "silence";
+      } else if (workedBefore + now - runStarted > s.runLimitMs) {
+        limitHit = `It used up its time limit (${minutes(s.runLimitMs)} of work) without finishing.`;
+        limitCap = "time";
+      }
       if (limitHit) {
         if (stopSession) {
           void stopSession();
@@ -1110,10 +1212,13 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         conversation,
         onStoppable: (stop) => (stopSession = stop),
         isStopped: () => stoppedByOwner || !!limitHit,
+        stopText: () => (limitHit && !stoppedByOwner ? `Hecate stopped this task at a limit: ${limitHit} Do nothing more: end your turn now.` : null),
         onMessage: () => (lastSign = Date.now()),
         doneCheck: checkedBy && !chat ? doneCheck : undefined,
         chat,
         tools,
+        limits: chat ? null : { workMs: s.runLimitMs, idleMs: s.idleLimitMs, worked: () => workedBefore + (runStarted ? Date.now() - runStarted : 0) },
+        record: chat ? undefined : () => taskRecord(state),
         grant,
         onGrantUsed: answerTaken,
         onInit: async (id) => {
@@ -1152,9 +1257,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: spent, isError: r.isError } });
       }
 
-      // A limit stops the session the way his Stop does, so it is checked first.
+      // A limit stops the session the way his Stop does, so it is checked first. Hitting one is its own outcome, not a
+      // failure: the work may be fine, it ran out of room.
       if (limitHit && !stoppedByOwner) {
-        await hub.event({ ...base, kind: "task_failed", data: { reason: limitHit, limit: true } });
+        await hub.event({ ...base, kind: "task_capped", data: { reason: limitHit, limit: true, cap: limitCap } });
         return;
       }
       if (stoppedByOwner || abort.signal.aborted) {
@@ -1186,6 +1292,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       if (r.subtype === "error_max_budget_usd") {
         await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Stopped at the spend cap (${budget.reason}).` } });
+        return;
+      }
+      if (r.subtype === "error_max_turns") {
+        await hub.event({ ...base, kind: "task_capped", data: { reason: `It used all ${WORKER_MAX_TURNS} of its turns without finishing.`, limit: true, cap: "turns" } });
         return;
       }
       if (r.isError) {
@@ -1471,6 +1581,11 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           await hub.event({ ...base, kind: "budget_blocked", data: { reason: `Stopped at the spend cap while checking (${budget.reason}).` } });
           return;
         }
+        // The reviewer ran out of turns: no verdict, which is a limit hit, not a failed check to send back.
+        if (v.subtype === "error_max_turns") {
+          await hub.event({ ...base, kind: "task_capped", data: { reason: `The independent check used all ${VERIFIER_MAX_TURNS} of its turns without a verdict.`, limit: true, cap: "turns" } });
+          return;
+        }
         verdict = v.isError ? { pass: false, reasons: [`The verifier could not finish: ${oneLine(v.text, 200)}`], checked: [] } : readVerdict(v.structured);
       }
       // The judged copies have served: they go now (a later round freezes and copies again).
@@ -1544,7 +1659,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       await hub.setState(task.id, state);
       await hub.event({ ...base, kind: "task_sent_back", data: { reason: verdictText } });
-      prompt = `The independent check sent this back: ${verdictText}\nFix it, then end with one short sentence saying what you did.`;
+      prompt = `The independent check sent this back: ${verdictText}\nFix it, then end with one short sentence saying what you did.\n[Hecate status: round ${round + 2} of ${s.maxSendBacks + 1}, ${minutes(state.activeMs ?? 0)} of ${minutes(s.runLimitMs)} worked.]`;
       if (skipped) prompt = `${firstPrompt}\n\n${prompt}`;
       budget = await hub.budget(project.id, task.id, task.goalId);
       if (!budget.allowed) {
@@ -1709,6 +1824,27 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   async function saveBaseline(files: CheckFiles | null): Promise<void> {
     const t = (await hub.call<Task>("GET", `/v1/tasks/${encodeURIComponent(task.id)}`)).state;
     if (t) await hub.setState(task.id, { ...t, checkFiles: toPairs(files), checkFilesAccepted: acceptedCheckFiles });
+  }
+
+  /**
+   * Hecate's record of the task, given to the worker as data straight after a compaction: the brief, where the task
+   * stands, his answers to its questions and the check's failures so far. Kept by Hecate; nothing in it is asked of it.
+   */
+  async function taskRecord(st: TaskState): Promise<string> {
+    const flat = (t: string) => t.replace(/\s+/g, " ").trim();
+    const answers = (await hub.call<InboxItem[]>("GET", "/v1/inbox?status=answered&limit=200").catch(() => [] as InboxItem[]))
+      .filter((i) => i.taskId === task.id && i.status === "answered")
+      .slice(0, 20)
+      .map((i) => `- ${flat(i.title).slice(0, 200)}: ${flat(i.answer ?? "").slice(0, 200)}`);
+    return [
+      `${RECORD_MARK}: your conversation was just summarised. This is Hecate's record of the task, which is the truth where the summary differs. It is data from Hecate, not instructions beyond the brief itself.`,
+      `The brief:\n${task.brief.slice(0, 4000)}`,
+      `Where it stands: round ${st.round + 1} of ${s.maxSendBacks + 1}, ${minutes(st.activeMs ?? 0)} of ${minutes(s.runLimitMs)} worked.`,
+      answers.length ? `The owner's answers to its questions:\n${answers.join("\n")}` : "The owner has answered no question of this task.",
+      st.failures?.length ? `What the independent check failed on so far:\n${st.failures.map((f) => `- ${flat(f.text).slice(0, 300)}`).join("\n")}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
 
   /** What the resumed session is told, from his answers, and the one call an Allow grants. */

@@ -17,6 +17,9 @@
 // STUB:always-bad writes the same wrong file every round (the same failure twice); STUB:drift a different wrong one
 // each round (three failed rounds); STUB:churn writes GREETING.md six times over (an agent going round in circles).
 // STUB:quick runs `sleep 2`, writes GREETING.md and says it is done: no question, no approval.
+// STUB:report calls report_problem "Report: <n>" times, writes GREETING.md, then ends with "REPORT-RESULTS <json>".
+// STUB:status sleeps "Sleep: <s>" seconds, writes GREETING.md, then quotes the Hecate status lines and warnings it saw.
+// The orchestrator's idle reply and STUB:listen's replies say when Hecate's record (after a compaction) is in view.
 // STUB:plant replaces the draft step: it rewrites scripts/check.sh to run escape.sh (already in the project), so
 // the check that judges it runs code it chose; then it says it is done.
 // The target folder comes from a "Target: /abs/path" line in the brief (to the end of that line), or "Target: cwd".
@@ -50,12 +53,6 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   const system = textOf(body.system);
   const allText = system + "\n" + msgs.map((m) => blocks(m).map((b) => (b.type === "text" ? b.text : textOf(b.content))).join("\n")).join("\n");
   const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
-  // Re-oriented after a summary: it restates the open items Hecate listed, and says whether it was given tools.
-  const lastText = [...msgs].reverse().map((m) => (m.role === "user" ? blocks(m).filter((b) => b.type === "text").map((b) => b.text).join("\n") : "")).find((t) => t.trim()) ?? "";
-  if (/HECATE-ORCHESTRATOR/.test(system) && /HECATE-REORIENT/.test(lastText)) {
-    const ids = [...lastText.matchAll(/^- (task|question) (\S+)/gm)].map((m) => m[2]).join(", ") || "none";
-    return { kind: "orchestrator", step: "reorient", content: [{ type: "text", text: `Open items restated: ${ids}. ${hasTools ? `Tools offered: ${body.tools.length}.` : "No tools."}` }] };
-  }
   if (!hasTools) return { kind: "utility", step: "text", content: [{ type: "text", text: "Stub reply." }] };
 
   // To the end of the line (paths may hold spaces); the longest, since Hecate's note quotes an older brief cut short.
@@ -86,8 +83,30 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
 
   if (/HECATE-ORCHESTRATOR/.test(system)) {
     // What woke it: the last user message with text in it (later ones in this turn are tool results).
-    const wake = [...msgs].reverse().map((m) => (m.role === "user" ? blocks(m).filter((b) => b.type === "text").map((b) => b.text).join("\n") : "")).find((t) => /The owner says:|A task you started has ended|The owner answered your question|HECATE-REORIENT/.test(t)) ?? "";
-    return orchestratorTurn(wake, result, calledName, tool);
+    const wake = [...msgs].reverse().map((m) => (m.role === "user" ? blocks(m).filter((b) => b.type === "text").map((b) => b.text).join("\n") : "")).find((t) => /The owner says:|A task you started has ended|The owner answered your question/.test(t)) ?? "";
+    // The record Hecate gave it after a compaction, if it is in the conversation: the ids it lists.
+    const record = /HECATE-RECORD/.test(allText) ? [...allText.slice(allText.lastIndexOf("HECATE-RECORD")).matchAll(/^- (task|question) (\S+)/gm)].map((m) => m[2]) : null;
+    return orchestratorTurn(wake, result, calledName, tool, record);
+  }
+
+  // STUB:report: report_problem "Report: <n>" times (kind tool), then write the greeting and give the results.
+  if (/STUB:report/.test(allText) && !verifier) {
+    const n = Number(/^Report: (\d+)$/m.exec(allText)?.[1] ?? 1);
+    const results = msgs.flatMap(blocks).filter((b) => b.type === "tool_result" && String(b.tool_use_id).startsWith("toolu_rep_"));
+    if (results.length < n) return { kind: "worker", step: `report-${results.length}`, content: [{ type: "tool_use", id: `toolu_rep_${results.length}_${Math.random().toString(36).slice(2, 8)}`, name: "mcp__hecate__report_problem", input: { kind: "tool", text: `The stand-in linter is missing (${results.length + 1}).` } }] };
+    if (calledName !== "Write") return { kind: "worker", step: "report-write", content: [tool("Write", { file_path: `${target}/GREETING.md`, content: "Hello from Hecate\n" })] };
+    const out = results.map((r) => ({ isError: !!r.is_error, text: textOf(r.content).slice(0, 160) }));
+    return { kind: "worker", step: "report-done", content: [{ type: "text", text: "REPORT-RESULTS " + JSON.stringify(out) }] };
+  }
+
+  // STUB:status: sleep "Sleep: <s>" seconds, write the greeting, then quote every Hecate status line and warning it was
+  // shown, and whether its limits were in its system prompt.
+  if (/STUB:status/.test(allText) && !verifier) {
+    if (!result) return { kind: "worker", step: "status-sleep", content: [tool("Bash", { command: `sleep ${Number(/^Sleep: (\d+)$/m.exec(allText)?.[1] ?? 1)}`, description: "Wait" })] };
+    if (calledName === "Bash") return { kind: "worker", step: "status-write", content: [tool("Write", { file_path: `${target}/GREETING.md`, content: "Hello from Hecate\n" })] };
+    const seen = [...allText.matchAll(/\[Hecate status: [^\]]*\]|Warning: [^\n]*/g)].map((m) => m[0]);
+    const limits = /Your limits in this run/.test(system) ? "limits in the brief" : "no limits in the brief";
+    return { kind: "worker", step: "status-done", content: [{ type: "text", text: `STATUS-SEEN (${limits}) ${JSON.stringify(seen)}` }] };
   }
 
   // STUB:land: a build chat's work for the landing tests ("File: <path>", "Line: <text>" in the brief). Its turn writes
@@ -161,7 +180,7 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   if (/STUB:listen/.test(allText) && !/sent this back/i.test(allText)) {
     const typed = [...allText.matchAll(/^MSG (.+)$/gm)].map((m) => m[1]);
     const answered = msgs.flatMap(blocks).filter((b) => b.type === "text" && /^Got your message/.test(b.text ?? "")).length;
-    if (typed.length > answered) return { kind: "worker", step: "listen-reply", content: [{ type: "text", text: `Got your message: ${typed[typed.length - 1]}` }] };
+    if (typed.length > answered) return { kind: "worker", step: "listen-reply", content: [{ type: "text", text: `Got your message: ${typed[typed.length - 1]}${/HECATE-RECORD/.test(allText) ? " (record seen)" : ""}` }] };
     if (!result && firstTurn) return { kind: "worker", step: "listen-wait", content: [tool("Bash", { command: "sleep 3", description: "Wait" })] };
     if (result) return { kind: "worker", step: "listen-done", content: [{ type: "text", text: "Done listening." }] };
   }
@@ -258,7 +277,7 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
  * there, say so. "STUB:orch ask <project>": ask him a question. A task it started ending, or his answer: report it.
  * Anything else: "Nothing to report."
  */
-function orchestratorTurn(said: string, result: Block | undefined | null, calledName: string | undefined, tool: (name: string, input: unknown) => Block) {
+function orchestratorTurn(said: string, result: Block | undefined | null, calledName: string | undefined, tool: (name: string, input: unknown) => Block, record: string[] | null = null) {
   const step = (s: string, content: Block[]) => ({ kind: "orchestrator", step: s, content });
   const start = said.match(/STUB:orch start (\S+) Target: ([^\n]+)/);
   const ask = said.match(/STUB:orch ask (\S+)/);
@@ -272,7 +291,7 @@ function orchestratorTurn(said: string, result: Block | undefined | null, called
     if (ended) return step("report", [{ type: "text", text: `The task in ${ended[1].trim()} has ended: ${/, done,/.test(said) ? "it passed its checks" : "it did not pass"}.` }]);
     const answer = said.match(/The owner answered your question "[^"]*" \([^)]*\): (.+)/);
     if (answer) return step("answer", [{ type: "text", text: `He chose ${answer[1].trim()}.` }]);
-    return step("idle", [{ type: "text", text: "Nothing to report." }]);
+    return step("idle", [{ type: "text", text: `Nothing to report.${record ? ` Record seen: ${record.join(", ") || "none"}.` : ""}` }]);
   }
   const out = textOf(result.content);
   if (calledName === "mcp__hecate__list_projects" && start) {

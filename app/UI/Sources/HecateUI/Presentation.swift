@@ -15,6 +15,7 @@ public extension ProjectState {
         case .paused: "Paused"
         case .stuck: "Stuck"
         case .stopped: "Stopped"
+        case .capped: "Hit a limit"
         }
     }
 
@@ -30,6 +31,7 @@ public extension ProjectState {
         case .paused: "pause.circle"
         case .stuck: "exclamationmark.triangle"
         case .stopped: "stop.circle"
+        case .capped: "gauge.with.needle"
         }
     }
 
@@ -38,7 +40,7 @@ public extension ProjectState {
         case .idle, .queued, .paused, .stopped: .neutral
         case .working: .info
         case .checking: .accent
-        case .waiting, .stuck: .warning
+        case .waiting, .stuck, .capped: .warning
         case .done: .done
         case .failed: .danger
         }
@@ -48,7 +50,7 @@ public extension ProjectState {
     var isLive: Bool { self == .working || self == .waiting || self == .checking }
 
     /// Whether its last task ended without finishing, so it can be run again.
-    var canRetry: Bool { self == .failed || self == .stopped || self == .paused }
+    var canRetry: Bool { self == .failed || self == .stopped || self == .paused || self == .capped }
 }
 
 public enum Money {
@@ -71,7 +73,7 @@ public enum EventText {
     /// passes and finishes in green, failures in red.
     public static func tone(_ e: HubEvent) -> Chip.Tone {
         switch e.kind {
-        case "inbox_opened", "task_sent_back", "budget_blocked", "plan_limited": .warning
+        case "inbox_opened", "task_sent_back", "budget_blocked", "plan_limited", "task_capped", "agent_problem": .warning
         case "inbox_answered", "tool_use", "assistant_text", "session_started": .info
         case "verdict": e.data["result"]?.string == "pass" ? .done : .danger
         case "task_done", "ship_done", "landed": .done
@@ -143,10 +145,21 @@ public enum EventText {
         case "task_result": return (d["status"]?.string == "passed" ? "Result: passed" : "Result: failed", d["summary"]?.string)
         case "check_files_changed": return ("Changed the check's own files", d["text"]?.string)
         case "task_waiting": return ("Waiting for you", "The agent's run ended; your answer picks it up where it was.")
-        case "agent_nudged": return ("Told to step back", d["text"]?.string)
         case "task_interrupted": return ("Interrupted", "Hecate restarted mid-task; the agent picks it up where it was.")
         case "message_unsent": return ("Not sent", "The task stopped before the agent read this. It is back in the message box.")
-        default: return (e.kind, nil)
+        default: return limitLine(e) ?? (e.kind, nil)
+        }
+    }
+
+    /// An agent's limits and what it reported: a stop at a limit, a warning near one, the task's record given back
+    /// after its conversation was summarised, and a problem it reported (information, not a question).
+    private static func limitLine(_ e: HubEvent) -> (title: String, detail: String?)? {
+        let d = e.data
+        switch e.kind {
+        case "task_capped": return ("Hit a limit", d["reason"]?.string)
+        case "agent_problem": return ("Reported a problem", [d["kind"]?.string, d["text"]?.string].compactMap(\.self).joined(separator: ": "))
+        case "agent_nudged": return (d["record"] == .bool(true) ? "Given the record" : "Warned about a limit", d["text"]?.string)
+        default: return nil
         }
     }
 }

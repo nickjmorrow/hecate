@@ -11,6 +11,7 @@ export type ProjectState =
   | "failed" // the last task ended in an error or was sent back too often
   | "paused" // a spend cap stopped the task
   | "stopped" // he stopped the last task
+  | "capped" // the last task hit one of its limits (work time, silence, turns) before it finished
   | "stuck"; // the board says a session is live but the runner has gone quiet
 
 export const EVENT_KINDS = [
@@ -47,6 +48,10 @@ export const EVENT_KINDS = [
   "land_waiting",
   "landed",
   "land_stopped",
+  // A task's agent hit one of its limits (work time, silence, turns): an end of its own, not a failure.
+  "task_capped",
+  // A worker or the verifier reported a problem (report_problem): information for him, never a question.
+  "agent_problem",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -54,7 +59,27 @@ export type EventKind = (typeof EVENT_KINDS)[number];
 /** Times a worker is turned back when it tries to finish with the check failing. */
 export const DONE_CHECK_TRIES = 2;
 
-export const TASK_ENDS: readonly EventKind[] = ["task_done", "task_failed", "budget_blocked", "task_stopped"];
+export const TASK_ENDS: readonly EventKind[] = ["task_done", "task_failed", "budget_blocked", "task_stopped", "task_capped"];
+
+/** What an agent's reported problem is about (report_problem). */
+export const PROBLEM_KINDS = ["environment", "tool", "permissions", "brief", "other"] as const;
+export type ProblemKind = (typeof PROBLEM_KINDS)[number];
+/** Problems one task's agents may report in all; the hub refuses the rest. */
+export const MAX_PROBLEMS_PER_TASK = 5;
+/** The longest a reported problem's text may be (longer is cut). */
+export const PROBLEM_TEXT_MAX = 600;
+
+/** A problem an agent reported, as the board lists it: information, not a question. */
+export interface BoardProblem {
+  seq: number;
+  at: string;
+  projectId: string;
+  project: string | null;
+  taskId: string | null;
+  role: "worker" | "verifier";
+  kind: ProblemKind;
+  text: string;
+}
 
 export interface HubEvent {
   seq: number;
@@ -459,7 +484,7 @@ export interface Schedule {
   lastTaskId: string | null;
   /** Why the last time it came round did not start a task ("skipped: ..."), else null. */
   lastNote: string | null;
-  lastRun: { taskId: string; state: "queued" | "running" | "done" | "failed" | "blocked" | "stopped"; finishedAt: string | null } | null;
+  lastRun: { taskId: string; state: "queued" | "running" | "done" | "failed" | "blocked" | "stopped" | "capped"; finishedAt: string | null } | null;
   createdAt: string;
   updatedAt: string;
 }

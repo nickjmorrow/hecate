@@ -126,7 +126,7 @@ export function nextRun(s: Timing, after: number, tz: string = systemZone(), anc
 
 // ---- Rows ----
 
-const END_STATE = { task_done: "done", task_failed: "failed", budget_blocked: "blocked", task_stopped: "stopped" } as const;
+const END_STATE = { task_done: "done", task_failed: "failed", budget_blocked: "blocked", task_stopped: "stopped", task_capped: "capped" } as const;
 
 const toSchedule = (store: Store, r: Row): Schedule => {
   const project = store.project(String(r.project_id));

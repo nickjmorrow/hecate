@@ -328,17 +328,26 @@ async function answerUntilEnd(t: Awaited<ReturnType<typeof setup>>, name: string
   return until(async () => {
     for (const i of (await t.h.app("GET", "/v1/inbox")).body) if (i.projectId === name) await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: i.kind === "approval" ? "Deny" : i.defaultLabel });
     const r = await t.row();
-    return ["done", "failed", "stopped", "paused"].includes(r.state) ? r : null;
+    return ["done", "failed", "stopped", "paused", "capped"].includes(r.state) ? r : null;
   }, 200_000);
 }
 
-test("an agent that goes quiet is stopped as stuck, and one past its work-time limit is stopped too", { timeout: 240_000 }, async () => {
+test("an agent that goes quiet, or past its work-time limit, is stopped and recorded as capped, not failed", { timeout: 240_000 }, async () => {
   const quiet = await setup("quiet", {}, { idleLimitMs: 1000 });
   try {
     await quiet.h.app("POST", "/v1/projects/quiet/tasks", { brief: `Listen. STUB:listen Target: ${quiet.dir}` });
     const row = await answerUntilEnd(quiet, "quiet");
-    assert.equal(row.state, "failed");
+    assert.equal(row.state, "capped");
     assert.match(row.endReason, /without any output, so it was stopped as stuck/);
+    const events = (await quiet.h.app("GET", "/v1/projects/quiet/events")).body;
+    const capped = events.find((e: any) => e.kind === "task_capped");
+    assert.equal(capped.data.cap, "silence");
+    assert.ok(!events.some((e: any) => e.kind === "task_failed"), "a limit is not a failure");
+    // The result page and the stage graph say so plainly.
+    const result = (await quiet.h.app("GET", `/v1/tasks/${capped.taskId}/result`)).body;
+    assert.equal(result.task.state, "capped");
+    const graph = (await quiet.h.app("GET", "/v1/graph")).body;
+    assert.ok(JSON.stringify(graph).includes("without any output"), "the stage graph names the limit");
   } finally {
     await quiet.stop();
   }
@@ -346,10 +355,59 @@ test("an agent that goes quiet is stopped as stuck, and one past its work-time l
   try {
     await slow.h.app("POST", "/v1/projects/slow/tasks", { brief: `Listen. STUB:listen Target: ${slow.dir}` });
     const row = await answerUntilEnd(slow, "slow");
-    assert.equal(row.state, "failed");
+    assert.equal(row.state, "capped");
     assert.match(row.endReason, /used up its time limit/);
+    const events = (await slow.h.app("GET", "/v1/projects/slow/events")).body;
+    assert.equal(events.find((e: any) => e.kind === "task_capped").data.cap, "time");
   } finally {
     await slow.stop();
+  }
+});
+
+test("an agent sees its limits in its brief and a status line with its tool results, and is warned near the work-time limit", { timeout: 180_000 }, async () => {
+  // 12 s of work in all; the stand-in sleeps 10 s (past 80%), then writes the greeting and quotes what it was shown.
+  const t = await setup("meter", {}, { runLimitMs: 12_000 });
+  try {
+    await t.h.app("POST", "/v1/projects/meter/tasks", { brief: `Write a greeting file. STUB:status\nSleep: 10\nTarget: ${t.dir}` });
+    const row = await answerUntilEnd(t, "meter");
+    assert.equal(row.state, "done", row.endReason ?? "");
+    const events = (await t.h.app("GET", "/v1/projects/meter/events")).body;
+    const said = events.find((e: any) => e.kind === "assistant_text" && /^STATUS-SEEN/.test(e.data.text)).data.text as string;
+    assert.match(said, /\(limits in the brief\)/);
+    const seen: string[] = JSON.parse(said.slice(said.indexOf("[")));
+    assert.ok(seen.some((l) => /^\[Hecate status: turn \d+ of 200, \d+ (s|min) of 12 s worked, \$\d+\.\d\d (of \$\d+\.\d\d )?spent/.test(l)), seen.join(" | "));
+    assert.ok(seen.some((l) => /^Warning: You have worked \d+ s of your 12 s\. At 12 s Hecate stops this task/.test(l)), seen.join(" | "));
+    // The warning is kept for him too, once.
+    const warnings = events.filter((e: any) => e.kind === "agent_nudged" && e.data.cap === "time");
+    assert.equal(warnings.length, 1);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("report_problem files a problem as information on the board, the agent carries on, and the hub stops it at the task's cap", { timeout: 180_000 }, async () => {
+  const t = await setup("report");
+  try {
+    await t.h.app("POST", "/v1/projects/report/tasks", { brief: `Write a greeting file. STUB:report\nReport: 7\nTarget: ${t.dir}` });
+    const row = await answerUntilEnd(t, "report");
+    assert.equal(row.state, "done", "it carried on after reporting");
+    const events = (await t.h.app("GET", "/v1/projects/report/events")).body;
+    const filed = events.filter((e: any) => e.kind === "agent_problem");
+    assert.equal(filed.length, 5, "five filed, the cap");
+    assert.deepEqual([filed[0].data.kind, filed[0].data.role], ["tool", "worker"]);
+    assert.match(filed[0].data.text, /stand-in linter is missing \(1\)/);
+    const said = events.find((e: any) => e.kind === "assistant_text" && /^REPORT-RESULTS/.test(e.data.text)).data.text as string;
+    const results: { isError: boolean; text: string }[] = JSON.parse(said.slice("REPORT-RESULTS ".length));
+    assert.deepEqual(results.map((r) => r.isError), [false, false, false, false, false, true, true]);
+    assert.match(results[4].text, /That was the last one/);
+    assert.match(results[5].text, /Not reported: .*already reported 5 problems/);
+    // On the board as information: no inbox item, no question, nothing waiting on him.
+    const board = (await t.h.app("GET", "/v1/board")).body;
+    assert.equal(board.problems.filter((p: any) => p.projectId === "report").length, 5);
+    assert.equal(board.problems[0].project, "Demo report");
+    assert.equal((await t.h.app("GET", "/v1/inbox?status=all")).body.filter((i: any) => i.projectId === "report" && /linter/.test(i.title)).length, 0);
+  } finally {
+    await t.stop();
   }
 });
 
@@ -383,14 +441,41 @@ test("the same failure after a fix stops the task; three different failures ask 
   }
 });
 
-test("an agent that keeps changing one file is told to step back", { timeout: 180_000 }, async () => {
+test("an agent that changes one file over and over is left to its own judgement: no step-back nudge", { timeout: 180_000 }, async () => {
   const t = await setup("churn");
   try {
     await t.h.app("POST", "/v1/projects/churn/tasks", { brief: `Write a greeting file. STUB:churn Target: ${t.dir}` });
     await answerUntilEnd(t, "churn");
-    const nudges = (await t.h.app("GET", "/v1/projects/churn/events")).body.filter((e: any) => e.kind === "agent_nudged");
-    assert.equal(nudges.length, 1);
-    assert.match(nudges[0].data.text, /changed .*GREETING\.md 6 times/);
+    const events = (await t.h.app("GET", "/v1/projects/churn/events")).body;
+    assert.ok(events.filter((e: any) => e.kind === "tool_use" && /GREETING/.test(e.data.summary)).length >= 6, "it did write the file six times");
+    assert.deepEqual(events.filter((e: any) => e.kind === "agent_nudged").map((e: any) => e.data.text), []);
+    assert.ok(!fake.log.prompts.concat(JSON.stringify(events)).some((p) => /step back/.test(p)));
+  } finally {
+    await t.stop();
+  }
+});
+
+test("after Claude Code compacts a worker's conversation, Hecate gives it the task's record as data", { timeout: 180_000 }, async () => {
+  const t = await setup("recall");
+  try {
+    await t.h.app("POST", "/v1/projects/recall/tasks", { brief: `Listen. STUB:listen Target: ${t.dir}` });
+    const events = async () => (await t.h.app("GET", "/v1/projects/recall/events")).body as any[];
+    await until(async () => (await events()).some((e) => e.kind === "tool_use"), 60_000);
+    // He compacts it (as /compact in Claude Code): straight after, the SessionStart hook gives it Hecate's record.
+    await t.h.app("POST", "/v1/projects/recall/messages", { text: "/compact" });
+    const given = await until(async () => (await events()).find((e) => e.kind === "agent_nudged" && e.data.record === true), 60_000);
+    assert.match(given.data.text, /summarised; Hecate gave it the task's record/);
+    await answerUntilEnd(t, "recall");
+    // The record is now part of the session's own conversation (what every later request sends), after the summary.
+    const sid = (await events()).find((e) => e.kind === "session_started").data.sdkSessionId;
+    const { readdirSync } = await import("node:fs");
+    const files = (readdirSync(join(scratch, "claude-recall", "projects"), { recursive: true }) as string[]).filter((f) => f.endsWith(`${sid}.jsonl`));
+    const transcript = files.map((f) => readFileSync(join(scratch, "claude-recall", "projects", f), "utf8")).join("\n");
+    const at = transcript.indexOf("HECATE-RECORD");
+    assert.ok(at > 0, "the record is in the transcript");
+    assert.ok(transcript.lastIndexOf("compact_boundary", at) > 0, "after the compaction");
+    assert.match(transcript.slice(at, at + 3000), /The brief:\\nListen\. STUB:listen/);
+    assert.match(transcript.slice(at, at + 3000), /Where it stands: round 1 of 3/);
   } finally {
     await t.stop();
   }
@@ -879,7 +964,7 @@ test("a fixed-form brief: its acceptance command and owned paths are checked, an
   }
 });
 
-test("the orchestrator's memory: past its threshold it is summarised and re-oriented from the hub's record, and started afresh from a handoff note instead of the second summary in a row", { timeout: 240_000 }, async () => {
+test("the orchestrator's memory: past its threshold it is summarised and given the hub's record as data (no restate turn), and started afresh from a handoff note instead of the second summary in a row", { timeout: 240_000 }, async () => {
   // Each stand-in request reports 1,200 tokens of context, so every turn is past a 1,000-token threshold.
   const t = await setup("mem", {}, { orchestratorMemory: { compactAtTokens: 1000, autoCompactWindow: 100_000, freshStartAfter: 2, instructions: "Keep every id." } });
   try {
@@ -887,26 +972,28 @@ test("the orchestrator's memory: past its threshold it is summarised and re-orie
     const steps = () => (t.h.store.db.prepare("SELECT text, detail FROM steps ORDER BY n").all() as { text: string; detail: string | null }[]);
     const replies = async () => (await t.h.app("GET", "/v1/chat")).body.filter((m: any) => m.from === "orchestrator");
 
-    // 1. It asks him something (an open item in the record), then its conversation is summarised and re-oriented.
+    // 1. It asks him something (an open item in the record), then its conversation is summarised and given the record.
     await t.h.app("POST", "/v1/chat", { text: "Ask me something. STUB:orch ask mem" });
     await until(async () => (await replies()).length >= 1, 60_000);
     const question = (await t.h.app("GET", "/v1/inbox")).body.find((i: any) => i.projectId === "mem");
     assert.ok(question, "its question is open");
-    const reoriented = await until(async () => steps().find((x) => x.text.startsWith("Re-read the record")), 60_000);
-    assert.ok(steps().some((x) => x.text === "Summarised its conversation"));
+    const summarised = await until(async () => steps().find((x) => x.text.startsWith("Summarised its conversation and gave it the record")), 60_000);
     assert.equal(kv("compactions"), "1");
-    // The stand-in's summary names nothing, so the open question is found missing from it, and restated.
-    assert.match(reoriented.text, /dropped 1/);
-    assert.match(reoriented.detail ?? "", new RegExp(`Open items restated: ${question.id}`));
-    // The re-orient turn has no tools: it can't start, stop or ask anything.
-    assert.match(reoriented.detail ?? "", /No tools\./);
+    // The stand-in's summary names nothing, so the open question is found missing from it.
+    assert.match(summarised.text, /dropped 1/);
+    assert.match(summarised.detail ?? "", new RegExp(`question ${question.id}`));
+    // No restate turn: no step for one, and the stand-in was never asked to restate anything.
+    assert.ok(!steps().some((x) => /Re-read the record/.test(x.text)));
+    assert.ok(!fake.log.requests.some((r) => r.step === "reorient"));
     const firstSession = kv("sdk_session_id");
     assert.ok(firstSession);
-    // His reply is the only thing he was sent: the re-orient turn is a step, not a message.
     assert.equal((await replies()).length, 1);
 
-    // 2. The next turn would be the second summary in a row: it is let go, with a handoff note from the record.
+    // 2. Its next turn reads the record Hecate gave it, in the resumed session; that turn would be the second summary in
+    // a row, so it is let go, with a handoff note from the record.
     await t.h.app("POST", "/v1/chat", { text: "Anything new?" });
+    const next = await until(async () => (await replies())[1], 60_000);
+    assert.match(next.text, new RegExp(`Record seen: ${question.id}`));
     await until(async () => steps().find((x) => x.text === "Started afresh from a handoff note"), 60_000);
     assert.equal(kv("compactions"), "0");
     assert.match(kv("handoff") ?? "", new RegExp(`question ${question.id}`));

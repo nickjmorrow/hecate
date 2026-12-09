@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
-import { DEFAULTS, expand, home, loadConfig, orchestratorToken, runnerToken, type Config } from "../hub/config.ts";
+import { DEFAULTS, EFFORT_DEFAULTS, expand, home, loadConfig, orchestratorToken, runnerToken, type Config, type EffortConfig } from "../hub/config.ts";
 import type { MemorySettings } from "./memory.ts";
 import { startFakeModel } from "../stub/fake-model.ts";
 import { HubClient } from "./hub-client.ts";
@@ -75,6 +75,11 @@ export interface StartRunner {
   orchestrator?: { token: string };
   /** When the orchestrator's conversation is summarised or started afresh (default: the config's defaults). */
   orchestratorMemory?: MemorySettings;
+  /** Reasoning effort per role (default: the config's defaults). */
+  effort?: EffortConfig;
+  /** The caps the orchestrator's prompt states (the hub enforces them; default: the config's defaults). */
+  perTaskCapUsd?: number;
+  orchestratorTurnCapUsd?: number;
   log?: (s: string) => void;
   /** Called once the hub has taken this runner's start (the supervisor's sign that it came up). */
   onReady?: () => void;
@@ -134,6 +139,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
     clonesDir: o.clonesDir ?? expand(DEFAULTS.clonesDir),
     runLimitMs: o.runLimitMs ?? 60 * 60_000,
     idleLimitMs: o.idleLimitMs ?? 20 * 60_000,
+    effort: o.effort ?? EFFORT_DEFAULTS,
     controlMs: o.pollMs ?? 1000,
     log,
   };
@@ -248,12 +254,19 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
 
   // The orchestrator: one turn at a time, when he writes or something it started ends.
   const orchestrator = o.orchestrator;
+  // The limits its prompt states, as this runner applies them.
+  const orchLimits = {
+    turnCapUsd: o.orchestratorTurnCapUsd ?? DEFAULTS.orchestratorTurnCapUsd,
+    taskCapUsd: o.perTaskCapUsd ?? DEFAULTS.perTaskCapUsd,
+    taskMinutes: Math.round(settings.runLimitMs / 60_000),
+    maxRounds: o.maxRounds ?? DEFAULTS.maxRounds,
+  };
   const orchAbort = new AbortController();
   let orchBusy: Promise<unknown> | null = null;
   const orchPoll = orchestrator
     ? setInterval(() => {
         if (stopped || draining || orchBusy || !ready) return;
-        orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), classifiers, billing, home: orchestratorHome(home()), memory: o.orchestratorMemory ?? memorySettings(DEFAULTS), log }, orchAbort)
+        orchBusy = orchestratorTick({ hub, tools: new HubClient(o.hubUrl, orchestrator.token), classifiers, billing, home: orchestratorHome(home()), memory: o.orchestratorMemory ?? memorySettings(DEFAULTS), effort: (o.effort ?? EFFORT_DEFAULTS).orchestrator, limits: orchLimits, log }, orchAbort)
           .catch((e) => log(`orchestrator: ${e instanceof Error ? e.message : e}`))
           .finally(() => (orchBusy = null));
       }, o.pollMs ?? 1000)
@@ -332,6 +345,9 @@ if (import.meta.main) {
     clonesDir: expand(config.clonesDir),
     orchestrator: { token: orchestratorToken() },
     orchestratorMemory: memorySettings(config),
+    effort: config.effort,
+    perTaskCapUsd: config.perTaskCapUsd,
+    orchestratorTurnCapUsd: config.orchestratorTurnCapUsd,
     // The stand-in model plays scripted sessions: a classifier call would take one of their turns.
     classifiers: stub ? [RULES] : undefined,
     onReady: () => process.send?.({ ready: true }),

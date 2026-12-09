@@ -1788,7 +1788,7 @@ export class Store {
     const data = JSON.parse(String(last.data));
     const result = this.latestResult(String(last.id));
     const outcome =
-      last.kind === "task_done" ? `done: ${data.summary ?? ""}` : last.kind === "task_stopped" ? "stopped by the owner" : last.kind === "budget_blocked" ? `stopped at a spend cap: ${data.reason ?? ""}` : `failed: ${data.reason ?? ""}`;
+      last.kind === "task_done" ? `done: ${data.summary ?? ""}` : last.kind === "task_stopped" ? "stopped by the owner" : last.kind === "budget_blocked" ? `stopped at a spend cap: ${data.reason ?? ""}` : last.kind === "task_capped" ? `stopped at a limit: ${data.reason ?? ""}` : `failed: ${data.reason ?? ""}`;
     // One line per fact: an agent's text can't start a line of its own in the note.
     const flat = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
     const name = (f: string) => (flat(f).length > 120 ? flat(f).slice(0, 119) + "…" : flat(f));
