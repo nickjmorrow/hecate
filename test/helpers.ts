@@ -15,7 +15,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { Store } from "../src/hub/db.ts";
 import { createHub, type HubOptions } from "../src/hub/server.ts";
-import { DEFAULTS, type Config, type Role } from "../src/hub/config.ts";
+import { DEFAULTS, type Auth, type Config, type Role } from "../src/hub/config.ts";
 
 // Tests never read his own Claude Code setup or MCP servers: empty stand-ins, unless a test points at its own.
 const standIn = mkdtempSync(join(tmpdir(), "hecate-claude-"));
@@ -27,12 +27,15 @@ process.on("exit", () => rmSync(standIn, { recursive: true, force: true }));
 export const APP = "app-token-for-tests";
 export const RUNNER = "runner-token-for-tests";
 export const ORCH = "orchestrator-token-for-tests";
+/** Prefix of a project orchestrator's test token: the rest is the project it is limited to. */
+export const SCOPED = "project-orchestrator-token-for-tests:";
 
 export async function startHub(config: Partial<Config> = {}, hubOptions: Omit<Partial<HubOptions>, "store" | "config" | "auth"> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hecate-test-"));
   const store = new Store(join(dir, "hub.sqlite"));
   const cfg = { ...DEFAULTS, ...config };
-  const auth = (t: string | undefined): Role | null => (t === APP ? "app" : t === RUNNER ? "runner" : t === ORCH ? "orchestrator" : null);
+  const auth = (t: string | undefined): Role | Auth | null =>
+    t === APP ? "app" : t === RUNNER ? "runner" : t === ORCH ? "orchestrator" : t?.startsWith(SCOPED) ? { role: "orchestrator", scope: t.slice(SCOPED.length) } : null;
   const hub = createHub({ store, config: cfg, auth, ...hubOptions });
   await new Promise<void>((r) => hub.server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(hub.server.address() as AddressInfo).port}`;
@@ -57,6 +60,8 @@ export async function startHub(config: Partial<Config> = {}, hubOptions: Omit<Pa
     app: (m: string, p: string, b?: unknown) => call(APP, m, p, b),
     runner: (m: string, p: string, b?: unknown) => call(RUNNER, m, p, b),
     orch: (m: string, p: string, b?: unknown) => call(ORCH, m, p, b),
+    /** A project chat's orchestrator: the hub limits this token to the one project. */
+    orchOf: (project: string) => (m: string, p: string, b?: unknown) => call(SCOPED + project, m, p, b),
     anon: (m: string, p: string, b?: unknown) => call(null, m, p, b),
     async stop() {
       await hub.close();

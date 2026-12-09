@@ -169,7 +169,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- The project chat this run is a turn of. Null only where an older hub wrote the task; the next start links it.
   chat_id TEXT REFERENCES chats(id),
   -- A git step the runner takes in a chat's clone before the agent (a catch-up or an Undo): JSON, see GitStep.
-  git_step TEXT CHECK (git_step IS NULL OR json_valid(git_step))
+  git_step TEXT CHECK (git_step IS NULL OR json_valid(git_step)),
+  -- For the orchestrator's tasks: which orchestrator started it ('' the global one, else a project id). It steers the task.
+  orch_scope TEXT NOT NULL DEFAULT ''
 );
 
 -- A project's chats; each task is a turn of one. A chat in place works in his own folder, as every task did before
@@ -316,6 +318,8 @@ CREATE TABLE IF NOT EXISTS inbox (
   image TEXT,
   -- Snoozed: his devices don't list the item until this time (ISO); it stays open for the agent.
   snoozed_until TEXT,
+  -- Which orchestrator asked it ('' the global one, else a project id): its answer wakes that one.
+  asked_scope TEXT NOT NULL DEFAULT '',
   CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
   CHECK (kind != 'approval' OR command IS NOT NULL),
   CHECK (kind = 'harness' OR project_id IS NOT NULL)
@@ -381,8 +385,11 @@ CREATE TABLE IF NOT EXISTS chat (
   at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   sender TEXT NOT NULL CHECK (sender IN ('owner','orchestrator')),
   text TEXT NOT NULL CHECK (length(text) > 0),
-  handled INTEGER NOT NULL DEFAULT 0 CHECK (handled IN (0,1))
+  handled INTEGER NOT NULL DEFAULT 0 CHECK (handled IN (0,1)),
+  -- Whose conversation: '' is the global orchestrator's, a project id is that project's chat.
+  scope TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS chat_scope ON chat(scope);
 
 -- What the orchestrator did with its tools, shown folded in his conversation after the message it came after.
 CREATE TABLE IF NOT EXISTS steps (
@@ -390,9 +397,21 @@ CREATE TABLE IF NOT EXISTS steps (
   at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   after INTEGER NOT NULL,
   text TEXT NOT NULL CHECK (length(text) > 0),
-  detail TEXT
+  detail TEXT,
+  scope TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS steps_after ON steps(after);
+CREATE INDEX IF NOT EXISTS steps_scope ON steps(scope, after);
+
+-- Where a one-line edit spends its time: one row per stage, for a message of his or a task (subject), so a request can be
+-- timed from his message to the result shown. Never read by anything that decides.
+CREATE TABLE IF NOT EXISTS phases (
+  n INTEGER PRIMARY KEY AUTOINCREMENT,
+  subject TEXT NOT NULL,
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
+  at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS phases_by_subject ON phases(subject);
 
 -- The orchestrator's own state: its SDK session, and the last event it has been told about.
 CREATE TABLE IF NOT EXISTS orchestrator (
@@ -908,6 +927,13 @@ export class Store {
       }
     };
     addColumn("tasks", tasks, "git_step", "TEXT CHECK (git_step IS NULL OR json_valid(git_step))");
+    // Which orchestrator started a task or asked a question, and whose conversation a message or step belongs to: ''
+    // is the global orchestrator (every row from before), otherwise a project id (that project's chat). Caps count
+    // across all of them, so only who may steer and which conversation shows it read this.
+    addColumn("tasks", tasks, "orch_scope", "TEXT NOT NULL DEFAULT ''");
+    addColumn("inbox", this.db.prepare("PRAGMA table_info(inbox)").all() as Row[], "asked_scope", "TEXT NOT NULL DEFAULT ''");
+    addColumn("chat", this.db.prepare("PRAGMA table_info(chat)").all() as Row[], "scope", "TEXT NOT NULL DEFAULT ''");
+    addColumn("steps", this.db.prepare("PRAGMA table_info(steps)").all() as Row[], "scope", "TEXT NOT NULL DEFAULT ''");
     const chatCols = this.db.prepare("PRAGMA table_info(chats)").all() as Row[];
     for (const [n, t] of LANDING_COLUMNS) addColumn("chats", chatCols, n, t);
     for (const [n, t] of CONTEXT_COLUMNS) addColumn("chats", chatCols, n, t);
@@ -2011,6 +2037,18 @@ export class Store {
       .prepare("SELECT COUNT(*) AS n FROM inbox WHERE project_id = ? AND status = 'open' AND (snoozed_until IS NULL OR snoozed_until <= ?)")
       .get(projectId, now) as Row;
     return Number(r.n);
+  }
+
+  /** Notes that a stage of a request (his message, or a task) was reached now. Timing only: nothing reads it to decide. */
+  phase(subject: string, name: string, atMs: number = Date.now()): void {
+    this.db.prepare("INSERT INTO phases (subject, name, at_ms) VALUES (?, ?, ?)").run(subject, name.slice(0, 40), Math.round(atMs));
+  }
+
+  /** The stages noted for these subjects, oldest first. */
+  phases(subjects: string[]): { subject: string; name: string; atMs: number }[] {
+    if (!subjects.length) return [];
+    const rows = this.db.prepare(`SELECT subject, name, at_ms FROM phases WHERE subject IN (${subjects.map(() => "?").join(",")}) ORDER BY at_ms, n`).all(...subjects) as Row[];
+    return rows.map((r) => ({ subject: String(r.subject), name: String(r.name), atMs: Number(r.at_ms) }));
   }
 
   /** Whether the runner says the orchestrator is in a turn. */

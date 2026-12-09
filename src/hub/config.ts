@@ -315,6 +315,14 @@ interface TokenEntry {
   name: string;
   role: Role;
   sha256: string;
+  /** An orchestrator token for one project's chat: the project id. Absent: the global orchestrator (or any other role). */
+  scope?: string;
+}
+
+/** Who a token is: its role, and for a project orchestrator the one project it is limited to (null: no limit). */
+export interface Auth {
+  role: Role;
+  scope: string | null;
 }
 
 const hash = (t: string) => createHash("sha256").update(t).digest("hex");
@@ -328,18 +336,27 @@ function readTokens(): TokenEntry[] {
   return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : [];
 }
 
-export function issueToken(name: string, role: Role): string {
+/** A project id as a token scope and file name: lower case letters, digits and dashes only. */
+const SCOPE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function issueToken(name: string, role: Role, scope?: string): string {
   ensureHome();
+  if (scope !== undefined && (role !== "orchestrator" || !SCOPE.test(scope))) throw new Error("a scope is a project id, and only an orchestrator token has one");
   const token = randomBytes(24).toString("base64url");
   const rest = readTokens().filter((t) => t.name !== name);
-  writeFileSync(tokensFile(), JSON.stringify([...rest, { name, role, sha256: hash(token) }], null, 2), { mode: 0o600 });
+  writeFileSync(tokensFile(), JSON.stringify([...rest, { name, role, sha256: hash(token), ...(scope ? { scope } : {}) }], null, 2), { mode: 0o600 });
   return token;
 }
 
-export function roleFor(token: string | undefined): Role | null {
+export function authFor(token: string | undefined): Auth | null {
   if (!token) return null;
   const h = hash(token);
-  return readTokens().find((t) => t.sha256 === h)?.role ?? null;
+  const t = readTokens().find((x) => x.sha256 === h);
+  return t ? { role: t.role, scope: t.scope ?? null } : null;
+}
+
+export function roleFor(token: string | undefined): Role | null {
+  return authFor(token)?.role ?? null;
 }
 
 /** The runner's own token, kept in a mode-600 file only the runner reads. */
@@ -352,11 +369,30 @@ export function orchestratorToken(): string {
   return ownToken("orchestrator", "orchestrator-token");
 }
 
+/**
+ * One project's orchestrator token (a project chat talks to its own orchestrator): limited by the hub to that project,
+ * kept in a mode-600 file of its own under orchestrator-tokens/.
+ */
+export function scopedOrchestratorToken(projectId: string): string {
+  if (!SCOPE.test(projectId)) throw new Error("not a project id");
+  const dir = join(ensureHome(), "orchestrator-tokens");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const f = join(dir, projectId);
+  if (existsSync(f)) {
+    const a = authFor(readFileSync(f, "utf8").trim());
+    if (a?.role === "orchestrator" && a.scope === projectId) return readFileSync(f, "utf8").trim();
+  }
+  const t = issueToken(`orchestrator:${projectId}`, "orchestrator", projectId);
+  writeFileSync(f, t, { mode: 0o600 });
+  return t;
+}
+
 function ownToken(role: "runner" | "orchestrator", file: string): string {
   const f = join(ensureHome(), file);
   if (existsSync(f)) {
     const t = readFileSync(f, "utf8").trim();
-    if (roleFor(t) === role) return t; // still known to the hub; a reset token list gets a new one below
+    const a = authFor(t);
+    if (a?.role === role && a.scope === null) return t; // still known to the hub; a reset token list gets a new one below
   }
   const t = issueToken(role, role);
   writeFileSync(f, t, { mode: 0o600 });
