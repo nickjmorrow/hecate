@@ -48,6 +48,12 @@ interface Spec {
   filter?: boolean;
   /** Flags whose next word is text, not a place (a commit message). */
   textFlags?: string[];
+  /** The only words it may be given (a script name). */
+  positional?: string[];
+  /** At most this many words besides flags. */
+  maxWords?: number;
+  /** A word may not be the project's own folder (`git add .` adds everything). */
+  noRoot?: boolean;
 }
 
 export const ALLOWED: Record<string, Spec> = {
@@ -78,16 +84,18 @@ export const ALLOWED: Record<string, Spec> = {
       diff: { short: "", long: ["--stat", "--name-only", "--name-status", "--cached", "--staged", "--no-color"] },
       log: { short: "n", digits: true, long: ["--oneline", "--stat", "--name-only", "--graph", "--no-color"] },
       show: { long: ["--stat", "--name-only", "--no-color"] },
-      add: { short: "Au", long: ["--all"] },
-      commit: { short: "am", long: ["--message", "--amend", "--all"], textFlags: ["--message"] },
+      // Only named files: no -A, --all or `.` (they add whatever is lying in the folder).
+      add: { short: "", noRoot: true },
+      // No -a either: it commits every tracked change, unread.
+      commit: { short: "m", long: ["--message", "--amend"], textFlags: ["--message"] },
     },
   },
-  npm: { subs: { test: {}, t: {}, run: {} } },
-  pnpm: { subs: { test: {}, t: {}, run: {} } },
+  // `npm test`, `npm run build|lint|typecheck|test`, `swift build|test` and `tsc` stay ordinary because they are the project's
+  // own check, even though package.json (what they run) is editable. Any other script, `node <file>` and `make` are not listed.
+  npm: { subs: { test: {}, t: {}, run: { positional: ["build", "lint", "typecheck", "test"], maxWords: 1 } } },
+  pnpm: { subs: { test: {}, t: {}, run: { positional: ["build", "lint", "typecheck", "test"], maxWords: 1 } } },
   tsc: { short: "p", long: ["--noEmit", "--project", "--pretty"] },
   swift: { subs: { build: { long: ["--configuration", "--package-path"] }, test: { long: ["--filter", "--package-path", "--configuration", "--parallel"] } } },
-  node: { long: ["--test"] },
-  make: { bare: true },
 };
 
 // ---- The runner's view of a call ----
@@ -117,7 +125,7 @@ export function forRisk(tool: string, input: Record<string, unknown>): { input: 
 
 // ---- Paths ----
 
-const KEY_NAME = /\.(?:pem|key|p12|pfx|keystore)$|^id_(?:rsa|ed25519|ecdsa|dsa)|^\.(?:netrc|npmrc|pypirc)$|^\.env|^(?:claude|agents)\.md$|(?:^|[._-])(?:secrets?|credentials?|tokens?|passwords?|passwd|api[_-]?keys?|private[_-]?keys?|keychains?)(?:[._-]|$)/;
+const KEY_NAME = /\.(?:pem|key|p12|pfx|keystore)$|^id_|^service-account.*\.json$|^\.(?:netrc|npmrc|pypirc|pgpass)$|^\.env|^(?:claude|agents)\.md$|(?:^|[._-])(?:secrets?|credentials?|tokens?|passwords?|passwd|api[_-]?keys?|private[_-]?keys?|keychains?)(?:[._-]|$)/;
 const PROTECTED_DIRS = new Set([".git", ".claude", ".ssh", ".gnupg", ".aws", ".kube", ".docker"]);
 
 /** Whether a name or a path (lower-cased inside) is one of the protected ones, even inside the project. */
@@ -186,18 +194,40 @@ function keysKnown(input: Record<string, unknown>, known: string[]): boolean {
   return Object.keys(input).every((k) => known.includes(k.toLowerCase()));
 }
 
+/** A field of the input by name, whatever the case of its key (the same way `keysKnown` reads them). */
+function field(input: Record<string, unknown>, name: string): unknown {
+  const key = Object.keys(input).find((k) => k.toLowerCase() === name);
+  return key === undefined ? undefined : input[key];
+}
+
+/**
+ * A glob the hub can judge: no `..`, no protected name, and a wildcard only as `**` or `*.ext` (so no wildcard can stand for a
+ * folder that is really a link out of the project, or for a hidden or protected name). `linkdi?/*` and `.e*` are not.
+ */
+function globOk(g: string, project: string | null): boolean {
+  if (g === "" || g.split("/").includes("..") || isProtected(g)) return false;
+  const simple = g.split("/").every((seg) => !/[*?[\]{}]/.test(seg) || seg === "**" || /^\*\.[A-Za-z0-9]+$/.test(seg));
+  return simple && pathOk(g, project);
+}
+
 function readOk(tool: string, input: Record<string, unknown>, project: string | null): boolean {
   if (!keysKnown(input, READ_KEYS[tool])) return false;
-  for (const f of PLACE_FIELDS) if (typeof input[f] === "string" && !pathOk(input[f] as string, project)) return false;
-  // A Glob's pattern is a place too (`../*`).
-  if (tool === "glob" && (typeof input.pattern !== "string" || !pathOk(input.pattern, project))) return false;
-  if (tool === "read" && typeof input.file_path !== "string") return false;
+  for (const f of PLACE_FIELDS) {
+    const v = field(input, f);
+    if (v === undefined || v === null) continue;
+    if (typeof v !== "string") return false;
+    if (!(f === "glob" ? globOk(v, project) : pathOk(v, project))) return false;
+  }
+  // A Glob's pattern is a place with wildcards in it.
+  const pattern = field(input, "pattern");
+  if (tool === "glob" && (typeof pattern !== "string" || !globOk(pattern, project))) return false;
+  if (tool === "read" && typeof field(input, "file_path") !== "string") return false;
   return true;
 }
 
 function editOk(tool: string, input: Record<string, unknown>, project: string | null): boolean {
   if (!keysKnown(input, EDIT_KEYS[tool])) return false;
-  const place = tool === "notebookedit" ? input.notebook_path : input.file_path;
+  const place = field(input, tool === "notebookedit" ? "notebook_path" : "file_path");
   return typeof place === "string" && pathOk(place, project);
 }
 
@@ -271,7 +301,9 @@ function tokenize(s: string): Tok[] | null {
         out.push({ op: true, text: "dup" });
         i += m[0].length;
       } else out.push({ op: true, text: op });
-    } else if (/[`$\\(){}!<]/.test(c) || ((c === "~" || c === "#") && !has)) {
+    } else if (/[`$\\(){}!<*?[\]~]/.test(c) || (c === "#" && !has)) {
+      // Unquoted, the shell rewrites these (globs, braces, tilde, variables, history) before the program sees them: the
+      // hub reads only literals it can resolve itself, so any of them makes the call unreadable, hence risky.
       return null;
     } else {
       cur += c;
@@ -286,18 +318,24 @@ function tokenize(s: string): Tok[] | null {
 /** The arguments against a spec: flags only from its table, words that are places inside the project. */
 function argsOk(args: string[], spec: Spec, project: string | null): boolean {
   const known = spec.long ?? [];
+  let words = 0;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "-" || !a.startsWith("-")) {
       if (!wordOk(a, project)) return false;
+      if (spec.positional && !spec.positional.includes(a)) return false;
+      if (spec.noRoot && project && resolve(project, a) === resolve(project)) return false; // `git add .`
+      if (spec.maxWords !== undefined && ++words > spec.maxWords) return false;
       continue;
     }
     if (a.startsWith("--") || (known.includes(a) && a.length > 2)) {
       const eq = a.indexOf("=");
       const name = eq < 0 ? a : a.slice(0, eq);
       if (!known.includes(name)) return false;
-      if (eq > 0 && !wordOk(a.slice(eq + 1), project)) return false;
-      if (spec.textFlags?.includes(name)) i++; // the next word is text (a commit message), not a place
+      // A commit message is data, not a place (`--message=see ../x`); any other value must be a place inside.
+      const text = spec.textFlags?.includes(name) === true;
+      if (eq > 0 && !text && !wordOk(a.slice(eq + 1), project)) return false;
+      if (eq < 0 && text) i++; // the next word is the message
       continue;
     }
     // Short flags, bundled: every letter listed (digits too where allowed).

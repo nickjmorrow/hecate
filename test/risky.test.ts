@@ -16,11 +16,13 @@ test("ordinary approvals stay non-risky", () => {
     "npm run build",
     "pnpm test",
     "git status",
-    "git diff HEAD~1",
-    "git add -A",
-    "git add src/a.ts",
+    "git diff 'HEAD~1'",
+    "git add src/a.ts test/a.test.ts",
     "git commit -m 'Glaze the mugs'",
-    "git commit -am 'Fix src/a'",
+    "git commit -m 'Fix ../ and ~ and * in the notes'",
+    "git commit --message='see ../kiln'",
+    "npm run lint",
+    "npm run typecheck",
     "git log --oneline -5",
     "ls -la",
     "ls src",
@@ -32,8 +34,6 @@ test("ordinary approvals stay non-risky", () => {
     "tsc -p . --noEmit",
     "swift test --filter KilnTests",
     "swift build",
-    "node scripts/glaze.js",
-    "make",
     "pwd",
     "npm test 2>&1 > /dev/null",
     "npm test > out/log.txt",
@@ -143,6 +143,89 @@ test("every input from the review comes back risky", () => {
   assert.equal(tool("Glob", { pattern: "../*" }), true);
   assert.equal(tool("Edit", { file_path: "src/a.ts", command: "rm -rf /" }), true, "another field on a path tool");
   assert.equal(tool("Bash", { command: "ls", dangerouslyDisableSandbox: true }), true);
+});
+
+test("an unquoted word the shell rewrites is risky: globs, braces, tilde, history", () => {
+  for (const c of [
+    "echo x > .gi?/config",
+    "echo x >> CLAUDE.m?",
+    "echo x > .clau*/settings.json",
+    "cat .e*",
+    "cat .en?",
+    "cat .[e]nv",
+    "cat link*/target.txt",
+    "cat .{e,x}nv",
+    "cat {a,b}",
+    "ls src/*",
+    "cat ~",
+    "cat ~root/x",
+    "cat src/~x",
+    "echo !!",
+    "echo hi!",
+    "git diff HEAD~1",
+    "grep -rn foo src/*.ts",
+    "ls ]",
+  ]) {
+    assert.equal(bash(c), true, c);
+  }
+  // Quoted, the shell leaves them alone.
+  assert.equal(bash("rg 'a*b?' src"), false);
+  assert.equal(bash('find src -name "*.ts"'), false);
+});
+
+test("Glob: wildcards only as ** or *.ext, never a folder or hidden name; field keys are read in any case", () => {
+  for (const p of ["linkdi?/*", "linkdi*/a.ts", ".e*", ".[e]nv", "src/{a,b}/x", "src/../*", "*/*.ts", ".git/*", "**/.env*", "src/CLAUDE.m?", "/etc/*"]) {
+    assert.equal(tool("Glob", { pattern: p }), true, p);
+  }
+  assert.equal(tool("Glob", { pattern: "src/**/*.ts" }), false);
+  assert.equal(tool("Glob", { pattern: "*.md" }), false);
+  assert.equal(tool("Glob", { pattern: "**/*.ts", path: "src" }), false);
+  assert.equal(tool("Glob", { pattern: "**/*.ts", path: "../anvil" }), true);
+  assert.equal(tool("Glob", { pattern: "*.ts", path: "/etc" }), true);
+  // A key in another case is still a place.
+  assert.equal(tool("Grep", { pattern: "x", PATH: "../anvil" }), true);
+  assert.equal(tool("Grep", { pattern: "x", Path: "/etc" }), true);
+  assert.equal(tool("Grep", { pattern: "x", Path: "src" }), false);
+  assert.equal(tool("Read", { FILE_PATH: "/etc/hosts" }), true);
+  assert.equal(tool("Edit", { File_Path: "../anvil/a.ts" }), true);
+});
+
+test("git: a message is data, but add and commit take only named files", () => {
+  for (const c of [
+    "git add -A",
+    "git add .",
+    "git add ./",
+    "git add src/..",
+    "git add --all",
+    "git add -u",
+    "git add .git/config",
+    "git add .env",
+    "git add CLAUDE.md",
+    "git add keys/server.pem",
+    "git commit -a -m x",
+    "git commit -am 'x'",
+    "git commit --all -m x",
+    "git commit -m x ../a",
+  ]) {
+    assert.equal(bash(c), true, c);
+  }
+});
+
+test("more protected names: service accounts, pgpass, netrc, npmrc, pem, p12, id_*", () => {
+  for (const f of ["service-account-prod.json", "config/service-account.json", ".pgpass", ".netrc", ".npmrc", "certs/a.pem", "certs/a.p12", "id_ed25519", "id_custom", "ssh/id_x.pub"]) {
+    assert.equal(edit("Write", f), true, f);
+    assert.equal(bash(`cat ${f}`), true, f);
+  }
+  assert.equal(edit("Write", "src/identity.ts"), false);
+});
+
+test("node <file>, make and other npm scripts are risky; the project's own checks stay ordinary", () => {
+  for (const c of ["node scripts/glaze.js", "node --test", "make", "make test", "npm run deploy", "pnpm run start", "npm run build deploy","npm exec foo", "npx foo", "yarn test"]) {
+    assert.equal(bash(c), true, c);
+  }
+  for (const c of ["npm test", "npm t", "pnpm test", "npm run build", "pnpm run lint", "npm run typecheck", "npm run test", "tsc --noEmit", "swift build", "swift test"]) {
+    assert.equal(bash(c), false, c);
+  }
 });
 
 test("unknown tools, truncated calls and unreadable ones are risky", () => {
