@@ -3,10 +3,12 @@
 // started a task steers it, and the quick path never lets a file that runs skip the full verifier.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { authFor, scopedOrchestratorToken } from "../src/hub/config.ts";
 import { Store } from "../src/hub/db.ts";
+import { setStatuses } from "../src/hub/status.ts";
 import { BACKLOG_LIMIT, MAX_OPEN, MAX_QUESTIONS, MAX_TURNS_AT_ONCE } from "../src/hub/orchestrator.ts";
 import { QUICK_MAX_DIFF_LINES, quickCheckFor } from "../src/hub/quick.ts";
 import { RUNNER, startHub } from "./helpers.ts";
@@ -456,6 +458,43 @@ test("a passed quick edit is posted in its project's chat with no second turn; a
     assert.equal((await h.runner("POST", `/v1/tasks/${started}/phase`, { name: "worker_start" })).status, 200);
     assert.equal((await h.runner("POST", `/v1/tasks/${started}/phase`, { name: "Bad Name" })).status, 400);
     assert.equal((await h.orch("POST", `/v1/tasks/${started}/phase`, { name: "worker_start" })).status, 403);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("archiving a project revokes its orchestrator token and none is issued for it; unarchiving issues a fresh one", async () => {
+  const h = await withProjects("archive", ["alpha", "beta"]);
+  try {
+    // The real token: issued, known to the hub, gone on archive, refused while archived, new after.
+    const before = scopedOrchestratorToken("alpha");
+    assert.deepEqual(authFor(before), { role: "orchestrator", scope: "alpha" });
+    assert.equal(scopedOrchestratorToken("alpha"), before, "kept while the project lives");
+    const other = scopedOrchestratorToken("beta");
+    assert.equal((await h.orchOf("alpha")("GET", "/v1/orchestrator/projects/alpha")).status, 200);
+
+    setStatuses(h.store, [{ projectId: "alpha", status: "archived" }], "owner", null);
+    assert.equal(authFor(before), null, "the hub no longer knows the token");
+    assert.equal(existsSync(join(process.env.HECATE_HOME!, "orchestrator-tokens", "alpha")), false, "its file is removed");
+    assert.equal(authFor(other)?.scope, "beta", "another project's token is untouched");
+    assert.throws(() => scopedOrchestratorToken("alpha", true), /archived/);
+    // Through the dispatcher: 401 on every orchestrator route, whatever the route names.
+    const orchRoutes = h.routes.filter((r) => r.roles !== "public" && r.roles.includes("orchestrator"));
+    for (const r of orchRoutes) {
+      const path = r.path.replace(/:\w+/g, "alpha");
+      const res = await h.orchOf("alpha")(r.method, path, r.method === "GET" ? undefined : {});
+      assert.equal(res.status, 401, `${r.method} ${path}`);
+    }
+    assert.equal((await h.orchOf("beta")("GET", "/v1/orchestrator/projects/beta")).status, 200, "another project still works");
+    assert.equal((await h.runner("GET", "/v1/orchestrator/scopes")).body.scopes.includes("alpha"), false);
+
+    // Unarchived: a fresh token (not the old one).
+    setStatuses(h.store, [{ projectId: "alpha", status: "paused" }], "owner", null);
+    const fresh = scopedOrchestratorToken("alpha");
+    assert.notEqual(fresh, before);
+    assert.deepEqual(authFor(fresh), { role: "orchestrator", scope: "alpha" });
+    assert.equal(authFor(before), null);
+    assert.equal((await h.orchOf("alpha")("GET", "/v1/orchestrator/projects/alpha")).status, 200);
   } finally {
     await h.stop();
   }

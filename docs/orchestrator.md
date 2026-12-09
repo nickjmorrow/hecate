@@ -87,6 +87,8 @@ A project's chat talks to that project's own orchestrator, next to the main one.
   record, landings) and can start and steer that project's tasks. `ANY_PROJECT` marks only the board, whose handler
   narrows what a scoped token sees. Global-only actions (other projects, goals, settings, the harness) are 403/404.
   `test/project-orchestrator.test.ts` walks every route in the live route list and fails if one declares nothing.
+- **Archive.** Archiving a project revokes its orchestrator token (the hub forgets it and the file is removed; any
+  token for it gets 401 on every route) and none is issued while it is archived; unarchiving issues a fresh one.
 - **State.** Its conversation, steps, memory and running flags are kept under the scope (`chat.scope`, `steps.scope`,
   `s:<scope>:<key>` rows in the `orchestrator` table). Tasks carry `orch_scope` and inbox items `asked_scope`, so
   each is tagged with the orchestrator that started it.

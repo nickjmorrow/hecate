@@ -996,6 +996,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       const body = req.method === "GET" ? {} : await readJson(req);
       // A project orchestrator's token reaches only routes that name its own project (default deny; 404, so ids don't leak).
       if (scope !== null) {
+        // An archived project's orchestrator is revoked (its token file is also removed when the project is archived).
+        if (statusOf(store, scope)?.status === "archived") return send(res, 401, { error: "unauthorized" });
         const touches = r.opts.scopeOf?.(params, body) ?? null;
         if (touches !== ANY_PROJECT && touches !== scope) return send(res, 404, { error: "not found" });
       }

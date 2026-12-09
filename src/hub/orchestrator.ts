@@ -354,7 +354,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const others = (
       db.prepare("SELECT orch_scope AS s FROM tasks WHERE orch_scope != '' AND origin = 'orchestrator' UNION SELECT asked_scope AS s FROM inbox WHERE asked_scope != '' AND asked_by = 'orchestrator'").all() as Row[]
     ).map((r) => String(r.s));
-    const scopes = [...new Set([...candidates, ...others])].filter((s) => store.project(s));
+    const scopes = [...new Set([...candidates, ...others])].filter((s) => store.project(s) && statusOf(store, s)?.status !== "archived");
     return {
       scopes: scopes.filter((s) => {
         const p = pendingFor(s);

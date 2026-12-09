@@ -1,5 +1,5 @@
 // Hub and runner settings, kept in ~/.hecate (outside any repo). Tests point HECATE_HOME elsewhere.
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -373,8 +373,9 @@ export function orchestratorToken(): string {
  * One project's orchestrator token (a project chat talks to its own orchestrator): limited by the hub to that project,
  * kept in a mode-600 file of its own under orchestrator-tokens/.
  */
-export function scopedOrchestratorToken(projectId: string): string {
+export function scopedOrchestratorToken(projectId: string, archived = false): string {
   if (!SCOPE.test(projectId)) throw new Error("not a project id");
+  if (archived) throw new Error(`${projectId} is archived: no orchestrator token is issued for it`);
   const dir = join(ensureHome(), "orchestrator-tokens");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const f = join(dir, projectId);
@@ -385,6 +386,14 @@ export function scopedOrchestratorToken(projectId: string): string {
   const t = issueToken(`orchestrator:${projectId}`, "orchestrator", projectId);
   writeFileSync(f, t, { mode: 0o600 });
   return t;
+}
+
+/** Revokes a project's orchestrator token (the project was archived): the hub forgets it and its file is removed. A later call to scopedOrchestratorToken issues a fresh one. */
+export function revokeScopedOrchestratorToken(projectId: string): void {
+  if (!SCOPE.test(projectId)) return;
+  const f = tokensFile();
+  if (existsSync(f)) writeFileSync(f, JSON.stringify(readTokens().filter((t) => t.name !== `orchestrator:${projectId}`), null, 2), { mode: 0o600 });
+  rmSync(join(home(), "orchestrator-tokens", projectId), { force: true });
 }
 
 function ownToken(role: "runner" | "orchestrator", file: string): string {
