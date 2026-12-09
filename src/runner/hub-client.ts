@@ -142,6 +142,9 @@ export class HubClient {
     /** For an approval: the tool and a hash of the exact call, so his Allow can grant that call and no other. */
     callTool?: string | null;
     callHash?: string | null;
+    /** For an approval: the call's input, cut for judging (src/shared/risky.ts forRisk), and whether it was cut short. */
+    callInput?: Record<string, unknown> | null;
+    callTruncated?: boolean;
   }): Promise<InboxItem> {
     return this.call("POST", "/v1/inbox", x);
   }

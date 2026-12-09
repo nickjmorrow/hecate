@@ -109,10 +109,11 @@ an allowlist (`notPlainSource` in `src/hub/quick.ts`: no hidden path component, 
 not a tool's config or setup file, not an agent's instructions, not a root `.json`) and also not protected by the lists
 below; anything else, and anything unknown, is the full verifier. The runner also reads the whole folder (ignored and
 untracked files, and `.git/` apart from what a commit moves) before the worker and after the check, and any change git
-did not list means the full verifier. The list is Ship's run-file classifier (`riskyChanges` and
-`recipeFiles` in `src/runner/ship.ts`, fed the ship recipe and the project's check and acceptance commands, plus
-ship-rules' `sensitiveName`) and a small protected list in `src/hub/quick.ts` (`.git`, `.hecate`, `.claude/`,
-CLAUDE.md/AGENTS.md, `.env*`, symlinks, test files). It does not use `src/shared/risky.ts`.
+did not list means the full verifier. There is one list of files that run as him: `src/shared/runfiles.ts`, used
+through Ship's classifier (`riskyChanges` and `recipeFiles` in `src/runner/ship.ts`, fed the ship recipe and the
+project's check and acceptance commands) and the risky classifier's `isProtected` (`src/shared/risky.ts`: any dot
+component, protected folders, key and run names). `src/hub/quick.ts` adds no list of its own beyond the allowlist, only
+symlinks and test files (the check runs them as him).
 
 ### Timing
 

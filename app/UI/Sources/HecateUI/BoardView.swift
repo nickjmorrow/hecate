@@ -235,6 +235,7 @@ struct ProjectCardA: View {
 /// An open question on the board, in the project card's style: an amber left edge (it waits on him), the question, then
 /// which project asked, how long ago and the answers it offers. The whole card opens the project's chat.
 struct QuestionCardA: View {
+    @Environment(HubStore.self) private var store
     let question: BoardQuestion
     var compact: Bool
     var open: (() -> Void)?
@@ -243,7 +244,18 @@ struct QuestionCardA: View {
         [question.project, DisplayFormat.ago(question.createdAt), question.stale ? "waiting a while" : nil].compactMap(\.self).joined(separator: " · ")
     }
 
-    private var answers: String { question.options.joined(separator: " / ") }
+    /// The hub's word, from the board or else from the same question in the inbox; unknown counts as ordinary (a board
+    /// lists questions only).
+    private var risky: Bool { question.risky ?? store.inbox.first { $0.id == question.id }?.isRisky ?? false }
+    /// The usual answer first and plain-weight beside the others; a risky question lists them in the same order with none picked out.
+    private var usual: String? { question.usualAnswer(risky: risky) }
+    private var ordered: [String] { question.answersInOrder }
+    private var answers: String { ordered.joined(separator: " / ") }
+    private var answersLine: Text {
+        guard let usual, ordered.count > 1 else { return Text(answers) }
+        let rest = ordered.dropFirst().joined(separator: " / ")
+        return Text(usual).font(LookA.text(compact ? 12 : 12.5, .semibold)).foregroundStyle(LookA.ink) + Text(" / \(rest)")
+    }
 
     private var spoken: String {
         "Question from \(question.project ?? "a chat"): \(question.title). Answers: \(answers). Open \(DisplayFormat.ago(question.createdAt))."
@@ -253,7 +265,7 @@ struct QuestionCardA: View {
         VStack(alignment: .leading, spacing: compact ? 4 : 6) {
             Text(question.title).lookAText(compact ? 13.5 : 14, .semibold, line: LookA.line(compact ? 13.5 : 14)).foregroundStyle(LookA.ink).lineLimit(3)
             Text(meta).lookAText(compact ? 12 : 12.5, line: 18).foregroundStyle(LookA.muted).lineLimit(1)
-            Text(answers).lookAText(compact ? 12 : 12.5, line: 18).foregroundStyle(LookA.secondary).lineLimit(2)
+            answersLine.lookAText(compact ? 12 : 12.5, line: 18).foregroundStyle(LookA.secondary).lineLimit(2)
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -338,7 +350,17 @@ struct ProjectDetailView: View {
             .screenSurface()
             .navigationTitle(store.project(projectID)?.name ?? projectID)
             .toolbar {
-                if let p = store.project(projectID) { ToolbarItem { PillA(text: p.state.label, tone: PageTone.of(p.state)) } }
+                if let p = store.project(projectID) {
+                    ToolbarItem(placement: .principal) {
+                        HStack(spacing: 8) {
+                            ProjectIconA(project: p, scale: ProjectIconA.titleScale)
+                            Text(p.name).font(LookA.text(15, .semibold)).foregroundStyle(LookA.ink).lineLimit(1)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isHeader)
+                    }
+                    ToolbarItem { PillA(text: p.state.label, tone: PageTone.of(p.state)) }
+                }
             }
     }
 }

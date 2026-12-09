@@ -7,6 +7,25 @@
     import Testing
     @testable import HecateUI
 
+    extension Probe.Screen {
+        /// The sidebar's small + on the Chats header sits at the right edge, `x`, and at a height that depends on what the sidebar
+        /// lists. Walks down that edge in steps a little wider than the 22 pt button (so at most one click lands on it; a second
+        /// pass is offset by half a step) and returns the height of the click that made `started` true, or nil. A window has no
+        /// accessibility tree to ask, and each other click on that edge only picks a row.
+        func clickChatsPlus(x: CGFloat = 239, from: CGFloat = 60, to: CGFloat = 700, wait: TimeInterval = 0.12, started: () -> Bool) -> CGFloat? {
+            for offset in [CGFloat(0), 11] {
+                var y = from + offset
+                while y < to {
+                    click(x, y)
+                    RunLoop.current.run(until: Date().addingTimeInterval(wait))
+                    if started() { return y }
+                    y += 23
+                }
+            }
+            return nil
+        }
+    }
+
     /// What the sidebar changed, for a test to read.
     @MainActor final class Chosen {
         var pick: MacPick = .tab(.orchestrator)
@@ -84,16 +103,21 @@
 
         /// Where each part sits in the 260-wide sidebar (y from the top of the window).
         private enum At {
-            static let newChat = CGPoint(x: 130, y: 63)
-            static let orchestrator = CGPoint(x: 100, y: 98)
-            static let board = CGPoint(x: 100, y: 125)
-            static let inbox = CGPoint(x: 100, y: 152)
+            static let orchestrator = CGPoint(x: 100, y: 68)
+            static let board = CGPoint(x: 100, y: 95)
+            static let inbox = CGPoint(x: 100, y: 122)
         }
 
-        @Test func newChatIsTheFirstButtonAndSaysWhatItDoes() throws {
+        /// The orchestrator is the front door: no New Chat button heads the sidebar. A one-off chat starts from the small +
+        /// on the Chats header (⌘N does the same).
+        @Test func thereIsNoNewChatButtonAtTheTopAndTheChatsHeadersPlusStartsOne() throws {
             let c = Chosen()
             let (s, _) = try screen(c)
-            s.click(At.newChat.x, At.newChat.y)
+            // Where the button was (the top, over the whole width): nothing starts a chat.
+            for y in stride(from: CGFloat(44), through: 70, by: 6) { s.click(130, y) }
+            #expect(c.news == 0, "nothing is at the top where the button was")
+            let plusAt = try #require(s.clickChatsPlus { c.news == 1 }, "the Chats header has its +")
+            #expect(plusAt > At.inbox.y + 200, "it is down at the Chats header, not above the orchestrator")
             #expect(c.news == 1)
         }
 
@@ -176,25 +200,25 @@
         @Test func aProjectItsAgentsAndAFreeChatEachOpenTheirOwn() throws {
             let c = Chosen()
             let (s, _) = try screen(c)
-            tap(s, 130, 219)
+            tap(s, 130, 189)
             #expect(c.pick == .project("kiln"))
-            tap(s, 130, 244)
+            tap(s, 130, 214)
             #expect(c.pick == .chat("a-glaze"))
-            tap(s, 130, 268)
+            tap(s, 130, 238)
             #expect(c.pick == .chat("a-notes"))
-            tap(s, 130, 449)
+            tap(s, 130, 419)
             #expect(c.pick == .chat("c-battery"))
-            tap(s, 130, 476)
+            tap(s, 130, 446)
             #expect(c.pick == .chat("c-talk"))
         }
 
         @Test func filterOpensAStripAndOnePillNarrowsTheProjects() throws {
             let c = Chosen()
             let (s, _) = try screen(c)
-            tap(s, 215, 194)
-            // The strip pushes the projects down. Pick "Waiting": only Orchard is waiting, so it is now the first row (y 278).
-            tap(s, 155, 220)
-            tap(s, 130, 278)
+            tap(s, 215, 164)
+            // The strip pushes the projects down. Pick "Waiting": only Orchard is waiting, so it is now the first row (y 248).
+            tap(s, 155, 190)
+            tap(s, 130, 248)
             #expect(c.pick == .project("orchard"), "Kiln is filtered out, so the first row is Orchard")
         }
 
@@ -235,7 +259,7 @@
             let c = Chosen()
             c.selection = ["kiln", "orchard"]
             let (s, _) = try screen(c)
-            tap(s, 96, 229)
+            tap(s, 96, 199)
             #expect(c.selection.isEmpty)
         }
 

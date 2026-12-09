@@ -18,6 +18,8 @@ public struct BoardQuestion: Codable, Equatable, Identifiable, Sendable {
     public var createdAt: Date
     /// Open longer than the hub's stale-after hours.
     public var stale: Bool
+    /// The hub's word that no answer is the usual one, when it sends it with the board; else the inbox item says.
+    public var risky: Bool?
 }
 
 /// A problem an agent reported (its report_problem tool), as the board lists it for a day: information, never a

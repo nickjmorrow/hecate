@@ -2,10 +2,10 @@ import Foundation
 import Testing
 @testable import HecateUI
 
-private func item(_ kind: String, options: [String], default def: String) throws -> InboxItem {
+private func item(_ kind: String, options: [String], default def: String, risky: Bool = false) throws -> InboxItem {
     let opts = options.map { #"{"label":"\#($0)","text":""}"# }.joined(separator: ",")
     let command = kind == "approval" ? #""command":"rm -f build","# : ""
-    let json = #"[{"id":"i1","projectId":"kiln","kind":"\#(kind)","title":"Use the system setting as default?",\#(command)"options":[\#(opts)],"defaultLabel":"\#(def)","status":"open","usedDefault":false,"createdAt":"2026-12-06T04:25:09.603Z"}]"#
+    let json = #"[{"id":"i1","projectId":"kiln","kind":"\#(kind)","title":"Use the system setting as default?",\#(command)"risky":\#(risky),"options":[\#(opts)],"defaultLabel":"\#(def)","status":"open","usedDefault":false,"createdAt":"2026-12-06T04:25:09.603Z"}]"#
     return try HubJSON.decoder.decode([InboxItem].self, from: Data(json.utf8))[0]
 }
 
@@ -14,6 +14,22 @@ private func item(_ kind: String, options: [String], default def: String) throws
     #expect(plan.category == "hecate.approval")
     #expect(plan.actions.map(\.title) == ["Yes", "No", "Open"])
     #expect(plan.actions.map(\.foreground) == [false, false, true], "answers run in the background, Open opens the app")
+}
+
+@Test func aRiskyItemNeverOffersAllowYesOrAnOption() throws {
+    let approval = NotifyActions.plan(for: try item("approval", options: ["Allow", "Deny"], default: "Deny", risky: true))
+    #expect(approval.category == "hecate.risky")
+    #expect(approval.actions.map(\.title) == ["Deny", "Open"])
+    #expect(!approval.actions.map(\.title).contains("Yes") && !approval.actions.map(\.id).contains("yes"))
+    let question = NotifyActions.plan(for: try item("question", options: ["Yes", "No"], default: "No", risky: true))
+    #expect(question.category == "hecate.risky")
+    #expect(question.actions == [NotifyActions.open])
+    #expect(question.labels.isEmpty)
+    // An older hub's approval (no risky word) counts as risky too.
+    let old = try HubJSON.decoder.decode(InboxItem.self, from: Data(#"{"id":"i1","projectId":"kiln","kind":"approval","title":"t","command":"ls","options":[{"label":"Allow","text":""},{"label":"Deny","text":""}],"defaultLabel":"Deny","status":"open","usedDefault":false,"createdAt":"2026-12-06T04:25:09.603Z"}"#.utf8))
+    #expect(NotifyActions.plan(for: old).category == "hecate.risky")
+    // Ordinary ones keep their actions.
+    #expect(NotifyActions.plan(for: try item("approval", options: ["Allow", "Deny"], default: "Deny")).actions.map(\.title) == ["Yes", "No", "Open"])
 }
 
 @Test func aShortQuestionOffersItsOptionsDefaultFirst() throws {

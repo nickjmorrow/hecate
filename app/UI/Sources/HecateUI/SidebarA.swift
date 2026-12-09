@@ -29,9 +29,10 @@
         }
     }
 
-    /// The Mac sidebar, a dense tree with status marks (Juice direction B, design/juice/gen2.html): New Chat, the
+    /// The Mac sidebar, a dense tree with status marks (Juice direction B, design/juice/gen2.html): the
     /// orchestrator, Board (with its open questions), Inbox (with its count and a hover Clear), then PROJECTS (each with its
-    /// icon, context used and status, its other chats indented under it as agents), the Archived fold, CHATS, and the foot:
+    /// icon, context used and status, its other chats indented under it as agents), the Archived fold, CHATS (with a small
+    /// + for a one-off chat), and the foot:
     /// Schedules, Work and How it works, and the month's usage.
     struct SidebarA: View {
         @Environment(HubStore.self) private var store
@@ -53,7 +54,6 @@
                 // The window has no title bar, so its three buttons sit over the sidebar's top: this is their room. The design
                 // has no brand line here.
                 Color.clear.frame(height: 20).padding(.bottom, 12).accessibilityHidden(true)
-                newChat
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         orchestratorRow
@@ -81,29 +81,6 @@
 
         private var divider: some View {
             Rectangle().fill(LookA.rule).frame(height: 1).padding(.horizontal, 8).padding(.vertical, 6)
-        }
-
-        // MARK: New Chat
-
-        private var newChat: some View {
-            Button(action: onNew) {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus").font(LookA.icon(11, .semibold))
-                    Text("New Chat").font(LookA.text(12, .semibold))
-                    Spacer(minLength: 6)
-                    Text("⌘N").font(LookA.text(10)).opacity(0.55)
-                }
-                .foregroundStyle(LookA.ink)
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity).frame(height: 30)
-                .background(LookA.newButton, in: RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous).strokeBorder(LookA.rule))
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .disabled(store.sending.contains("new-chat"))
-            .help("Start a new chat of its own, not tied to a project (⌘N)")
-            .accessibilityLabel("New chat")
         }
 
         // MARK: Pinned
@@ -322,10 +299,11 @@
     }
 
     extension InboxItem {
-        /// The suggested answer of an open question that has one (a question whose default names none of its options has none).
+        /// The suggested answer of an open question that has one (a question whose default names none of its options has none,
+        /// and a risky question has none).
         var suggestedAnswer: Option? {
             guard kind == .question, status == .open else { return nil }
-            return options.first { $0.label == defaultLabel }
+            return usualAnswer
         }
     }
 

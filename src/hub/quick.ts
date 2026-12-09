@@ -3,15 +3,16 @@
 // ran), never from what the orchestrator asked for. Anything that can run, or that agents and git obey, takes the full
 // verifier and the normal handling of files that run on their own.
 //
-// One list, not two: "what runs" is Ship's own classifier (riskyChanges, src/runner/ship.ts), given the ship recipe and
-// also the project's check command and the brief's acceptance command, so a file those run counts too. It already
-// covers scripts and executables, hooks, CI, build settings, package manifests and lockfiles, tool versions, .claude/,
-// CLAUDE.md and AGENTS.md. Two things it does not name are added here (PROTECTED below): git's own folder and Hecate's,
-// and the files that usually hold a secret (Ship's own sensitiveName). src/shared/risky.ts is not used or changed.
+// One list: "what runs, or what agents and git obey" is the shared one (src/shared/runfiles.ts, through Ship's classifier
+// riskyChanges, which also reads the ship recipe, the project's check command and the brief's acceptance command, so a
+// file those run counts too) and the risky classifier's own path rule isProtected (src/shared/risky.ts: any dot
+// component, the protected folders, key and run names). Nothing of this file's own is added to them. On top of that
+// comes an allowlist (notPlainSource below): only plain source and docs can ever be quick; the rest, and anything
+// unknown, takes the full verifier.
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { recipeFiles, riskyChanges, type RiskyFile } from "../runner/ship.ts";
-import { sensitiveName } from "../runner/ship-rules.ts";
+import { isProtected } from "../shared/risky.ts";
 import { recipe } from "./ship.ts";
 import type { Store } from "./db.ts";
 import type { Task } from "../shared/types.ts";
@@ -20,16 +21,6 @@ import type { Task } from "../shared/types.ts";
 export const QUICK_BUDGET_USD = 0.5;
 export const QUICK_MAX_FILES = 2;
 export const QUICK_MAX_DIFF_LINES = 20;
-
-/** Paths no quick edit may touch, whatever runs them: git's folder, Hecate's folder, agent settings and rules. Not case-sensitive (his disk isn't). */
-const PROTECTED: [RegExp, string][] = [
-  [/^\.git(?:\/|$)/i, "git's own folder"],
-  [/(?:^|\/)\.git(?:\/|$)/i, "a git folder"],
-  [/^\.hecate(?:\/|$)/i, "Hecate's own folder"],
-  [/(?:^|\/)\.claude(?:\/|$)/i, "Claude Code's settings and agents"],
-  [/(?:^|\/)(?:CLAUDE(?:\.local)?\.md|AGENTS\.md)$/i, "instructions every agent session reads"],
-  [/(?:^|\/)\.env(?:\.[^/]*)?$/i, "a file that usually holds a secret"],
-];
 
 /** The only kinds of file a quick edit may change: plain source and docs. Anything else is the full verifier (unknown is full). */
 const QUICK_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".swift", ".py", ".go", ".rs", ".rb", ".java", ".kt", ".md", ".txt", ".css", ".scss", ".html", ".json"]);
@@ -71,11 +62,10 @@ export function protectedFiles(store: Store, projectId: string, files: string[],
   const r = recipe(store, projectId);
   const out = new Map<string, string>();
   for (const f of files) {
-    const hit = PROTECTED.find(([re]) => re.test(f));
     const plain = notPlainSource(f);
-    if (hit) out.set(f, hit[1]);
+    // The shared rule (src/shared/risky.ts): a dot component, a protected folder, a key or run name; then the allowlist.
+    if (isProtected(f)) out.set(f, "protected: a file that runs, holds a secret or is read by agents and git");
     else if (plain) out.set(f, plain);
-    else if (sensitiveName(f)) out.set(f, "a file name that usually holds a secret");
   }
   // What Ship's classifier calls risky, including the files the recipe runs (and a test, which the check runs as him).
   for (const w of riskyChanges(project.path, r.steps, r.privacyCheck, files)) if (!out.has(w.file)) out.set(w.file, w.why);
