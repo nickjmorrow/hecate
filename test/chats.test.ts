@@ -132,12 +132,16 @@ test("the chats migration keeps every row, makes each project's Main, links its 
     assert.deepEqual(first.lines.filter((l) => l.includes(copy)).length, 1);
     assert.deepEqual(snapshot(copy), before);
 
-    // Every row kept, values unchanged; tasks only gain their chat (and an empty git step), projects an icon (none) and a kind.
+    // Every row kept, values unchanged; tasks only gain their chat (and an empty git step) and who started them (the main
+    // orchestrator, ''), projects an icon (none) and a kind; chat, steps and inbox rows the scope they were said in ('').
     const after = snapshot(file);
+    const unscoped = (rows: Row[], column: string) => rows.map((r) => (assert.equal(r[column], ""), Object.fromEntries(Object.entries(r).filter(([k]) => k !== column))));
     for (const [table, rows] of Object.entries(before)) {
       const now =
-        table === "tasks" ? after.tasks.map(({ chat_id, git_step, ...rest }) => rest)
+        table === "tasks" ? unscoped(after.tasks, "orch_scope").map(({ chat_id, git_step, ...rest }) => rest)
         : table === "projects" ? after.projects.map(({ icon, kind, ...rest }) => (assert.equal(icon, null), assert.equal(kind, "project"), rest))
+        : table === "chat" || table === "steps" ? unscoped(after[table], "scope")
+        : table === "inbox" ? unscoped(after.inbox, "asked_scope")
         : after[table];
       assert.deepEqual(now, rows, table);
     }

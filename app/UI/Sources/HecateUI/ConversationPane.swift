@@ -24,10 +24,6 @@
         @State private var openLanding: LandingRef?
         /// The project's ship recipe, in a sheet.
         @State private var shipRecipe = false
-        /// The messages showing, for the place kept across an automatic reload; and the one to scroll back to.
-        @State private var showing: Set<Int> = []
-        @State private var resumeAt: Int?
-
         private static let shown = 300
 
         /// "← Back to Orchestrator" at the top of the page (orch-a.html's back link).
@@ -50,6 +46,12 @@
                 }
             }
             .background(LookA.window)
+            .task(id: projectID) {
+                store.watchProjectChat(projectID, true)
+                await store.loadProjectChat(projectID)
+                await store.loadGraph()
+            }
+            .onDisappear { store.watchProjectChat(projectID, false) }
             .sheet(item: $openChat) { ChatSheetA(projectID: projectID, chat: $0).environment(store) }
             .sheet(item: $openLanding) { LandingDetailSheetA(landingId: $0.id).environment(store) }
             .sheet(isPresented: $shipRecipe) { ShipRecipeSheetA(projectId: projectID, projectName: store.project(projectID)?.name ?? projectID).environment(store) }
@@ -154,17 +156,33 @@
 
         private func transcript(_ p: ProjectRow) -> some View {
             let items = feed.items
+            let turns = ChatTurn.build(store.projectChats[projectID] ?? [], graph: store.graph)
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         if let back { BackLinkA(action: back) }
-                        ForEach(items) { item in
-                            TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding, styled: feed.styled[item.id])
-                                .onScrollVisibilityChange(threshold: 0.3) { seen in
-                                    if seen { showing.insert(item.id) } else { showing.remove(item.id) }
-                                    Place.shared.anchors[placeKey] = items.first { showing.contains($0.id) }.map { String($0.id) }
+                        // Main's turns from before this project had its own orchestrator stay readable, folded.
+                        if !items.isEmpty {
+                            DisclosureGroup("Before the orchestrator (\(items.count))") {
+                                LazyVStack(alignment: .leading, spacing: 20) {
+                                    ForEach(items) { item in
+                                        TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding, styled: feed.styled[item.id])
+                                    }
                                 }
+                                .padding(.top, 12)
+                            }
+                            .font(LookA.text(12)).foregroundStyle(LookA.muted)
                         }
+                        // The conversation with this project's own orchestrator: his messages, its replies (a quick edit's result is
+                        // posted here as a reply), and the tasks and steps for each request.
+                        ForEach(turns) { turn in
+                            switch turn {
+                            case let .owner(m): UserBubbleA(text: m.text, time: m.at)
+                            case let .reply(m): AgentTextA(text: Transcript.styled(m.text))
+                            case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: .constant(.project(projectID)), showsInbox: false)
+                            }
+                        }
+                        ForEach(store.inbox.filter { $0.projectId == projectID }) { InboxCardA(item: $0, source: p.name) }
                         if p.state.isLive {
                             HStack(spacing: 8) {
                                 DotA(color: LookA.color(p.state), live: true)
@@ -179,18 +197,18 @@
                     .frame(maxWidth: .infinity)
                 }
                 .overlay {
-                    if items.isEmpty {
+                    if items.isEmpty, turns.isEmpty {
                         VStack(spacing: 8) {
                             Text("No conversation yet").font(LookA.text(15, .medium)).foregroundStyle(LookA.ink)
-                            Text("Type below to give \(p.name) a task.").font(LookA.text(14)).foregroundStyle(LookA.muted)
+                            Text("Ask \(p.name)'s orchestrator for a change: a small edit runs in place, a bigger one becomes a task.")
+                                .font(LookA.text(14)).foregroundStyle(LookA.muted).multilineTextAlignment(.center)
                         }
+                        .frame(maxWidth: 420)
                     }
                 }
-                .onChange(of: items.count) { scroll(proxy, items) }
-                .onAppear {
-                    resumeAt = Place.shared.takeAnchor(placeKey).flatMap(Int.init)
-                    scroll(proxy, items)
-                }
+                .onChange(of: turns.count) { scroll(proxy) }
+                .onChange(of: store.inbox.count) { scroll(proxy) }
+                .onAppear { scroll(proxy) }
             }
         }
 
@@ -204,19 +222,8 @@
         }
 
         private static let end = "end"
-        private var placeKey: String { "project:\(projectID)" }
 
-        /// To the end, or once after an automatic reload, back to the message that was at the top.
-        private func scroll(_ proxy: ScrollViewProxy, _ items: [TranscriptItem]) {
-            if let at = resumeAt, items.contains(where: { $0.id == at }) {
-                resumeAt = nil
-                proxy.scrollTo(at, anchor: .top)
-            } else if resumeAt == nil || !items.isEmpty {
-                // Nothing to go back to (the message is gone): the end, as before.
-                resumeAt = nil
-                proxy.scrollTo(Self.end, anchor: .bottom)
-            }
-        }
+        private func scroll(_ proxy: ScrollViewProxy) { proxy.scrollTo(Self.end, anchor: .bottom) }
 
         // MARK: Composer
 
@@ -227,12 +234,12 @@
                 stop = { Task { await store.stop(task: task) } }
             }
             return ComposerA(draft: $draft,
-                             placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
-                             fieldName: open ? "Message to \(p.name)" : "New task for \(p.name)",
+                             placeholder: "Ask \(p.name)'s orchestrator…",
+                             fieldName: "Message to \(p.name)'s orchestrator",
                              model: picker(p, open: open),
                              stop: stop,
                              busy: store.sending.contains("message-\(projectID)"),
-                             hints: open ? "Esc to stop · hold right ⌥ to talk" : "Starts a task · hold right ⌥ to talk",
+                             hints: open ? "Esc to stop the task · hold right ⌥ to talk" : "A small edit runs in place · hold right ⌥ to talk",
                              send: send,
                              onEscape: stop,
                              warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil,
@@ -259,7 +266,8 @@
             Task {
                 // Refused (the hub is down, the text is too long, a file is refused): give the text and files back so nothing is lost.
                 let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
-                if await !store.message(project: projectID, text: text, model: nextModel, files: out) {
+                // To this project's orchestrator (POST /v1/chat?scope=): a small edit runs in place, a bigger one becomes a task.
+                if await !store.say(text, files: out, in: projectID) {
                     draft = text
                     files = sending + files
                 } else { nextModel = nil }
