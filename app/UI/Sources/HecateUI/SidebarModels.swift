@@ -1,0 +1,186 @@
+import Foundation
+
+// What the sidebar reads beyond the board (src/hub/sidebar.ts): a project's chats as separate agents, free-standing
+// chats, and how much of a chat's context window is used. Model types and calls only; no layout.
+
+/// An open question as the board lists it (the inbox has the full item, with its detail and pictures).
+public struct BoardQuestion: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var projectId: String
+    /// The project's name; "Chats" for a free-standing chat.
+    public var project: String?
+    public var title: String
+    public var options: [String]
+    public var defaultLabel: String
+    public var createdAt: Date
+    /// Open longer than the hub's stale-after hours.
+    public var stale: Bool
+}
+
+/// How much of its context window a chat's latest turn used, as the runner last reported it.
+public struct ChatContext: Codable, Equatable, Sendable {
+    public var usedTokens: Int
+    /// The model's window; nil until the runner has reported it.
+    public var windowTokens: Int?
+    public var at: Date
+
+    /// The exact share used, a whole percent (nil when the window is not known): "62".
+    public var percent: Int? { fraction.map { Int(($0 * 100).rounded()) } }
+
+    /// "62% · 124k / 200k" (the chat header's pill), or "124k used" when the window is not known.
+    public var pill: String {
+        guard let percent, let windowTokens else { return summary }
+        return "\(percent)% · \(Self.short(usedTokens)) / \(Self.short(windowTokens))"
+    }
+
+    /// 0 to 1, or nil when the window is not known.
+    public var fraction: Double? {
+        guard let windowTokens, windowTokens > 0 else { return nil }
+        return min(1, max(0, Double(usedTokens) / Double(windowTokens)))
+    }
+
+    /// "63k of 200k", or "63k used" when the window is not known.
+    public var summary: String {
+        guard let windowTokens else { return "\(Self.short(usedTokens)) used" }
+        return "\(Self.short(usedTokens)) of \(Self.short(windowTokens))"
+    }
+
+    static func short(_ n: Int) -> String {
+        n >= 1000 ? "\((Double(n) / 1000).formatted(.number.precision(.fractionLength(0))))k" : "\(n)"
+    }
+}
+
+/// What one chat (an agent) is doing now: working (a turn is queued or running), waiting on him, or done.
+public enum AgentState: String, Codable, Sendable, CaseIterable {
+    case working, waiting, done
+
+    /// A state this build doesn't know reads as done rather than failing the whole list.
+    public init(from decoder: Decoder) throws {
+        self = try AgentState(rawValue: decoder.singleValueContainer().decode(String.self)) ?? .done
+    }
+}
+
+/// One chat of a project, or a free-standing chat, as the sidebar lists it.
+public struct ChatAgent: Codable, Equatable, Identifiable, Sendable {
+    public struct Turn: Codable, Equatable, Sendable {
+        public var id: String
+        public var brief: String
+    }
+
+    public var chatId: String
+    public var projectId: String
+    public var title: String
+    /// "build", "ask", "artifact" or "folder".
+    public var kind: String
+    public var state: AgentState
+    /// Working, but its turn has not started yet.
+    public var queued: Bool
+    /// The chat's own state: "open", "ready", "landing", "catching_up", "landed" or "closed".
+    public var chatState: String
+    public var inPlace: Bool
+    public var startedBy: String
+    /// The turn that is open, if any.
+    public var task: Turn?
+    public var lastActiveAt: Date
+    public var context: ChatContext?
+
+    public var id: String { chatId }
+}
+
+/// How many agents are in each state, for a badge.
+public struct AgentCounts: Codable, Equatable, Sendable {
+    public var working: Int
+    public var waiting: Int
+    public var done: Int
+}
+
+/// GET /v1/projects/:id/agents.
+public struct ProjectAgents: Codable, Equatable, Sendable {
+    public var projectId: String
+    public var agents: [ChatAgent]
+    public var counts: AgentCounts
+}
+
+/// GET /v1/chats: the free-standing chats, which belong to a built-in home project (nil until the first is made). A turn
+/// is added to one with the ordinary task call for `projectId` and the chat's id.
+public struct FreeChats: Codable, Equatable, Sendable {
+    public var projectId: String?
+    public var chats: [ChatAgent]
+    public var counts: AgentCounts
+}
+
+public extension HubClient {
+    /// A project's chats as separate agents, each working, waiting or done.
+    func agents(project: String) async throws -> ProjectAgents {
+        try await send(request("GET", "/v1/projects/\(project)/agents"), as: ProjectAgents.self)
+    }
+
+    /// The free-standing chats.
+    func freeChats() async throws -> FreeChats {
+        try await send(request("GET", "/v1/chats"), as: FreeChats.self)
+    }
+
+    /// A new free-standing chat: `kind` is "ask" (questions) or "artifact" (makes a file to publish).
+    func newFreeChat(kind: String, title: String) async throws -> ChatAgent {
+        struct Made: Decodable { var chat: ChatAgent }
+        return try await send(request("POST", "/v1/chats", body: ["kind": kind, "title": title]), as: Made.self).chat
+    }
+
+    /// One chat's own events, oldest first.
+    func chatEvents(chat: String, latest: Int = 200) async throws -> [HubEvent] {
+        var r = request("GET", "/v1/chats/\(chat)/events")
+        r.url = r.url?.appending(queryItems: [URLQueryItem(name: "latest", value: String(latest))])
+        return try await send(r, as: [HubEvent].self)
+    }
+
+    /// Text to one chat: its open turn gets it, or it starts a new turn of that chat.
+    func chatMessage(chat: String, text: String) async throws -> MessageResult {
+        try await send(request("POST", "/v1/chats/\(chat)/messages", body: ["text": text]), as: MessageResult.self)
+    }
+
+    /// Sets a project's icon (an SF Symbol name such as "hammer.fill"), or clears it with nil. His devices only.
+    func setIcon(project: String, icon: String?) async throws {
+        struct Done: Decodable {}
+        _ = try await send(request("PUT", "/v1/projects/\(project)/icon", body: ["icon": icon ?? NSNull()]), as: Done.self)
+    }
+}
+
+/// The sidebar's calls through the store, which refreshes the board after each.
+public extension HubStore {
+    /// A new free-standing chat; its id, or nil when the hub refused (or has no such route yet).
+    func newChat() async -> String? {
+        var made: String?
+        await send("new-chat") { client in
+            let chat = try await client.newFreeChat(kind: "ask", title: "New chat")
+            made = chat.chatId
+            return chat
+        }
+        return made
+    }
+
+    /// Text to one chat; false if the hub refused it (the text stays for him to send again).
+    func message(chat: String, text: String) async -> Bool {
+        await send("message-\(chat)") { try await $0.chatMessage(chat: chat, text: text) }
+    }
+
+    /// Sets a project's icon, or clears it with nil.
+    func setIcon(project: String, icon: String?) async -> Bool {
+        await send("icon-\(project)") { try await $0.setIcon(project: project, icon: icon) }
+    }
+
+    /// Every chat the board lists, a project's other chats and the free ones, by id.
+    func chat(_ id: String) -> ChatAgent? {
+        ((board?.projects.flatMap { $0.agents ?? [] } ?? []) + (board?.chats ?? [])).first { $0.chatId == id }
+    }
+}
+
+/// An SF Symbol name as the hub accepts it: lower-case words and digits joined by dots, at most 64 characters.
+public enum IconName {
+    public static let maxLength = 64
+
+    public static func isValid(_ name: String) -> Bool {
+        guard !name.isEmpty, name.count <= maxLength else { return false }
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.allSatisfy { !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber) } }
+    }
+}

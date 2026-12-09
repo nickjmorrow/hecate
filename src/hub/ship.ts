@@ -182,6 +182,7 @@ export function cannotShip(store: Store, taskId: string): string | null {
   const task = store.task(taskId);
   if (!task) return "no such task";
   const project = store.project(task.projectId)!;
+  if (project.kind === "home") return "Free chats have nothing to ship.";
   const twin = store.sharedFolder(task.projectId);
   if (twin) return sharedNote(twin.name);
   if (task.chat || !passedDone(store, taskId)) return "This task didn't finish with a pass, so there is nothing to ship.";
@@ -600,6 +601,13 @@ export const LAND_LEASE_MS = 30 * 60_000;
  */
 export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
   return store.tx(() => {
+    // A backstop for a row that already exists: nothing in the hidden home of free chats is ever run.
+    store.db
+      .prepare(
+        `UPDATE ships SET state = 'refused', note = 'Free chats have nothing to ship.', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE state = 'queued' AND project_id IN (SELECT id FROM projects WHERE kind = 'home')`,
+      )
+      .run();
     const r = store.db
       .prepare(
         `SELECT * FROM ships s WHERE state = 'queued'
@@ -713,7 +721,12 @@ export function abandonRunning(store: Store): number {
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown) => void;
 
 export function shipRoutes(route: RouteFn, store: Store): void {
-  const project = (id: string) => store.project(id) ?? fail(404, "no such project");
+  // The hidden home of free chats is not a project that ships: it is not found here.
+  const project = (id: string) => {
+    const p = store.project(id) ?? fail(404, "no such project");
+    if (p.kind === "home") fail(404, "no such project");
+    return p;
+  };
   const view = (id: string) => ({ ...recipe(store, id), ships: ships(store, { projectId: id }, 10) });
 
   route("GET", "/v1/projects/:id/ship", ["app", "runner"], (_r, _b, p) => view(project(p.id).id));

@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { contextTokens } from "./memory.ts";
 import {
   query,
   type CanUseTool,
@@ -397,6 +398,10 @@ interface Turn {
   paidBy: PaidBy;
   /** What this turn alone cost, as Claude Code reports it (a resumed chat's total includes its earlier turns). */
   turnCostUsd: number | null;
+  /** The context the latest model call held (input, cache read and cache creation tokens), 0 when unknown. */
+  contextTokens: number;
+  /** The model's context window as the result reports it, or null. */
+  contextWindow: number | null;
 }
 
 const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: reason } });
@@ -722,6 +727,8 @@ async function runSession(
   let result: SessionResult | null = null;
   let sdkSessionId: string | null = opts.resume;
   let lastText = "";
+  /** What the latest model call held in its context, for the chat's "context used". */
+  let context = 0;
   let usedModel: string | null = null;
   let inputTokens = 0;
   let outputTokens = 0;
@@ -746,6 +753,7 @@ async function runSession(
           await hub.event({ ...ids, kind: "session_started", data });
         }
       } else if (x.type === "assistant" && !x.parent_tool_use_id) {
+        context = contextTokens(x.message?.usage) || context;
         for (const b of x.message?.content ?? []) {
           if (b.type === "text" && b.text?.trim()) {
             lastText = b.text;
@@ -762,7 +770,10 @@ async function runSession(
         // Streaming input: one result per turn. Cost is a running total; tokens are per turn.
         inputTokens += Number(x.usage?.input_tokens ?? 0);
         outputTokens += Number(x.usage?.output_tokens ?? 0);
+        const window = Number((Object.values(x.modelUsage ?? {})[0] as { contextWindow?: number } | undefined)?.contextWindow);
         await opts.onTurn?.({
+          contextTokens: context,
+          contextWindow: Number.isSafeInteger(window) && window > 0 ? window : null,
           sdkSessionId: x.session_id ?? sdkSessionId,
           totalCostUsd: Number(x.total_cost_usd ?? 0),
           inputTokens: Number(x.usage?.input_tokens ?? 0),
@@ -1126,7 +1137,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           last = runningTotal = t.totalCostUsd;
           spent += usd;
           await hub.setSdkSession(worker.id, t.sdkSessionId, t.totalCostUsd);
-          await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: t.inputTokens, outputTokens: t.outputTokens, model: t.model ?? workerModel.model, paidBy: t.paidBy, final: false });
+          await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd, inputTokens: t.inputTokens, outputTokens: t.outputTokens, model: t.model ?? workerModel.model, paidBy: t.paidBy, final: false, ...(t.contextTokens > 0 ? { contextTokens: t.contextTokens } : {}), ...(t.contextWindow ? { contextWindow: t.contextWindow } : {}) });
         },
       });
       // The session is over: no limit applies from here, and its work time is counted now.

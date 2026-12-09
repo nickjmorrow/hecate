@@ -10,6 +10,10 @@ public struct Board: Codable, Equatable, Sendable {
     public var spend: Spend
     public var projects: [ProjectRow]
     public var goals: [GoalRow]
+    /// His open questions, oldest first (missing from an older hub).
+    public var questions: [BoardQuestion]?
+    /// Free-standing chats that are not over (missing from an older hub).
+    public var chats: [ChatAgent]?
     /// Whether the orchestrator is in a turn now (missing from an older hub).
     public var orchestrator: OrchestratorRun?
 
@@ -109,6 +113,12 @@ public struct Verdict: Codable, Equatable, Sendable {
 public struct ProjectRow: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var name: String
+    /// An SF Symbol name he picked for it in the sidebar; nil until he does (missing from an older hub).
+    public var icon: String?
+    /// How full its Main chat's context window is (nil until the runner reports it).
+    public var context: ChatContext?
+    /// Its other chats that are not over, each an agent with its own state (missing from an older hub).
+    public var agents: [ChatAgent]?
     public var state: ProjectState
     public var stateAt: Date?
     public var doing: String?

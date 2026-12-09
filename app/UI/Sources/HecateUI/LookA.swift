@@ -79,7 +79,7 @@ enum LookA {
         static let failed = RGB(0xD63039).color
     }
 
-    static let sidebarWidth: CGFloat = 240
+    static let sidebarWidth: CGFloat = 260
     static let headerHeight: CGFloat = 52
     static let column: CGFloat = 680
     static let bubbleWidth: CGFloat = 520

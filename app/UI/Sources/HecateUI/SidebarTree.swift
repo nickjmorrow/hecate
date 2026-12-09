@@ -1,0 +1,252 @@
+#if os(macOS)
+    import SharedUI
+    import SwiftUI
+
+    /// The parts of the dense, Linear-like tree sidebar (Juice direction B): the project row, an agent under it with its
+    /// tree connector, a free-standing chat, and the small SF Symbol picker.
+    enum TreeLook {
+        static let rowRadius: CGFloat = 8
+        static let selectedFill = StatusLook.color(.working).opacity(0.22)
+        static let selectedEdge = StatusLook.color(.working).opacity(0.45)
+        static let agentIndent: CGFloat = 22
+        static let connectorX: CGFloat = 13
+
+        /// The mark of an agent: blue while it works (pulsing once a runner has it), amber waiting on him, green done.
+        static func color(_ s: AgentState) -> ThemeExtra {
+            switch s {
+            case .working: LookA.working
+            case .waiting: LookA.waiting
+            case .done: LookA.done
+            }
+        }
+    }
+
+    /// "62%" in the row's meta: the exact share of the context window used, or nothing when it isn't known.
+    struct ContextPercentA: View {
+        let context: ChatContext?
+
+        var body: some View {
+            if let p = context?.percent {
+                Text("\(p)%").font(LookA.text(10, .medium)).monospacedDigit()
+                    .foregroundStyle(p >= 90 ? LookA.waiting : LookA.time)
+                    .accessibilityLabel("\(p) percent of the context used")
+            }
+        }
+    }
+
+    /// The row's background: selected (picked on the multi-select) is the design's blue fill with its outline; open (the one
+    /// shown) is the design's quiet grey with no outline, so the two never look alike.
+    struct TreeRowBackground: ViewModifier {
+        let picked: Bool
+        let selected: Bool
+        let hovering: Bool
+        var radius: CGFloat = TreeLook.rowRadius
+
+        func body(content: Content) -> some View {
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            content
+                .background(selected ? AnyShapeStyle(TreeLook.selectedFill) : picked ? AnyShapeStyle(LookA.hoverRow) : hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: shape)
+                // The open row is the hover tint twice over: the design's quiet grey, one step above a hovered row.
+                .background(picked && !selected ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: shape)
+                .overlay { if selected { shape.strokeBorder(TreeLook.selectedEdge) } }
+        }
+    }
+
+    /// A project in the sidebar: its icon, name, the context used by its Main chat and its status mark. A click opens it;
+    /// ⌘-click selects it and ⇧-click a range (no checkbox). The right-click menu sets its status and its icon.
+    struct ProjectRowA: View {
+        @Environment(HubStore.self) private var store
+        let project: ProjectRow
+        let picked: Bool
+        let selected: Bool
+        /// Applied to: the selection when this row is in it, else this row.
+        let targets: [String]
+        let open: () -> Void
+        let select: (_ range: Bool) -> Void
+        @State private var hovering = false
+        @State private var choosingIcon = false
+
+        private var status: ProjectStatus { project.shownStatus }
+
+        var body: some View {
+            HStack(spacing: 6) {
+                Image(systemName: project.icon ?? "folder").font(LookA.icon(11))
+                    .foregroundStyle(project.icon == nil ? LookA.muted : LookA.secondary).frame(width: 16)
+                    .accessibilityHidden(true)
+                Text(project.name).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(picked || hovering || selected ? LookA.ink : LookA.row)
+                Spacer(minLength: 6)
+                ContextPercentA(context: project.context)
+                if status.resting {
+                    Text(status == .inactive ? (project.status.map { Self.quiet($0.at) } ?? "inactive") : status.label.lowercased())
+                        .font(LookA.text(10)).foregroundStyle(LookA.time)
+                }
+                StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color, size: 6)
+            }
+            .padding(.horizontal, 7).padding(.vertical, 5)
+            .modifier(TreeRowBackground(picked: picked, selected: selected, hovering: hovering))
+            .opacity(status.resting ? (picked || hovering ? 0.9 : StatusLook.dimmed + 0.2) : 1)
+            .contentShape(.rect)
+            .onTapGesture {
+                let mods = NSEvent.modifierFlags
+                if mods.contains(.command) { select(false) } else if mods.contains(.shift) { select(true) } else { open() }
+            }
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .contextMenu {
+                if targets.count > 1 { Text("\(targets.count) projects") }
+                StatusMenuItems(ids: targets, current: targets.count == 1 ? project.status?.status : nil)
+                if targets.count == 1 {
+                    Divider()
+                    Button("Set Icon…") { choosingIcon = true }
+                }
+            }
+            .popover(isPresented: $choosingIcon, arrowEdge: .trailing) { IconPickerA(project: project) { choosingIcon = false }.environment(store) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(picked || selected ? .isSelected : [])
+            .accessibilityAction { open() }
+            .accessibilityAction(named: selected ? "Deselect" : "Select") { select(false) }
+            .accessibilityAction(named: "Set icon") { choosingIcon = true }
+        }
+
+        /// The header's age, as status.html writes it: "2 min ago", then "3h ago" and "14d ago".
+        static func headerAge(_ date: Date, now: Date = .now) -> String {
+            let s = max(0, now.timeIntervalSince(date))
+            return s < 3600 ? "\(max(1, Int(s / 60))) min ago" : quiet(date, now: now)
+        }
+
+        /// How long it has been quiet, as status.html writes it: "14d ago".
+        static func quiet(_ date: Date, now: Date = .now) -> String {
+            let s = max(0, now.timeIntervalSince(date))
+            switch s {
+            case ..<3600: return "\(max(1, Int(s / 60)))m ago"
+            case ..<86400: return "\(Int(s / 3600))h ago"
+            default: return "\(Int(s / 86400))d ago"
+            }
+        }
+    }
+
+    /// A project's other chat, indented under it with the tree connector (a 1 pt line at the project's icon, an elbow into the row).
+    struct AgentRowA: View {
+        let agent: ChatAgent
+        let picked: Bool
+        let last: Bool
+        let open: () -> Void
+        @State private var hovering = false
+
+        var body: some View {
+            HStack(spacing: 6) {
+                // The mark comes before the name, as in the design.
+                DotA(color: TreeLook.color(agent.state), live: agent.state == .working && !agent.queued)
+                    .frame(width: 6, height: 6)
+                Text(agent.title).font(LookA.text(11, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(picked || hovering ? LookA.ink : LookA.secondary)
+                Spacer(minLength: 6)
+                ContextPercentA(context: agent.context)
+            }
+            .padding(.leading, TreeLook.agentIndent).padding(.trailing, 7).padding(.vertical, 4)
+            .modifier(TreeRowBackground(picked: picked, selected: false, hovering: hovering))
+            .overlay(alignment: .leading) { Connector(last: last).stroke(LookA.rule, lineWidth: 1).frame(width: TreeLook.agentIndent) }
+            .contentShape(.rect)
+            .onTapGesture(perform: open)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(agent.title), \(agent.state.word)")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(picked ? .isSelected : [])
+            .accessibilityAction(.default, open)
+        }
+
+        /// The vertical line at the project's icon, down to the row's middle for the last agent, and the elbow into the row.
+        private struct Connector: Shape {
+            let last: Bool
+            func path(in r: CGRect) -> Path {
+                var p = Path()
+                p.move(to: CGPoint(x: TreeLook.connectorX, y: r.minY - 2))
+                p.addLine(to: CGPoint(x: TreeLook.connectorX, y: last ? r.midY : r.maxY + 2))
+                p.move(to: CGPoint(x: TreeLook.connectorX, y: r.midY))
+                p.addLine(to: CGPoint(x: TreeLook.agentIndent - 5, y: r.midY))
+                return p
+            }
+        }
+    }
+
+    /// A free-standing chat under CHATS: its title, the context used and its mark.
+    struct FreeChatRowA: View {
+        let chat: ChatAgent
+        let picked: Bool
+        let open: () -> Void
+        @State private var hovering = false
+
+        var body: some View {
+            HStack(spacing: 6) {
+                Image(systemName: "bubble.left").font(LookA.icon(10)).foregroundStyle(LookA.muted).frame(width: 16)
+                    .accessibilityHidden(true)
+                Text(chat.title).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(picked || hovering ? LookA.ink : LookA.row)
+                Spacer(minLength: 6)
+                ContextPercentA(context: chat.context)
+                DotA(color: TreeLook.color(chat.state), live: chat.state == .working && !chat.queued)
+                    .frame(width: 6, height: 6)
+            }
+            .padding(.horizontal, 7).padding(.vertical, 5)
+            .modifier(TreeRowBackground(picked: picked, selected: false, hovering: hovering))
+            .contentShape(.rect)
+            .onTapGesture(perform: open)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(chat.title), \(chat.state.word)")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(picked ? .isSelected : [])
+            .accessibilityAction(.default, open)
+        }
+    }
+
+    /// The small SF Symbol picker: a grid of common symbols and "None". The hub checks the name's shape.
+    struct IconPickerA: View {
+        @Environment(HubStore.self) private var store
+        let project: ProjectRow
+        let done: () -> Void
+
+        static let symbols = [
+            "folder", "hammer", "wrench.and.screwdriver", "terminal", "chevron.left.forwardslash.chevron.right", "globe",
+            "doc.text", "book", "paintbrush", "camera", "music.note", "gamecontroller",
+            "cart", "creditcard", "chart.bar", "map", "airplane", "house",
+            "heart", "star", "leaf", "flame", "bolt", "cpu",
+        ]
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Icon for \(project.name)").font(LookA.text(11, .medium)).foregroundStyle(LookA.secondary)
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(30), spacing: 4), count: 6), spacing: 4) {
+                    ForEach(Self.symbols, id: \.self) { name in
+                        Button { set(name) } label: {
+                            Image(systemName: name).font(LookA.icon(13))
+                                .foregroundStyle(project.icon == name ? LookA.white : LookA.row)
+                                .frame(width: 30, height: 28)
+                                .background(project.icon == name ? AnyShapeStyle(TreeLook.selectedFill) : LookA.none, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .help(name)
+                        .accessibilityLabel(name)
+                    }
+                }
+                Button("No icon") { set(nil) }.buttonStyle(.plain).font(LookA.text(11)).foregroundStyle(LookA.muted)
+                    .disabled(project.icon == nil)
+            }
+            .padding(12)
+        }
+
+        private func set(_ name: String?) {
+            Task {
+                _ = await store.setIcon(project: project.id, icon: name)
+                done()
+            }
+        }
+    }
+#endif

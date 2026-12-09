@@ -170,6 +170,8 @@ export interface ProjectChat {
   undoOf: string | null;
   /** The last commit Hecate made on its branch (its clone's start until then): where each turn starts. */
   headCommit: string | null;
+  /** How much of its context window its latest turn used; null until the runner has reported one. */
+  context: ChatContext | null;
 }
 
 /** A chat's work brought into his folder: one merge commit. */
@@ -300,6 +302,58 @@ export interface Project {
   sort: number;
   /** The model its new tasks start on: "auto" or a model id. */
   model: string;
+  /** An SF Symbol name for the sidebar (see ICON_SHAPE), set from his devices only; null until he picks one. */
+  icon: string | null;
+  /** "home" is the built-in home of free-standing chats: not a project he made, and left out of the project lists. */
+  kind: "project" | "home";
+}
+
+/** What an SF Symbol name looks like: lower-case words and digits joined by dots ("folder.fill", "3.square"). */
+export const ICON_SHAPE = /^[a-z0-9]+(\.[a-z0-9]+)*$/;
+export const ICON_MAX = 64;
+
+/** How much of a chat's context window its latest turn used, as the runner last reported it. */
+export interface ChatContext {
+  usedTokens: number;
+  /** The model's window, when the runner reported it (null until it has). */
+  windowTokens: number | null;
+  at: string;
+}
+
+/** What one chat (an agent) is doing now: working (a turn is queued or running), waiting (on him) or done (nothing open). */
+export type AgentState = "working" | "waiting" | "done";
+
+/** One chat of a project (or a free-standing chat) as the sidebar lists it. */
+export interface ChatAgent {
+  chatId: string;
+  projectId: string;
+  title: string;
+  kind: ChatKind;
+  state: AgentState;
+  /** Working, but its turn has not started: the runner has not picked it up, or it waits behind another chat. */
+  queued: boolean;
+  /** The chat's own state (open, ready, landed, closed...). */
+  chatState: ChatState;
+  inPlace: boolean;
+  startedBy: "owner" | "orchestrator";
+  /** The first line of the turn that is open, if any. */
+  task: { id: string; brief: string } | null;
+  lastActiveAt: string;
+  context: ChatContext | null;
+}
+
+/** An open question, as the board lists it. */
+export interface BoardQuestion {
+  id: string;
+  projectId: string;
+  /** The project's name (the home's name for a free-standing chat). */
+  project: string | null;
+  title: string;
+  options: string[];
+  defaultLabel: string;
+  createdAt: string;
+  /** Open longer than the hub's stale-after hours. */
+  stale: boolean;
 }
 
 export interface Budget {

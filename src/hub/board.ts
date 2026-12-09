@@ -1,11 +1,14 @@
 // The board: each project's state worked out from its events, stamped with the hub's clock.
 // Nothing here is typed by an agent; an agent's words only ever appear as "doing" and "last done".
-import { TASK_ENDS as TASK_END_KINDS, type HubEvent, type ProjectState } from "../shared/types.ts";
+import { agents, freeChats } from "./sidebar.ts";
+import { CHAT_ENDS, TASK_ENDS as TASK_END_KINDS, type BoardQuestion, type HubEvent, type ProjectState } from "../shared/types.ts";
 import type { Store } from "./db.ts";
 import { statusOf, suggestions } from "./status.ts";
 
 /** How long the runner may stay silent before live rows are shown as stuck. */
 export const RUNNER_STALE_MS = 45_000;
+/** Open questions the board lists (the inbox has them all). */
+export const MAX_BOARD_QUESTIONS = 50;
 
 export interface Derived {
   state: ProjectState;
@@ -128,9 +131,17 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
   const projects = store.projects().map((p) => {
     const open = store.openCount(p.id);
     const d = derive(store.stateEvents(p.id), open, online);
+    const chats = agents(store, p.id);
+    const main = chats.find((a) => a.kind === "build" && a.inPlace);
     return {
       id: p.id,
       name: p.name,
+      /** Its sidebar icon (an SF Symbol name), or null. */
+      icon: p.icon,
+      /** How full its Main chat's context window is, as the runner last reported it. */
+      context: main?.context ?? null,
+      /** Its other chats that are not over, each an agent with its own state (Main is the project row itself). */
+      agents: chats.filter((a) => a !== main && !CHAT_ENDS.includes(a.chatState)),
       ...d,
       /** Its kept status (who set it, which rule, why, when), and a status Hecate proposes for him to accept. */
       status: statusOf(store, p.id),
@@ -148,6 +159,22 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       taskModelUsed: d.taskId ? store.modelUsed(d.taskId) : null,
     };
   });
+
+  // His open questions, oldest first, whichever project (or free-standing chat) asked: the card count above says how
+  // many items wait, this says what they ask. Approvals are counted there, not listed; a snoozed question is left out.
+  const questions: BoardQuestion[] = openItems
+    .filter((i) => i.kind === "question")
+    .slice(0, MAX_BOARD_QUESTIONS)
+    .map((i) => ({
+      id: i.id,
+      projectId: i.projectId,
+      project: store.project(i.projectId)?.name ?? null,
+      title: i.title,
+      options: i.options.map((o) => o.label),
+      defaultLabel: i.defaultLabel,
+      createdAt: i.createdAt,
+      stale: Date.parse(i.createdAt) < staleBefore,
+    }));
 
   const doneIn = store.db.prepare(
     `SELECT 1 FROM events e JOIN tasks t ON t.id = e.task_id
@@ -185,6 +212,9 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       billing: store.billing(),
     },
     projects,
+    /** Free-standing chats that are not over (chats of no project). */
+    chats: freeChats(store).filter((a) => !CHAT_ENDS.includes(a.chatState)),
+    questions,
     goals,
   };
 }

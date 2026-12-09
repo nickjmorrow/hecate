@@ -283,7 +283,7 @@
     }
 
     /// One line of the conversation, drawn as look A draws it.
-    private struct TranscriptRow: View {
+    struct TranscriptRow: View {
         @Environment(HubStore.self) private var store
         @Environment(\.self) private var environment
         let item: TranscriptItem

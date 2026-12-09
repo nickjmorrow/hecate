@@ -86,7 +86,7 @@ export class HubClient {
     return this.call("GET", `/v1/tasks/${encodeURIComponent(taskId)}/handoff`);
   }
   /** `final: false` for a turn's share while the session goes on (it is taken off the hold); the last one releases it. */
-  cost(c: { projectId: string | null; taskId: string | null; sessionId: string | null; role: "worker" | "verifier" | "orchestrator"; usd: number; inputTokens?: number; outputTokens?: number; model?: string | null; paidBy?: string; final?: boolean }) {
+  cost(c: { projectId: string | null; taskId: string | null; sessionId: string | null; role: "worker" | "verifier" | "orchestrator"; usd: number; inputTokens?: number; outputTokens?: number; model?: string | null; paidBy?: string; final?: boolean; contextTokens?: number; contextWindow?: number }) {
     return this.call("POST", "/v1/costs", c);
   }
   setState(taskId: string, state: TaskState) {

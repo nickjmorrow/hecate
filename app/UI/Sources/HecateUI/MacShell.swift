@@ -16,17 +16,17 @@
         /// Projects selected in the sidebar, to change their status together.
         @State private var selection: Set<String> = []
         @Environment(\.undoManager) private var undoManager
+        /// Set at once by New Chat, so a second press (or ⌘N held down) before the hub answers makes no second chat.
+        @State private var makingChat = false
 
         var body: some View {
             HStack(spacing: 0) {
-                SidebarA(pick: $pick, selection: $selection, onNew: {
-                    pick = .tab(.orchestrator)
-                    draft = ""
-                })
+                SidebarA(pick: $pick, selection: $selection, onNew: newChat)
                 Group {
                     switch pick {
                     case .tab(.orchestrator): OrchestratorA(pick: $pick, draft: $draft)
                     case let .project(id): ConversationPane(projectID: id, back: { pick = .tab(.orchestrator) }).id(id)
+                    case let .chat(id): ChatPane(chatID: id).id(id)
                     case .tab(.graph): MacGraph()
                     case .tab(.board): MacBoard(pick: $pick)
                     case .tab(.inbox): MacInbox()
@@ -47,6 +47,7 @@
             .onChange(of: tab, initial: true) {
                 // A project's page counts as Board: a link to Board leaves him on it, a link elsewhere moves him.
                 if case .project = pick, tab == .board { return }
+                if case .chat = pick, tab == .board { return }
                 if pick != .tab(tab) { pick = .tab(tab) }
             }
             .onChange(of: store.chat, initial: true) { Speaker.shared.heard(store.chat) }
@@ -74,7 +75,7 @@
             .onChange(of: pick) {
                 switch pick {
                 case let .tab(t): if t != tab { tab = t }
-                case .project: if tab != .board { tab = .board }
+                case .project, .chat: if tab != .board { tab = .board }
                 }
             }
         }
@@ -87,7 +88,20 @@
     }
 
     extension MacShell {
-        private var hasBox: Bool { switch pick { case .tab(.orchestrator), .project: true; default: false } }
+        private var hasBox: Bool { switch pick { case .tab(.orchestrator), .project, .chat: true; default: false } }
+
+        /// New Chat (the sidebar's button and ⌘N): a free-standing chat of his own, opened with the keyboard in its box.
+        /// The hub is asked once; while it is, a second press does nothing.
+        func newChat() {
+            guard !makingChat else { return }
+            makingChat = true
+            Task {
+                defer { makingChat = false }
+                guard let id = await store.newChat() else { return }
+                pick = .chat(id)
+                BoxFocus.shared.ask()
+            }
+        }
 
         /// What a status shortcut acts on: the selected projects, else the one shown.
         private var statusTargets: [String] {
@@ -107,11 +121,7 @@
                 if !open, p.state.canRetry, !store.sending.contains("retry-\(task)") { retry = { Task { await store.retry(task: task) } } }
             }
             var actions = ShellActions(projects: store.board?.projects ?? [], go: { pick = $0 },
-                                       newRequest: {
-                                           pick = .tab(.orchestrator)
-                                           draft = ""
-                                           BoxFocus.shared.ask()
-                                       },
+                                       newRequest: newChat,
                                        jumpToProject: { sheet = .finder },
                                        showShortcuts: { sheet = .shortcuts },
                                        focusBox: hasBox ? { BoxFocus.shared.ask() } : nil,

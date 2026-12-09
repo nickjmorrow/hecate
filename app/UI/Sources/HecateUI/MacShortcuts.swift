@@ -40,7 +40,7 @@
 
         public var title: String {
             switch self {
-            case .newRequest: "New Request"
+            case .newRequest: "New Chat"
             case .jumpToProject: "Project…"
             case .orchestrator: "Orchestrator"
             case .inbox: "Inbox"
@@ -70,7 +70,7 @@
         /// What it does, for the shortcuts list.
         public var detail: String {
             switch self {
-            case .newRequest: "A new request to the orchestrator"
+            case .newRequest: "A new chat of its own, not tied to a project"
             case .jumpToProject: "Find a project by name and open it"
             case .orchestrator: "The orchestrator's chat"
             case .inbox: "Questions and approvals waiting on you"
