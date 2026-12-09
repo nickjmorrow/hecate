@@ -121,6 +121,8 @@ export interface InboxItem {
   answeredAt: string | null;
   /** When set and in the future, his devices don't list the item (it is still open for the agent). */
   snoozedUntil: string | null;
+  /** No answer is the usual one (a ship, a secret, a path outside the project, a delete...): the app shows no button as likely. */
+  risky: boolean;
 }
 
 export interface Task {

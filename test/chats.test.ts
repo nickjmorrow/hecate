@@ -132,12 +132,14 @@ test("the chats migration keeps every row, makes each project's Main, links its 
     assert.deepEqual(first.lines.filter((l) => l.includes(copy)).length, 1);
     assert.deepEqual(snapshot(copy), before);
 
-    // Every row kept, values unchanged; tasks only gain their chat (and an empty git step), projects an icon (none) and a kind.
+    // Every row kept, values unchanged; tasks only gain their chat (and an empty git step), projects an icon (none) and a kind,
+    // inbox rows the hub's risky word (a waiting approval or agent-setup row counts as risky).
     const after = snapshot(file);
     for (const [table, rows] of Object.entries(before)) {
       const now =
         table === "tasks" ? after.tasks.map(({ chat_id, git_step, ...rest }) => rest)
         : table === "projects" ? after.projects.map(({ icon, kind, ...rest }) => (assert.equal(icon, null), assert.equal(kind, "project"), rest))
+        : table === "inbox" ? after.inbox.map(({ risky, ...rest }) => (assert.equal(risky, rest.status === "open" && ["approval", "harness"].includes(String(rest.kind)) ? 1 : 0), rest))
         : after[table];
       assert.deepEqual(now, rows, table);
     }

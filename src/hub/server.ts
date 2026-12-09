@@ -28,6 +28,7 @@ import { setupView } from "./setup.ts";
 import { graphView } from "./graph.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
 import { sidebarRoutes } from "./sidebar.ts";
+import { isRisky } from "../shared/risky.ts";
 import { appIconBytes } from "./appicon.ts";
 import { addAttachments, attachmentBytes, attachmentRoutes, attachments, checkAttachments, copyAttachments } from "./attachments.ts";
 import { ownerSetupView, toolRoutes } from "./tools.ts";
@@ -693,7 +694,14 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       if (b.picture != null || asked.some((o) => (o as { picture?: unknown }).picture != null)) roomForPictures(store, project.id);
       const options = withPictures(store, project.path, asked);
       const image = b.picture == null ? null : storePicture(store, project.path, b.picture);
-      return store.addInbox({ ...b, options, defaultLabel: def, image });
+      // Whether it is risky is the hub's call alone: a `risky` in the body is ignored.
+      const risky = isRisky({
+        kind: b.kind,
+        tool: typeof b.callTool === "string" ? b.callTool : null,
+        command: typeof b.command === "string" ? b.command : null,
+        projectPath: project.path,
+      });
+      return store.addInbox({ ...b, options, defaultLabel: def, image, risky });
     });
   });
 
@@ -708,6 +716,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const usedDefault = b.useDefault === true;
     // A default is only ever a question's suggestion: it never answers an approval.
     if (usedDefault && item.kind !== "question") fail(409, "only a question can be answered with its suggestion");
+    if (usedDefault && item.risky) fail(409, "a risky question has no suggestion");
     const answer = usedDefault ? item.defaultLabel : b.answer;
     if (typeof answer !== "string") fail(400, "answer is required");
     const out = store.answer(p.id, answer, usedDefault);
@@ -719,7 +728,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   /** "Use all defaults": questions only. An approval is never granted by default. */
   route("POST", "/v1/inbox/defaults", ["app"], (_r, b) => {
     const now = new Date().toISOString();
-    const open = store.inbox("open").filter((i) => i.kind === "question" && (!b.projectId || i.projectId === b.projectId) && !(i.snoozedUntil && i.snoozedUntil > now));
+    const open = store.inbox("open").filter((i) => i.kind === "question" && !i.risky && (!b.projectId || i.projectId === b.projectId) && !(i.snoozedUntil && i.snoozedUntil > now));
     for (const i of open) {
       store.answer(i.id, i.defaultLabel, true);
       wake(i.id);

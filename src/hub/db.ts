@@ -316,6 +316,8 @@ CREATE TABLE IF NOT EXISTS inbox (
   image TEXT,
   -- Snoozed: his devices don't list the item until this time (ISO); it stays open for the agent.
   snoozed_until TEXT,
+  -- Whether no answer is the usual one (src/shared/risky.ts): the app shows no button as likely and answers nothing on Return.
+  risky INTEGER NOT NULL DEFAULT 0 CHECK (risky IN (0,1)),
   CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
   CHECK (kind != 'approval' OR command IS NOT NULL),
   CHECK (kind = 'harness' OR project_id IS NOT NULL)
@@ -574,6 +576,7 @@ function toItem(r: Row): InboxItem {
     createdAt: String(r.created_at),
     answeredAt: s(r.answered_at),
     snoozedUntil: s(r.snoozed_until),
+    risky: r.risky === 1,
   };
 }
 
@@ -933,6 +936,16 @@ export class Store {
     }
     if (inbox.length && !inbox.some((c) => c.name === "snoozed_until")) {
       this.db.exec("ALTER TABLE inbox ADD COLUMN snoozed_until TEXT");
+    }
+    if (inbox.length && !inbox.some((c) => c.name === "risky")) {
+      try {
+        this.db.exec("ALTER TABLE inbox ADD COLUMN risky INTEGER NOT NULL DEFAULT 0 CHECK (risky IN (0,1))");
+        // Items already waiting were made before the hub judged them: an approval or agent-setup row is treated as risky.
+        this.db.exec("UPDATE inbox SET risky = 1 WHERE status = 'open' AND kind IN ('approval','harness')");
+      } catch (e) {
+        // A second hub starting at the same moment added it first.
+        if (!/duplicate column/i.test(String(e instanceof Error ? e.message : e))) throw e;
+      }
     }
     if (inbox.length && !inbox.some((c) => c.name === "asked_by")) {
       this.db.exec(`ALTER TABLE inbox ADD COLUMN asked_by TEXT CHECK (asked_by IS NULL OR asked_by = 'orchestrator');
@@ -1874,13 +1887,15 @@ export class Store {
     callTool?: string | null;
     callHash?: string | null;
     image?: string | null;
+    /** Decided by the hub (src/shared/risky.ts); a harness item is always risky, anything else not given is not. */
+    risky?: boolean;
   }): InboxItem {
     return this.tx(() => {
       const id = randomUUID();
       this.db
         .prepare(
-          `INSERT INTO inbox (id, project_id, task_id, session_id, grp, kind, title, detail, command, options, default_label, call_tool, call_hash, image)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO inbox (id, project_id, task_id, session_id, grp, kind, title, detail, command, options, default_label, call_tool, call_hash, image, risky)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -1897,6 +1912,7 @@ export class Store {
           x.callTool ?? null,
           x.callHash ?? null,
           x.image ?? null,
+          x.risky || x.kind === "harness" ? 1 : 0,
         );
       if (x.projectId) this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
       const item = this.item(id)!;
