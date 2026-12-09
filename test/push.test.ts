@@ -76,7 +76,7 @@ const ask = (h: Awaited<ReturnType<typeof hub>>, kind: "question" | "approval", 
   h.runner("POST", "/v1/inbox", {
     projectId: "kiln",
     kind,
-    ...(kind === "approval" ? { command: risky ? "rm -rf build" : "npm test", callTool: "Bash" } : {}),
+    ...(kind === "approval" ? { command: risky ? "rm -rf build" : "git status", callTool: "Bash" } : {}),
     title: kind === "approval" ? "Run rm on the old build?" : "Use the system setting as default?",
     options: kind === "approval" ? [{ label: "Allow", text: "" }, { label: "Deny", text: "" }] : [{ label: "Yes", text: "" }, { label: "No", text: "" }],
     defaultLabel: kind === "approval" ? "Deny" : "Yes",

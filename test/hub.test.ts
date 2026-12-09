@@ -110,7 +110,7 @@ test("the hub decides what is risky; a risky flag in the body is ignored", async
       { label: "Allow", text: "" },
       { label: "Deny", text: "" },
     ];
-    const ordinary = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "approval", title: "Test", command: "npm test", callTool: "Bash", options: opts, defaultLabel: "Deny" })).body;
+    const ordinary = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "approval", title: "Test", command: "git status", callTool: "Bash", options: opts, defaultLabel: "Deny" })).body;
     const rm = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "approval", title: "Clean", command: "rm -rf build", callTool: "Bash", options: opts, defaultLabel: "Deny", risky: false })).body;
     const nameless = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "approval", title: "Check files changed", command: "npm test", options: opts, defaultLabel: "Deny" })).body;
     const q = (await h.runner("POST", "/v1/inbox", { projectId: "demo", kind: "question", title: "Which?", options: opts, defaultLabel: "Allow", risky: true })).body;
