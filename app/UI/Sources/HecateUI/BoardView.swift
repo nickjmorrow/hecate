@@ -56,6 +56,17 @@ struct BoardSections: View {
                     VStack(spacing: compact ? 8 : 12) { ForEach(board.goals) { GoalCardA(goal: $0, compact: compact) } }
                 }
             }
+            if let questions = board.questions, !questions.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeadA(title: "Open questions", sub: compact ? nil : (questions.count == 1 ? "1 question" : "\(questions.count) questions"))
+                    VStack(spacing: compact ? 8 : 10) {
+                        ForEach(questions) { q in
+                            // Only a project on the board has a chat to open; a free-standing chat's question is answered in the inbox.
+                            QuestionCardA(question: q, compact: compact, open: board.projects.contains { $0.id == q.projectId } ? { selection?.wrappedValue = q.projectId } : nil)
+                        }
+                    }
+                }
+            }
             VStack(alignment: .leading, spacing: 10) {
                 SectionHeadA(title: "Projects", sub: compact ? nil : (board.projects.count == 1 ? "1 project" : "\(board.projects.count) projects"))
                 if compact {
@@ -209,6 +220,42 @@ struct ProjectCardA: View {
             .disabled(store.sending.contains("retry-\(task)"))
             .tapTarget(enabled: !store.sending.contains("retry-\(task)")) { Task { await store.retry(task: task) } }
             .accessibilityLabel("Retry \(project.name)'s last task")
+    }
+}
+
+/// An open question on the board, in the project card's style: an amber left edge (it waits on him), the question, then
+/// which project asked, how long ago and the answers it offers. The whole card opens the project's chat.
+struct QuestionCardA: View {
+    let question: BoardQuestion
+    var compact: Bool
+    var open: (() -> Void)?
+
+    private var meta: String {
+        [question.project, DisplayFormat.ago(question.createdAt), question.stale ? "waiting a while" : nil].compactMap(\.self).joined(separator: " · ")
+    }
+
+    private var answers: String { question.options.joined(separator: " / ") }
+
+    private var spoken: String {
+        "Question from \(question.project ?? "a chat"): \(question.title). Answers: \(answers). Open \(DisplayFormat.ago(question.createdAt))."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+            Text(question.title).lookAText(compact ? 13.5 : 14, .semibold, line: LookA.line(compact ? 13.5 : 14)).foregroundStyle(LookA.ink).lineLimit(3)
+            Text(meta).lookAText(compact ? 12 : 12.5, line: 18).foregroundStyle(LookA.muted).lineLimit(1)
+            Text(answers).lookAText(compact ? 12 : 12.5, line: 18).foregroundStyle(LookA.secondary).lineLimit(2)
+        }
+        .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pageCard(border: LookA.Fixed.cardBorder)
+        .pageEdge(LookA.Fixed.waiting)
+        .contentShape(.rect)
+        .onTapGesture { open?() }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityAddTraits(open == nil ? [] : .isButton)
+        .accessibilityAction { open?() }
     }
 }
 

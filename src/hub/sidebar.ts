@@ -1,0 +1,118 @@
+// What the Mac sidebar reads beyond the board: the chats of a project as separate agents (each working, waiting or
+// done), free-standing chats (work that belongs to no project, like a research document), a project's icon, and how
+// much of a chat's context window is used. Model and API only; no layout lives here.
+//
+// A free-standing chat is a chat of the built-in home project (kind 'home' in the projects table): a folder of its own
+// in the projects folder, hidden, and a project row like any other so that tasks, events, costs and the inbox work
+// unchanged. Making the table's project_id nullable instead would mean rebuilding chats, tasks, events, costs, inbox,
+// sessions and holds on his live data.
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { HttpError, type Store } from "./db.ts";
+import { expand, type Config, type Role } from "./config.ts";
+import { checkChoice } from "../shared/models.ts";
+import { CHAT_ENDS, ICON_MAX, ICON_SHAPE, type AgentState, type ChatAgent, type ChatKind, type ProjectChat } from "../shared/types.ts";
+
+type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
+
+const fail = (status: number, message: string): never => {
+  throw new HttpError(status, message);
+};
+
+/** The kinds of chat that need no git repository and no project: questions, and a file to publish. */
+export const FREE_KINDS: readonly ChatKind[] = ["ask", "artifact"];
+/** The home's folder: hidden (so it is never taken for a project), in the projects folder (where agents may work). */
+export const HOME_FOLDER = ".chats";
+
+/** Pure: an icon from his devices, checked: an SF Symbol name, or null to clear it. */
+export function checkIcon(v: unknown): string | null {
+  if (v === null) return null;
+  if (typeof v !== "string" || !v || v.length > ICON_MAX || !ICON_SHAPE.test(v)) {
+    return fail(400, `icon must be an SF Symbol name (lower-case words and digits joined by dots, at most ${ICON_MAX} characters) or null`);
+  }
+  return v;
+}
+
+/** Pure: a chat's state as the sidebar words it. */
+export function agentState(open: { running: boolean; waitingForOwner: boolean; hasOpenItem: boolean } | null): { state: AgentState; queued: boolean } {
+  if (open && (open.waitingForOwner || open.hasOpenItem)) return { state: "waiting", queued: false };
+  if (open) return { state: "working", queued: !open.running };
+  return { state: "done", queued: false };
+}
+
+/** A project's chats as agents, the most recently active first. Closed and landed chats are listed as done. */
+export function agents(store: Store, projectId: string): ChatAgent[] {
+  const hasItem = store.db.prepare("SELECT 1 FROM inbox WHERE task_id = ? AND status = 'open' LIMIT 1");
+  return store.projectChats(projectId).map((c: ProjectChat & { openTask: { id: string; brief: string; running: boolean; waitingForOwner: boolean } | null }) => {
+    const t = c.openTask;
+    const ended = CHAT_ENDS.includes(c.state);
+    const { state, queued } = ended ? { state: "done" as AgentState, queued: false } : agentState(t ? { running: t.running, waitingForOwner: t.waitingForOwner, hasOpenItem: hasItem.get(t.id) !== undefined } : null);
+    return {
+      chatId: c.id,
+      projectId: c.projectId,
+      title: c.title,
+      kind: c.kind,
+      state,
+      queued,
+      chatState: c.state,
+      inPlace: c.inPlace,
+      startedBy: c.startedBy,
+      task: t ? { id: t.id, brief: t.brief } : null,
+      lastActiveAt: c.lastActiveAt,
+      context: c.context,
+    };
+  });
+}
+
+/** The count of each state, for a badge. */
+export function counts(list: ChatAgent[]): Record<AgentState, number> {
+  const n: Record<AgentState, number> = { working: 0, waiting: 0, done: 0 };
+  for (const a of list) n[a.state]++;
+  return n;
+}
+
+/** The free-standing chats (none before the first is made). */
+export function freeChats(store: Store): ChatAgent[] {
+  const home = store.homeProject();
+  return home ? agents(store, home.id) : [];
+}
+
+export function sidebarRoutes(route: RouteFn, store: Store, config: Config): void {
+  // A project's chats as separate agents: who is working, who waits for him, who is done.
+  route("GET", "/v1/projects/:id/agents", ["app"], (_r, _b, p) => {
+    if (!store.project(p.id)) fail(404, "no such project");
+    const list = agents(store, p.id);
+    return { projectId: p.id, agents: list, counts: counts(list) };
+  });
+
+  // Free-standing chats: chats of the home project. Turns are added with POST /v1/projects/<projectId>/tasks and the chatId.
+  route("GET", "/v1/chats", ["app"], () => {
+    const home = store.homeProject();
+    const list = freeChats(store);
+    return { projectId: home?.id ?? null, chats: list, counts: counts(list) };
+  });
+  route("POST", "/v1/chats", ["app"], (_r, b) => {
+    if (!FREE_KINDS.includes(b.kind)) fail(400, `kind must be one of ${FREE_KINDS.join(", ")}`);
+    const title = typeof b.title === "string" ? b.title.trim() : "";
+    if (!title || title.length > 120) fail(400, "title is required, at most 120 characters");
+    // A model he picked, checked as for a task; none: the home's default (auto).
+    let model: string | undefined;
+    try {
+      model = b.model === undefined || b.model === null ? undefined : checkChoice(b.model, store.modelCatalog());
+    } catch (e) {
+      return fail(400, (e as Error).message);
+    }
+    const path = join(expand(config.projectsDir), HOME_FOLDER);
+    // Everything is checked before anything is made; the folder and the home are made only for the first chat.
+    const home = store.homeProject() ?? (mkdirSync(path, { recursive: true, mode: 0o700 }), store.ensureHomeProject(path));
+    const chat = store.addChat({ projectId: home.id, kind: b.kind, title, inPlace: true, model }, config);
+    return { projectId: home.id, chat: agents(store, home.id).find((a) => a.chatId === chat.id) };
+  });
+
+  // His icon for a project. His devices only: the runner and the orchestrator have no way to it, and nor has the
+  // general project update (which names the fields it writes and leaves the icon alone).
+  route("PUT", "/v1/projects/:id/icon", ["app"], (_r, b, p) => {
+    if (!("icon" in b)) fail(400, "icon is required (an SF Symbol name, or null for none)");
+    return store.setProjectIcon(p.id, checkIcon(b.icon));
+  });
+}

@@ -13,6 +13,7 @@ import {
   CHAT_KINDS,
   CHAT_STATES,
   EVENT_KINDS,
+  ICON_MAX,
   TASK_ENDS,
   type ChatKind,
   type ChatState,
@@ -72,6 +73,27 @@ const LANDING_COLUMNS: [string, string][] = [
 ];
 
 /**
+ * What the runner last reported of a chat's context window (added to older databases one by one): the tokens its
+ * latest turn's request held, the model's window when it said, and when.
+ */
+const CONTEXT_COLUMNS: [string, string][] = [
+  ["context_used", "INTEGER CHECK (context_used IS NULL OR context_used >= 0)"],
+  ["context_window", "INTEGER CHECK (context_window IS NULL OR context_window > 0)"],
+  ["context_at", "TEXT"],
+];
+
+/**
+ * A project's sidebar icon (an SF Symbol name: lower-case words and digits joined by dots, at most ICON_MAX long), and
+ * its kind: 'home' is the built-in home of free-standing chats, left out of project lists. Both added to older
+ * databases one by one.
+ */
+const ICON_CHECK = `icon IS NULL OR (length(icon) BETWEEN 1 AND ${ICON_MAX} AND icon NOT GLOB '*[^a-z0-9.]*' AND icon NOT GLOB '.*' AND icon NOT GLOB '*.' AND icon NOT GLOB '*..*')`;
+const PROJECT_COLUMNS: [string, string][] = [
+  ["icon", `TEXT CHECK (${ICON_CHECK})`],
+  ["kind", "TEXT NOT NULL DEFAULT 'project' CHECK (kind IN ('project','home'))"],
+];
+
+/**
  * Whether two owned paths (a folder ending in "/", a file or folder named bare, or a glob) can name the same file.
  * Conservative: a glob is taken as everything under its literal start, so two that might meet are said to.
  */
@@ -103,8 +125,11 @@ CREATE TABLE IF NOT EXISTS projects (
   sort REAL NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   -- The model its new tasks start on: 'auto' (Hecate picks per task) or a model id.
-  model TEXT NOT NULL DEFAULT 'auto'
+  model TEXT NOT NULL DEFAULT 'auto',
+  ${PROJECT_COLUMNS.map(([n, t]) => `${n} ${t}`).join(",\n  ")}
 );
+-- One home for free-standing chats.
+CREATE UNIQUE INDEX IF NOT EXISTS projects_one_home ON projects(kind) WHERE kind = 'home';
 
 CREATE TABLE IF NOT EXISTS goals (
   id TEXT PRIMARY KEY,
@@ -161,6 +186,7 @@ CREATE TABLE IF NOT EXISTS chats (
   last_active_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   owns TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(owns) AND json_type(owns) = 'array'),
   ${LANDING_COLUMNS.map(([n, t]) => `${n} ${t},`).join("\n  ")}
+  ${CONTEXT_COLUMNS.map(([n, t]) => `${n} ${t},`).join("\n  ")}
   -- His folder is the place of a chat in place; a folder chat is one of his Claude Code chats, so always in place.
   CHECK (in_place = 0 OR work_dir IS NULL),
   CHECK (kind != 'folder' OR in_place = 1)
@@ -533,6 +559,8 @@ function toProject(r: Row): Project {
     budgetUsd: r.budget_usd === null ? null : Number(r.budget_usd),
     sort: Number(r.sort),
     model: String(r.model ?? "auto"),
+    icon: s(r.icon),
+    kind: r.kind === "home" ? "home" : "project",
   };
 }
 
@@ -576,6 +604,7 @@ function toChat(r: Row): ProjectChat {
     waitingOn: s(r.waiting_on),
     undoOf: s(r.undo_of),
     headCommit: s(r.head_commit) ?? s(r.base_commit),
+    context: r.context_used == null ? null : { usedTokens: Number(r.context_used), windowTokens: r.context_window == null ? null : Number(r.context_window), at: String(r.context_at ?? "") },
   };
 }
 
@@ -693,7 +722,7 @@ export class Store {
       const missing = this.db
         .prepare(
           `SELECT p.id, p.model FROM projects p
-           WHERE (EXISTS (SELECT 1 FROM tasks t WHERE t.project_id = p.id) OR EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id))
+           WHERE p.kind = 'project' AND (EXISTS (SELECT 1 FROM tasks t WHERE t.project_id = p.id) OR EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id))
              AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.project_id = p.id AND c.kind = 'build' AND c.in_place = 1)`,
         )
         .all() as Row[];
@@ -812,6 +841,7 @@ export class Store {
     addColumn("tasks", tasks, "git_step", "TEXT CHECK (git_step IS NULL OR json_valid(git_step))");
     const chatCols = this.db.prepare("PRAGMA table_info(chats)").all() as Row[];
     for (const [n, t] of LANDING_COLUMNS) addColumn("chats", chatCols, n, t);
+    for (const [n, t] of CONTEXT_COLUMNS) addColumn("chats", chatCols, n, t);
     const commitCols = this.db.prepare("PRAGMA table_info(chat_commits)").all() as Row[];
     addColumn("chat_commits", commitCols, "manifest", "TEXT CHECK (manifest IS NULL OR json_valid(manifest))");
     addColumn("chat_commits", commitCols, "passed", "INTEGER NOT NULL DEFAULT 0 CHECK (passed IN (0,1))");
@@ -822,6 +852,7 @@ export class Store {
     if (projects.length && !projects.some((c) => c.name === "model")) {
       this.db.exec("ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT 'auto'");
     }
+    for (const [n, t] of PROJECT_COLUMNS) addColumn("projects", this.db.prepare("PRAGMA table_info(projects)").all() as Row[], n, t);
     if (inbox.length && !inbox.some((c) => c.name === "image")) {
       this.db.exec("ALTER TABLE inbox ADD COLUMN image TEXT");
     }
@@ -1048,8 +1079,38 @@ export class Store {
     this.db.prepare("UPDATE projects SET model = ? WHERE id = ?").run(model, id);
   }
 
+  /** His projects. The home of free-standing chats is not one of them (project(id) still finds it). */
   projects(): Project[] {
-    return (this.db.prepare("SELECT * FROM projects ORDER BY sort, name").all() as Row[]).map(toProject);
+    return (this.db.prepare("SELECT * FROM projects WHERE kind = 'project' ORDER BY sort, name").all() as Row[]).map(toProject);
+  }
+
+  /** Sets (or, with null, clears) a project's sidebar icon: an SF Symbol name, checked by the caller and by the table. */
+  setProjectIcon(id: string, icon: string | null): Project {
+    if (!this.project(id)) throw new HttpError(404, "no such project");
+    this.db.prepare("UPDATE projects SET icon = ? WHERE id = ?").run(icon, id);
+    return this.project(id)!;
+  }
+
+  /** The home of free-standing chats, once one has been made. */
+  homeProject(): Project | null {
+    const r = this.db.prepare("SELECT * FROM projects WHERE kind = 'home'").get() as Row | undefined;
+    return r ? toProject(r) : null;
+  }
+
+  /**
+   * The home of free-standing chats, made with its folder at `path` if there is none yet. A project row like any
+   * other (so tasks, events, costs and the inbox work as they do), but of kind 'home': left out of projects(), and
+   * with an id that no project of his holds ("chats", else "chats-2" and on). Only adds a row.
+   */
+  ensureHomeProject(path: string): Project {
+    return this.tx(() => {
+      const found = this.homeProject();
+      if (found) return found;
+      let id = "chats";
+      for (let n = 2; this.project(id); n++) id = `chats-${n}`;
+      this.db.prepare("INSERT INTO projects (id, name, path, kind) VALUES (?, 'Chats', ?, 'home')").run(id, path);
+      return this.project(id)!;
+    });
   }
 
   upsertGoal(g: { id: string; title: string; budgetUsd?: number | null; projectIds: string[] }): void {
@@ -1799,11 +1860,28 @@ export class Store {
     model?: string | null;
     /** Which credential paid (default: the API key). */
     paidBy?: "api" | "plan";
+    /**
+     * The runner's figures for a worker turn: the tokens its last request held (everything sent, cached or not) and the
+     * model's window. They replace the chat's context; anything that is not a whole number is ignored.
+     */
+    contextTokens?: unknown;
+    contextWindow?: unknown;
   }): void {
     const goalId = c.taskId ? (this.task(c.taskId)?.goalId ?? null) : null;
     this.db
       .prepare("INSERT INTO costs (project_id, task_id, goal_id, session_id, role, usd, input_tokens, output_tokens, model, paid_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(c.projectId, c.taskId ?? null, goalId, c.sessionId ?? null, c.role, c.usd, c.inputTokens ?? 0, c.outputTokens ?? 0, c.model ?? null, c.paidBy ?? "api");
+    const whole = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
+    const used = whole(c.contextTokens);
+    if (c.role === "worker" && c.taskId && used !== null) {
+      // The newest report counts; a report with no window keeps the one before.
+      this.db
+        .prepare(
+          `UPDATE chats SET context_used = ?, context_window = COALESCE(?, context_window), context_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+           WHERE id = (SELECT chat_id FROM tasks WHERE id = ?)`,
+        )
+        .run(used, whole(c.contextWindow), c.taskId);
+    }
   }
 
   /** Usage by model since a time, as Claude Code's /usage shows it: spend, tokens and sessions per model. */
