@@ -137,7 +137,8 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   /** A project the orchestrator may see: the hidden home of his free-standing chats is not one (404, as if it did not exist). */
   const known = (projectId: string) => {
     const p = store.project(projectId);
-    if (p?.kind === "home") fail(404, "no such project");
+    // project() does not find the home; naming its id is a 404 and not a folder to register under that name.
+    if (!p && store.place(projectId)?.kind === "home") fail(404, "no such project");
     return p;
   };
   const say = (from: "owner" | "orchestrator", text: string): ChatMessage => {
@@ -496,7 +497,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!existsSync(path) || !lstatSync(path).isDirectory()) missing(); // lstat: a link is not a folder
     if (resolve(realpathSync(path), "..") !== realpathSync(root)) missing();
     const id = idFor(name);
-    if (!id || store.project(id)) fail(409, `can't make "${name}" a project: the id ${id || "(empty)"} is taken or empty`);
+    if (!id || store.place(id)) fail(409, `can't make "${name}" a project: the id ${id || "(empty)"} is taken or empty`);
     // One folder, one project (a landing and a ship wait for each other per project).
     const key = folderKey(path);
     const same = store.projects().find((p) => folderKey(p.path) === key);

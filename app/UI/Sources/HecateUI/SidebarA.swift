@@ -83,22 +83,6 @@
             Rectangle().fill(LookA.rule).frame(height: 1).padding(.horizontal, 8).padding(.vertical, 6)
         }
 
-        // MARK: New chat
-
-        /// The small + on the Chats header: a one-off chat of his own (⌘N does the same). The orchestrator is the front door,
-        /// so there is no headline button for it.
-        private var newChat: some View {
-            Button(action: onNew) {
-                Image(systemName: "plus").font(LookA.icon(10, .semibold)).foregroundStyle(LookA.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .disabled(store.sending.contains("new-chat"))
-            .help("Start a one-off chat, not tied to a project (⌘N)")
-            .accessibilityLabel("New chat")
-        }
-
         // MARK: Pinned
 
         private var orchestratorRow: some View {
@@ -215,20 +199,11 @@
 
         // MARK: Chats
 
-        @ViewBuilder private var chatsSection: some View {
-            let chats = (store.board?.chats ?? []).filter { SidebarOrder.keeps($0, filter: filter) }
-            HStack {
-                Text("CHATS").font(LookA.text(10, .bold)).tracking(0.4).foregroundStyle(LookA.muted).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text("\(chats.count)").font(LookA.text(10)).monospacedDigit().foregroundStyle(LookA.muted)
-                newChat
-            }
-            .padding(.leading, 8).padding(.trailing, 2).padding(.top, 4).padding(.bottom, 2)
-            ForEach(chats, id: \.chatId) { c in
-                FreeChatRowA(chat: c, picked: pick == .chat(c.chatId)) {
-                    selection = []
-                    pick = .chat(c.chatId)
-                }
+        private var chatsSection: some View {
+            ChatsSectionA(chats: store.board?.chats ?? [], filter: filter, picked: { if case let .chat(id) = pick { id } else { nil } }(),
+                          creating: store.sending.contains("new-chat"), onNew: onNew) { id in
+                selection = []
+                pick = .chat(id)
             }
         }
 

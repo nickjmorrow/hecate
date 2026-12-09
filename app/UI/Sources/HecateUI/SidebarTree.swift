@@ -180,9 +180,47 @@
         }
     }
 
-    /// A free-standing chat under CHATS: its title, the context used and its mark.
+    /// The CHATS section: one-off chats, a concept of their own (not projects). Its header carries the + that starts one; with
+    /// none yet it says so. Its rows have no Ship, Land or Undo, since a one-off chat has no project to ship from.
+    struct ChatsSectionA: View {
+        let chats: [FreeChat]
+        let filter: ProjectStatus?
+        let picked: String?
+        let creating: Bool
+        let onNew: () -> Void
+        let open: (String) -> Void
+
+        var body: some View {
+            let shown = chats.filter { SidebarOrder.keeps($0, filter: filter) }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("CHATS").font(LookA.text(10, .bold)).tracking(0.4).foregroundStyle(LookA.muted).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Text("\(shown.count)").font(LookA.text(10)).monospacedDigit().foregroundStyle(LookA.muted)
+                    Button(action: onNew) {
+                        Image(systemName: "plus").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.muted)
+                            .frame(width: 18, height: 14).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(creating)
+                    .help("Start a new chat of its own, not tied to a project (⌘N)")
+                    .accessibilityLabel("New chat")
+                }
+                .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
+                if chats.isEmpty {
+                    Text("No chats yet. + starts one.").font(LookA.text(11)).foregroundStyle(LookA.muted)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                }
+                ForEach(shown, id: \.chatId) { c in
+                    FreeChatRowA(chat: c, picked: picked == c.chatId) { open(c.chatId) }
+                }
+            }
+        }
+    }
+
+    /// A one-off chat under CHATS: its title, the context used and its mark. No project, so no Ship, Land or Undo.
     struct FreeChatRowA: View {
-        let chat: ChatAgent
+        let chat: FreeChat
         let picked: Bool
         let open: () -> Void
         @State private var hovering = false

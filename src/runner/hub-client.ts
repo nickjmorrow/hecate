@@ -35,8 +35,9 @@ export class HubClient {
   claim(): Promise<{ task: Task | null }> {
     return this.call("POST", "/v1/tasks/claim");
   }
+  /** The row a task works in: a project, or the private home of free chats (the hub's /v1/places, runner only). */
   project(id: string): Promise<Project> {
-    return this.call("GET", `/v1/projects/${encodeURIComponent(id)}`);
+    return this.call("GET", `/v1/places/${encodeURIComponent(id)}`);
   }
   /** Tells the hub the runner (re)started, so tasks the last run left half-done are released. */
   started(): Promise<{ released: number }> {

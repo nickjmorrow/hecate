@@ -507,6 +507,15 @@ CREATE INDEX IF NOT EXISTS ships_by_project ON ships(project_id, created_at);
 CREATE INDEX IF NOT EXISTS ships_by_task ON ships(task_id, created_at);
 -- One ship at a time per project.
 CREATE UNIQUE INDEX IF NOT EXISTS ships_one_open ON ships(project_id) WHERE state IN ('queued','running');
+-- Free chats are not projects: nothing is shipped from their folder, whatever code asks.
+CREATE TRIGGER IF NOT EXISTS ships_not_for_chats
+BEFORE INSERT ON ships
+WHEN EXISTS (SELECT 1 FROM projects WHERE id = NEW.project_id AND kind = 'home')
+BEGIN SELECT RAISE(ABORT, 'free chats have nothing to ship'); END;
+CREATE TRIGGER IF NOT EXISTS ships_not_moved_to_chats
+BEFORE UPDATE OF project_id ON ships
+WHEN EXISTS (SELECT 1 FROM projects WHERE id = NEW.project_id AND kind = 'home')
+BEGIN SELECT RAISE(ABORT, 'free chats have nothing to ship'); END;
 
 CREATE TABLE IF NOT EXISTS runner (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -1089,6 +1098,8 @@ export class Store {
     // The check and the write are one transaction. A project whose folder is not being changed may always be saved (a name, a
     // budget), so an existing duplicate can still be edited, while landings and ships stay held in it (sharedFolder).
     return this.tx(() => {
+      // The id of the home of free chats is never a project's: the upsert below would rewrite its row.
+      if (this.place(p.id)?.kind === "home") throw new HttpError(409, "that id is Hecate's own, not a project");
       const key = folderKey(p.path);
       const mine = this.db.prepare("SELECT path FROM projects WHERE id = ?").get(p.id) as { path: string } | undefined;
       if (mine && folderKey(mine.path) !== key) {
@@ -1137,7 +1148,17 @@ export class Store {
     return out;
   }
 
+  /** One of his projects, or null. The private home of free chats is never one (place(id) finds it), so a route or check that asks for a project can't reach it. */
   project(id: string): Project | null {
+    const r = this.db.prepare("SELECT * FROM projects WHERE id = ? AND kind = 'project'").get(id) as Row | undefined;
+    return r ? toProject(r) : null;
+  }
+
+  /**
+   * The row a chat's work happens in: a project, or the private home of free chats (the storage behind them; it is not
+   * a project). For the paths that need the chat's folder, model, check command or name, and nothing else.
+   */
+  place(id: string): Project | null {
     const r = this.db.prepare("SELECT * FROM projects WHERE id = ?").get(id) as Row | undefined;
     return r ? toProject(r) : null;
   }
@@ -1244,7 +1265,7 @@ export class Store {
     this.db.prepare("UPDATE projects SET model = ? WHERE id = ?").run(model, id);
   }
 
-  /** His projects. The home of free-standing chats is not one of them (project(id) still finds it). */
+  /** His projects. The home of free-standing chats is not one of them (neither does project(id); place(id) finds it). */
   projects(): Project[] {
     return (this.db.prepare("SELECT * FROM projects WHERE kind = 'project' ORDER BY sort, name").all() as Row[]).map(toProject);
   }
@@ -1276,9 +1297,9 @@ export class Store {
       const sharing = this.projects().find((p) => folderKey(p.path) === key);
       if (sharing) throw new HttpError(409, `a project (${sharing.name}) already uses the folder for free chats: move that project's folder, then make a chat`);
       let id = "chats";
-      for (let n = 2; this.project(id); n++) id = `chats-${n}`;
+      for (let n = 2; this.place(id); n++) id = `chats-${n}`;
       this.db.prepare("INSERT INTO projects (id, name, path, kind) VALUES (?, 'Chats', ?, 'home')").run(id, path);
-      return this.project(id)!;
+      return this.place(id)!;
     });
   }
 
@@ -1369,7 +1390,7 @@ export class Store {
   addTask(t: { projectId: string; goalId?: string | null; brief: string; spec?: BriefSpec | null; fromMessages?: boolean; model?: string; chat?: string | null; schedule?: string; chatId?: string | null; gitStep?: GitStep | null }): Task {
     return this.tx(() => {
       const id = randomUUID();
-      const model = t.model ?? this.project(t.projectId)?.model ?? "auto";
+      const model = t.model ?? this.place(t.projectId)?.model ?? "auto";
       const chat = t.chatId ? this.openChatOf(t.projectId, t.chatId) : this.mainChat(t.projectId);
       const chatId = chat.id;
       if (!chat.inPlace && !t.gitStep) {
@@ -1457,8 +1478,10 @@ export class Store {
       const found = find();
       if (found) return toChat(found);
       // The hidden home of free-standing chats has no Main: nothing builds there.
-      if (this.project(projectId)?.kind === "home") throw new HttpError(404, "no such project");
-      this.insertMain(projectId,this.project(projectId)?.model ?? "auto");
+      // (project() does not return it, so this is the same 404 as for an id that is no project at all.)
+      const home = this.place(projectId);
+      if (!home || home.kind === "home") throw new HttpError(404, "no such project");
+      this.insertMain(projectId, home.model ?? "auto");
       return toChat(find()!);
     });
   }
@@ -1534,7 +1557,8 @@ export class Store {
     limits: ChatLimits,
   ): ProjectChat {
     return this.tx(() => {
-      if (!this.project(x.projectId)) throw new HttpError(404, "no such project");
+      const where = this.place(x.projectId); // a project, or the home of free chats
+      if (!where) throw new HttpError(404, "no such project");
       if (x.kind === "build" && x.inPlace) throw new HttpError(409, "a project's chat in its own folder is its Main");
       const open = (where: string) =>
         Number((this.db.prepare(`SELECT COUNT(*) AS n FROM chats WHERE project_id = ? AND state NOT IN (${chatEnds}) AND ${where}`).get(x.projectId) as Row).n);
@@ -1545,7 +1569,7 @@ export class Store {
       const id = randomUUID();
       this.db
         .prepare("INSERT INTO chats (id, project_id, kind, title, in_place, work_dir, branch, model, started_by, owns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(id, x.projectId, x.kind, x.title, x.inPlace ? 1 : 0, x.workDir ?? null, x.branch ?? null, x.model ?? this.project(x.projectId)!.model, x.startedBy ?? "owner", JSON.stringify(x.owns ?? []));
+        .run(id, x.projectId, x.kind, x.title, x.inPlace ? 1 : 0, x.workDir ?? null, x.branch ?? null, x.model ?? where.model, x.startedBy ?? "owner", JSON.stringify(x.owns ?? []));
       return this.chat(id)!;
     });
   }
@@ -1575,7 +1599,7 @@ export class Store {
       if (workDir !== expected) fail(409, "workDir must be the chat's own place in the clones folder");
       if (branch !== null && branch !== `hecate/${c.id}`) fail(409, "branch must be hecate/<chat id>");
       if (c.workDir !== null && c.workDir !== workDir) fail(409, "the chat already has its folder");
-      const project = this.project(c.projectId)!.path.replace(/\/+$/, "");
+      const project = this.place(c.projectId)!.path.replace(/\/+$/, "");
       if (workDir === project || workDir.startsWith(project + "/") || project.startsWith(workDir + "/")) fail(409, "a chat's folder can't lie in the project's own folder");
       this.db.prepare("UPDATE chats SET work_dir = ?, branch = ? WHERE id = ?").run(workDir, branch, id);
       // Where its work stands on his folder: written once, when the clone is made (a catch-up moves the commit on).

@@ -167,7 +167,7 @@ export function pushRoutes(route: RouteFn, store: Store, config: Config, opts: P
     if (devices.length === 0 || isResting(store, item.projectId)) return; // as the app's own notifications skip them
     const auth = provider(p);
     if (!auth) return;
-    const body = JSON.stringify(payloadFor(item, store.project(item.projectId)?.name ?? null));
+    const body = JSON.stringify(payloadFor(item, store.place(item.projectId)?.name ?? null));
     for (const d of devices) {
       try {
         const r = await sendApns(
