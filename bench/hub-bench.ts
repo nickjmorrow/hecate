@@ -57,7 +57,7 @@ const RUNNER = issueToken("bench-runner", "runner");
 
 // ---------- the dataset (sizes are the point; the words are made up) ----------
 
-const BASE_NAMES = ["Kiln", "Atlas", "Orchard", "Demo", "Abacus", "Forge", "Lantern", "Quill", "Harbor"];
+const BASE_NAMES = ["Kiln", "Atlas", "Orchard", "Demo", "Abacus", "Anvil", "Lantern", "Quill", "Harbor"];
 export const SIZES = {
   projects: 20,
   claudeChats: 300,

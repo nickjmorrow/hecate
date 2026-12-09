@@ -83,7 +83,7 @@
         try snapshot(PushedForRender { PhoneConnectedTools(projectID: "kiln", preloaded: (tools, picked)) }.background(LookA.window).environment(toolsStore), size, "tools-iphone", dir)
         // What the hub's dry run can hold: the files it would copy, and its counts derived from them as
         // previewOwnerSetup does (src/runner/setup-sync.ts): CLAUDE.md, a SKILL.md in each of 12 skill folders, no rules.
-        let skillNames = ["brief", "check", "digest", "draft", "forge", "harbor", "lantern", "outline", "quill", "recipe", "review", "sketch"]
+        let skillNames = ["anvil", "brief", "check", "digest", "draft", "harbor", "lantern", "outline", "quill", "recipe", "review", "sketch"]
         let files = (["CLAUDE.md"] + skillNames.map { "skills/\($0)/SKILL.md" }).sorted()
         let preview = OwnerSetupPreview(
             files: files, skipped: [],

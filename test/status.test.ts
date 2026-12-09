@@ -9,45 +9,45 @@ const DAY = 86_400_000;
 test("rules set a project's status from its tasks and record which rule; a status he set aside is never overridden", async () => {
   const h = await startHub();
   try {
-    await h.app("PUT", "/v1/projects/forge", { name: "Forge", path: "/tmp/forge" });
+    await h.app("PUT", "/v1/projects/anvil", { name: "Anvil", path: "/tmp/anvil" });
     await h.runner("POST", "/v1/runner/heartbeat");
-    assert.equal((await row(h, "forge")).status, null, "no status before anything happens");
+    assert.equal((await row(h, "anvil")).status, null, "no status before anything happens");
 
-    const t = (await h.app("POST", "/v1/projects/forge/tasks", { brief: "Fix the parser" })).body;
-    let s = (await row(h, "forge")).status;
+    const t = (await h.app("POST", "/v1/projects/anvil/tasks", { brief: "Fix the parser" })).body;
+    let s = (await row(h, "anvil")).status;
     assert.equal(s.status, "working");
     assert.equal(s.by, "rule");
     assert.equal(s.rule, "a task is running");
 
     await h.runner("POST", "/v1/tasks/claim");
-    const asked = (await h.runner("POST", "/v1/inbox", { projectId: "forge", taskId: t.id, kind: "question", title: "Which parser?", options: [{ label: "A" }, { label: "B" }], defaultLabel: "A" })).body;
-    assert.equal((await row(h, "forge")).status.status, "waiting");
+    const asked = (await h.runner("POST", "/v1/inbox", { projectId: "anvil", taskId: t.id, kind: "question", title: "Which parser?", options: [{ label: "A" }, { label: "B" }], defaultLabel: "A" })).body;
+    assert.equal((await row(h, "anvil")).status.status, "waiting");
     await h.app("POST", `/v1/inbox/${asked.id}/answer`, { answer: "A" });
-    assert.equal((await row(h, "forge")).status.status, "working");
+    assert.equal((await row(h, "anvil")).status.status, "working");
 
-    await h.runner("POST", "/v1/events", { projectId: "forge", taskId: t.id, kind: "verify_started" });
-    assert.equal((await row(h, "forge")).status.status, "checking");
-    await h.runner("POST", "/v1/events", { projectId: "forge", taskId: t.id, kind: "task_done", data: { summary: "Parser fixed" } });
-    s = (await row(h, "forge")).status;
+    await h.runner("POST", "/v1/events", { projectId: "anvil", taskId: t.id, kind: "verify_started" });
+    assert.equal((await row(h, "anvil")).status.status, "checking");
+    await h.runner("POST", "/v1/events", { projectId: "anvil", taskId: t.id, kind: "task_done", data: { summary: "Parser fixed" } });
+    s = (await row(h, "anvil")).status;
     assert.deepEqual([s.status, s.by, s.rule], ["done", "rule", "its last task finished"]);
 
     // He archives it: new work doesn't move it, it raises a reactivate suggestion instead.
-    const set = (await h.app("POST", "/v1/projects/status", { projectIds: ["forge"], status: "archived", why: "finished for now" })).body;
+    const set = (await h.app("POST", "/v1/projects/status", { projectIds: ["anvil"], status: "archived", why: "finished for now" })).body;
     assert.equal(set.changed[0].prev.status, "done", "the change says what it was, for Undo");
-    await h.app("POST", "/v1/projects/forge/tasks", { brief: "One more fix" });
-    const r = await row(h, "forge");
+    await h.app("POST", "/v1/projects/anvil/tasks", { brief: "One more fix" });
+    const r = await row(h, "anvil");
     assert.equal(r.status.status, "archived");
     assert.equal(r.status.by, "owner");
     assert.equal(r.suggestion.kind, "reactivate");
-    assert.match(r.suggestion.why, /Forge is archived but has new work/);
+    assert.match(r.suggestion.why, /Anvil is archived but has new work/);
 
     // Accepting brings it back, as his change; the history keeps every step with who made it.
     const decided = (await h.app("POST", "/v1/projects/suggestions", { ids: [r.suggestion.id], accept: true })).body;
     assert.equal(decided.decided, 1);
     assert.equal(decided.changed[0].prev.status, "archived");
-    assert.equal((await row(h, "forge")).status.status, "working");
-    assert.equal((await row(h, "forge")).suggestion, null);
-    const hist = (await h.app("GET", "/v1/projects/forge/status")).body.history;
+    assert.equal((await row(h, "anvil")).status.status, "working");
+    assert.equal((await row(h, "anvil")).suggestion, null);
+    const hist = (await h.app("GET", "/v1/projects/anvil/status")).body.history;
     assert.deepEqual(hist.map((x: any) => [x.status, x.by]).reverse(), [
       ["working", "rule"],
       ["waiting", "rule"],
@@ -59,11 +59,11 @@ test("rules set a project's status from its tasks and record which rule; a statu
     ]);
 
     // Undo: the app sends back what each was before; null clears a status.
-    await h.app("POST", "/v1/projects/status", { changes: [{ projectId: "forge", status: null }] });
-    assert.equal((await row(h, "forge")).status, null);
-    assert.equal((await h.app("POST", "/v1/projects/status", { projectIds: ["forge"], status: "gone" })).status, 400);
+    await h.app("POST", "/v1/projects/status", { changes: [{ projectId: "anvil", status: null }] });
+    assert.equal((await row(h, "anvil")).status, null);
+    assert.equal((await h.app("POST", "/v1/projects/status", { projectIds: ["anvil"], status: "gone" })).status, 400);
     assert.equal((await h.app("POST", "/v1/projects/status", { projectIds: ["nope"], status: "done" })).status, 404);
-    assert.equal((await h.runner("POST", "/v1/projects/status", { projectIds: ["forge"], status: "done" })).status, 403);
+    assert.equal((await h.runner("POST", "/v1/projects/status", { projectIds: ["anvil"], status: "done" })).status, 403);
   } finally {
     await h.stop();
   }
@@ -198,36 +198,36 @@ test("ruleFor: each board state's status and rule", () => {
 test("verifier's cases: a rule finding it busy clears stale proposals; undo puts a rule's status back as the rule's; skipped reactivate comes back on newer work; decide skips repeats", async () => {
   const h = await startHub();
   try {
-    await h.app("PUT", "/v1/projects/forge", { name: "Forge", path: "/tmp/forge" });
+    await h.app("PUT", "/v1/projects/anvil", { name: "Anvil", path: "/tmp/anvil" });
     const now = Date.now();
     h.store.db.prepare("UPDATE projects SET created_at = ?").run(new Date(now - 40 * DAY).toISOString());
     await sweep(h.store, 14, async () => null, now);
-    const stale = (await row(h, "forge")).suggestion;
+    const stale = (await row(h, "anvil")).suggestion;
     assert.equal(stale.status, "inactive");
-    await h.app("POST", "/v1/projects/forge/tasks", { brief: "Work" });
-    assert.equal((await row(h, "forge")).suggestion, null, "a task started: the inactive proposal is gone");
+    await h.app("POST", "/v1/projects/anvil/tasks", { brief: "Work" });
+    assert.equal((await row(h, "anvil")).suggestion, null, "a task started: the inactive proposal is gone");
     assert.equal((await h.app("POST", "/v1/projects/suggestions", { ids: [stale.id, stale.id], accept: true })).body.decided, 0);
 
     // Undo of archive over a rule's working: back as the rule's, so the next event moves it again.
-    const before = (await h.app("POST", "/v1/projects/status", { projectIds: ["forge"], status: "archived" })).body.changed[0].prev;
+    const before = (await h.app("POST", "/v1/projects/status", { projectIds: ["anvil"], status: "archived" })).body.changed[0].prev;
     assert.deepEqual([before.status, before.by], ["working", "rule"]);
-    await h.app("POST", "/v1/projects/status", { changes: [{ projectId: "forge", status: before.status, rule: before.rule }] });
-    const back = (await row(h, "forge")).status;
+    await h.app("POST", "/v1/projects/status", { changes: [{ projectId: "anvil", status: before.status, rule: before.rule }] });
+    const back = (await row(h, "anvil")).status;
     assert.deepEqual([back.status, back.by, back.rule], ["working", "rule", "a task is running"]);
-    assert.equal((await h.app("POST", "/v1/projects/status", { changes: [{ projectId: "forge", status: null, rule: "x" }] })).status, 400);
+    assert.equal((await h.app("POST", "/v1/projects/status", { changes: [{ projectId: "anvil", status: null, rule: "x" }] })).status, 400);
 
     // Archived, new work, skip; newer work asks again.
-    await h.app("POST", "/v1/projects/status", { projectIds: ["forge"], status: "archived" });
+    await h.app("POST", "/v1/projects/status", { projectIds: ["anvil"], status: "archived" });
     await h.runner("POST", "/v1/runner/heartbeat");
     const t = (await h.runner("POST", "/v1/tasks/claim")).body.task;
-    const r1 = (await row(h, "forge")).suggestion;
+    const r1 = (await row(h, "anvil")).suggestion;
     assert.equal(r1.kind, "reactivate");
     await h.app("POST", "/v1/projects/suggestions", { ids: [r1.id], accept: false });
-    await h.runner("POST", "/v1/events", { projectId: "forge", taskId: t.id, kind: "task_done", data: { summary: "ok" } });
-    assert.equal((await row(h, "forge")).suggestion, null, "done is not new work");
+    await h.runner("POST", "/v1/events", { projectId: "anvil", taskId: t.id, kind: "task_done", data: { summary: "ok" } });
+    assert.equal((await row(h, "anvil")).suggestion, null, "done is not new work");
     await new Promise((r) => setTimeout(r, 5));
-    await h.app("POST", "/v1/projects/forge/tasks", { brief: "More" });
-    assert.equal((await row(h, "forge")).suggestion?.kind, "reactivate", "newer work after the skip asks again");
+    await h.app("POST", "/v1/projects/anvil/tasks", { brief: "More" });
+    assert.equal((await row(h, "anvil")).suggestion?.kind, "reactivate", "newer work after the skip asks again");
 
     // Projects added after the first run get their own proposal.
     await h.app("PUT", "/v1/projects/lantern", { name: "Lantern", path: "/tmp/lantern" });

@@ -420,7 +420,7 @@ let inboxJSON = """
     let json = """
     {"at":"2026-12-06T04:26:40.123Z","seq":3,"runner":{"online":true,"lastSeen":null},"spend":{"monthUsd":0,"monthCapUsd":25,"totalUsd":0},"goals":[],
      "projects":[
-      {"id":"forge","name":"Forge","state":"working","needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0,
+      {"id":"anvil","name":"Anvil","state":"working","needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0,
        "status":{"status":"working","by":"rule","rule":"a task is running","why":null,"at":"2026-12-06T04:20:00.000Z"},"suggestion":null},
       {"id":"kiln","name":"Kiln","state":"queued","needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0,
        "status":{"status":"archived","by":"owner","rule":null,"why":"done for now","at":"2026-12-01T00:00:00.000Z"},
@@ -428,14 +428,14 @@ let inboxJSON = """
       {"id":"demo","name":"Demo","state":"failed","needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0}]}
     """
     let board = try HubJSON.decoder.decode(Board.self, from: Data(json.utf8))
-    let (forge, kiln, demo) = (board.projects[0], board.projects[1], board.projects[2])
-    #expect(forge.status?.who == "a task is running")
+    let (anvil, kiln, demo) = (board.projects[0], board.projects[1], board.projects[2])
+    #expect(anvil.status?.who == "a task is running")
     #expect(kiln.status?.who == "set by you")
-    #expect(kiln.resting && !forge.resting)
+    #expect(kiln.resting && !anvil.resting)
     #expect(kiln.suggestion?.kind == "reactivate")
     #expect(demo.status == nil && demo.shownStatus == .waiting, "no status yet: the hub's rule for its state")
     #expect(HubStore.said(.archived, ["Orchard", "Demo"]) == "Archived Orchard and Demo.")
-    #expect(HubStore.said(.done, ["Forge"]) == "Forge set to done.")
+    #expect(HubStore.said(.done, ["Anvil"]) == "Anvil set to done.")
     #expect(HubStore.said(.inactive, ["A", "B", "C", "D"]) == "Marked A, B, and 2 more inactive.")
 }
 
@@ -485,7 +485,7 @@ let inboxJSON = """
     }
 
     @Test func placeAndNotes() throws {
-        #expect(MacPick(saved: MacPick.project("forge").saved) == .project("forge"))
+        #expect(MacPick(saved: MacPick.project("anvil").saved) == .project("anvil"))
         #expect(MacPick(saved: MacPick.tab(.inbox).saved) == .tab(.inbox))
         #expect(MacPick(saved: "tab:nope") == nil)
         let now = Date()

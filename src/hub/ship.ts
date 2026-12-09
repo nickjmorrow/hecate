@@ -351,13 +351,18 @@ export function unseenLandings(store: Store, projectId: string): { id: string; m
       continue;
     }
   }
-  const rows = store.db
-    .prepare(
-      `SELECT l.id, l.merge_commit, l.auto_landed, l.undone_by, u.files AS undo_files
+  // A row counts for its project and for whoever is in its recorded folder. Folders are compared as darwin's volumes do (see
+  // sameFolder), so a case-only rename of the folder or a parent still matches.
+  const here = (r: { folder: string | null; project_id: string }) => r.project_id === projectId || (r.folder !== null && folder !== null && sameFolder(r.folder, folder));
+  const rows = (
+    store.db
+      .prepare(
+        `SELECT l.id, l.merge_commit, l.auto_landed, l.undone_by, u.files AS undo_files, l.folder, l.project_id
          FROM landings l LEFT JOIN landings u ON u.id = l.undone_by
-         WHERE (l.project_id = ? OR l.folder = ?) AND l.auto_landed IS NOT NULL ORDER BY l.landed_at, l.rowid`,
-    )
-    .all(projectId, folder) as { id: string; merge_commit: string; auto_landed: string; undone_by: string | null; undo_files: string | null }[];
+         WHERE l.auto_landed IS NOT NULL ORDER BY l.landed_at, l.rowid`,
+      )
+      .all() as { id: string; merge_commit: string; auto_landed: string; undone_by: string | null; undo_files: string | null; folder: string | null; project_id: string }[]
+  ).filter(here);
   const out: { id: string; merge: string; files: { file: string; why: string }[] }[] = [];
   for (const r of rows) {
     if (seenIds.has(r.id)) continue;
@@ -382,7 +387,7 @@ export function unseenLandings(store: Store, projectId: string): { id: string; m
   }
   // A landing that was journaled and stopped without a verified put-back (landing_stops): its files may be in his folder, and
   // nothing else records them. It has an id of its own, so Ship can show it and his confirmation marks it seen.
-  for (const st of store.db.prepare("SELECT id, merge_commit, auto_landed FROM landing_stops WHERE project_id = ? OR folder = ? ORDER BY stopped_at, rowid").all(projectId, folder) as { id: string; merge_commit: string; auto_landed: string }[]) {
+  for (const st of (store.db.prepare("SELECT id, merge_commit, auto_landed, folder, project_id FROM landing_stops ORDER BY stopped_at, rowid").all() as { id: string; merge_commit: string; auto_landed: string; folder: string | null; project_id: string }[]).filter(here)) {
     const id = `stopped:${st.id}`;
     if (seenIds.has(id)) continue;
     try {
@@ -395,7 +400,7 @@ export function unseenLandings(store: Store, projectId: string): { id: string; m
   }
   // A landing under way (its journal is written, the landing is not recorded yet) counts as unseen too: its files are
   // about to be in his folder, and a ship that ran now could run them. It has no landing id yet, so it can't be confirmed.
-  for (const c of (store.db.prepare("SELECT c.id, c.land_before, c.project_id, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.land_before IS NOT NULL ORDER BY c.rowid").all() as { id: string; land_before: string; project_id: string; path: string }[]).filter((c) => c.project_id === projectId || folderKey(c.path) === folder)) {
+  for (const c of (store.db.prepare("SELECT c.id, c.land_before, c.project_id, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.land_before IS NOT NULL ORDER BY c.rowid").all() as { id: string; land_before: string; project_id: string; path: string }[]).filter((c) => c.project_id === projectId || (folder !== null && sameFolder(folderKey(c.path), folder)))) {
     try {
       const j = JSON.parse(c.land_before) as { merge?: unknown; autoLanded?: unknown };
       const files = (Array.isArray(j.autoLanded) ? j.autoLanded : []).filter((x) => typeof x?.file === "string").map((x) => ({ file: String(x.file), why: String(x.why ?? "") }));
@@ -405,6 +410,11 @@ export function unseenLandings(store: Store, projectId: string): { id: string; m
     }
   }
   return out;
+}
+
+/** Whether two folder keys name one folder: equal, and on macOS (whose volumes ignore case) equal without case. */
+export function sameFolder(a: string, b: string): boolean {
+  return a === b || (process.platform === "darwin" && a.toLowerCase() === b.toLowerCase());
 }
 
 /** The id prefix of a landing still being merged (see unseenLandings). */

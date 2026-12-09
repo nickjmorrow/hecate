@@ -321,7 +321,7 @@ public final class HubStore {
         await changeStatus("status") { try await $0.setStatuses(ids.map { ($0, status) }) } said: { Self.said(status, names) }
     }
 
-    /// The toast's words: "Archived Orchard and Demo." or "Forge set to done."
+    /// The toast's words: "Archived Orchard and Demo." or "Anvil set to done."
     nonisolated static func said(_ status: ProjectStatus, _ names: [String]) -> String {
         let shown = names.count > 3 ? Array(names.prefix(2)) + ["\(names.count - 2) more"] : names
         let list = ListFormatter.localizedString(byJoining: shown)
