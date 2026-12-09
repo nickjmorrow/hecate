@@ -8,6 +8,7 @@
 
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { RISKY_RULES } from "./runfiles.ts";
 
 export interface RiskInput {
   kind: "question" | "approval" | "harness";
@@ -96,11 +97,13 @@ const RUN_NAME = new RegExp(
 );
 
 /** Whether a name or a path (lower-cased inside) is one of the protected ones, even inside the project. */
-function isProtected(path: string): boolean {
-  return path
-    .toLowerCase()
-    .split(/[\\/]/)
-    .some((seg) => PROTECTED_DIRS.has(seg) || RUN_DIRS.has(seg) || KEY_NAME.test(seg) || RUN_NAME.test(seg));
+function isProtected(path: string, dots = true): boolean {
+  const segs = path.toLowerCase().split(/[\\/]/);
+  // Any component that begins with "." (a dotfile or dot-directory anywhere in the path) is protected: no list of them.
+  if (dots && segs.some((s) => s.startsWith(".") && s !== "." && s !== "..")) return true;
+  // The hub's own list of files that run as him (shared with the ship code), then the names above.
+  if (RISKY_RULES.some(([re]) => re.test(path.replaceAll("\\", "/")))) return true;
+  return segs.some((seg) => PROTECTED_DIRS.has(seg) || RUN_DIRS.has(seg) || KEY_NAME.test(seg) || RUN_NAME.test(seg));
 }
 
 function within(path: string, folder: string): boolean {
@@ -167,7 +170,7 @@ function field(input: Record<string, unknown>, name: string): unknown {
  */
 function globOk(g: string, project: string | null): boolean {
   if (g === "" || g.split("/").includes("..")) return false;
-  if (isProtected(g) || isProtected(g.replaceAll("*", "")) || isProtected(g.replaceAll("*", "x"))) return false;
+  if (isProtected(g) || isProtected(g.replaceAll("*", ""), false) || isProtected(g.replaceAll("*", "x"))) return false;
   const simple = g.split("/").every((seg) => !/[*?[\]{}]/.test(seg) || seg === "**" || /^\*\.[A-Za-z0-9]+$/.test(seg));
   return simple && pathOk(g.replaceAll("*", "x"), project);
 }
@@ -206,8 +209,9 @@ export function isRisky(x: RiskInput): boolean {
   if (tool && input && !x.truncated) {
     if (Object.hasOwn(READ_KEYS, tool) && readOk(tool, input, x.projectPath)) return false;
     if (Object.hasOwn(EDIT_KEYS, tool) && editOk(tool, input, x.projectPath)) return false;
-    // Bash: the one key `command`, the whole string one of the literals.
-    if (tool === "bash" && Object.keys(input).length === 1 && typeof input.command === "string" && ORDINARY_BASH.includes(input.command.trim())) return false;
+    // Bash: the key `command` (and an optional text `description`, nothing else: not timeout, not run_in_background), the
+    // whole string one of the literals.
+    if (tool === "bash" && Object.keys(input).every((k) => k === "command" || (k === "description" && (input[k] === null || typeof input[k] === "string"))) && typeof input.command === "string" && ORDINARY_BASH.includes(input.command.trim())) return false;
   }
   // Anything else: another tool (every connected one), a call that can't be read, a miss. Risky is the default.
   return true;

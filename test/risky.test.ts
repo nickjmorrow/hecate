@@ -126,6 +126,53 @@ test("editing a file that commands run is risky: manifests, lockfiles, scripts, 
   }
 });
 
+test("one list with the ship code: every file the reviewer named is risky to edit", () => {
+  for (const f of [
+    ".mcp.json", "CLAUDE.local.md", ".vscode/tasks.json", ".idea/x", "mise.toml", ".tool-versions", ".nvmrc", ".pnpmfile.cjs", ".yarnrc.yml", ".yarn/plugins/x",
+    "bunfig.toml", "lefthook.yml", ".pre-commit-config.yaml", "bitbucket-pipelines.yml", ".drone.yml", "build.rs", "CMakeLists.txt", "Rakefile", "Pipfile", "uv.lock",
+    "bun.lockb", "jsconfig.json", "esbuild.config.js", "nuxt.config.ts", "astro.config.mjs", "metro.config.js", "project.yml", ".justfile", ".envrc",
+    "PACKAGE.JSON", "Sub/Mise.Toml", "sub/Lefthook.yml",
+  ]) {
+    assert.equal(edit("Write", f), true, f);
+    assert.equal(tool("Grep", { pattern: "x", path: f }), true, f);
+  }
+});
+
+test("any path component beginning with a dot is risky, at any depth, in any case", () => {
+  for (const f of [".mcp.json", ".vscode/x", ".github/x", ".cargo/x", "src/.hidden/a.ts", "src/a/.b/c/d.ts", "src/.a.ts", ".Hidden", "src/.CACHE/x", "x/.y"]) {
+    assert.equal(edit("Write", f), true, f);
+    assert.equal(tool("Read", { file_path: f }), true, f);
+  }
+  assert.equal(edit("Write", "src/a.ts"), false);
+  assert.equal(edit("Write", "./src/a.ts"), false, "a plain ./ is not a dot component");
+  assert.equal(edit("Write", "src/./a.ts"), false);
+});
+
+test("a link whose target has a dot component is risky", () => {
+  const root = mkdtempSync(join(tmpdir(), "hecate-risky-"));
+  try {
+    const project = join(root, "kiln");
+    mkdirSync(join(project, ".cache", "d"), { recursive: true });
+    mkdirSync(join(project, "src"), { recursive: true });
+    symlinkSync(join(project, ".cache", "d"), join(project, "src", "link"));
+    symlinkSync(join(project, ".cache"), join(project, "plain"));
+    assert.equal(tool("Write", { file_path: "src/link/a.ts" }, project), true);
+    assert.equal(tool("Write", { file_path: "plain/a.ts" }, project), true);
+    assert.equal(tool("Write", { file_path: "src/a.ts" }, project), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Bash: command plus an optional description only, for the git literals", () => {
+  assert.equal(tool("Bash", { command: "git status", description: "Show the status" }), false);
+  assert.equal(tool("Bash", { command: "git diff", description: null }), false);
+  for (const extra of [{ timeout: 1000 }, { run_in_background: true }, { description: "x", timeout: 5 }, { description: ["x"] }, { cwd: ".." }]) {
+    assert.equal(tool("Bash", { command: "git status", ...extra }), true, JSON.stringify(extra));
+  }
+  assert.equal(tool("Bash", { command: "npm test", description: "Run" }), true);
+});
+
 test("protected names: git, claude, env, keys, secrets", () => {
   for (const f of [".git/config", ".git/hooks/pre-commit", ".GIT/config", ".claude/settings.json", "CLAUDE.md", "agents.md", ".env", ".env.local", "deploy/token.txt", "keys/server.pem", "certs/a.p12", "id_ed25519", "id_custom", "service-account-prod.json", ".pgpass", ".netrc", ".npmrc", "config/app.env"]) {
     assert.equal(edit("Write", f), true, f);
