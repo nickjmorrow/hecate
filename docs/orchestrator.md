@@ -47,7 +47,7 @@ independent check's verdict as JSON.
 ## How it works a request
 
 1. Read the board and each project's state file, not old transcripts.
-2. Split the request only where the work is really separate: one task per project, at most two running at once.
+2. Split the request only where the work is really separate: one task per project, at most 8 it started open at once.
    Work that has to happen in order goes one step at a time.
 3. Write each brief with the paths, error text and decisions the project agent needs; it sees nothing else.
 4. Wait for the result. Never take the agent's word: read the verdict and the diff against `owns`.
@@ -70,7 +70,8 @@ independent check's verdict as JSON.
 
 - Spend: the monthly, per-task, project and goal caps apply to every task it starts, and to its own session, which
   counts against the monthly cap.
-- At most two tasks running at once, one per project; no agent starts another agent.
+- One open task per project and at most 8 tasks it started open at once (the hub refuses more); nothing new while 5
+  or more items wait for you, and at most 3 of its questions waiting at once. No agent starts another agent.
 - Its own turns are capped per request; it can ask you for more, not take it.
 
 ## Can and can't, when first built

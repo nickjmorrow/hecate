@@ -58,7 +58,7 @@ struct InboxScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(LookA.window)
         .overlay {
-            if store.inbox.isEmpty, store.answered.isEmpty, store.board != nil {
+            if store.inbox.isEmpty, store.answered.isEmpty, store.board?.problems?.isEmpty ?? true, store.board != nil {
                 EmptyStateA("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
             }
         }
@@ -124,6 +124,19 @@ struct InboxList: View {
                 }
             }
             .environment(lock)
+            let problems = store.board?.problems ?? []
+            if !problems.isEmpty {
+                // What agents reported (report_problem): for his information, with nothing to answer.
+                HStack(spacing: 10) {
+                    Text("Reported by agents").lookAText(12, compact ? .medium : .regular, line: LookA.line(12)).foregroundStyle(LookA.label)
+                        .accessibilityAddTraits(.isHeader)
+                    if !compact { Rectangle().fill(RGB(0x191B1A).color).frame(height: 1) }
+                }
+                .padding(.top, 4)
+                VStack(spacing: 8) {
+                    ForEach(problems.prefix(8)) { ProblemRow(problem: $0, now: now, compact: compact) }
+                }
+            }
             if !store.answered.isEmpty {
                 if compact {
                     Text("Recently answered").lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.label)
@@ -209,6 +222,33 @@ struct AnsweredRow: View {
         .background(RGB(0x0E100F).color, in: shape)
         .overlay(shape.strokeBorder(LookA.cardBorder))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A problem an agent reported, as a read-only row like an answered item: project, kind and who, the time, the text.
+struct ProblemRow: View {
+    let problem: BoardProblem
+    var now: Date = .now
+    var compact = InboxCard.phone
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Label(problem.heading, systemImage: "info.circle").labelStyle(.titleAndIcon)
+                Spacer(minLength: 8)
+                Text(InboxAgo.text(problem.at, compact: compact, now: now))
+            }
+            .font(LookA.text(11.5)).frame(minHeight: 20).foregroundStyle(LookA.muted)
+            Text(problem.text).lookAText(12.5, line: LookA.line(12.5)).foregroundStyle(LookA.secondary).lineLimit(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 11).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RGB(0x0E100F).color, in: shape)
+        .overlay(shape.strokeBorder(LookA.cardBorder))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Reported by an agent: \(problem.heading). \(problem.text)")
     }
 }
 

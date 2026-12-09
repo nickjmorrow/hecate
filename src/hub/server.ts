@@ -17,6 +17,7 @@ import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
 import { chatCopyFor, safeId } from "../runner/chatclone.ts";
 import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { resultRoutes } from "./results.ts";
+import { problemRoutes } from "./problems.ts";
 import { pushRoutes, type PushOptions } from "./push.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes, trackAutoShip } from "./ship.ts";
@@ -668,6 +669,12 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       .map((i) => ({ ...i, stale: i.status === "open" && Date.parse(i.createdAt) < before }));
   });
 
+  /** A task's own answered questions, newest first, however many other answers there are (the worker's record). */
+  route("GET", "/v1/tasks/:id/answers", ["runner"], (_r, _b, p) => {
+    if (!store.task(p.id)) fail(404, "no such task");
+    return store.answeredForTask(p.id);
+  });
+
   /** "Snooze 1h": a question waits an hour (or `minutes`, up to a day) before it shows again. */
   route("POST", "/v1/inbox/:id/snooze", ["app"], (_r, b, p) => {
     const minutes = b.minutes === undefined ? 60 : Number(b.minutes);
@@ -742,6 +749,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("POST", "/v1/events", ["runner"], (_r, b) => {
     if (!EVENT_KINDS.includes(b.kind)) fail(400, "unknown event kind");
+    // A reported problem goes through its own route, which caps them per task.
+    if (b.kind === "agent_problem") fail(400, "report a problem with POST /v1/tasks/:id/problems");
     if (!store.project(b.projectId)) fail(404, "no such project");
     const ends = TASK_ENDS.includes(b.kind) && typeof b.taskId === "string";
     // A task ends once: a second end event (a replay) changes nothing, least of all a chat's landing state.
@@ -899,6 +908,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   });
 
   resultRoutes(route, store);
+  problemRoutes(route, store);
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
   shipRoutes(route, store);
   landingRoutes(route, store, config, {

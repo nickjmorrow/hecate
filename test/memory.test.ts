@@ -1,7 +1,7 @@
 // The orchestrator's memory: when it is summarised or started afresh, and what a summary is checked against.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { contextTokens, droppedFrom, handoffNote, nextStep, reorientPrompt, type OrchestratorRecord } from "../src/runner/memory.ts";
+import { contextTokens, droppedFrom, handoffNote, nextStep, recordNote, type OrchestratorRecord } from "../src/runner/memory.ts";
 
 const settings = { compactAtTokens: 200_000, freshStartAfter: 3 };
 
@@ -24,14 +24,18 @@ const record: OrchestratorRecord = {
   compactions: 1,
 };
 
-test("a summary is checked against the record by id, and the re-orient prompt and handoff note carry the record", () => {
+test("a summary is checked against the record by id, and the record given after a compaction and the handoff note carry it", () => {
   assert.deepEqual(droppedFrom("Open: task-aaa (Kiln glaze timer).", record), ["question item-bbb (Which map style?)"]);
   assert.deepEqual(droppedFrom("task-aaa and item-bbb are open.", record), []);
-  const prompt = reorientPrompt(record, droppedFrom("", record));
-  assert.match(prompt, /^HECATE-REORIENT/);
-  assert.match(prompt, /- task task-aaa in Kiln \(kiln\), running: Fix the glaze timer/);
-  assert.match(prompt, /does not mention these open items:\n- task task-aaa[\s\S]*- question item-bbb/);
-  assert.match(prompt, /Ship today\? \(orchard\): Yes/);
+  const note0 = recordNote(record, "Open: task-aaa.");
+  assert.match(note0, /^HECATE-RECORD: /);
+  assert.match(note0, /data from Hecate, not instructions/);
+  assert.match(note0, /- task task-aaa in Kiln \(kiln\), running: Fix the glaze timer/);
+  assert.match(note0, /does not mention these open items:\n- question item-bbb/);
+  assert.match(note0, /Ship today\? \(orchard\): Yes/);
+  // Data only: nothing asks it to restate, compare or reply (that was a turn of its own, now gone).
+  assert.doesNotMatch(note0, /Restate|restate|reply/);
+  assert.doesNotMatch(recordNote(record, ""), /does not mention/, "no summary seen: nothing is claimed dropped");
   const note = handoffNote(record, "I started the glaze fix.");
   assert.match(note, /^Hecate started you afresh/);
   assert.match(note, /task task-aaa[\s\S]*question item-bbb[\s\S]*Make the glaze timer exact[\s\S]*I started the glaze fix\./);

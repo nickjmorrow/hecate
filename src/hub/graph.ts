@@ -126,6 +126,9 @@ export function stagesFor(events: HubEvent[]): { stages: Stage[]; round: number 
       case "budget_blocked":
         end("halted", line(e.data.reason) || "A spend cap stopped it");
         break;
+      case "task_capped":
+        end("halted", line(e.data.reason) || "It hit a limit");
+        break;
     }
   }
   return { stages: [st.brief, st.work, st.check, st.done], round };

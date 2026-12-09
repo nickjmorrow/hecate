@@ -103,17 +103,17 @@ export function setupView(
       {
         rule: `The orchestrator is summarised between turns from ${config.orchestratorCompactAtTokens.toLocaleString("en-US")} tokens`,
         enforced: true,
-        how: `Hecate compacts it right after a turn, while the prompt cache is warm, not in the middle of one. Claude Code's own window (${config.orchestratorAutoCompactWindow.toLocaleString("en-US")} tokens) is a backstop: if a single turn grows past it, or a summary was skipped because no credential was left, Claude Code summarises mid-turn, and Hecate re-checks that summary the same way.`,
+        how: `Hecate compacts it right after a turn, while the prompt cache is warm, not in the middle of one. Claude Code's own window (${config.orchestratorAutoCompactWindow.toLocaleString("en-US")} tokens) is a backstop: if a single turn grows past it, or a summary was skipped because no credential was left, Claude Code summarises mid-turn, and the record is given back the same way.`,
       },
       {
         rule: "A summary keeps open commitments, ids, decisions and the next step",
         enforced: false,
-        how: "Hecate's full instructions go with every summary it runs (orchestratorCompactInstructions). Claude Code's docs don't say whether they replace its own summary prompt or add to it, so the re-check below is what holds.",
+        how: "Hecate's full instructions go with every summary it runs (orchestratorCompactInstructions). Claude Code's docs don't say whether they replace its own summary prompt or add to it, so the record given back below is what holds.",
       },
       {
         rule: "Each summary is checked against the record",
         enforced: true,
-        how: "Right after a summary, Hecate re-reads the record, finds the open tasks and questions the summary doesn't name, and has the orchestrator restate them in a turn with no tools, so it can't start, stop or ask anything there. It shows as a step in its chat. Each of these turns may spend at most $1 of API credit.",
+        how: "Straight after a summary (Hecate's or Claude Code's), a hook gives the orchestrator the record as data in its context, naming the open tasks and questions the summary doesn't, with no turn of its own. What was dropped shows as a step in its chat.",
       },
       {
         rule: `A fresh start from a handoff note instead of summary number ${config.orchestratorFreshStartAfter} since the last fresh start`,

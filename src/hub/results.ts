@@ -62,7 +62,7 @@ export function taskResult(store: Store, taskId: string) {
   // The board's own rule, on this task's events alone.
   const d = derive(events, open, runnerOnline(store));
   const state = d.state === "done" ? "passed" : d.state === "working" || d.state === "checking" ? "running" : d.state;
-  const end = [...events].reverse().find((e) => e.kind === "task_done" || e.kind === "task_failed" || e.kind === "task_stopped" || e.kind === "budget_blocked");
+  const end = [...events].reverse().find((e) => e.kind === "task_done" || e.kind === "task_failed" || e.kind === "task_stopped" || e.kind === "budget_blocked" || e.kind === "task_capped");
   const done = events.find((e) => e.kind === "task_done");
   const result = store.latestResult(taskId);
   const lastVerdict = [...events].reverse().find((e) => e.kind === "verdict");
