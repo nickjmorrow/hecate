@@ -131,7 +131,7 @@ test("a database from just before this change (no icon, kind or context columns)
     first.close();
     // Take the new columns off, as a database made by the version before looks.
     const db = new DatabaseSync(file);
-    db.exec("DROP TRIGGER ships_not_for_chats; DROP INDEX projects_one_home; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN kind; ALTER TABLE chats DROP COLUMN context_used; ALTER TABLE chats DROP COLUMN context_window; ALTER TABLE chats DROP COLUMN context_at;");
+    db.exec("DROP TRIGGER ships_not_for_chats; DROP TRIGGER ships_not_moved_to_chats; DROP INDEX projects_one_home; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN kind; ALTER TABLE chats DROP COLUMN context_used; ALTER TABLE chats DROP COLUMN context_window; ALTER TABLE chats DROP COLUMN context_at;");
     assert.equal((db.prepare("PRAGMA table_info(projects)").all() as any[]).some((c) => c.name === "icon"), false);
     db.close();
 

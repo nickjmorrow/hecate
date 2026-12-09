@@ -510,6 +510,10 @@ CREATE TRIGGER IF NOT EXISTS ships_not_for_chats
 BEFORE INSERT ON ships
 WHEN EXISTS (SELECT 1 FROM projects WHERE id = NEW.project_id AND kind = 'home')
 BEGIN SELECT RAISE(ABORT, 'free chats have nothing to ship'); END;
+CREATE TRIGGER IF NOT EXISTS ships_not_moved_to_chats
+BEFORE UPDATE OF project_id ON ships
+WHEN EXISTS (SELECT 1 FROM projects WHERE id = NEW.project_id AND kind = 'home')
+BEGIN SELECT RAISE(ABORT, 'free chats have nothing to ship'); END;
 
 CREATE TABLE IF NOT EXISTS runner (
   id INTEGER PRIMARY KEY CHECK (id = 1),

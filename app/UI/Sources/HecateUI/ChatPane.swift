@@ -57,9 +57,8 @@
 
         private func transcript(_ c: Shown) -> some View {
             let items = Transcript.items(events)
-            // A project's chat counts its project's questions; a one-off chat counts the ones that belong to no project.
-            let projectIds = Set((store.board?.projects ?? []).map(\.id))
-            let asked = (store.board?.questions ?? []).filter { q in c.projectId.map { q.projectId == $0 } ?? !projectIds.contains(q.projectId) }.count
+            // A project's chat counts its project's questions; a one-off chat counts its own, by the chat's id.
+            let asked = (store.board?.questions ?? []).filter { q in c.projectId.map { q.projectId == $0 } ?? (q.chatId == chatID) }.count
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {

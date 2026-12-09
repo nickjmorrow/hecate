@@ -6,7 +6,10 @@ import Foundation
 /// An open question as the board lists it (the inbox has the full item, with its detail and pictures).
 public struct BoardQuestion: Codable, Equatable, Identifiable, Sendable {
     public var id: String
-    public var projectId: String
+    /// The project that asked; nil for a one-off chat (and for an older hub, which sent its private id: see chatId).
+    public var projectId: String?
+    /// The one-off chat that asked; nil for a project's question.
+    public var chatId: String?
     /// The project's name; "Chats" for a free-standing chat.
     public var project: String?
     public var title: String

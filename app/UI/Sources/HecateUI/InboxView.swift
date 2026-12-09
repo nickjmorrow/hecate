@@ -209,7 +209,7 @@ struct AnsweredRow: View {
         let shape = RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text("\(store.project(item.projectId)?.name ?? item.projectId) · \(item.kind == .question ? "Question" : "Approval")")
+                Text("\(store.project(item.projectId)?.name ?? item.fallbackName) · \(item.kind == .question ? "Question" : "Approval")")
                 Spacer(minLength: 8)
                 if let at = item.answeredAt { Text(InboxAgo.text(at, compact: compact, now: now)) }
             }
@@ -289,7 +289,7 @@ struct InboxCard: View {
     }
 
     private var busy: Bool { store.sending.contains(item.id) }
-    private var name: String { store.project(item.projectId)?.name ?? item.projectId }
+    private var name: String { store.project(item.projectId)?.name ?? item.fallbackName }
     private var ordered: [Option] {
         item.options.filter { $0.label == item.defaultLabel } + item.options.filter { $0.label != item.defaultLabel }
     }

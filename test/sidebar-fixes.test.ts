@@ -141,7 +141,7 @@ test("nothing ships from the hidden home of free chats: no recipe, no ship of a 
     assert.equal(count(), 0);
     // The table refuses the row itself; a row that is already there (older data, from before the trigger) is refused when the runner asks, never handed out.
     assert.throws(() => h.store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan) VALUES ('new', ?, 'chats', 'button', '[\"echo hi\"]')").run(task.id), /nothing to ship/);
-    h.store.db.exec("DROP TRIGGER ships_not_for_chats");
+    h.store.db.exec("DROP TRIGGER ships_not_for_chats; DROP TRIGGER ships_not_moved_to_chats");
     h.store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan) VALUES ('old', ?, 'chats', 'button', '[\"echo hi\"]')").run(task.id);
     const claim = await h.runner("POST", "/v1/ships/claim");
     assert.equal(claim.body.ship, null);

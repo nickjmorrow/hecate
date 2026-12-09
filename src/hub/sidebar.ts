@@ -102,6 +102,16 @@ export function freeChat(a: ChatAgent): FreeChat {
   return rest;
 }
 
+/**
+ * How an inbox item or board question names where it came from, for his devices: a project's id, or for a one-off chat
+ * no project (null) and the chat's own id, so the private id of the home never leaves the hub.
+ */
+export function originOf(store: Store, item: { projectId: string; taskId?: string | null }): { projectId: string | null; chatId: string | null } {
+  const home = store.homeProject();
+  if (!home || item.projectId !== home.id) return { projectId: item.projectId, chatId: null };
+  return { projectId: null, chatId: (item.taskId ? store.task(item.taskId)?.chatId : null) ?? null };
+}
+
 /** The free-standing chats (none before the first is made). */
 export function freeChats(store: Store): FreeChat[] {
   const home = store.homeProject();

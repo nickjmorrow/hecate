@@ -157,7 +157,7 @@ test("a free chat works end to end: made, sent a message, and the runner works i
     assert.ok(began);
     assert.equal(h.store.place(home)!.path, join(projectsDir, ".chats"));
     // Writing a file asks him first: the runner's question about the chat's turn reaches the hub (it names the home as its place), and he answers it.
-    const ask = await until(async () => (await h.app("GET", "/v1/inbox")).body.find((i: any) => i.projectId === home && i.kind === "approval"), 60_000);
+    const ask = await until(async () => (await h.app("GET", "/v1/inbox")).body.find((i: any) => i.chatId === chatId && i.kind === "approval"), 60_000);
     assert.equal((await h.app("POST", `/v1/inbox/${ask.id}/answer`, { answer: "Allow" })).status, 200);
     await until(() => existsSync(join(projectsDir, ".chats", "GREETING.md")), 60_000);
     // It is still no project, however far it got.
@@ -184,12 +184,49 @@ test("nothing ships from a free chat: refused at the route, at claimShip and at 
     assert.throws(insert, /nothing to ship/);
     assert.equal((h.store.db.prepare("SELECT COUNT(*) AS n FROM ships").get() as any).n, 0);
     // claimShip: with the trigger gone (a row that is already there from older data), the row is refused, never handed out.
+    // An existing ship row can't be moved to the home either (a raw UPDATE of project_id).
     h.store.db.exec("DROP TRIGGER ships_not_for_chats");
+    insert();
+    h.store.db.prepare("UPDATE ships SET project_id = 'orchard' WHERE id = 's1'").run();
+    assert.throws(() => h.store.db.prepare("UPDATE ships SET project_id = ? WHERE id = 's1'").run(home), /nothing to ship/);
+    assert.equal((h.store.db.prepare("SELECT project_id FROM ships WHERE id = 's1'").get() as any).project_id, "orchard");
+    h.store.db.prepare("DELETE FROM ships WHERE id = 's1'").run();
+    h.store.db.exec("DROP TRIGGER ships_not_moved_to_chats");
     insert();
     assert.equal(claimShip(h.store), null);
     const row = h.store.db.prepare("SELECT state, note FROM ships WHERE id = 's1'").get() as any;
     assert.equal(row.state, "refused");
     assert.equal(row.note, "Free chats have nothing to ship.");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a free chat's question names the chat, not the private project id: on the board, in the inbox for the app, and in the alert", async () => {
+  const { h, home, chatId } = await withChat("origin");
+  try {
+    const task = h.store.addTask({ projectId: home, brief: "A turn", chatId });
+    const q = h.store.addInbox({ projectId: home, taskId: task.id, kind: "question", title: "Which kiln?", options: yesNo, defaultLabel: "Yes" });
+    const real = h.store.addInbox({ projectId: "orchard", kind: "question", title: "Which tree?", options: yesNo, defaultLabel: "Yes" });
+    const board = (await h.app("GET", "/v1/board")).body;
+    const bq = board.questions.find((x: any) => x.id === q.id);
+    assert.equal(bq.projectId, null);
+    assert.equal(bq.chatId, chatId);
+    assert.equal(bq.project, "Chats");
+    assert.equal(board.questions.find((x: any) => x.id === real.id).projectId, "orchard");
+    const inbox = (await h.app("GET", "/v1/inbox")).body;
+    const item = inbox.find((x: any) => x.id === q.id);
+    assert.equal(item.projectId, null);
+    assert.equal(item.chatId, chatId);
+    assert.equal(inbox.find((x: any) => x.id === real.id).projectId, "orchard");
+    assert.doesNotMatch(JSON.stringify([board.questions, inbox]), new RegExp(`"projectId":"${home}"`));
+    // The runner still sees the real row it asked about.
+    assert.equal((await h.runner("GET", "/v1/inbox")).body.find((x: any) => x.id === q.id).projectId, home);
+    const answered = await h.app("POST", `/v1/inbox/${q.id}/answer`, { useDefault: true });
+    assert.equal(answered.body.projectId, null);
+    // The alert reads the home's name; push.ts asks place() for it.
+    const { payloadFor } = await import("../src/hub/push.ts");
+    assert.match(payloadFor(h.store.item(q.id)!, h.store.place(home)!.name).aps.alert.body, /^Question in Chats$/);
   } finally {
     await h.stop();
   }

@@ -388,7 +388,10 @@ export interface FreeChat {
 /** An open question, as the board lists it. */
 export interface BoardQuestion {
   id: string;
-  projectId: string;
+  /** The project that asked; null for a one-off chat (see chatId). */
+  projectId: string | null;
+  /** The one-off chat that asked (null for a project's question). */
+  chatId: string | null;
   /** The project's name (the home's name for a free-standing chat). */
   project: string | null;
   title: string;

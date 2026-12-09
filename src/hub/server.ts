@@ -27,7 +27,7 @@ import { basename, join, resolve } from "node:path";
 import { setupView } from "./setup.ts";
 import { graphView } from "./graph.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
-import { sidebarRoutes } from "./sidebar.ts";
+import { originOf, sidebarRoutes } from "./sidebar.ts";
 import { appIconBytes } from "./appicon.ts";
 import { addAttachments, attachmentBytes, attachmentRoutes, attachments, checkAttachments, copyAttachments } from "./attachments.ts";
 import { ownerSetupView, toolRoutes } from "./tools.ts";
@@ -671,7 +671,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return store
       .inbox(status as "open" | "answered" | "all", limit ?? undefined, role === "app" && url.searchParams.get("harness") === "1")
       .filter((i) => !hidden(i))
-      .map((i) => ({ ...i, stale: i.status === "open" && Date.parse(i.createdAt) < before }));
+      .map((i) => ({ ...i, ...(role === "app" ? originOf(store, i) : {}), stale: i.status === "open" && Date.parse(i.createdAt) < before }));
   });
 
   /** A task's own answered questions, newest first, however many other answers there are (the worker's record). */
@@ -718,7 +718,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const out = store.answer(p.id, answer, usedDefault);
     wake(p.id);
     landingAnswered(store, out);
-    return out;
+    return { ...out, ...originOf(store, out) };
   });
 
   /** "Use all defaults": questions only. An approval is never granted by default. */

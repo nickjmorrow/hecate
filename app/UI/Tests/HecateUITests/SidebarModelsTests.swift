@@ -68,6 +68,18 @@ private let boardWithQuestions = """
     #expect(one.chats.first?.queued == true)
 }
 
+@Test func aOneOffChatsQuestionDecodesWithAChatIdAndNoProject() throws {
+    let q = try fxDecode(BoardQuestion.self, #"{"id":"q1","projectId":null,"chatId":"c9","project":"Chats","title":"Which?","options":["Yes","No"],"defaultLabel":"No","createdAt":"2026-12-07T11:00:00.000Z","stale":false}"#)
+    #expect(q.projectId == nil && q.chatId == "c9")
+    let old = try fxDecode(BoardQuestion.self, #"{"id":"q1","projectId":"kiln","project":"Kiln","title":"Which?","options":["Yes","No"],"defaultLabel":"No","createdAt":"2026-12-07T11:00:00.000Z","stale":false}"#)
+    #expect(old.projectId == "kiln" && old.chatId == nil)
+    let item = try fxDecode(InboxItem.self, """
+    {"id":"i1","projectId":null,"chatId":"c9","kind":"question","title":"Which?","detail":null,"command":null,"options":[{"label":"Yes","text":"Do it."},{"label":"No","text":"Don't."}],
+     "defaultLabel":"No","status":"open","answer":null,"usedDefault":false,"createdAt":"2026-12-07T11:00:00.000Z","answeredAt":null}
+    """)
+    #expect(item.chatId == "c9" && item.projectId == "c9" && item.fallbackName == "Chats")
+}
+
 @Test func contextUsedReadsAsAFractionAndWords() {
     let at = Date(timeIntervalSince1970: 0)
     let half = ChatContext(usedTokens: 100_000, windowTokens: 200_000, at: at)
