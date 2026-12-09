@@ -19,10 +19,7 @@
 
         var body: some View {
             HStack(spacing: 0) {
-                SidebarA(pick: $pick, selection: $selection, onNew: {
-                    pick = .tab(.orchestrator)
-                    draft = ""
-                })
+                SidebarA(pick: $pick, selection: $selection, onNew: { NewRequest.start(pick: &pick, draft: &draft) })
                 Group {
                     switch pick {
                     case .tab(.orchestrator): OrchestratorA(pick: $pick, draft: $draft)
@@ -80,6 +77,17 @@
         }
     }
 
+    /// What "New" does, from the sidebar button and from File › New Request (⌘N): go to the orchestrator, empty its
+    /// message box and put the keyboard in it. The button once did the first two and not the third, so on the
+    /// orchestrator's own screen (where it starts) it changed nothing he could see.
+    enum NewRequest {
+        @MainActor static func start(pick: inout MacPick, draft: inout String, focus: (() -> Void)? = nil) {
+            pick = .tab(.orchestrator)
+            draft = ""
+            if let focus { focus() } else { BoxFocus.shared.ask() }
+        }
+    }
+
     /// What can sit over the window.
     enum MacSheet: String, Identifiable {
         case shortcuts, finder
@@ -107,11 +115,7 @@
                 if !open, p.state.canRetry, !store.sending.contains("retry-\(task)") { retry = { Task { await store.retry(task: task) } } }
             }
             var actions = ShellActions(projects: store.board?.projects ?? [], go: { pick = $0 },
-                                       newRequest: {
-                                           pick = .tab(.orchestrator)
-                                           draft = ""
-                                           BoxFocus.shared.ask()
-                                       },
+                                       newRequest: { NewRequest.start(pick: &pick, draft: &draft) },
                                        jumpToProject: { sheet = .finder },
                                        showShortcuts: { sheet = .shortcuts },
                                        focusBox: hasBox ? { BoxFocus.shared.ask() } : nil,
