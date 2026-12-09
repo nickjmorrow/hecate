@@ -699,6 +699,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
         kind: b.kind,
         tool: typeof b.callTool === "string" ? b.callTool : null,
         command: typeof b.command === "string" ? b.command : null,
+        input: b.callInput !== null && typeof b.callInput === "object" && !Array.isArray(b.callInput) ? (b.callInput as Record<string, unknown>) : null,
+        truncated: b.callTruncated === true,
         projectPath: project.path,
       });
       return store.addInbox({ ...b, options, defaultLabel: def, image, risky });

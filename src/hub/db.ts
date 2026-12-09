@@ -941,7 +941,7 @@ export class Store {
       try {
         this.db.exec("ALTER TABLE inbox ADD COLUMN risky INTEGER NOT NULL DEFAULT 0 CHECK (risky IN (0,1))");
         // Items already waiting were made before the hub judged them: an approval or agent-setup row is treated as risky.
-        this.db.exec("UPDATE inbox SET risky = 1 WHERE status = 'open' AND kind IN ('approval','harness')");
+        this.db.exec("UPDATE inbox SET risky = 1 WHERE status = 'open' AND (kind IN ('approval','harness') OR grp LIKE 'land:%')");
       } catch (e) {
         // A second hub starting at the same moment added it first.
         if (!/duplicate column/i.test(String(e instanceof Error ? e.message : e))) throw e;

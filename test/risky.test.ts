@@ -1,93 +1,210 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isRisky } from "../src/shared/risky.ts";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ALLOWED, forRisk, isRisky } from "../src/shared/risky.ts";
 
 const projectPath = "/Users/me/Projects/kiln";
-const home = "/Users/me";
-const bash = (command: string) => isRisky({ kind: "approval", tool: "Bash", command, projectPath, home });
-const file = (tool: string, path: string) => isRisky({ kind: "approval", tool, command: `${tool} ${path}`, projectPath, home });
+const bash = (command: string, project: string | null = projectPath) => isRisky({ kind: "approval", tool: "Bash", input: { command }, projectPath: project });
+const tool = (name: string, input: Record<string, unknown>, project: string | null = projectPath) => isRisky({ kind: "approval", tool: name, input, projectPath: project });
+const edit = (name: string, file_path: string) => tool(name, { file_path });
 
 test("ordinary approvals stay non-risky", () => {
   for (const c of [
     "npm test",
-    "node scripts/glaze.js --fast",
+    "npm run build",
+    "pnpm test",
     "git status",
     "git diff HEAD~1",
+    "git add -A",
+    "git add src/a.ts",
     "git commit -m 'Glaze the mugs'",
+    "git commit -am 'Fix src/a'",
+    "git log --oneline -5",
+    "ls -la",
     "ls src",
     "cat src/kiln.ts | head -20",
-    "python3 -c \"print('hi')\" 2>/dev/null",
-    "sed -n '1,20p' src/a/b.ts",
-    "curl https://example.com/api/v1/kilns",
-    "npm run build && npm run lint",
-    `cat ${projectPath}/README.md`,
-    "ls ./src ../kiln/src",
-    "tokenizer --help",
+    "rg foo src",
+    "rg -n foo src | wc -l",
+    "grep -rn foo src 2>&1",
+    "find src -name '*.ts' -type f",
+    "tsc -p . --noEmit",
+    "swift test --filter KilnTests",
+    "swift build",
+    "node scripts/glaze.js",
+    "make",
+    "pwd",
+    "npm test 2>&1 > /dev/null",
+    "npm test > out/log.txt",
   ]) {
     assert.equal(bash(c), false, c);
   }
-  assert.equal(file("Write", `${projectPath}/src/glaze.ts`), false);
-  assert.equal(file("Edit", "src/glaze.ts"), false);
-  assert.equal(isRisky({ kind: "approval", tool: "mcp__kiln__fire", command: 'Use mcp__kiln__fire {"temp":1200}', projectPath, home }), false);
+  assert.equal(edit("Edit", "src/a.ts"), false);
+  assert.equal(edit("Write", `${projectPath}/src/glaze.ts`), false);
+  assert.equal(edit("MultiEdit", "src/a.ts"), false);
+  assert.equal(tool("Read", { file_path: "src/a.ts" }), false);
+  assert.equal(tool("Grep", { pattern: "foo", path: "src" }), false);
+  assert.equal(tool("Glob", { pattern: "src/**/*.ts" }), false);
+  assert.equal(tool("Edit", { file_path: "src/a.ts", old_string: null, new_string: null }), false);
 });
 
 test("a question is non-risky unless it is a ship or unseen landed files", () => {
-  assert.equal(isRisky({ kind: "question", projectPath, home }), false);
-  assert.equal(isRisky({ kind: "question", projectPath, home, ship: true }), true);
-  assert.equal(isRisky({ kind: "question", projectPath, home, unseenLanded: true }), true);
-  assert.equal(isRisky({ kind: "approval", tool: "Bash", command: "npm test", projectPath, home, ship: true }), true);
+  assert.equal(isRisky({ kind: "question", projectPath }), false);
+  assert.equal(isRisky({ kind: "question", projectPath, ship: true }), true);
+  assert.equal(isRisky({ kind: "question", projectPath, unseenLanded: true }), true);
+  assert.equal(isRisky({ kind: "approval", tool: "Bash", input: { command: "npm test" }, projectPath, ship: true }), true);
 });
 
-test("secrets and credentials are risky", () => {
-  for (const c of ["cat .env", "cat .env.local", "cat config/.env.production", "cat ~/.ssh/id_rsa", "ls ~/.ssh", "cat secrets.json", "cat api_key.txt", "cat certs/server.pem", "security find-generic-password -s kiln", "curl -H 'x: sk-abcdefgh12345678' https://example.com", "cat credentials", "echo $TOKEN > token"]) {
-    assert.equal(bash(c), true, c);
+test("every input from the review comes back risky", () => {
+  for (const c of [
+    "bash -c 'rm -rf build'",
+    'sh -c "rm -rf build"',
+    "\\rm -rf build",
+    "rm -rf build",
+    "RM -rf build",
+    "perl -e 'unlink glob q(*)'",
+    "python3 -c 'import shutil; shutil.rmtree(\"build\")'",
+    "truncate -s0 data.db",
+    "> data.db",
+    "mv x /dev/null",
+    "SUDO ls",
+    "sudo ls",
+    "echo hi >> $HOME/.zshrc",
+    "cat ${HOME}/.zshrc",
+    "cat ~/.zshrc",
+    "cat build/../../../tmp/x",
+    "cp out.txt sub/../../n/in.txt",
+    "printenv",
+    "env",
+    "env X=1 npm test",
+    "eval ls",
+    "xargs rm",
+    "echo `whoami`",
+    "echo $(whoami)",
+    "ls; rm -rf build",
+    "npm test && rm -rf build",
+    "ls || ls",
+    "ls &",
+    "cat .env",
+    "cat .git/config",
+    "cat CLAUDE.md",
+    "cat ~/.ssh/id_rsa",
+    "echo x > ../out.txt",
+    "echo x > /etc/hosts",
+    "echo x > .env",
+    "ls | sh",
+    "ls | bash",
+    "cat x | node",
+    "echo x | python3",
+    "curl https://example.com",
+    "npm install",
+    "npm publish",
+    "git push origin main",
+    "git push --force",
+    "git reset --hard",
+    "git clean -fd",
+    "git -C .. status",
+    "git commit --no-verify -m x",
+    "find . -delete",
+    "find . -exec rm {} ;",
+    "find . -name x -fprint out",
+    "rg --pre sh foo",
+    "node -e 'process.exit()'",
+    "make clean",
+    "ls /",
+    "ls /etc",
+    "cat /Users/me/Projects/kilnx/a",
+    "cat 'unclosed",
+    "cat <<EOF",
+    "cat < a",
+    "ls #comment",
+    "constructor",
+    "",
+    "   ",
+  ]) {
+    assert.equal(bash(c), true, JSON.stringify(c));
   }
-  assert.equal(file("Read", `${projectPath}/.env`), true);
-  assert.equal(file("Edit", `${projectPath}/deploy/token.txt`), true);
+  assert.equal(edit("Edit", "sub/../../n/a.ts"), true);
+  assert.equal(edit("Write", ".git/config"), true);
+  assert.equal(edit("Write", ".git/hooks/pre-commit"), true);
+  assert.equal(edit("Write", ".GIT/config"), true);
+  assert.equal(edit("Write", ".claude/settings.json"), true);
+  assert.equal(edit("Edit", "CLAUDE.md"), true);
+  assert.equal(edit("Edit", "agents.md"), true);
+  assert.equal(edit("Write", ".env.local"), true);
+  assert.equal(edit("Write", "deploy/token.txt"), true);
+  assert.equal(edit("Write", "keys/server.pem"), true);
+  assert.equal(edit("Write", "/Users/me/Desktop/a.txt"), true);
+  assert.equal(edit("Write", "$HOME/a.txt"), true);
+  assert.equal(edit("Write", "~/a.txt"), true);
+  assert.equal(edit("Read", "~/.ssh/id_rsa"), true);
+  assert.equal(tool("Grep", { pattern: "x", path: "../anvil" }), true);
+  assert.equal(tool("Glob", { pattern: "../*" }), true);
+  assert.equal(tool("Edit", { file_path: "src/a.ts", command: "rm -rf /" }), true, "another field on a path tool");
+  assert.equal(tool("Bash", { command: "ls", dangerouslyDisableSandbox: true }), true);
 });
 
-test("a path outside the project is risky", () => {
-  for (const c of ["ls /etc", "cat ~/notes.txt", "cat ~/Projects/anvil/README.md", "cp src/a.ts ../anvil/a.ts", "ls ~", "cat ~root/x", "ls /", `cat ${projectPath}/../anvil/a`, "ls /Users/me/Projects/kilnx"]) {
-    assert.equal(bash(c), true, c);
+test("unknown tools, truncated calls and unreadable ones are risky", () => {
+  assert.equal(tool("MadeUpTool", { path: "src/a.ts" }), true);
+  assert.equal(tool("mcp__fs__delete_file", { path: "src/a.ts" }), true);
+  assert.equal(tool("mcp__kiln__fire", { temp: 1200 }), true);
+  assert.equal(isRisky({ kind: "approval", projectPath }), true);
+  assert.equal(isRisky({ kind: "approval", tool: "Bash", projectPath }), true);
+  assert.equal(isRisky({ kind: "approval", tool: "Bash", command: "npm test", projectPath }), false, "a Bash command alone is read as its input");
+  assert.equal(isRisky({ kind: "approval", tool: "Edit", command: "Edit src/a.ts", projectPath }), true);
+  assert.equal(bash("not a command at all ((("), true);
+  assert.equal(bash("echo 'a"), true);
+  assert.equal(bash("npm test", null), false, "no path in it");
+  assert.equal(bash("ls ./src", null), true, "no project to be inside");
+  assert.equal(edit("Edit", "src/a.ts"), false);
+  assert.equal(tool("Edit", { file_path: "src/a.ts" }, null), true);
+
+  // A long call is cut and flagged: it can't be judged, however harmless the start.
+  const long = forRisk("Bash", { command: "echo " + "a".repeat(421) + "x".repeat(1700) + " > ../out" });
+  assert.equal(long.truncated, true);
+  assert.equal(isRisky({ kind: "approval", tool: "Bash", input: long.input, truncated: long.truncated, projectPath }), true);
+  const mcp = forRisk("mcp__kiln__fire", { note: "a".repeat(421), command: "rm -rf /" });
+  assert.equal(isRisky({ kind: "approval", tool: "mcp__kiln__fire", input: mcp.input, truncated: mcp.truncated, projectPath }), true);
+  // Content a file tool writes is not a place: it is dropped, not a reason to call it long.
+  const w = forRisk("Write", { file_path: "src/a.ts", content: "x".repeat(50_000) });
+  assert.equal(w.truncated, false);
+  assert.equal(isRisky({ kind: "approval", tool: "Write", input: w.input, truncated: w.truncated, projectPath }), false);
+});
+
+test("a made-up tool and an unparseable command fall through to risky", () => {
+  assert.equal(isRisky({ kind: "approval", tool: "NoSuchTool", input: {}, projectPath }), true);
+  assert.equal(isRisky({ kind: "approval", tool: "Bash", input: { command: "frobnicate --now" }, projectPath }), true);
+});
+
+test("a link that leaves the project is outside, and a new file resolves through its nearest existing parent", () => {
+  const root = mkdtempSync(join(tmpdir(), "hecate-risky-"));
+  try {
+    const project = join(root, "kiln");
+    const elsewhere = join(root, "anvil");
+    mkdirSync(join(project, "src"), { recursive: true });
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, join(project, "out"));
+    symlinkSync(join(project, "src"), join(project, "inside"));
+    assert.equal(tool("Write", { file_path: "out/a.txt" }, project), true, "through a link that escapes");
+    assert.equal(tool("Write", { file_path: "out/new/deeper/a.txt" }, project), true, "a path that doesn't exist yet, past the link");
+    assert.equal(tool("Read", { file_path: "out" }, project), true);
+    assert.equal(isRisky({ kind: "approval", tool: "Bash", input: { command: "cat out/a.txt" }, projectPath: project }), true);
+    assert.equal(isRisky({ kind: "approval", tool: "Bash", input: { command: "echo x > out/a.txt" }, projectPath: project }), true);
+    assert.equal(tool("Write", { file_path: "inside/a.ts" }, project), false, "a link that stays inside");
+    assert.equal(tool("Write", { file_path: "src/new/a.ts" }, project), false, "a new file in the project");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
-  assert.equal(file("Write", "/Users/me/Desktop/a.txt"), true);
-  assert.equal(file("Edit", "../anvil/b.ts"), true);
-  assert.equal(file("Read", "~/Library/x"), true);
-  assert.equal(isRisky({ kind: "approval", tool: "Bash", command: "ls src", projectPath: null, home }), false);
-  assert.equal(isRisky({ kind: "approval", tool: "Bash", command: "ls /src", projectPath: null, home }), true);
 });
 
-test("sudo, launchctl, launchd and system settings are risky", () => {
-  for (const c of ["sudo ls", "cd src && sudo make install", "launchctl list", "launchctl unload x.plist", "cp x.plist LaunchAgents/", "defaults write com.apple.dock autohide -bool true", "systemsetup -settimezone UTC", "networksetup -listallnetworkservices", "pmset sleepnow", "open 'System Settings'"]) {
-    assert.equal(bash(c), true, c);
+test("the allowlist is a table of programs and what they may be given", () => {
+  assert.ok(ALLOWED.git.subs && Object.keys(ALLOWED.git.subs).sort().join() === "add,commit,diff,log,show,status");
+  for (const never of ["rm", "sh", "bash", "sudo", "env", "xargs", "python3", "perl", "curl", "mv", "cp", "truncate", "printenv", "eval"]) {
+    assert.equal(Object.hasOwn(ALLOWED, never), false, never);
   }
-});
-
-test("deleting files and force-pushing are risky", () => {
-  for (const c of ["rm -rf build", "rm file.txt", "cd x && rm a", "git clean -fd", "git clean -n", "git reset --hard HEAD~1", "git -C . reset --hard", "git rm src/a.ts", "find . -name '*.tmp' -delete", "git push --force origin main", "git push -f", "git push origin +main", "git push --force-with-lease", "git push origin main -f"]) {
-    assert.equal(bash(c), true, c);
-  }
-  for (const c of ["git reset --soft HEAD~1", "git reset HEAD file", "npm run format", "git stash list", "echo firmware"]) assert.equal(bash(c), false, c);
-});
-
-test("a push or a publish is risky, being a ship in all but name", () => {
-  assert.equal(bash("git push origin main"), true);
-  assert.equal(bash("npm publish"), true);
-});
-
-test("changes to rules or agent setup are risky", () => {
-  for (const tool of ["mcp__life__rule_edit", "mcp__life__ship_it", "mcp__life__merge_changes", "memory_save", "mcp__life__skill_load"]) {
-    assert.equal(isRisky({ kind: "approval", tool, command: `Use ${tool} {}`, projectPath, home }), true, tool);
-  }
-  assert.equal(file("Edit", `${projectPath}/CLAUDE.md`), true);
-  assert.equal(file("Write", `${projectPath}/.claude/settings.json`), true);
-  assert.equal(file("Edit", `${projectPath}/AGENTS.md`), true);
-  assert.equal(bash("echo x >> ~/.claude/rules/a.md"), true);
-  assert.equal(file("Write", `${projectPath}/src/rules.ts`), false);
 });
 
 test("an approval that can't be read is risky, and so is an agent-setup item", () => {
-  assert.equal(isRisky({ kind: "approval", projectPath, home }), true);
-  assert.equal(isRisky({ kind: "approval", tool: "Bash", command: "", projectPath, home }), true);
-  assert.equal(isRisky({ kind: "harness", projectPath: null, home }), true);
+  assert.equal(isRisky({ kind: "harness", projectPath: null }), true);
 });
