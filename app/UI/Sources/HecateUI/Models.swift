@@ -13,7 +13,7 @@ public struct Board: Codable, Equatable, Sendable {
     /// His open questions, oldest first (missing from an older hub).
     public var questions: [BoardQuestion]?
     /// Free-standing chats that are not over (missing from an older hub).
-    public var chats: [ChatAgent]?
+    public var chats: [FreeChat]?
     /// Whether the orchestrator is in a turn now (missing from an older hub).
     public var orchestrator: OrchestratorRun?
     /// Problems agents reported in the last day, newest first: information only (missing from an older hub).

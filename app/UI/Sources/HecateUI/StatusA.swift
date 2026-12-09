@@ -113,7 +113,7 @@
         @Binding var filter: ProjectStatus?
         let projects: [ProjectRow]
         /// The free-standing chats: the filter covers them (and each project's other chats) by their state.
-        var chats: [ChatAgent] = []
+        var chats: [FreeChat] = []
 
         var body: some View {
             let shown = projects.filter { $0.shownStatus != .archived }
@@ -456,6 +456,11 @@ enum SidebarOrder {
 
     /// Whether a chat shows under the filter (always, when there is none).
     static func keeps(_ chat: ChatAgent, filter: ProjectStatus?) -> Bool {
+        filter == nil || status(chat.state) == filter
+    }
+
+    /// The same for a one-off chat.
+    static func keeps(_ chat: FreeChat, filter: ProjectStatus?) -> Bool {
         filter == nil || status(chat.state) == filter
     }
 

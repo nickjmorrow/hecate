@@ -38,7 +38,7 @@
         override func stopLoading() {}
 
         private static let chat = """
-        {"chatId":"c-new","projectId":"chats","title":"New chat","kind":"ask","state":"done","queued":false,"chatState":"open","inPlace":true,
+        {"chatId":"c-new","title":"New chat","kind":"ask","state":"done","queued":false,"chatState":"open",
          "startedBy":"owner","task":null,"lastActiveAt":"2026-12-07T12:00:00.000Z","context":null}
         """
 
@@ -79,7 +79,7 @@
             case "POST /v1/inbox/q1/answer", "POST /v1/inbox/q2/answer", "POST /v1/inbox/a1/answer":
                 reply(#"{"id":"x","projectId":"kiln","kind":"question","title":"t","detail":null,"command":null,"options":[],"defaultLabel":"none","status":"answered","answer":"No","usedDefault":true,"createdAt":"2026-12-07T11:00:00.000Z","answeredAt":"2026-12-07T12:00:00.000Z"}"#)
             case "GET /v1/chat", "GET /v1/schedules": reply("[]")
-            case "POST /v1/chats": reply(#"{"projectId":"chats","chat":\#(Self.chat)}"#)
+            case "POST /v1/chats": reply(#"{"chat":\#(Self.chat)}"#)
             case "POST /v1/inbox/defaults": reply(#"{"answered":1}"#)
             case "POST /v1/chats/c-new/messages": reply(#"{"taskId":"t9","started":true}"#)
             case "GET /v1/chats/c-new/events": reply("[]")

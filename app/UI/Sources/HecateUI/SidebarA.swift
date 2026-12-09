@@ -222,19 +222,11 @@
 
         // MARK: Chats
 
-        @ViewBuilder private var chatsSection: some View {
-            let chats = (store.board?.chats ?? []).filter { SidebarOrder.keeps($0, filter: filter) }
-            HStack {
-                Text("CHATS").font(LookA.text(10, .bold)).tracking(0.4).foregroundStyle(LookA.muted).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text("\(chats.count)").font(LookA.text(10)).monospacedDigit().foregroundStyle(LookA.muted)
-            }
-            .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
-            ForEach(chats, id: \.chatId) { c in
-                FreeChatRowA(chat: c, picked: pick == .chat(c.chatId)) {
-                    selection = []
-                    pick = .chat(c.chatId)
-                }
+        private var chatsSection: some View {
+            ChatsSectionA(chats: store.board?.chats ?? [], filter: filter, picked: { if case let .chat(id) = pick { id } else { nil } }(),
+                          creating: store.sending.contains("new-chat"), onNew: onNew) { id in
+                selection = []
+                pick = .chat(id)
             }
         }
 

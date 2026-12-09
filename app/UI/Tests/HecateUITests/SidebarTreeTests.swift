@@ -22,6 +22,15 @@
         """
     }
 
+    /// A one-off chat as the hub sends it: no project, no in-place flag.
+    private func free(_ id: String, _ title: String, state: String, used: Int? = nil) -> String {
+        let ctx = used.map { #""context":{"usedTokens":\#($0),"windowTokens":200000,"at":"2026-12-07T11:00:00.000Z"}"# } ?? #""context":null"#
+        return """
+        {"chatId":"\(id)","title":"\(title)","kind":"ask","state":"\(state)","queued":false,"chatState":"open",
+         "startedBy":"owner","task":null,"lastActiveAt":"2026-12-07T11:50:00.000Z",\(ctx)}
+        """
+    }
+
     /// A project row with the sidebar's extra fields: its icon, its Main's context and its other chats.
     private func tree(_ id: String, _ name: String, _ state: String, icon: String?, used: Int?, agents: [String] = [], status: String? = nil) -> String {
         let base = fxProject(id, name, state, doing: state == "working" ? "Working" : nil, last: state == "done" ? "Finished a task" : nil, task: "t-\(id)", status: status)
@@ -29,11 +38,11 @@
         return "{" + #""icon":\#(icon.map { "\"\($0)\"" } ?? "null"),\#(ctx),"agents":[\#(agents.joined(separator: ","))],"# + base.dropFirst()
     }
 
-    @MainActor func sidebarBoard(questions: Int = 2) throws -> Board {
+    @MainActor func sidebarBoard(questions: Int = 2, withoutChats: Bool = false) throws -> Board {
         let qs = (1...questions).map { #"{"id":"q\#($0)","projectId":"kiln","project":"Kiln","title":"Question \#($0)","options":["Yes","No"],"defaultLabel":"No","createdAt":"2026-12-07T11:00:00.000Z","stale":false}"# }
-        let chats = [
-            agent("c-battery", "Compare home batteries", state: "working", project: "chats", used: 108_000, kind: "ask", inPlace: true),
-            agent("c-talk", "Draft the talk outline", state: "done", project: "chats", used: 44_000, kind: "ask", inPlace: true),
+        let chats = withoutChats ? [] : [
+            free("c-battery", "Compare home batteries", state: "working", used: 108_000),
+            free("c-talk", "Draft the talk outline", state: "done", used: 44_000),
         ]
         let projects = [
             tree("kiln", "Kiln", "working", icon: "hammer", used: 40_000, agents: [
@@ -97,6 +106,42 @@
             #expect(c.pick == .tab(.inbox))
             s.click(At.orchestrator.x, At.orchestrator.y)
             #expect(c.pick == .tab(.orchestrator))
+        }
+
+        /// CHATS, shown alone at 244 wide: the header is the first row, so the + sits at its right end.
+        private func chatsScreen(_ chats: [FreeChat], _ log: Chosen) -> Probe.Screen {
+            SharedTheme.appDefault = .hecate
+            LookAFonts.register()
+            let section = ChatsSectionA(chats: chats, filter: nil, picked: nil, creating: false, onNew: { log.news += 1 }, open: { log.pick = .chat($0) })
+            return Probe.Screen(section.frame(width: 244, height: 140, alignment: .top).background(LookA.sidebar), size: CGSize(width: 244, height: 140), settle: 0.3)
+        }
+
+        @Test func chatsHasItsOwnEmptyStateAndAPlusOnItsHeader() {
+            let c = Chosen()
+            let s = chatsScreen([], c)
+            s.click(227, 11)
+            #expect(c.news == 1, "the + on the CHATS header starts a chat")
+            // Not the header's title, not the empty-state line.
+            s.click(30, 11)
+            s.click(60, 33)
+            #expect(c.news == 1 && c.pick == .tab(.orchestrator))
+        }
+
+        @Test func aOneOffChatRowOpensItsChatAndOffersNothingToShip() throws {
+            let c = Chosen()
+            let board = try sidebarBoard()
+            let s = chatsScreen(try #require(board.chats), c)
+            // The first row sits under the header: its tap opens the chat; there is no second control on it.
+            s.click(80, 35)
+            #expect(c.pick == .chat("c-battery"))
+            // The type has no project to ship from.
+            let fields = Mirror(reflecting: try #require(board.chats?.first)).children.compactMap(\.label)
+            #expect(!fields.contains("projectId") && !fields.contains("inPlace"))
+        }
+
+        @Test func theSidebarBoardWithoutChatsStillDecodes() throws {
+            let board = try sidebarBoard(withoutChats: true)
+            #expect(board.chats?.isEmpty == true)
         }
 
         @Test func theWidthIsTheDesignsAndMacPicksKeepAcrossAReload() {

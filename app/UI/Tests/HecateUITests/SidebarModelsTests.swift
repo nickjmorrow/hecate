@@ -56,15 +56,14 @@ private let boardWithQuestions = """
 }
 
 @Test func freeChatsDecodeBeforeAndAfterTheFirstIsMade() throws {
-    let none = try fxDecode(FreeChats.self, #"{"projectId":null,"chats":[],"counts":{"working":0,"waiting":0,"done":0}}"#)
-    #expect(none.projectId == nil)
+    let none = try fxDecode(FreeChats.self, #"{"chats":[],"counts":{"working":0,"waiting":0,"done":0}}"#)
     #expect(none.chats.isEmpty)
+    // A one-off chat names no project and no folder: its fields are the chat's own.
     let one = try fxDecode(FreeChats.self, """
-    {"projectId":"chats","counts":{"working":1,"waiting":0,"done":0},"chats":[{"chatId":"c9","projectId":"chats","title":"Research doc","kind":"artifact",
-     "state":"working","queued":true,"chatState":"open","inPlace":true,"startedBy":"owner","task":{"id":"t9","brief":"Write it"},
+    {"counts":{"working":1,"waiting":0,"done":0},"chats":[{"chatId":"c9","title":"Research doc","kind":"artifact",
+     "state":"working","queued":true,"chatState":"open","startedBy":"owner","task":{"id":"t9","brief":"Write it"},
      "lastActiveAt":"2026-12-07T11:00:00.000Z","context":null}]}
     """)
-    #expect(one.projectId == "chats")
     #expect(one.chats.first?.kind == "artifact")
     #expect(one.chats.first?.queued == true)
 }

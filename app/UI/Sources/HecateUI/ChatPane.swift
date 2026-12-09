@@ -11,17 +11,29 @@
         @State private var events: [HubEvent] = []
         @State private var draft = ""
 
-        private var chat: ChatAgent? { store.chat(chatID) }
+        /// What the pane shows of a chat, whichever kind it is: an agent of a project, or a one-off chat (which has no project).
+        private struct Shown {
+            var title: String
+            var crumb: String
+            var state: AgentState
+            var queued: Bool
+            var context: ChatContext?
+            /// The project whose questions the chip counts; nil for a one-off chat.
+            var projectId: String?
+        }
 
-        /// "Kiln · Agent", or "Chat" for a free-standing one.
-        private func crumb(_ c: ChatAgent) -> String {
-            store.project(c.projectId).map { "\($0.name) · Agent" } ?? "Chat"
+        private var chat: Shown? {
+            if let f = store.freeChat(chatID) {
+                return Shown(title: f.title, crumb: "Chat", state: f.state, queued: f.queued, context: f.context, projectId: nil)
+            }
+            guard let c = store.chat(chatID) else { return nil }
+            return Shown(title: c.title, crumb: store.project(c.projectId).map { "\($0.name) · Agent" } ?? "Chat", state: c.state, queued: c.queued, context: c.context, projectId: c.projectId)
         }
 
         var body: some View {
             VStack(spacing: 0) {
                 if let c = chat {
-                    ChatHeaderA(title: c.title, crumb: crumb(c), state: c.state, dot: color(c), live: c.state == .working && !c.queued, context: c.context)
+                    ChatHeaderA(title: c.title, crumb: c.crumb, state: c.state, dot: color(c), live: c.state == .working && !c.queued, context: c.context)
                     transcript(c)
                     ComposerA(draft: $draft, placeholder: "Message \(c.title)…", fieldName: "Message to \(c.title)", model: nil,
                               busy: store.sending.contains("message-\(chatID)"), hints: "Hold right ⌥ to talk", send: send)
@@ -35,7 +47,7 @@
             }
         }
 
-        private func color(_ c: ChatAgent) -> ThemeExtra {
+        private func color(_ c: Shown) -> ThemeExtra {
             switch c.state {
             case .working: LookA.working
             case .waiting: LookA.waiting
@@ -43,13 +55,15 @@
             }
         }
 
-        private func transcript(_ c: ChatAgent) -> some View {
+        private func transcript(_ c: Shown) -> some View {
             let items = Transcript.items(events)
+            // A project's chat counts its project's questions; a one-off chat counts the ones that belong to no project.
+            let projectIds = Set((store.board?.projects ?? []).map(\.id))
+            let asked = (store.board?.questions ?? []).filter { q in c.projectId.map { q.projectId == $0 } ?? !projectIds.contains(q.projectId) }.count
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         ForEach(items) { TranscriptRow(item: $0, project: c.title, resultTask: nil, styled: nil) }
-                        let asked = (store.board?.questions ?? []).filter { $0.projectId == c.projectId }.count
                         if asked > 0 { SyncedQuestionsChipA(count: asked) }
                         Color.clear.frame(height: 0).id("end")
                     }
