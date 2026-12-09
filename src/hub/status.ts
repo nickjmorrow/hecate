@@ -192,6 +192,8 @@ export function applyRules(store: Store, now = Date.now()): void {
   const online = runnerOnline(store, now);
   store.tx(() => {
     for (const id of projects) {
+      // Events of the free chats' home are not a project's: it has no status (project() does not find it).
+      if (!store.project(id)) continue;
       const d = derive(store.stateEvents(id), store.openCount(id), online);
       const next = ruleFor(d.state);
       if (!next) continue;

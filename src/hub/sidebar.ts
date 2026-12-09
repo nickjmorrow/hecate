@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import { HttpError, type Store } from "./db.ts";
 import { expand, type Config, type Role } from "./config.ts";
 import { checkChoice } from "../shared/models.ts";
-import { CHAT_ENDS, ICON_MAX, ICON_SHAPE, type AgentState, type ChatAgent, type ChatKind, type ProjectChat } from "../shared/types.ts";
+import { CHAT_ENDS, ICON_MAX, ICON_SHAPE, type AgentState, type ChatAgent, type ChatKind, type FreeChat, type ProjectChat } from "../shared/types.ts";
 
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
 
@@ -90,16 +90,22 @@ export function agents(store: Store, projectId: string): ChatAgent[] {
 }
 
 /** The count of each state, for a badge. */
-export function counts(list: ChatAgent[]): Record<AgentState, number> {
+export function counts(list: { state: AgentState }[]): Record<AgentState, number> {
   const n: Record<AgentState, number> = { working: 0, waiting: 0, done: 0 };
   for (const a of list) n[a.state]++;
   return n;
 }
 
+/** A chat of the private home as the apps see it: no project id, no folder, no in-place flag. */
+export function freeChat(a: ChatAgent): FreeChat {
+  const { projectId: _p, inPlace: _i, ...rest } = a;
+  return rest;
+}
+
 /** The free-standing chats (none before the first is made). */
-export function freeChats(store: Store): ChatAgent[] {
+export function freeChats(store: Store): FreeChat[] {
   const home = store.homeProject();
-  return home ? agents(store, home.id) : [];
+  return home ? agents(store, home.id).map(freeChat) : [];
 }
 
 export function sidebarRoutes(route: RouteFn, store: Store, config: Config): void {
@@ -110,11 +116,11 @@ export function sidebarRoutes(route: RouteFn, store: Store, config: Config): voi
     return { projectId: p.id, agents: list, counts: counts(list) };
   });
 
-  // Free-standing chats: chats of the home project. Turns are added with POST /v1/projects/<projectId>/tasks and the chatId.
+  // One-off chats: a concept of their own, with no project in what the apps see. They are stored as chats of a private
+  // row (see the top of this file) that no /v1/projects route finds. Turns go through POST /v1/chats/:id/messages only.
   route("GET", "/v1/chats", ["app"], () => {
-    const home = store.homeProject();
     const list = freeChats(store);
-    return { projectId: home?.id ?? null, chats: list, counts: counts(list) };
+    return { chats: list, counts: counts(list) };
   });
   route("POST", "/v1/chats", ["app"], (_r, b) => {
     if (!FREE_KINDS.includes(b.kind)) fail(400, `kind must be one of ${FREE_KINDS.join(", ")}`);
@@ -132,7 +138,7 @@ export function sidebarRoutes(route: RouteFn, store: Store, config: Config): voi
     const path = prepareHomeFolder(config.projectsDir);
     const home = store.homeProject() ?? store.ensureHomeProject(path);
     const chat = store.addChat({ projectId: home.id, kind: b.kind, title, inPlace: true, model }, config);
-    return { projectId: home.id, chat: agents(store, home.id).find((a) => a.chatId === chat.id) };
+    return { chat: agents(store, home.id).map(freeChat).find((a) => a.chatId === chat.id) };
   });
 
   // One chat's own conversation: the events of its turns, oldest first (the newest `latest`, 1 to 1000, default 200).

@@ -181,7 +181,7 @@ export const sharedNote = (other: string) => `This folder is also used by projec
 export function cannotShip(store: Store, taskId: string): string | null {
   const task = store.task(taskId);
   if (!task) return "no such task";
-  const project = store.project(task.projectId)!;
+  const project = store.place(task.projectId)!; // place(): project() does not find the free chats' home, which is exactly what this refuses
   if (project.kind === "home") return "Free chats have nothing to ship.";
   const twin = store.sharedFolder(task.projectId);
   if (twin) return sharedNote(twin.name);
@@ -457,7 +457,7 @@ export async function autoLandedUnseen(store: Store, projectId: string): Promise
 export async function shipWarning(store: Store, taskId: string, now?: GitMeta): Promise<RiskyFile[]> {
   const task = store.task(taskId);
   if (!task) return [];
-  const project = store.project(task.projectId)!;
+  const project = store.place(task.projectId)!; // a free chat's task reads here too (no recipe, nothing to warn about)
   const r = recipe(store, project.id);
   const landed = landedSubject(store, taskId);
   const changed = landed?.files ?? store.latestResult(taskId)?.filesChanged ?? [];
@@ -645,7 +645,7 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
       store.addEvent({ projectId: s.projectId, taskId: s.taskId, kind: "ship_refused", data: { shipId: s.id, trigger: s.trigger, note } });
       return null;
     }
-    const project = store.project(s.projectId)!;
+    const project = store.place(s.projectId)!; // (a home's ship was refused above)
     const done = passedDone(store, s.taskId) ?? {};
     const rec = recipe(store, s.projectId);
     const baseline = gitBaseline(store, s.projectId);
@@ -731,10 +731,10 @@ export function abandonRunning(store: Store): number {
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown) => void;
 
 export function shipRoutes(route: RouteFn, store: Store): void {
-  // The hidden home of free chats is not a project that ships: it is not found here.
+  // The hidden home of free chats is not a project that ships: project() does not find it, so it is a 404 here.
   const project = (id: string) => {
     const p = store.project(id) ?? fail(404, "no such project");
-    if (p.kind === "home") fail(404, "no such project");
+    if (p.kind === "home") fail(404, "no such project"); // kept as an assert
     return p;
   };
   const view = (id: string) => ({ ...recipe(store, id), ships: ships(store, { projectId: id }, 10) });

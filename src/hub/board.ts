@@ -176,7 +176,7 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
     .map((i) => ({
       id: i.id,
       projectId: i.projectId,
-      project: store.project(i.projectId)?.name ?? null,
+      project: store.place(i.projectId)?.name ?? null, // place(): a one-off chat's question is named "Chats"
       title: i.title,
       options: i.options.map((o) => o.label),
       defaultLabel: i.defaultLabel,
@@ -252,7 +252,7 @@ export function recentProblems(store: Store, now = Date.now()): BoardProblem[] {
       seq: Number(r.seq),
       at: String(r.at),
       projectId,
-      project: store.project(projectId)?.name ?? null,
+      project: store.place(projectId)?.name ?? null,
       taskId: r.task_id == null ? null : String(r.task_id),
       role: d.role === "verifier" ? "verifier" : "worker",
       kind: (PROBLEM_KINDS as readonly string[]).includes(String(d.kind)) ? (d.kind as ProblemKind) : "other",

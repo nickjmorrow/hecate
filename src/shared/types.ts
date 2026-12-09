@@ -367,6 +367,24 @@ export interface ChatAgent {
   context: ChatContext | null;
 }
 
+/**
+ * A one-off chat as the apps see it: no project, no folder, nothing to ship or land. Reached only through /v1/chats
+ * (its turns through /v1/chats/:id/messages); the private row it is stored in is not named.
+ */
+export interface FreeChat {
+  chatId: string;
+  title: string;
+  /** Only the kinds that need no project: a question, or a file to publish. */
+  kind: ChatKind;
+  state: AgentState;
+  queued: boolean;
+  chatState: ChatState;
+  startedBy: "owner" | "orchestrator";
+  task: { id: string; brief: string } | null;
+  lastActiveAt: string;
+  context: ChatContext | null;
+}
+
 /** An open question, as the board lists it. */
 export interface BoardQuestion {
   id: string;

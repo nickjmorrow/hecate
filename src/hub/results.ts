@@ -79,7 +79,7 @@ export function taskResult(store: Store, taskId: string) {
     task: {
       id: task.id,
       projectId: task.projectId,
-      projectName: store.project(task.projectId)?.name ?? task.projectId,
+      projectName: store.place(task.projectId)?.name ?? task.projectId,
       brief: task.brief,
       state,
       finishedAt: end?.at ?? null,
