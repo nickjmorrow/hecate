@@ -297,7 +297,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       .prepare(
         `SELECT e.seq, e.kind, e.data, t.id AS task_id, t.project_id, p.name FROM events e JOIN tasks t ON t.id = e.task_id JOIN projects p ON p.id = t.project_id
          WHERE t.origin = 'orchestrator' AND t.orch_scope = ? AND e.kind IN (${ends}) AND e.seq > ?
-         AND NOT (e.kind = 'task_done' AND json_extract(t.spec, '$.quick') = 1) ORDER BY e.seq`,
+         AND NOT (e.kind = 'task_done' AND COALESCE(json_extract(t.spec, '$.quick'), 0) = 1) ORDER BY e.seq`,
       )
       .all(scope, cursor) as Row[];
     return { cursor, messages, rows };
