@@ -399,6 +399,24 @@ test("the sweep after the run fails closed too: a ps that stops working during t
   }
 });
 
+test("a last sweep at the very end of the job: a per-user agent started late (after the sweep that follows the run) is looked for, and a ps that fails then is not a pass", () => {
+  const r = rig();
+  try {
+    // ps works for the first two calls (before the run, after it) and fails on the third (the end of the job).
+    const count = join(r.base, "ps-count");
+    const ps = join(r.base, "ps-late");
+    writeFileSync(ps, `#!/bin/sh\nn=$(cat ${JSON.stringify(count)} 2>/dev/null || echo 0)\necho $((n+1)) > ${JSON.stringify(count)}\n[ "$n" -ge 2 ] && exit 1\nexit 0\n`, { mode: 0o755 });
+    reinstall(r, { ...r.values, PS: ps });
+    const id = mkJob(r, { command: "echo x > ran.txt" });
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 70, res.err);
+    assert.match(res.err, /would not die at the end of the run/);
+    assert.doesNotMatch(resultOf(r, id) ?? "", /^ran /);
+  } finally {
+    r.cleanup();
+  }
+});
+
 test("the check runs with a process limit below the per-user limit, keeping a reserve for the wrapper", () => {
   const r = rig({ values: { MAXPROC: "1000" } });
   try {

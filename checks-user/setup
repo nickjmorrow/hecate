@@ -41,8 +41,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 # Test hooks: honoured only in a dry run (which changes nothing), so a real install can never use them.
-P=""; DSCL=/usr/bin/dscl; XCODE_SELECT=/usr/bin/xcode-select; DEFAULTS=/usr/bin/defaults; DRY_USER=; ROOT_UID_WANT=0; TEST_SUDOL_BEFORE=; TEST_SUDOL_AFTER=; TEST_SUDOL_KEEP=
-for _v in HC_TEST_PREFIX HC_TEST_DSCL HC_TEST_XCODE_SELECT HC_TEST_DEFAULTS HC_TEST_USER HC_TEST_ROOT_UID HC_TEST_SUDOL_BEFORE HC_TEST_SUDOL_AFTER HC_TEST_SUDOL_KEEP; do
+P=""; DSCL=/usr/bin/dscl; XCODE_SELECT=/usr/bin/xcode-select; DEFAULTS=/usr/bin/defaults; PS_BIN=/bin/ps; DRY_USER=; ROOT_UID_WANT=0; TEST_SUDOL_BEFORE=; TEST_SUDOL_AFTER=; TEST_SUDOL_KEEP=
+for _v in HC_TEST_PS HC_TEST_PREFIX HC_TEST_DSCL HC_TEST_XCODE_SELECT HC_TEST_DEFAULTS HC_TEST_USER HC_TEST_ROOT_UID HC_TEST_SUDOL_BEFORE HC_TEST_SUDOL_AFTER HC_TEST_SUDOL_KEEP; do
   eval "_set=\${$_v:-}"
   if [ -n "$_set" ]; then
     [ "$DRY" = 1 ] || { echo "setup: $_v is a test setting and works only with --dry-run" >&2; exit 2; }
@@ -53,6 +53,7 @@ if [ "$DRY" = 1 ]; then
   DSCL=${HC_TEST_DSCL:-$DSCL}
   XCODE_SELECT=${HC_TEST_XCODE_SELECT:-$XCODE_SELECT}
   DEFAULTS=${HC_TEST_DEFAULTS:-$DEFAULTS}
+  PS_BIN=${HC_TEST_PS:-$PS_BIN}
   DRY_USER=${HC_TEST_USER:-}
   ROOT_UID_WANT=${HC_TEST_ROOT_UID:-0}
   TEST_SUDOL_BEFORE=${HC_TEST_SUDOL_BEFORE:-}
@@ -427,23 +428,38 @@ denied_groups() {
 SUDOL_BEFORE=""
 # The processes of the checks user as a list of pids in _list; "?" when ps could not be run or did not exit 0 (not clean).
 uid_pids() {
-  _lo=$(/bin/ps -ax -o ruid=,pid= 2>/dev/null; echo "ps-exit:$?")
+  _lo=$("$PS_BIN" -ax -o ruid=,pid= 2>/dev/null; echo "ps-exit:$?")
   case "$_lo" in *"ps-exit:0") ;; *) _list="?"; return 0;; esac
   _list=$(printf '%s\n' "$_lo" | /usr/bin/awk -v u="$ID" '$1 == u {printf "%s ", $2}')
 }
+# What a RUNNING CHECK looks like (and so what stops a re-run): a process whose command line names the wrapper, or a sudo
+# that is starting it for the checks user, whoever owns it; and, if $1 is given, a process of the checks user whose command
+# line holds that text. Printed as a list of pids ("?" when ps could not be read). Not "any process of uid 460": macOS starts
+# per-user agents (distnoted, say) for that user by itself the moment sudo runs anything as it, and they outlive the job; they
+# are not a check, only root can end them, and setup ends them itself (end_leftovers) once it holds the wrapper's lock.
+running_checks() {
+  _ro=$("$PS_BIN" -axww -o pid=,ruid=,command= 2>/dev/null; echo "ps-exit:$?")
+  case "$_ro" in *"ps-exit:0") ;; *) printf '?'; return 0;; esac
+  printf '%s\n' "$_ro" | /usr/bin/awk -v me="$$" -v pp="$PPID" -v w="$WRAPPER_PATH" -v u="$ID" -v s="sudo -n -u $USER_NAME" -v x="${1:-}" '
+    { pid = $1; ru = $2; $1 = ""; $2 = ""; cmd = $0 }
+    pid == me || pid == pp { next }
+    pid !~ /^[0-9]+$/ { next }
+    index(cmd, w) || index(cmd, s) || (x != "" && ru == u && index(cmd, x)) { printf "%s ", pid }'
+}
+RUNNING=$(running_checks)
+if [ -n "$RUNNING" ]; then
+  if [ "$RUNNING" = "?" ]; then RUNNING="(the process list could not be read) "; fi
+  # A re-run or update must not start while Hecate runs a Swift check: it would replace the wrapper under it, and the
+  # self-test's cleanup must not touch someone else's run. Refused before anything is changed.
+  problem "a Swift check is running (processes: $RUNNING): stop Hecate's checks first (stop the chats that are running one), then run this again"
+fi
+# Whatever else of the checks user is alive (leftover per-user agents): ended by the real run, once the lock is held.
+uid_pids
+LEFTOVER=$_list
+if [ "$LEFTOVER" = "?" ]; then LEFTOVER=""; problem "the process list could not be read"; fi
 if [ "$DRY" = 0 ]; then
   # BEGIN REAL-ONLY (reached only when DRY is 0)
   SUDOL_BEFORE=$(/usr/bin/sudo -l -U "$OWNER" 2>&1)
-  # A re-run or update must not start while Hecate runs a Swift check: it would replace the wrapper under it, and the
-  # self-test's cleanup must not touch someone else's run. Refused before anything is changed: any process of the checks
-  # user, or any sudo that is starting the wrapper for it.
-  uid_pids
-  _busy=$_list
-  if [ "$_busy" = "?" ]; then _busy="(the process list could not be read) "; fi
-  _sudos=$(/usr/bin/pgrep -f "sudo -n -u $USER_NAME" 2>/dev/null | /usr/bin/tr '\n' ' ')
-  if [ -n "$_busy$_sudos" ]; then
-    problem "a Swift check is running (processes: $_busy$_sudos): stop Hecate's checks first (stop the chats that are running one), then run this again"
-  fi
   # END REAL-ONLY
 fi
 
@@ -536,6 +552,37 @@ if [ "$DRY" = 0 ]; then
     echo "setup: the wrapper's lock could not be taken (a Swift check holds it for more than 20 seconds, or the lock file is gone: it is never created here); nothing was changed and the sudoers rule was left as it was. Stop Hecate's checks, then run this again." >&2
     exit 1
   fi
+  # END REAL-ONLY
+fi
+
+# Leftover processes of the checks user are not a check (see running_checks): ended here, with the wrapper's lock held so no
+# check can start meanwhile, and only after a second look that no check is running. SIGSTOP first, then SIGKILL, again and
+# again until ps shows none (at most 8 rounds); a ps that cannot be read, or a process that will not die, stops setup.
+echo "0. Leftover processes of the checks user (macOS starts per-user agents for it that outlive a job; only root can end them)"
+if [ "$DRY" = 1 ]; then
+  if [ -n "$LEFTOVER" ]; then echo "  would end: processes $LEFTOVER of uid $ID (none is a check: no wrapper and no sudo for it is running), SIGSTOP then SIGKILL until none is left, with the wrapper's lock held"; CHANGES=$((CHANGES + 1)); else echo "  ok: none"; fi
+else
+  # BEGIN REAL-ONLY (reached only when DRY is 0)
+  end_leftovers() {
+    _n=0
+    while [ "$_n" -lt 8 ]; do
+      uid_pids
+      [ "$_list" != "?" ] || { echo "setup: the process list could not be read, so processes of $USER_NAME may remain" >&2; return 1; }
+      [ -n "$_list" ] || return 0
+      # shellcheck disable=SC2086
+      /bin/kill -STOP $_list 2>/dev/null
+      # shellcheck disable=SC2086
+      /bin/kill -9 $_list 2>/dev/null
+      /bin/sleep 0.2
+      _n=$((_n + 1))
+    done
+    uid_pids
+    [ -z "$_list" ]
+  }
+  _r=$(running_checks)
+  [ -z "$_r" ] || { echo "setup: a Swift check is running now (processes: $_r); nothing was changed" >&2; exit 1; }
+  if [ -n "$LEFTOVER" ]; then echo "  run: end processes $LEFTOVER of uid $ID"; fi
+  end_leftovers || { echo "setup: a process of $USER_NAME would not end; nothing else was changed" >&2; exit 1; }
   # END REAL-ONLY
 fi
 
@@ -749,14 +796,18 @@ else
   /usr/bin/pgrep -U "$ID" -f "sleep 120" >/dev/null 2>&1 || bad "the second self-test job did not start within 20 seconds"
   /bin/kill -TERM "$SPID" 2>/dev/null
   _t=0
-  uid_pids; left=$_list
+  # What must be gone is the run: the wrapper, a sudo starting it, the job's sleep. (A per-user agent macOS starts for the
+  # checks user by itself is not the run, and is ended below.)
+  left=$(running_checks "sleep 120")
   while [ -n "$left" ] && [ "$_t" -lt 150 ]; do
     /bin/sleep 0.2; _t=$((_t + 1))
-    uid_pids; left=$_list
+    left=$(running_checks "sleep 120")
   done
   if [ "$left" = "?" ]; then left="(the process list could not be read, so processes may remain)"; fi
-  [ -z "$left" ] && ok "SIGTERM to sudo ended the run and left no process of $USER_NAME" || bad "processes of $USER_NAME left after SIGTERM: $left"
+  [ -z "$left" ] && ok "SIGTERM to sudo ended the run and left no wrapper, sudo or job process of $USER_NAME" || bad "processes of $USER_NAME left after SIGTERM: $left"
   dropjob "$JID2"
+  # (The sudo -u that removed the job folders may have made macOS start a per-user agent again: end whatever is left, then prove none is.)
+  end_leftovers && ok "no process of $USER_NAME is left" || bad "a process of $USER_NAME would not end"
   wait "$SPID" 2>/dev/null
   if [ "$FAILED" = 1 ]; then
     # Fail closed: with the rule gone nobody can start the wrapper, whatever is wrong.

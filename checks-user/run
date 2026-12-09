@@ -437,6 +437,9 @@ sweep || cannot "a process of the checks user would not die after the run"
 # Readable by mode, not only by the ACL the check could strip from its own files: the owner's Hecate reads the copy
 # to compare it with the frozen commit (a file it still can't read counts as rewritten). The home folder above stays 0700.
 /bin/chmod -R -P go+rX "$W" 2>/dev/null
+# Nothing of the checks user outlives the job: macOS starts per-user agents for it (distnoted, say) when anything it runs uses
+# notifications, even the commands above, so look once more, kill what is there and prove none is left.
+sweep || cannot "a process of the checks user would not die at the end of the run"
 # A "cannot" result already written by the check's own subshell (cd or ulimit failed) stands: no "ran" file over it.
 if [ -e "$RES" ]; then exit 70; fi
 # The result is written without a fork; one that could not be written is not a pass (exit 70, no "ran" file).
