@@ -24,7 +24,10 @@
 USER_NAME=_hecatecheck
 ID=460
 LABEL="Hecate checks"
-REPO_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 2
+REPO_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P) || { echo "setup: cannot find its own folder" >&2; exit 2; }
+# Never rely on the caller's folder: the one-liner starts in whatever folder the Terminal was in (his home, say), which the
+# checks user cannot enter, and everything this script starts (the self-test through sudo -u included) inherits it.
+cd / 2>/dev/null || exit 2
 
 DRY=0
 UPDATE=0
@@ -705,7 +708,10 @@ else
   _denied=$(denied_groups "$idout")
   if [ -z "$_denied" ]; then ok "none of the groups that grant something is in id's list (any others are ones macOS added on its own)"; else bad "$USER_NAME is in a group that grants something: $_denied"; fi
   for g in staff admin _developer; do
-    /usr/sbin/dsmemberutil checkmembership -U "$USER_NAME" -G "$g" 2>&1 | /usr/bin/grep -q "not a member" && ok "not a member of $g" || bad "$USER_NAME is (or may be) a member of $g"
+    # (/usr/bin, not /usr/sbin: the first real run looked for it in /usr/sbin, found nothing and so reported a membership.)
+    # Only its exact answer for "no" passes, with exit status 0; a member, another text, a failure or a missing tool is a FAIL.
+    _m=$(/usr/bin/dsmemberutil checkmembership -U "$USER_NAME" -G "$g" 2>&1); _mc=$?
+    if [ "$_mc" = 0 ] && [ "$_m" = "user is not a member of the group" ]; then ok "not a member of $g"; else bad "$USER_NAME is (or may be) a member of $g (dsmemberutil said, exit $_mc: $_m)"; fi
   done
   SUDOL_AFTER=$(/usr/bin/sudo -l -U "$OWNER" 2>&1)
   case "$SUDOERS_SAME" in 0) _want=1 ;; 1) _want=0 ;; *) _want=2 ;; esac
