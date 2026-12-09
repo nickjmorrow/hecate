@@ -31,6 +31,7 @@ import {
 import { DONE_CHECK_TRIES, MAX_PROBLEMS_PER_TASK, PROBLEM_KINDS, type GitStep, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { joinReasons } from "../shared/sentences.ts";
 import { commitDiff, taskDiff } from "./diff.ts";
+import { quietFingerprint, unseenChanges } from "./quiet.ts";
 import { runParts, runViaChecksUser } from "./checksuser.ts";
 import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, ownerHasSwiftMarker, type DependencySetup, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
@@ -1192,6 +1193,9 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     acceptedCheckFiles = state.checkFilesAccepted ?? [];
     const start = { commit: state.start.commit, dirty: new Map(state.start.dirty) };
     checkStart = start;
+    // A quick edit: the whole folder as it is before the worker starts (ignored files and .git/ too), so a change git's status can't
+    // show is found afterwards. A resumed run has no such reading, which is unknown and so the full verifier.
+    const quietBefore = task.spec?.quick && !inClone && !isSelf && state.round === 0 ? quietFingerprint(project.path) : null;
     // The task as first put to the agent: a send-back after a git step that needed no agent has no session to
     // resume, so its prompt carries this too.
     const firstPrompt = prompt;
@@ -1560,8 +1564,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         if (task.spec?.quick && !inClone && !isSelf && judgedFiles && diff && !diff.truncated) {
           const counted = diff.files.every((f) => f.added !== null && f.removed !== null && !f.hadOwnerEdits);
           const lines = counted ? diff.files.reduce((a, f) => a + (f.added ?? 0) + (f.removed ?? 0), 0) : null;
-          light = (await hub.quickPath(task.id, judgedFiles, lines).catch(() => ({ light: false, reason: "the hub could not be asked" }))).light;
-        } else if (task.spec?.quick) await hub.quickPath(task.id, judgedFiles ?? [], null).catch(() => undefined); // not eligible here: noted as the full check
+          // Read after the check ended, so a file the check made counts; whatever changed that git did not list is unseen.
+          const unseen = unseenChanges(quietBefore, quietFingerprint(project.path), judgedFiles);
+          light = (await hub.quickPath(task.id, judgedFiles, lines, unseen).catch(() => ({ light: false, reason: "the hub could not be asked" }))).light;
+        } else if (task.spec?.quick) await hub.quickPath(task.id, judgedFiles ?? [], null, null).catch(() => undefined); // not eligible here: noted as the full check
         const reviewer = await hub.newSession(project.id, task.id, "verifier");
         const vPrompt = [
           ...(light

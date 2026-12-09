@@ -593,6 +593,8 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!known(p.id)) fail(404, "no such project");
     if (!isStatus(b.status)) fail(400, `status must be one of ${STATUSES.join(", ")}`);
     const why = typeof b.why === "string" && b.why.trim() ? b.why.trim().slice(0, 300) : fail(400, "why is required");
+    // A project's own orchestrator never sets its project aside (it can't make itself inactive or archived): only the main one, or he.
+    if (scope && RESTING.includes(b.status)) fail(403, `only the main orchestrator or he sets a project ${b.status}`);
     // Setting a project aside is his call: only when his message names it.
     if (RESTING.includes(b.status) && !named(p.id, requestFrom(b.requestId, scope), scope)) fail(409, `only he sets a project ${b.status}: do it when his message names ${nameOf(p.id)}, or ask him`);
     setStatuses(store, [{ projectId: p.id, status: b.status }], "orchestrator", why);
@@ -695,7 +697,9 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const task = store.task(p.id) ?? fail(404, "no such task");
     const files = Array.isArray(b.files) && b.files.every((f: unknown) => typeof f === "string") ? (b.files as string[]) : fail(400, "files must be a list of paths");
     const lines = Number.isInteger(b.changedLines) && b.changedLines >= 0 ? (b.changedLines as number) : null;
-    const answer = quickCheckFor(store, task, files, lines);
+    // Unknown (missing or not a list of paths) is the full verifier, never the light one.
+    const unseen = Array.isArray(b.unseen) && b.unseen.every((f: unknown) => typeof f === "string") ? (b.unseen as string[]) : null;
+    const answer = quickCheckFor(store, task, files, lines, unseen);
     store.phase(task.id, answer.light ? "quick_light" : "quick_full");
     return answer;
   });

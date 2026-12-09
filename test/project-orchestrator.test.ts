@@ -6,11 +6,13 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { authFor, scopedOrchestratorToken } from "../src/hub/config.ts";
+import { authFor, revokeScopedOrchestratorToken, scopedOrchestratorToken } from "../src/hub/config.ts";
 import { Store } from "../src/hub/db.ts";
 import { setStatuses } from "../src/hub/status.ts";
 import { BACKLOG_LIMIT, MAX_OPEN, MAX_QUESTIONS, MAX_TURNS_AT_ONCE } from "../src/hub/orchestrator.ts";
-import { QUICK_MAX_DIFF_LINES, quickCheckFor } from "../src/hub/quick.ts";
+import { QUICK_MAX_DIFF_LINES, notPlainSource, quickCheckFor } from "../src/hub/quick.ts";
+import { orchestratorTick, runProjectTurns } from "../src/runner/orchestrator.ts";
+import { quietFingerprint, unseenChanges } from "../src/runner/quiet.ts";
 import { RUNNER, startHub } from "./helpers.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "hecate-project-orch-"));
@@ -386,20 +388,20 @@ test("every category of file that runs, or that agents and git obey, sends a qui
       const task = quickTask(h, id, file === "link.ts" ? "src/a.ts" : file, files ?? {}, mode);
       const spec = file === "link.ts" ? { ...task.spec!, owns: ["link.ts"] } : task.spec!;
       const t = file === "link.ts" ? { ...task, spec } : task;
-      const r = quickCheckFor(h.store, t, [file], 2);
+      const r = quickCheckFor(h.store, t, [file], 2, []);
       assert.equal(r.light, false, `${what} (${file}) was let through: ${r.reason}`);
       // Refused for what the file is, not for some other reason.
       assert.match(r.reason, / is /, `${what}: ${r.reason}`);
       // Through the route the runner uses, too.
-      const via = await h.runner("POST", `/v1/tasks/${task.id}/quick-path`, { files: [file], changedLines: 2 });
+      const via = await h.runner("POST", `/v1/tasks/${task.id}/quick-path`, { files: [file], changedLines: 2, unseen: [] });
       assert.equal(via.status, 200);
       if (file !== "link.ts") assert.equal(via.body.light, false, `${what} through the route`);
     }
     assert.ok(CATEGORIES.length >= 30);
     // The control: a plain source file is eligible.
     const plain = quickTask(h, "plain", "src/a.ts");
-    assert.deepEqual(quickCheckFor(h.store, plain, ["src/a.ts"], 2), { light: true, reason: "a small diff in the files it was given" });
-    const via = await h.runner("POST", `/v1/tasks/${plain.id}/quick-path`, { files: ["src/a.ts"], changedLines: 2 });
+    assert.deepEqual(quickCheckFor(h.store, plain, ["src/a.ts"], 2, []), { light: true, reason: "a small diff in the files it was given" });
+    const via = await h.runner("POST", `/v1/tasks/${plain.id}/quick-path`, { files: ["src/a.ts"], changedLines: 2, unseen: [] });
     assert.equal(via.body.light, true);
     assert.ok(h.store.phases([plain.id]).some((p) => p.name === "quick_light"));
   } finally {
@@ -407,23 +409,193 @@ test("every category of file that runs, or that agents and git obey, sends a qui
   }
 });
 
+/** Files the review named (and a few like them): none may be a quick edit, whatever any list knows about them. */
+const NAMED_BY_REVIEW = [
+  ".cursor/mcp.json", "prettier.config.js", ".gemini/settings.json", ".codex/config.toml", ".github/copilot-instructions.md", ".cursorrules", ".windsurfrules",
+  ".cursor/rules/x", "GEMINI.md", ".gitignore", ".prettierrc.js", ".mocharc.js", "conftest.py", "Taskfile.yml", "flake.nix", "shell.nix", "deno.json", "vitest.setup.ts",
+  "setup.py", "__init__.py", "package.json", "tsconfig.json", "CLAUDE.md", "agents.md", "rules/style.mdc", "jest.config.cjs", "eslintrc", "docs/.hidden/x.md", "image.png", "Dockerfile", "run", "src/noext",
+];
+
+test("an allowlist, fail closed: every file the review named takes the full verifier; plain source and docs stay quick", async () => {
+  const h = await withProjects("quick-allow", ["seed"]);
+  try {
+    let n = 0;
+    for (const file of NAMED_BY_REVIEW) {
+      const task = quickTask(h, `a${n++}`, file);
+      const r = quickCheckFor(h.store, task, [file], 2, []);
+      assert.equal(r.light, false, `${file} was let through: ${r.reason}`);
+      assert.equal(notPlainSource(file) !== null || r.reason.includes(" is "), true, file);
+      const via = await h.runner("POST", `/v1/tasks/${task.id}/quick-path`, { files: [file], changedLines: 2, unseen: [] });
+      assert.equal(via.body.light, false, `${file} through the route`);
+      assert.ok(h.store.phases([task.id]).some((p) => p.name === "quick_full"), `${file} is noted as the full check`);
+    }
+    // The request itself is refused for them too.
+    for (const file of [".cursorrules", "prettier.config.js", "conftest.py", "GEMINI.md"]) {
+      mkdirSync(join(scratch, "quick-allow", "seed"), { recursive: true });
+      const r = await h.orchOf("seed")("POST", "/v1/orchestrator/quick", { projectId: "seed", change: "Edit it", files: [file] });
+      assert.equal(r.status, 400, file);
+    }
+    // Plain source and docs stay on the quick path.
+    for (const file of ["src/a.ts", "docs/x.md", "lib/util.py", "web/app.css", "src/View.swift", "data/sample.json", "pkg/mod/__init__.py"]) {
+      const task = quickTask(h, `ok${n++}`, file);
+      assert.deepEqual(quickCheckFor(h.store, task, [file], 2, []), { light: true, reason: "a small diff in the files it was given" }, file);
+    }
+    // __init__.py is only refused at the project root; a root .json is refused, a nested one is not.
+    assert.notEqual(notPlainSource("__init__.py"), null);
+    assert.notEqual(notPlainSource("data.json"), null);
+    assert.equal(notPlainSource("data/x.json"), null);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a change outside git's view (an ignored file, .git/, a file a check made), or one that could not be read, takes the full verifier", async () => {
+  const h = await withProjects("quick-unseen", ["seed"]);
+  try {
+    const t = quickTask(h, "unseen", "src/a.ts");
+    assert.equal(quickCheckFor(h.store, t, ["src/a.ts"], 2, []).light, true);
+    for (const unseen of [["ignored.log"], [".git/config"], [".git/hooks/pre-commit"], ["build/out.js"], ["node_modules/x/index.js"]]) {
+      const r = quickCheckFor(h.store, t, ["src/a.ts"], 2, unseen);
+      assert.equal(r.light, false, unseen[0]);
+      assert.match(r.reason, /outside git's view/);
+    }
+    assert.equal(quickCheckFor(h.store, t, ["src/a.ts"], 2, null).light, false, "unknown is the full verifier");
+    // Through the route: a missing or malformed list is unknown.
+    assert.equal((await h.runner("POST", `/v1/tasks/${t.id}/quick-path`, { files: ["src/a.ts"], changedLines: 2 })).body.light, false);
+    assert.equal((await h.runner("POST", `/v1/tasks/${t.id}/quick-path`, { files: ["src/a.ts"], changedLines: 2, unseen: [1] })).body.light, false);
+    assert.equal((await h.runner("POST", `/v1/tasks/${t.id}/quick-path`, { files: ["src/a.ts"], changedLines: 2, unseen: [".git/config"] })).body.light, false);
+    assert.equal((await h.runner("POST", `/v1/tasks/${t.id}/quick-path`, { files: ["src/a.ts"], changedLines: 2, unseen: [] })).body.light, true);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the runner's read of the folder sees ignored files, untracked ones and .git/ (what git status misses)", () => {
+  const root = mkdtempSync(join(tmpdir(), "hecate-quiet-"));
+  try {
+    mkdirSync(join(root, "src"), { recursive: true });
+    mkdirSync(join(root, ".git", "hooks"), { recursive: true });
+    mkdirSync(join(root, ".git", "objects"), { recursive: true });
+    mkdirSync(join(root, "node_modules", "x"), { recursive: true });
+    writeFileSync(join(root, "src", "a.ts"), "one\n");
+    writeFileSync(join(root, ".git", "config"), "[core]\n");
+    writeFileSync(join(root, ".gitignore"), "ignored.log\nnode_modules\n");
+    writeFileSync(join(root, "node_modules", "x", "i.js"), "x\n");
+    const before = quietFingerprint(root);
+    assert.ok(before);
+    // The edit itself (reported by git) is not unseen; an untouched folder has nothing unseen.
+    writeFileSync(join(root, "src", "a.ts"), "two two\n");
+    assert.deepEqual(unseenChanges(before, quietFingerprint(root), ["src/a.ts"]), []);
+    // An ignored file, a file in an ignored folder, .git/config, a new hook, a file a check made: all unseen.
+    writeFileSync(join(root, "ignored.log"), "x\n");
+    writeFileSync(join(root, "node_modules", "x", "i.js"), "changed here\n");
+    writeFileSync(join(root, ".git", "config"), "[core]\nhooksPath = /tmp\n");
+    writeFileSync(join(root, ".git", "hooks", "pre-commit"), "#!/bin/sh\n");
+    writeFileSync(join(root, "check-made.txt"), "x\n");
+    const after = unseenChanges(before, quietFingerprint(root), ["src/a.ts"])!;
+    assert.deepEqual(after, [".git/config", ".git/hooks/pre-commit", "check-made.txt", "ignored.log", "node_modules/x/i.js"]);
+    // What a commit moves under .git/ is not a change.
+    writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/x\n");
+    writeFileSync(join(root, ".git", "objects", "pack"), "x");
+    assert.deepEqual(unseenChanges(before, quietFingerprint(root), ["src/a.ts", ...after]), []);
+    // No reading is unknown, which is not "nothing changed".
+    assert.equal(unseenChanges(null, quietFingerprint(root), []), null);
+    assert.equal(unseenChanges(before, null, []), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a project orchestrator can't set its own project inactive or archived; the main one can with his word, and it can set others", async () => {
+  const h = await withProjects("self-rest", ["alpha"]);
+  try {
+    const o = h.orchOf("alpha");
+    const m = (await h.app("POST", "/v1/chat", { text: "put Alpha aside" })).body;
+    for (const status of ["inactive", "archived"]) {
+      const r = await o("POST", "/v1/orchestrator/projects/alpha/status", { status, why: "quiet", requestId: m.id });
+      assert.equal(r.status, 403, status);
+    }
+    assert.equal((await o("POST", "/v1/orchestrator/projects/alpha/status", { status: "paused", why: "waiting" })).status, 200);
+    // The main orchestrator, when his message names the project.
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/alpha/status", { status: "inactive", why: "he asked", requestId: m.id })).status, 200);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a quick edit that changed a file that runs, or one the check or an ignored file made, is judged by the full verifier end to end", async () => {
+  const h = await withProjects("quick-e2e", ["seed"]);
+  try {
+    for (const [file, unseen] of [[".cursor/mcp.json", []], ["prettier.config.js", []], ["src/a.ts", ["ignored.txt"]], ["src/a.ts", [".git/hooks/post-commit"]]] as [string, string[]][]) {
+      const task = quickTask(h, `e${file.length}${unseen.length}${Math.abs(unseen.join("").length)}`, file);
+      const r = await h.runner("POST", `/v1/tasks/${task.id}/quick-path`, { files: [file], changedLines: 1, unseen });
+      assert.equal(r.body.light, false, `${file} ${unseen}`);
+      assert.ok(h.store.phases([task.id]).some((p) => p.name === "quick_full"));
+    }
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the runner claims its turn slot before it reads the budget, and gives the slot back on every way out", async () => {
+  const calls: string[] = [];
+  const hub = {
+    orchestratorPending: async () => ((calls.push("pending"), { messages: [{ id: "m1", text: "hi", at: "", attachments: [] }], finished: [], answers: [], cursor: 3, sdkSessionId: null, model: "auto" })),
+    orchestratorRun: async (on: boolean) => void calls.push(`run:${on}`),
+    orchestratorBudget: async () => ((calls.push("budget"), { allowed: false, remainingUsd: 0, reason: "the monthly cap" })),
+    orchestratorTurn: async () => void calls.push("turn"),
+  };
+  const o = { hub, billing: { state: () => ({ plan: "none" }) } } as never;
+  assert.equal(await orchestratorTick(o, new AbortController()), true);
+  assert.deepEqual(calls, ["pending", "run:true", "budget", "turn", "run:false"]);
+  // A refused claim (two turns already run) reads no budget and runs nothing.
+  calls.length = 0;
+  const refused = { ...hub, orchestratorRun: async (on: boolean) => { calls.push(`run:${on}`); if (on) throw new Error("409 two turns"); } };
+  assert.equal(await orchestratorTick({ hub: refused, billing: { state: () => ({ plan: "none" }) } } as never, new AbortController()), false);
+  assert.deepEqual(calls, ["pending", "run:true"]);
+});
+
+test("every project with something waiting is tried in turn: one whose token can't be made is skipped and never blocks the rest", async () => {
+  const ran: string[] = [];
+  const logged: string[] = [];
+  const got = await runProjectTurns(["alpha", "broken", "beta", "gamma"], async (id) => {
+    if (id === "broken") throw new Error("no token");
+    if (id === "alpha") return false; // its turn could not start now (no room, nothing to say)
+    ran.push(id);
+    return true;
+  }, (m) => logged.push(m));
+  assert.equal(got, true);
+  assert.deepEqual(ran, ["beta"], "the first that runs ends the look; the ones before it did not block it");
+  assert.match(logged.join("\n"), /broken/);
+  // A long project id gets a token too (its file is named by a hash), and is revoked the same way.
+  const long = `p${"x".repeat(120)}`;
+  const t = scopedOrchestratorToken(long);
+  assert.deepEqual(authFor(t), { role: "orchestrator", scope: long });
+  revokeScopedOrchestratorToken(long);
+  assert.equal(authFor(t), null);
+});
+
+test("a folder the runner can't read is unknown, never 'nothing changed'", () => {
+  assert.equal(quietFingerprint(join(scratch, "no-such-folder")), null);
+});
+
 test("a quick edit also takes the full verifier when the diff is large, leaves its files, or is unknown", async () => {
   const h = await withProjects("quick-size", ["seed"]);
   try {
     const t = quickTask(h, "sized", "src/a.ts");
-    assert.equal(quickCheckFor(h.store, t, ["src/a.ts"], QUICK_MAX_DIFF_LINES).light, true);
-    assert.equal(quickCheckFor(h.store, t, ["src/a.ts"], QUICK_MAX_DIFF_LINES + 1).light, false);
-    assert.equal(quickCheckFor(h.store, t, ["src/a.ts"], null).light, false);
-    assert.equal(quickCheckFor(h.store, t, ["src/a.ts", "src/other.ts"], 2).light, false);
-    assert.equal(quickCheckFor(h.store, t, ["src/other.ts"], 2).light, false);
-    assert.equal(quickCheckFor(h.store, t, [], 0).light, false);
+    assert.equal(quickCheckFor(h.store, t, ["src/a.ts"], QUICK_MAX_DIFF_LINES, []).light, true);
+    assert.equal(quickCheckFor(h.store, t, ["src/a.ts"], QUICK_MAX_DIFF_LINES + 1, []).light, false);
+    assert.equal(quickCheckFor(h.store, t, ["src/a.ts"], null, []).light, false);
+    assert.equal(quickCheckFor(h.store, t, ["src/a.ts", "src/other.ts"], 2, []).light, false);
+    assert.equal(quickCheckFor(h.store, t, ["src/other.ts"], 2, []).light, false);
+    assert.equal(quickCheckFor(h.store, t, [], 0, []).light, false);
     // A task that was never a quick edit is never eligible, whatever the runner says.
     const plain = h.store.addTask({ projectId: "sized", brief: "Not quick", spec: { objective: "x", acceptance: "true", owns: ["src/a.ts"], outOfScope: [], budgetUsd: null } });
-    assert.equal(quickCheckFor(h.store, plain, ["src/a.ts"], 1).light, false);
+    assert.equal(quickCheckFor(h.store, plain, ["src/a.ts"], 1, []).light, false);
     // Only the runner decides to ask; his devices and the orchestrators can't.
-    assert.equal((await h.app("POST", `/v1/tasks/${t.id}/quick-path`, { files: ["src/a.ts"], changedLines: 1 })).status, 403);
-    assert.equal((await h.orch("POST", `/v1/tasks/${t.id}/quick-path`, { files: ["src/a.ts"], changedLines: 1 })).status, 403);
-    assert.equal((await h.orchOf("sized")("POST", `/v1/tasks/${t.id}/quick-path`, { files: ["src/a.ts"], changedLines: 1 })).status, 403);
+    assert.equal((await h.app("POST", `/v1/tasks/${t.id}/quick-path`, { files: ["src/a.ts"], changedLines: 1, unseen: [] })).status, 403);
+    assert.equal((await h.orch("POST", `/v1/tasks/${t.id}/quick-path`, { files: ["src/a.ts"], changedLines: 1, unseen: [] })).status, 403);
+    assert.equal((await h.orchOf("sized")("POST", `/v1/tasks/${t.id}/quick-path`, { files: ["src/a.ts"], changedLines: 1, unseen: [] })).status, 403);
     assert.equal((await h.runner("POST", `/v1/tasks/${t.id}/quick-path`, { files: "src/a.ts" })).status, 400);
   } finally {
     await h.stop();

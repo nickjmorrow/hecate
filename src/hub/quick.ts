@@ -31,6 +31,29 @@ const PROTECTED: [RegExp, string][] = [
   [/(?:^|\/)\.env(?:\.[^/]*)?$/i, "a file that usually holds a secret"],
 ];
 
+/** The only kinds of file a quick edit may change: plain source and docs. Anything else is the full verifier (unknown is full). */
+const QUICK_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".swift", ".py", ".go", ".rs", ".rb", ".java", ".kt", ".md", ".txt", ".css", ".scss", ".html", ".json"]);
+
+/**
+ * The allowlist, fail closed: why this file can't be a quick edit, or null when it is plain source or docs. Every rule must
+ * pass: no hidden path component; an extension on the list; not a file that configures a tool or is read as setup
+ * (*.config.*, *rc, *rc.*, *.setup.*, conftest.py, setup.py, __init__.py at the root); not an agent's instructions
+ * (CLAUDE*, AGENTS*, GEMINI*, *.mdc, copilot-instructions*); and not a .json at the project root.
+ */
+export function notPlainSource(file: string): string | null {
+  const parts = file.split("/");
+  if (parts.some((p) => p.startsWith("."))) return "a hidden file or inside a hidden folder";
+  const base = parts[parts.length - 1].toLowerCase();
+  const dot = base.lastIndexOf(".");
+  const ext = dot > 0 ? base.slice(dot) : "";
+  if (!QUICK_EXTENSIONS.has(ext)) return "not plain source or docs (its kind is not on the quick path's list)";
+  if (/\.config\./.test(base) || /rc$/.test(base) || /rc\./.test(base) || /\.setup\./.test(base)) return "a file that configures or sets up a tool";
+  if (base === "conftest.py" || base === "setup.py" || (base === "__init__.py" && parts.length === 1)) return "a file Python runs as setup";
+  if (/^(claude|agents|gemini)/.test(base) || base.endsWith(".mdc") || base.startsWith("copilot-instructions")) return "instructions an agent reads";
+  if (ext === ".json" && parts.length === 1) return "a json file at the project root";
+  return null;
+}
+
 /** A plain file path inside the project: no globs, no folders, no `..`, no absolute path, no control characters. */
 export function literalPath(f: string): boolean {
   if (!f || f.length > 300 || f.startsWith("/") || f.endsWith("/") || /[*?[\]{}!\\\0-\x1f]/.test(f)) return false;
@@ -49,7 +72,9 @@ export function protectedFiles(store: Store, projectId: string, files: string[],
   const out = new Map<string, string>();
   for (const f of files) {
     const hit = PROTECTED.find(([re]) => re.test(f));
+    const plain = notPlainSource(f);
     if (hit) out.set(f, hit[1]);
+    else if (plain) out.set(f, plain);
     else if (sensitiveName(f)) out.set(f, "a file name that usually holds a secret");
   }
   // What Ship's classifier calls risky, including the files the recipe runs (and a test, which the check runs as him).
@@ -80,10 +105,22 @@ export function protectedFiles(store: Store, projectId: string, files: string[],
  * was given (exactly those literal paths), in at most QUICK_MAX_DIFF_LINES lines, and none of them protected. Anything
  * else is judged by the full verifier, as any task is. Pure apart from reading the project's recipe.
  */
-export function quickCheckFor(store: Store, task: Task, files: string[], changedLines: number | null): { light: boolean; reason: string } {
+export function quickCheckFor(store: Store, task: Task, files: string[], changedLines: number | null, unseen: string[] | null): { light: boolean; reason: string } {
+  try {
+    return quickCheck(store, task, files, changedLines, unseen);
+  } catch (e) {
+    // Fail closed: anything that can't be decided is the full verifier.
+    return { light: false, reason: `it could not be judged eligible (${e instanceof Error ? e.message : String(e)})` };
+  }
+}
+
+function quickCheck(store: Store, task: Task, files: string[], changedLines: number | null, unseen: string[] | null): { light: boolean; reason: string } {
   const spec = task.spec;
   if (!spec?.quick) return { light: false, reason: "not a quick edit" };
   if (!files.length) return { light: false, reason: "no changed files were reported" };
+  if (unseen === null) return { light: false, reason: "what changed outside git's view (ignored files, .git/, files a check made) could not be read" };
+  if (unseen.length) return { light: false, reason: `${unseen[0]} changed outside git's view of the task's changes (an ignored file, .git/, or a file a check made)` };
+  if (!files.every(literalPath)) return { light: false, reason: "a changed file is not a plain path in the project" };
   const owned = new Set(spec.owns.map((o) => o.toLowerCase()));
   const outside = files.filter((f) => !owned.has(f.toLowerCase()));
   if (outside.length) return { light: false, reason: `it changed files it was not given (${outside.slice(0, 3).join(", ")})` };

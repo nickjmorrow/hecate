@@ -337,7 +337,9 @@ function readTokens(): TokenEntry[] {
 }
 
 /** A project id as a token scope and file name: lower case letters, digits and dashes only. */
-const SCOPE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SCOPE = /^[a-z0-9][a-z0-9-]{0,254}$/;
+/** The token file of a project: its id, or for a long one a hash of it (a file name is at most 255 bytes). */
+const scopeFile = (projectId: string) => (projectId.length <= 64 ? projectId : `h-${hash(projectId).slice(0, 48)}`);
 
 export function issueToken(name: string, role: Role, scope?: string): string {
   ensureHome();
@@ -378,7 +380,7 @@ export function scopedOrchestratorToken(projectId: string, archived = false): st
   if (archived) throw new Error(`${projectId} is archived: no orchestrator token is issued for it`);
   const dir = join(ensureHome(), "orchestrator-tokens");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const f = join(dir, projectId);
+  const f = join(dir, scopeFile(projectId));
   if (existsSync(f)) {
     const a = authFor(readFileSync(f, "utf8").trim());
     if (a?.role === "orchestrator" && a.scope === projectId) return readFileSync(f, "utf8").trim();
@@ -393,7 +395,7 @@ export function revokeScopedOrchestratorToken(projectId: string): void {
   if (!SCOPE.test(projectId)) return;
   const f = tokensFile();
   if (existsSync(f)) writeFileSync(f, JSON.stringify(readTokens().filter((t) => t.name !== `orchestrator:${projectId}`), null, 2), { mode: 0o600 });
-  rmSync(join(home(), "orchestrator-tokens", projectId), { force: true });
+  rmSync(join(home(), "orchestrator-tokens", scopeFile(projectId)), { force: true });
 }
 
 function ownToken(role: "runner" | "orchestrator", file: string): string {

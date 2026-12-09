@@ -174,8 +174,9 @@ export class HubClient {
     return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/phase`, { name });
   }
   /** Asks whether a finished quick edit may have the light check: the hub decides, from the files the diff touched. */
-  quickPath(taskId: string, files: string[], changedLines: number | null): Promise<{ light: boolean; reason: string }> {
-    return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/quick-path`, { files, changedLines });
+  /** `unseen`: what changed on disk that git did not list (ignored files, .git/, files a check made); null when that could not be read. */
+  quickPath(taskId: string, files: string[], changedLines: number | null, unseen: string[] | null): Promise<{ light: boolean; reason: string }> {
+    return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/quick-path`, { files, changedLines, unseen });
   }
   orchestratorPending(): Promise<Pending> {
     return this.call("GET", "/v1/orchestrator/pending");

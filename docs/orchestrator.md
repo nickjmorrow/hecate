@@ -104,7 +104,12 @@ light verifier (Sonnet, low effort, the diff only) checks it; the result is post
 orchestrator turn. The hub, not the orchestrator, decides whether the light check applies: after the worker runs
 and before the light verifier, `POST /v1/tasks/:id/quick-path` looks at the diff's actual paths and size. It falls
 back to the full verifier when the diff is over 20 changed lines, leaves the named files, or its size is unknown, and
-for any file that runs or that agents and git obey. The list is Ship's run-file classifier (`riskyChanges` and
+for any file that runs or that agents and git obey. It fails closed: a changed file is quick-eligible only if it is on
+an allowlist (`notPlainSource` in `src/hub/quick.ts`: no hidden path component, an extension that is plain source or docs,
+not a tool's config or setup file, not an agent's instructions, not a root `.json`) and also not protected by the lists
+below; anything else, and anything unknown, is the full verifier. The runner also reads the whole folder (ignored and
+untracked files, and `.git/` apart from what a commit moves) before the worker and after the check, and any change git
+did not list means the full verifier. The list is Ship's run-file classifier (`riskyChanges` and
 `recipeFiles` in `src/runner/ship.ts`, fed the ship recipe and the project's check and acceptance commands, plus
 ship-rules' `sensitiveName`) and a small protected list in `src/hub/quick.ts` (`.git`, `.hecate`, `.claude/`,
 CLAUDE.md/AGENTS.md, `.env*`, symlinks, test files). It does not use `src/shared/risky.ts`.

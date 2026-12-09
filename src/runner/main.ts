@@ -10,7 +10,7 @@ import type { MemorySettings } from "./memory.ts";
 import { startFakeModel } from "../stub/fake-model.ts";
 import { HubClient } from "./hub-client.ts";
 import { runTask, type RunnerSettings } from "./session.ts";
-import { orchestratorHome, orchestratorTick } from "./orchestrator.ts";
+import { orchestratorHome, orchestratorTick, runProjectTurns } from "./orchestrator.ts";
 import { listModels } from "./models.ts";
 import { haikuClassifier } from "./classify.ts";
 import { RULES, type Classifier } from "../shared/models.ts";
@@ -273,10 +273,12 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
   let projBusy: Promise<unknown> | null = null;
   const orchCommon = { classifiers, billing, memory: o.orchestratorMemory ?? memorySettings(DEFAULTS), effort: (o.effort ?? EFFORT_DEFAULTS).orchestrator, limits: orchLimits, log };
   const projectTurn = async (scopedToken: (projectId: string) => string) => {
-    const id = (await hub.orchestratorScopes()).scopes[0];
-    if (!id) return;
-    const project = await hub.project(id);
-    await orchestratorTick({ ...orchCommon, hub: hub.scoped(id), tools: new HubClient(o.hubUrl, scopedToken(id)), home: orchestratorHome(home(), id), project: { id, name: project.name } }, orchAbort);
+    // Every project with something waiting, oldest first, until one runs a turn: one whose token can't be made, or whose turn
+    // can't start now, is skipped and never holds up the rest.
+    await runProjectTurns((await hub.orchestratorScopes()).scopes, async (id) => {
+      const project = await hub.project(id);
+      return orchestratorTick({ ...orchCommon, hub: hub.scoped(id), tools: new HubClient(o.hubUrl, scopedToken(id)), home: orchestratorHome(home(), id), project: { id, name: project.name } }, orchAbort);
+    }, log);
   };
   const orchPoll = orchestrator
     ? setInterval(() => {

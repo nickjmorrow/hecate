@@ -327,6 +327,39 @@ export const ORCHESTRATOR_TOOLS = ["list_projects", "read_project", "read_record
 export async function orchestratorTick(o: OrchestratorSettings, abort: AbortController): Promise<boolean> {
   const p = await o.hub.orchestratorPending();
   if (!p.messages.length && !p.finished.length && !p.answers.length) return false;
+  // The turn slot is claimed BEFORE the budget is read, so the budget the hub works out (it takes off what the other running
+  // turn may spend) is for a turn that really holds a slot. The hub shows Stop only while the slot is held, hears a stop request
+  // on the next look, and lets at most two orchestrator turns run at once: a refusal means the turn waits for the next look.
+  let claimed = true;
+  await o.hub.orchestratorRun(true).catch((e) => {
+    if (/ 409 /.test(String(e))) claimed = false;
+  });
+  if (!claimed) return false;
+  try {
+    return await wake(o, abort, p);
+  } finally {
+    // Every way out gives the slot back (a second release after the turn's own is harmless).
+    await o.hub.orchestratorRun(false).catch(() => {});
+  }
+}
+
+/**
+ * Project orchestrators with something waiting, tried in the order the hub gave (oldest first), until one runs a turn. A
+ * project whose turn can't start now (false) or can't be set up (a token that can't be made, an error) is skipped and
+ * never holds up the ones after it.
+ */
+export async function runProjectTurns(ids: string[], turn: (id: string) => Promise<boolean>, log: (m: string) => void): Promise<boolean> {
+  for (const id of ids) {
+    try {
+      if (await turn(id)) return true;
+    } catch (e) {
+      log(`project orchestrator ${id} skipped: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+  return false;
+}
+
+async function wake(o: OrchestratorSettings, abort: AbortController, p: Awaited<ReturnType<OrchestratorSettings["hub"]["orchestratorPending"]>>): Promise<boolean> {
   const budget = await o.hub.orchestratorBudget();
   const handled = { messages: p.messages.map((m) => m.id), answers: p.answers.map((a) => a.id), cursor: p.cursor };
   // The cap limits what the API key spends: with room on his plan, the turn runs anyway.
@@ -356,16 +389,6 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
   const turnAbort = new AbortController();
   const onRunnerStop = () => turnAbort.abort();
   abort.signal.addEventListener("abort", onRunnerStop);
-  // The hub shows Stop only while this is on, hears a stop request on the next look, and lets at most two orchestrator
-  // turns run at once: a refusal means the turn waits for the next look.
-  let claimed = true;
-  await o.hub.orchestratorRun(true).catch((e) => {
-    if (/ 409 /.test(String(e))) claimed = false;
-  });
-  if (!claimed) {
-    abort.signal.removeEventListener("abort", onRunnerStop);
-    return false;
-  }
   // Its memory: whether Claude Code compacted it mid-turn, what the summary kept, and its model calls this turn.
   const ts = turnState();
   const q = query({
