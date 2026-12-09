@@ -50,18 +50,9 @@
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Spacer()
-                    HStack(spacing: 6) {
-                        BrandHA().stroke(LookA.secondary, style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
-                            .frame(width: 14, height: 16)
-                        Text("Hecate").lookAText(12, .medium, line: LookA.line(12)).tracking(-0.2).foregroundStyle(LookA.muted)
-                    }
-                    .accessibilityHidden(true)
-                }
-                .frame(height: 20)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 12)
+                // The window has no title bar, so its three buttons sit over the sidebar's top: this is their room. The design
+                // has no brand line here.
+                Color.clear.frame(height: 20).padding(.bottom, 12).accessibilityHidden(true)
                 newChat
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
@@ -99,9 +90,11 @@
                 HStack(spacing: 6) {
                     Image(systemName: "plus").font(LookA.icon(11, .semibold))
                     Text("New Chat").font(LookA.text(12, .semibold))
+                    Spacer(minLength: 6)
                     Text("⌘N").font(LookA.text(10)).opacity(0.55)
                 }
                 .foregroundStyle(LookA.ink)
+                .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity).frame(height: 30)
                 .background(LookA.newButton, in: RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous).strokeBorder(LookA.rule))
@@ -120,8 +113,11 @@
             let thinking = store.chat.awaitsReply
             let open = ((store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])).contains { !$0.ended }
             return NavRowB(picked: pick == .tab(.orchestrator), action: { pick = .tab(.orchestrator) }, name: "Orchestrator") {
-                DotA(color: thinking || open ? LookA.working : LookA.stopped, live: thinking || open).frame(width: 16)
-            } meta: { EmptyView() }
+                // The design's broadcast mark, in its purple.
+                Image(systemName: "wifi").font(LookA.icon(11)).foregroundStyle(StatusLook.color(.checking)).frame(width: 16)
+            } meta: {
+                if thinking || open { DotA(color: LookA.working, live: true).frame(width: 6, height: 6).accessibilityLabel("working") }
+            }
         }
 
         private var boardRow: some View {
@@ -136,7 +132,7 @@
         private var inboxRow: some View {
             let suggestible = store.inbox.contains { $0.suggestedAnswer != nil }
             return NavRowB(picked: pick == .tab(.inbox), action: { pick = .tab(.inbox) }, name: "Inbox", onHover: { hoverInbox = $0 }) {
-                Image(systemName: "tray").font(LookA.icon(11)).foregroundStyle(LookA.secondary).frame(width: 16)
+                Image(systemName: "tray").font(LookA.icon(11)).foregroundStyle(LookA.working).frame(width: 16)
             } meta: {
                 if hoverInbox || confirmingInbox, suggestible { InboxClearA(confirming: $confirmingInbox) }
                 if !store.inbox.isEmpty {
@@ -153,7 +149,7 @@
                 Text("PROJECTS").font(LookA.text(10, .bold)).tracking(0.4).foregroundStyle(LookA.muted)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                if !all.isEmpty {
+                if !all.isEmpty || !(store.board?.chats ?? []).isEmpty {
                     Button { filterOpen.toggle() } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "line.3.horizontal.decrease").font(LookA.icon(8, .semibold))
@@ -176,8 +172,9 @@
         /// several selected, the bar that changes them together.
         @ViewBuilder private var projects: some View {
             let all = store.board?.projects ?? []
+            let chats = store.board?.chats ?? []
             let (shown, archived) = SidebarOrder.split(all, filter: filter)
-            if filterOpen, !all.isEmpty { StatusFilterStripA(filter: $filter, projects: all) }
+            if filterOpen, !all.isEmpty || !chats.isEmpty { StatusFilterStripA(filter: $filter, projects: all, chats: chats) }
             if !selection.isEmpty {
                 BulkBarA(ids: all.map(\.id).filter(selection.contains)) { selection = [] }.padding(.bottom, 4)
             }
@@ -192,7 +189,7 @@
         /// A project's row and, under it, its other chats.
         @ViewBuilder private func tree(_ p: ProjectRow, order: [ProjectRow]) -> some View {
             row(p, order: order)
-            let agents = p.agents ?? []
+            let agents = (p.agents ?? []).filter { SidebarOrder.keeps($0, filter: filter) }
             ForEach(Array(agents.enumerated()), id: \.element.chatId) { i, a in
                 AgentRowA(agent: a, picked: pick == .chat(a.chatId), last: i == agents.count - 1) {
                     selection = []
@@ -226,7 +223,7 @@
         // MARK: Chats
 
         @ViewBuilder private var chatsSection: some View {
-            let chats = store.board?.chats ?? []
+            let chats = (store.board?.chats ?? []).filter { SidebarOrder.keeps($0, filter: filter) }
             HStack {
                 Text("CHATS").font(LookA.text(10, .bold)).tracking(0.4).foregroundStyle(LookA.muted).accessibilityAddTraits(.isHeader)
                 Spacer()
@@ -321,7 +318,7 @@
                 }
                 .foregroundStyle(on ? LookA.ink : LookA.secondary)
                 .padding(.horizontal, 6).padding(.vertical, 4)
-                .background(on ? AnyShapeStyle(TreeLook.selectedFill) : LookA.none, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                .background(on ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -434,9 +431,7 @@
                 meta
             }
             .padding(.horizontal, 7).padding(.vertical, 5)
-            .background(picked ? AnyShapeStyle(TreeLook.selectedFill) : hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none,
-                        in: RoundedRectangle(cornerRadius: TreeLook.rowRadius, style: .continuous))
-            .overlay { if picked { RoundedRectangle(cornerRadius: TreeLook.rowRadius, style: .continuous).strokeBorder(TreeLook.selectedEdge) } }
+            .modifier(TreeRowBackground(picked: picked, selected: false, hovering: hovering))
             .contentShape(.rect)
             .onTapGesture(perform: action)
             .onHover {

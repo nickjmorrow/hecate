@@ -30,13 +30,13 @@
     }
 
     @MainActor func sidebarBoard(questions: Int = 2) throws -> Board {
-        let qs = (1...questions).map { #"{"id":"q\#($0)","projectId":"orchard","project":"Orchard","title":"Question \#($0)","options":["Yes","No"],"defaultLabel":"No","createdAt":"2026-12-07T11:00:00.000Z","stale":false}"# }
+        let qs = (1...questions).map { #"{"id":"q\#($0)","projectId":"kiln","project":"Kiln","title":"Question \#($0)","options":["Yes","No"],"defaultLabel":"No","createdAt":"2026-12-07T11:00:00.000Z","stale":false}"# }
         let chats = [
             agent("c-battery", "Compare home batteries", state: "working", project: "chats", used: 108_000, kind: "ask", inPlace: true),
             agent("c-talk", "Draft the talk outline", state: "done", project: "chats", used: 44_000, kind: "ask", inPlace: true),
         ]
         let projects = [
-            tree("kiln", "Kiln", "working", icon: "hammer", used: 124_000, agents: [
+            tree("kiln", "Kiln", "working", icon: "hammer", used: 40_000, agents: [
                 agent("a-glaze", "Fix the glaze test", state: "working", project: "kiln", used: 124_000),
                 agent("a-notes", "Write the firing notes", state: "waiting", project: "kiln", used: 68_000),
             ]),
@@ -118,7 +118,7 @@
             let board = try sidebarBoard()
             let kiln = try #require(board.projects.first { $0.id == "kiln" })
             #expect(kiln.icon == "hammer")
-            #expect(kiln.context?.percent == 62)
+            #expect(kiln.context?.percent == 20, "its Main's own, not an agent's")
             #expect(kiln.agents?.map(\.title) == ["Fix the glaze test", "Write the firing notes"])
             #expect(kiln.agents?.map(\.state) == [.working, .waiting])
             #expect(board.chats?.count == 2)
@@ -153,7 +153,40 @@
             #expect(c.pick == .project("orchard"), "Kiln is filtered out, so the first row is Orchard")
         }
 
-        @Test func doneInTheBarClearsTheSelection() throws {
+        @Test func theFilterCoversChatsAndAgentsByTheirState() throws {
+            let board = try sidebarBoard()
+            let chats = try #require(board.chats)
+            #expect(chats.filter { SidebarOrder.keeps($0, filter: .working) }.map(\.chatId) == ["c-battery"])
+            #expect(chats.filter { SidebarOrder.keeps($0, filter: .done) }.map(\.chatId) == ["c-talk"])
+            #expect(chats.allSatisfy { SidebarOrder.keeps($0, filter: nil) })
+            #expect(chats.filter { SidebarOrder.keeps($0, filter: .paused) }.isEmpty)
+            let kiln = try #require(board.projects.first { $0.id == "kiln" })
+            #expect(kiln.agents?.filter { SidebarOrder.keeps($0, filter: .waiting) }.map(\.chatId) == ["a-notes"])
+        }
+
+        /// A selected row (the blue fill and its outline) and the open row (the quiet grey) are not drawn alike.
+        @Test func aSelectedRowDoesNotLookLikeTheOpenOne() throws {
+            func rowPixels(open: Bool, selected: Bool) throws -> [UInt8] {
+                SharedTheme.appDefault = .hecate
+                LookAFonts.register()
+                let store = try fxStore(board: sidebarBoard(), inbox: [])
+                let kiln = try #require(try sidebarBoard().projects.first { $0.id == "kiln" })
+                let row = ProjectRowA(project: kiln, picked: open, selected: selected, targets: ["kiln"], open: {}, select: { _ in })
+                    .environment(store).frame(width: 244).padding(8).background(LookA.sidebar)
+                let s = Probe.Screen(row, size: CGSize(width: 260, height: 60), settle: 0.2)
+                let rep = try #require(s.host.bitmapImageRepForCachingDisplay(in: s.host.bounds))
+                s.host.cacheDisplay(in: s.host.bounds, to: rep)
+                return Array(UnsafeBufferPointer(start: rep.bitmapData, count: rep.bytesPerRow * rep.pixelsHigh))
+            }
+            let open = try rowPixels(open: true, selected: false)
+            let selected = try rowPixels(open: false, selected: true)
+            let plain = try rowPixels(open: false, selected: false)
+            #expect(open != selected, "open and selected are drawn differently")
+            #expect(open != plain, "the open row is marked")
+            #expect(selected != plain)
+        }
+
+        @Test func clearInTheBarClearsTheSelection() throws {
             let c = Chosen()
             c.selection = ["kiln", "orchard"]
             let (s, _) = try screen(c)
@@ -176,6 +209,18 @@
             }
             .environment(store).background(LookA.window)
             try Self.write(both, size: CGSize(width: 1100, height: 760), name: "sidebar-tree-with-chat-mac.png", dir: dir)
+            // The board with its open questions, beside the sidebar.
+            let boardData = try sidebarBoard()
+            let boardPage = HStack(spacing: 0) {
+                SidebarA(pick: .constant(.tab(.board)), selection: .constant([]), onNew: {})
+                VStack(spacing: 0) {
+                    PageHeaderA(title: "Board", subtitle: "Goals and live status across your projects") { Text("Pick a project to open its chat") }
+                    BoardSections(board: boardData, selection: .constant(nil), compact: false)
+                    Spacer(minLength: 0)
+                }
+            }
+            .environment(store).background(LookA.window)
+            try Self.write(boardPage, size: CGSize(width: 1100, height: 760), name: "board-questions-mac.png", dir: dir)
         }
 
         /// The multi-select bar and the open filter strip, for the report.
@@ -197,12 +242,12 @@
             try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
         }
 
-        private static func write(_ view: some View, size: CGSize, name: String, dir: String) throws {
+        private static func write(_ view: some View, size: CGSize, name: String, dir: String, dark: Bool = true) throws {
             SharedTheme.appDefault = .hecate
-            let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).environment(\.colorScheme, .dark))
+            let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).environment(\.colorScheme, dark ? .dark : .light))
             host.frame = CGRect(origin: .zero, size: size)
             let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-            window.appearance = NSAppearance(named: .darkAqua)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = host
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.6))

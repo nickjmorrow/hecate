@@ -134,6 +134,12 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     db.prepare("INSERT INTO steps (after, text, detail) VALUES (?, ?, ?)").run(after, cut(text.replace(/\s+/g, " ").trim(), STEP_TEXT), detail ? cut(detail.trim(), STEP_DETAIL) : null);
   };
   const nameOf = (projectId: string) => store.project(projectId)?.name ?? projectId;
+  /** A project the orchestrator may see: the hidden home of his free-standing chats is not one (404, as if it did not exist). */
+  const known = (projectId: string) => {
+    const p = store.project(projectId);
+    if (p?.kind === "home") fail(404, "no such project");
+    return p;
+  };
   const say = (from: "owner" | "orchestrator", text: string): ChatMessage => {
     db.prepare("INSERT INTO chat (id, sender, text, handled) VALUES (?, ?, ?, ?)").run(randomUUID(), from, text, from === "owner" ? 0 : 1);
     return chat(1)[0];
@@ -365,7 +371,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     };
   });
   route("GET", "/v1/orchestrator/projects/:id", ["orchestrator"], (_r, _b, p) => {
-    const project = store.project(p.id) ?? fail(404, "no such project");
+    const project = known(p.id) ?? fail(404, "no such project");
     const open = store.openTask(project.id);
     const last = db.prepare("SELECT id FROM tasks WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(project.id) as Row | undefined;
     const lastId = open?.id ?? (last ? String(last.id) : null);
@@ -389,7 +395,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const spec = checkSpec({ objective: b.objective, acceptance: b.acceptance, owns: b.owns, outOfScope: b.outOfScope, budgetUsd: b.budgetUsd ?? null });
     const given = typeof b.projectId === "string" && b.projectId ? b.projectId : fail(400, "projectId is required");
     // A folder is checked first and registered only once every other check has passed.
-    const folder = store.project(given) ? null : checkFolder(given);
+    const folder = known(given) ? null : checkFolder(given);
     const projectId = folder ? folder.id : given;
     if (!folder) wakeOnlyIfAsked(projectId, requestFrom(b.requestId));
     canStart(projectId);
@@ -415,7 +421,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     return { taskId: task.id, projectId };
   });
   route("POST", "/v1/orchestrator/projects/:id/status", ["orchestrator"], (_r, b, p) => {
-    if (!store.project(p.id)) fail(404, "no such project");
+    if (!known(p.id)) fail(404, "no such project");
     if (!isStatus(b.status)) fail(400, `status must be one of ${STATUSES.join(", ")}`);
     const why = typeof b.why === "string" && b.why.trim() ? b.why.trim().slice(0, 300) : fail(400, "why is required");
     // Setting a project aside is his call: only when his message names it.
@@ -425,7 +431,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     return { ok: true };
   });
   route("POST", "/v1/orchestrator/projects/:id/messages", ["orchestrator"], (_r, b, p) => {
-    if (!store.project(p.id)) fail(404, "no such project");
+    if (!known(p.id)) fail(404, "no such project");
     const open = store.openTask(p.id) ?? fail(409, "the project has no open task");
     ownTask(open.id);
     const text = typeof b.text === "string" ? b.text.trim() : "";
@@ -456,7 +462,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     return { taskId: again.id };
   });
   route("POST", "/v1/orchestrator/ask", ["orchestrator"], (_r, b) => {
-    if (!store.project(String(b.projectId))) fail(404, "no such project");
+    if (!known(String(b.projectId))) fail(404, "no such project");
     const title = typeof b.question === "string" ? b.question.trim() : "";
     if (!title || title.length > 500) fail(400, "question is required, up to 500 characters");
     const choices = checkOptions(b.options);
@@ -466,7 +472,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (asked >= MAX_QUESTIONS) fail(409, `${asked} of your questions are still waiting for him: wait for his answers`);
     const waiting = store.waitingCount();
     if (waiting >= BACKLOG_LIMIT) fail(409, `${waiting} items are waiting for the owner: ask nothing more until he has caught up`);
-    const path = store.project(String(b.projectId))!.path;
+    const path = known(String(b.projectId))!.path;
     return store.tx(() => {
       if (b.picture != null || choices.some((o) => (o as { picture?: unknown }).picture != null)) roomForPictures(store, String(b.projectId));
       const options = withPictures(store, path, choices);

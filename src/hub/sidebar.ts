@@ -6,8 +6,8 @@
 // in the projects folder, hidden, and a project row like any other so that tasks, events, costs and the inbox work
 // unchanged. Making the table's project_id nullable instead would mean rebuilding chats, tasks, events, costs, inbox,
 // sessions and holds on his live data.
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, type Stats } from "node:fs";
+import { join, resolve } from "node:path";
 import { HttpError, type Store } from "./db.ts";
 import { expand, type Config, type Role } from "./config.ts";
 import { checkChoice } from "../shared/models.ts";
@@ -25,6 +25,29 @@ export const FREE_KINDS: readonly ChatKind[] = ["ask", "artifact"];
 export const NEW_CHAT = "New chat";
 /** The home's folder: hidden (so it is never taken for a project), in the projects folder (where agents may work). */
 export const HOME_FOLDER = ".chats";
+
+/**
+ * The home's folder, made or checked: a link or a plain file in its place is refused (a link would send the agents' work
+ * somewhere else; mkdir follows it), its real place must be directly in the projects folder, and it is private (700)
+ * even when it was there already. Messages carry no path.
+ */
+export function prepareHomeFolder(projectsDir: string): string {
+  const root = resolve(expand(projectsDir));
+  mkdirSync(root, { recursive: true });
+  const path = join(root, HOME_FOLDER);
+  let found: Stats | null = null;
+  try {
+    found = lstatSync(path);
+  } catch {
+    found = null;
+  }
+  if (found?.isSymbolicLink()) fail(409, "the chats folder in the projects folder is a link: remove it and Hecate will make its own");
+  if (found && !found.isDirectory()) fail(409, "something that is not a folder sits where the chats folder goes: move it away");
+  if (!found) mkdirSync(path, { mode: 0o700 });
+  if (resolve(realpathSync(path), "..") !== realpathSync(root)) fail(409, "the chats folder is not directly in the projects folder");
+  chmodSync(path, 0o700);
+  return path;
+}
 
 /** Pure: an icon from his devices, checked: an SF Symbol name, or null to clear it. */
 export function checkIcon(v: unknown): string | null {
@@ -104,9 +127,10 @@ export function sidebarRoutes(route: RouteFn, store: Store, config: Config): voi
     } catch (e) {
       return fail(400, (e as Error).message);
     }
-    const path = join(expand(config.projectsDir), HOME_FOLDER);
-    // Everything is checked before anything is made; the folder and the home are made only for the first chat.
-    const home = store.homeProject() ?? (mkdirSync(path, { recursive: true, mode: 0o700 }), store.ensureHomeProject(path));
+    // Everything is checked before anything is made; the folder is checked (and kept private) for every chat, and the home
+    // is made only for the first.
+    const path = prepareHomeFolder(config.projectsDir);
+    const home = store.homeProject() ?? store.ensureHomeProject(path);
     const chat = store.addChat({ projectId: home.id, kind: b.kind, title, inPlace: true, model }, config);
     return { projectId: home.id, chat: agents(store, home.id).find((a) => a.chatId === chat.id) };
   });

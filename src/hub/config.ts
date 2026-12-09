@@ -177,7 +177,7 @@ export const DEFAULTS: Config = {
 };
 
 /** The real path, through the deepest part of it that exists (a folder not made yet compares by its parent's). */
-function realThrough(p: string): string {
+export function realThrough(p: string): string {
   const abs = resolve(p);
   try {
     return realpathSync(abs);

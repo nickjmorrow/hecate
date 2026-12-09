@@ -124,7 +124,7 @@ test("a denied approval is refused and the agent carries on", { timeout: 180_000
     const q = await t.openItem("question");
     await t.h.app("POST", `/v1/inbox/${q.id}/answer`, { useDefault: true });
     const a = await t.openItem("approval");
-    await t.h.app("POST", `/v1/inbox/${a.id}/answer`, { useDefault: true }); // the default is Deny
+    await t.h.app("POST", `/v1/inbox/${a.id}/answer`, { answer: "Deny" }); // his own Deny (a suggestion never answers an approval)
     const row = await until(async () => {
       const r = await t.row();
       return r.state === "done" ? r : null;

@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Store, HttpError } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
-import { expand, roleFor, type Config, type Role } from "./config.ts";
+import { expand, realThrough, roleFor, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
 import { detectCheck, idFor, orchestratorRoutes } from "./orchestrator.ts";
 import { busyReason, chatInfo, claudeDir, listChats, newestChat, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
@@ -457,6 +457,13 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("PUT", "/v1/projects/:id", ["app"], (_r, b, p) => {
     // An id names folders (a chat's clone lives under it): lower-case letters, digits and dashes only, never `..`.
     if (!safeId(p.id) || !/^[a-z0-9][a-z0-9-]*$/.test(p.id)) fail(400, "a project's id is lower-case letters, digits and dashes");
+    // The hidden home of his free-standing chats is not a project to rewrite, and no project may share its folder.
+    const home = store.homeProject();
+    if (store.project(p.id)?.kind === "home") fail(409, "that is not a project");
+    if (typeof b.path === "string" && b.path) {
+      const same = (a: string, c: string) => resolve(a) === resolve(c) || realThrough(a) === realThrough(c);
+      if ((home && same(b.path, home.path)) || same(b.path, join(expand(config.projectsDir), ".chats"))) fail(409, "that folder belongs to Hecate's own chats");
+    }
     return store.upsertProject({ ...b, id: p.id });
   });
   route("GET", "/v1/projects/:id/events", ["app", "runner"], (_r, _b, p, url) => {
@@ -689,6 +696,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("POST", "/v1/inbox/:id/answer", ["app"], (_r, b, p) => {
     const item = store.item(p.id) ?? fail(404, "no such item");
     const usedDefault = b.useDefault === true;
+    // A default is only ever a question's suggestion: it never answers an approval.
+    if (usedDefault && item.kind !== "question") fail(409, "only a question can be answered with its suggestion");
     const answer = usedDefault ? item.defaultLabel : b.answer;
     if (typeof answer !== "string") fail(400, "answer is required");
     const out = store.answer(p.id, answer, usedDefault);

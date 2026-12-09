@@ -34,8 +34,9 @@
         }
     }
 
-    /// The row's background and outline: selected (picked on the multi-select) or open (the one shown).
-    private struct TreeRowBackground: ViewModifier {
+    /// The row's background: selected (picked on the multi-select) is the design's blue fill with its outline; open (the one
+    /// shown) is the design's quiet grey with no outline, so the two never look alike.
+    struct TreeRowBackground: ViewModifier {
         let picked: Bool
         let selected: Bool
         let hovering: Bool
@@ -44,8 +45,10 @@
         func body(content: Content) -> some View {
             let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
             content
-                .background(selected || picked ? AnyShapeStyle(TreeLook.selectedFill) : hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: shape)
-                .overlay { if selected || picked { shape.strokeBorder(TreeLook.selectedEdge) } }
+                .background(selected ? AnyShapeStyle(TreeLook.selectedFill) : picked ? AnyShapeStyle(LookA.hoverRow) : hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: shape)
+                // The open row is the hover tint twice over: the design's quiet grey, one step above a hovered row.
+                .background(picked && !selected ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: shape)
+                .overlay { if selected { shape.strokeBorder(TreeLook.selectedEdge) } }
         }
     }
 
@@ -135,12 +138,13 @@
 
         var body: some View {
             HStack(spacing: 6) {
+                // The mark comes before the name, as in the design.
+                DotA(color: TreeLook.color(agent.state), live: agent.state == .working && !agent.queued)
+                    .frame(width: 6, height: 6)
                 Text(agent.title).font(LookA.text(11, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(picked || hovering ? LookA.ink : LookA.secondary)
                 Spacer(minLength: 6)
                 ContextPercentA(context: agent.context)
-                DotA(color: TreeLook.color(agent.state), live: agent.state == .working && !agent.queued)
-                    .frame(width: 6, height: 6)
             }
             .padding(.leading, TreeLook.agentIndent).padding(.trailing, 7).padding(.vertical, 4)
             .modifier(TreeRowBackground(picked: picked, selected: false, hovering: hovering))

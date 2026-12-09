@@ -1287,7 +1287,9 @@ export class Store {
       const find = () => this.db.prepare("SELECT * FROM chats WHERE project_id = ? AND kind = 'build' AND in_place = 1").get(projectId) as Row | undefined;
       const found = find();
       if (found) return toChat(found);
-      this.insertMain(projectId, this.project(projectId)?.model ?? "auto");
+      // The hidden home of free-standing chats has no Main: nothing builds there.
+      if (this.project(projectId)?.kind === "home") throw new HttpError(404, "no such project");
+      this.insertMain(projectId,this.project(projectId)?.model ?? "auto");
       return toChat(find()!);
     });
   }
@@ -1895,9 +1897,9 @@ export class Store {
       this.db
         .prepare(
           `UPDATE chats SET context_used = ?, context_window = COALESCE(?, context_window), context_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-           WHERE id = (SELECT chat_id FROM tasks WHERE id = ?)`,
+           WHERE id = (SELECT chat_id FROM tasks WHERE id = ? AND project_id = ?)`,
         )
-        .run(used, whole(c.contextWindow), c.taskId);
+        .run(used, whole(c.contextWindow), c.taskId, c.projectId);
     }
   }
 

@@ -111,14 +111,17 @@
     struct StatusFilterStripA: View {
         @Binding var filter: ProjectStatus?
         let projects: [ProjectRow]
+        /// The free-standing chats: the filter covers them (and each project's other chats) by their state.
+        var chats: [ChatAgent] = []
 
         var body: some View {
             let shown = projects.filter { $0.shownStatus != .archived }
+            let states = shown.map(\.shownStatus) + chats.map { SidebarOrder.status($0.state) }
             // status.html's strip wraps onto more lines when the pills outnumber the width.
             FlowLayout(spacing: 4, itemSpacing: 4) {
-                pill("All", shown.count, filter == nil) { filter = nil }
+                pill("All", states.count, filter == nil) { filter = nil }
                 ForEach(ProjectStatus.allCases.filter { $0 != .archived }) { s in
-                    let n = shown.filter { $0.shownStatus == s }.count
+                    let n = states.filter { $0 == s }.count
                     if n > 0 || filter == s { pill(s.short, n, filter == s) { filter = filter == s ? nil : s } }
                 }
             }
@@ -171,6 +174,7 @@
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.right").font(LookA.icon(9, .semibold))
                                 .rotationEffect(.degrees(open ? 90 : 0))
+                            Image(systemName: "archivebox").font(LookA.icon(10))
                             Text("Archived")
                         }
                         Spacer()
@@ -207,7 +211,7 @@
             FlowLayout(spacing: 6, itemSpacing: 4) {
                 Text("\(ids.count) selected").lookAText(11, .medium, line: LookA.line(11)).foregroundStyle(LookA.ink).fixedSize()
                     .padding(.trailing, 2)
-                button("Done", clear)
+                button("Clear", clear)
                 button("Archive") { Task { await store.setStatus(ids, .archived); clear() } }
                 button("Mark inactive") { Task { await store.setStatus(ids, .inactive); clear() } }
                 Menu {
@@ -440,6 +444,20 @@
 
 /// Sidebar order: active projects as the hub lists them, then inactive ones; archived ones go in the fold.
 enum SidebarOrder {
+    /// A chat's state as the status it filters under: working, waiting on him, or done.
+    static func status(_ s: AgentState) -> ProjectStatus {
+        switch s {
+        case .working: .working
+        case .waiting: .waiting
+        case .done: .done
+        }
+    }
+
+    /// Whether a chat shows under the filter (always, when there is none).
+    static func keeps(_ chat: ChatAgent, filter: ProjectStatus?) -> Bool {
+        filter == nil || status(chat.state) == filter
+    }
+
     static func split(_ projects: [ProjectRow], filter: ProjectStatus?) -> (shown: [ProjectRow], archived: [ProjectRow]) {
         let archived = projects.filter { $0.shownStatus == .archived }
         let rest = projects.filter { $0.shownStatus != .archived && (filter == nil || $0.shownStatus == filter) }
