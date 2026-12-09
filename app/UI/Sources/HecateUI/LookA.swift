@@ -129,12 +129,15 @@ struct HeaderA<Trailing: View>: View {
     var live = false
     /// Beside the title: a project's status pill (status.html).
     var pill: AnyView?
+    /// Before the title: a project's icon, the sidebar's at a title bar's size.
+    var icon: AnyView?
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 if let dot { DotA(color: dot, live: live) }
+                if let icon { icon }
                 Text(title).lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                 if let pill { pill }
                 if let subtitle { Text(subtitle).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.header) }

@@ -290,9 +290,7 @@ struct InboxCard: View {
 
     private var busy: Bool { store.sending.contains(item.id) }
     private var name: String { store.project(item.projectId)?.name ?? item.projectId }
-    private var ordered: [Option] {
-        item.options.filter { $0.label == item.defaultLabel } + item.options.filter { $0.label != item.defaultLabel }
-    }
+    private var ordered: [Option] { item.answersInOrder }
     /// When every answer has a picture, the pictures are the answers: no buttons repeating them.
     private var buttons: [Option] { item.options.allSatisfy { $0.image != nil } ? [] : ordered }
 
@@ -339,7 +337,8 @@ struct InboxCard: View {
     }
 
     @ViewBuilder private func choice(_ option: Option) -> some View {
-        let suggested = option.label == item.defaultLabel
+        // The usual answer is the primary one; on a risky item there is none, so nothing is prominent or on Return.
+        let usual = item.isUsual(option)
         let send = {
             lock?.engage(snapshot: store.inbox)
             Task { await store.answer(item, with: option.label) }
@@ -350,17 +349,20 @@ struct InboxCard: View {
                     HStack {
                         Text(option.label)
                         Spacer(minLength: 8)
-                        if suggested { Text("Suggested").lookAText(10.5, .medium, line: LookA.line(10.5)).opacity(0.72) }
+                        if usual, item.kind == .question { Text("Suggested").lookAText(10.5, .medium, line: LookA.line(10.5)).opacity(0.72) }
                     }
                 }
-                .buttonStyle(InboxChoiceA(suggested: suggested))
+                .buttonStyle(InboxChoiceA(suggested: usual))
+                .keyboardShortcut(usual && isMarked ? .defaultAction : nil)
             } else {
-                Button(option.label) { send() }.buttonStyle(ApprovalButtonA(suggested: suggested))
+                Button(option.label) { send() }
+                    .buttonStyle(ApprovalButtonA(suggested: usual))
+                    .keyboardShortcut(usual && isMarked ? .defaultAction : nil)
             }
         }
         .disabled(busy || lock?.locked == true)
         .help(option.text)
-        .accessibilityHint(suggested ? "Suggested answer" : "")
+        .accessibilityHint(usual ? (item.kind == .question ? "Suggested answer" : "Usual answer") : "")
     }
 }
 
@@ -400,9 +402,7 @@ struct InboxMediaA: View {
     var detailSize: CGFloat = 13
     var showsDetail = true
 
-    private var ordered: [Option] {
-        item.options.filter { $0.label == item.defaultLabel } + item.options.filter { $0.label != item.defaultLabel }
-    }
+    private var ordered: [Option] { item.answersInOrder }
 
     var body: some View {
         if showsDetail, let detail = detail ?? item.detail, !detail.isEmpty {
@@ -415,7 +415,7 @@ struct InboxMediaA: View {
         if item.options.contains(where: { $0.image != nil }) {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
                 ForEach(ordered.filter { $0.image != nil }, id: \.label) { option in
-                    PictureTileA(option: option, suggested: option.label == item.defaultLabel) {
+                    PictureTileA(option: option, suggested: item.isUsual(option) && item.kind == .question) {
                         lock?.engage(snapshot: store.inbox)
                         Task { await store.answer(item, with: option.label) }
                     }
@@ -459,20 +459,19 @@ struct InboxCardA: View {
 } actions: {
             // When every answer has a picture, the pictures are the answers: no buttons repeating them.
             ForEach(item.options.allSatisfy { $0.image != nil } ? [] : ordered, id: \.label) { option in
-                let suggested = option.label == item.defaultLabel
-                Button(suggested ? "\(option.label) (suggested)" : option.label) {
+                // The usual answer is primary; a risky item has none. Deny is a plain button like any other.
+                let usual = item.isUsual(option)
+                Button(usual && item.kind == .question ? "\(option.label) (suggested)" : option.label) {
                     Task { await store.answer(item, with: option.label) }
                 }
-                .buttonStyle(ApprovalButtonA(suggested: suggested))
+                .buttonStyle(ApprovalButtonA(suggested: usual))
                 .disabled(store.sending.contains(item.id))
                 .help(option.text)
             }
         }
     }
 
-    private var ordered: [Option] {
-        item.options.filter { $0.label == item.defaultLabel } + item.options.filter { $0.label != item.defaultLabel }
-    }
+    private var ordered: [Option] { item.answersInOrder }
 }
 
 /// One answer's picture with its label under it; the suggested one has a lighter edge. A click answers with it.

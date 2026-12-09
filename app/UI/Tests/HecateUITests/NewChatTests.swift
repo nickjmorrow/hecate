@@ -1,5 +1,5 @@
-// New Chat and Inbox Clear in the real Mac shell, against a stand-in hub in memory (URLProtocol): the sidebar's New Chat
-// button asks the hub for a free-standing chat, opens it and puts the keyboard in its box; Clear answers the open
+// New Chat and Inbox Clear in the real Mac shell, against a stand-in hub in memory (URLProtocol): the small + on the
+// sidebar's Chats header (not a button at the top) asks the hub for a free-standing chat, opens it and puts the keyboard in its box; Clear answers the open
 // questions with their suggested answers. Real mouse events into an off-screen window; his own app and hub are not touched.
 #if os(macOS)
     import AppKit
@@ -114,10 +114,14 @@
             Issue.record("timed out waiting for \(what)")
         }
 
+        /// The small + on the Chats header, in this shell's board (one project, no chats): the sidebar's right edge, under the
+        /// project's row. (The tree sidebar's own test finds it by walking down that edge.)
+        private static let plus = CGPoint(x: 239, y: 233)
+
         @Test func newChatAsksTheHubForAFreeChatOpensItAndPutsTheKeyboardInItsBox() async throws {
             let (_, screen, store) = try await shell()
             let before = BoxFocus.shared.asks
-            screen.click(130, 63)
+            screen.click(Self.plus.x, Self.plus.y)
             await until("the chat to be made") { SidebarHub.count("POST /v1/chats") == 1 }
             await until("the keyboard") { BoxFocus.shared.asks == before + 1 }
             #expect(SidebarHub.count("POST /v1/chats") == 1)
@@ -127,8 +131,8 @@
 
         @Test func aSecondPressWhileTheHubIsAskedMakesNoSecondChat() async throws {
             let (_, screen, _) = try await shell()
-            screen.click(130, 63)
-            screen.click(130, 63)
+            screen.click(Self.plus.x, Self.plus.y)
+            screen.click(Self.plus.x, Self.plus.y)
             await until("the chat to be made") { SidebarHub.count("POST /v1/chats") >= 1 }
             try await Task.sleep(for: .milliseconds(200))
             #expect(SidebarHub.count("POST /v1/chats") == 1)

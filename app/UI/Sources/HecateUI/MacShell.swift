@@ -173,7 +173,8 @@
                 InboxCursor.shared.current = InboxCursor.after(ids, answering: item.id)
                 Task { await send() }
             }
-            actions.useSuggestion = { answer { await store.useDefault(item) } }
+            // A risky question has no suggestion to use.
+            if item.suggestedAnswer != nil { actions.useSuggestion = { answer { await store.useDefault(item) } } }
             guard item.kind == .approval else { return }
             actions.allow = { answer { await store.answer(item, with: "Allow") } }
             actions.deny = { answer { await store.answer(item, with: "Deny") } }

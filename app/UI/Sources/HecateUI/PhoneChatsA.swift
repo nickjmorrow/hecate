@@ -518,7 +518,7 @@ extension HubStore {
                               attachments: attachments,
                               warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
             }
-            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking) {
+            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking, icon: p) {
                 HStack(spacing: 4) {
                     // The task's model and the Ship recipe are his asks after the designs; Connected tools is the Mac design's
                     // Project Settings list. Nothing else is drawn here.

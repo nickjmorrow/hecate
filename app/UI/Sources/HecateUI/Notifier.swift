@@ -54,8 +54,8 @@ enum NotifyActions {
         guard (2...3).contains(item.options.count) else {
             return Plan(category: questionCategory, actions: [open], labels: [])
         }
-        // The suggested answer first.
-        let ordered = item.options.filter { $0.label == item.defaultLabel } + item.options.filter { $0.label != item.defaultLabel }
+        // The usual answer first (the default); a risky question has none, and its buttons keep the same order.
+        let ordered = item.answersInOrder
         let labels = ordered.map(\.label)
         let actions = ordered.indices.map { Action(id: "answer.\($0)", title: fit(ordered[$0].label), foreground: false) }
         return Plan(category: "hecate.q:" + labels.joined(separator: "|"), actions: actions + [open], labels: labels)

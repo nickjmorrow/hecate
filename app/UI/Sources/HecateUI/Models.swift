@@ -277,6 +277,9 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     public var image: String?
     /// Set while the question is snoozed (the hub leaves a snoozed question out of this list until then).
     public var snoozedUntil: Date?
+    /// The hub's word that no answer is the usual one (a ship, a secret, a path outside the project, a delete...). An older hub
+    /// sends none: see `isRisky`.
+    public var risky: Bool?
 }
 
 public struct HubEvent: Codable, Equatable, Identifiable, Sendable {
