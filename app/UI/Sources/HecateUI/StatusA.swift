@@ -157,119 +157,6 @@
         }
     }
 
-    /// A project in the sidebar: its status mark, name and status word (or how long it has been quiet, when inactive);
-    /// on hover a checkbox and a status control. A click opens it; ⌘-click or the checkbox selects it, ⇧-click a range.
-    struct ProjectRowA: View {
-        @Environment(HubStore.self) private var store
-        let project: ProjectRow
-        let picked: Bool
-        let selected: Bool
-        /// Applied to: the selection when this row is in it, else this row.
-        let targets: [String]
-        let open: () -> Void
-        let select: (_ range: Bool) -> Void
-        @State private var hovering = false
-
-        private var status: ProjectStatus { project.shownStatus }
-        private var dim: Bool { status.resting && !picked && !hovering }
-
-        var body: some View {
-            HStack(spacing: 8) {
-                // orch-a.html's row: an 8 pt dot, 9 pt to the name (the Orchestrator row's own spacing); with the checkbox showing,
-                // status.html's: 8 pt gaps and a 7 pt dot.
-                HStack(spacing: hovering || selected ? 8 : 9) {
-                    // status.html: a selected row keeps its status mark beside the checkbox.
-                    if hovering || selected { checkbox }
-                    if selected || !hovering {
-                        StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color, size: selected ? 7 : 8)
-                    }
-                    Text(project.name).lookAText(14, line: LookA.line(14)).lineLimit(1).truncationMode(.tail)
-                        .foregroundStyle(selected ? AnyShapeStyle(LookA.white) : picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
-                }
-                Spacer(minLength: 8)
-                if hovering { control } else { meta }
-            }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(background, in: RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous))
-            .opacity(status.resting ? (dim ? StatusLook.dimmed : 0.85) : 1)
-            .contentShape(.rect)
-            .onTapGesture {
-                let mods = NSEvent.modifierFlags
-                if mods.contains(.command) { select(false) } else if mods.contains(.shift) { select(true) } else { open() }
-            }
-            .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.14), value: hovering)
-            .contextMenu {
-                if targets.count > 1 { Text("\(targets.count) projects") }
-                StatusMenuItems(ids: targets, current: targets.count == 1 ? project.status?.status : nil)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAddTraits(picked || selected ? .isSelected : [])
-            .accessibilityAction { open() }
-            .accessibilityAction(named: selected ? "Deselect" : "Select") { select(false) }
-        }
-
-        private var background: AnyShapeStyle {
-            if selected { return AnyShapeStyle(StatusLook.selected) }
-            if picked { return AnyShapeStyle(LookA.activeRow) }
-            return hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none
-        }
-
-        private var checkbox: some View {
-            Button { select(false) } label: {
-                RoundedRectangle(cornerRadius: StatusLook.r3, style: .continuous)
-                    .fill(selected ? StatusLook.color(.working) : .clear)
-                    .overlay(RoundedRectangle(cornerRadius: StatusLook.r3, style: .continuous).strokeBorder(selected ? StatusLook.color(.working) : StatusLook.check))
-                    .overlay { if selected { Image(systemName: "checkmark").font(LookA.icon(8, .bold)).foregroundStyle(LookA.window) } }
-                    .frame(width: 13, height: 13)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .help(selected ? "Deselect" : "Select (⌘-click)")
-        }
-
-        /// The status word, or for a resting project how long since anything happened.
-        @ViewBuilder private var meta: some View {
-            let text = status == .inactive ? (project.status.map { Self.quiet($0.at) } ?? "inactive") : status.resting ? status.label.lowercased() : project.sidebarMark.word
-            Text(text).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time)
-        }
-
-        /// The header's age, as status.html writes it: "2 min ago", then "3h ago" and "14d ago".
-        static func headerAge(_ date: Date, now: Date = .now) -> String {
-            let s = max(0, now.timeIntervalSince(date))
-            return s < 3600 ? "\(max(1, Int(s / 60))) min ago" : quiet(date, now: now)
-        }
-
-        /// How long it has been quiet, as status.html writes it: "14d ago".
-        static func quiet(_ date: Date, now: Date = .now) -> String {
-            let s = max(0, now.timeIntervalSince(date))
-            switch s {
-            case ..<3600: return "\(max(1, Int(s / 60)))m ago"
-            case ..<86400: return "\(Int(s / 3600))h ago"
-            default: return "\(Int(s / 86400))d ago"
-            }
-        }
-
-        private var control: some View {
-            Menu {
-                StatusMenuItems(ids: targets, current: targets.count == 1 ? project.status?.status : nil)
-            } label: {
-                HStack(spacing: 3) {
-                    Text(status.short).lookAText(11, line: LookA.line(11))
-                    Image(systemName: "chevron.down").font(LookA.icon(7, .semibold))
-                }
-                .foregroundStyle(LookA.ink)
-                .padding(.horizontal, 5).padding(.vertical, 1)
-                .background(StatusLook.control, in: RoundedRectangle(cornerRadius: StatusLook.r4, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: StatusLook.r4, style: .continuous).strokeBorder(StatusLook.controlBorder))
-            }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-            .help("Change \(project.name)'s status")
-        }
-    }
-
     /// The folded Archived section: a line with its count, opened by the chevron.
     struct ArchivedFoldA<Rows: View>: View {
         let count: Int
@@ -320,6 +207,7 @@
             FlowLayout(spacing: 6, itemSpacing: 4) {
                 Text("\(ids.count) selected").lookAText(11, .medium, line: LookA.line(11)).foregroundStyle(LookA.ink).fixedSize()
                     .padding(.trailing, 2)
+                button("Done", clear)
                 button("Archive") { Task { await store.setStatus(ids, .archived); clear() } }
                 button("Mark inactive") { Task { await store.setStatus(ids, .inactive); clear() } }
                 Menu {

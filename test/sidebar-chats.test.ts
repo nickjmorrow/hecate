@@ -72,6 +72,10 @@ test("one chat has its own events and messages: a message joins its open turn, e
     assert.throws(() => api.call("GET /v1/chats/:id/events", { id: one.id }, {}, "http://hub/?latest=0"), /latest/);
     assert.throws(() => api.call("POST /v1/chats/:id/messages", { id: one.id }, { text: " " }), /text is required/);
     assert.throws(() => api.call("POST /v1/chats/:id/messages", { id: "nope" }, { text: "x" }), /no such chat/);
+    // A chat made as "New chat" takes its name from its first message, once.
+    const fresh = s.store.addChat({ projectId: "kiln", kind: "ask", title: "New chat", inPlace: false });
+    api.call("POST /v1/chats/:id/messages", { id: fresh.id }, { text: "Compare home batteries\nplease" });
+    assert.equal(s.store.chat(fresh.id)?.title, "Compare home batteries");
     const three = s.store.addChat({ projectId: "kiln", kind: "ask", title: "Three", inPlace: false });
     s.store.closeChat(three.id);
     assert.throws(() => api.call("POST /v1/chats/:id/messages", { id: three.id }, { text: "x" }), /the chat is/);

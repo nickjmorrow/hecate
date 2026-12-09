@@ -21,6 +21,8 @@ const fail = (status: number, message: string): never => {
 
 /** The kinds of chat that need no git repository and no project: questions, and a file to publish. */
 export const FREE_KINDS: readonly ChatKind[] = ["ask", "artifact"];
+/** What a chat is called until its first message names it. */
+export const NEW_CHAT = "New chat";
 /** The home's folder: hidden (so it is never taken for a project), in the projects folder (where agents may work). */
 export const HOME_FOLDER = ".chats";
 
@@ -129,6 +131,8 @@ export function sidebarRoutes(route: RouteFn, store: Store, config: Config): voi
         store.addMessage(open, text);
         return { taskId: open.id, started: false };
       }
+      // A chat made as "New chat" is named by its first words.
+      if (chat.title === NEW_CHAT) store.db.prepare("UPDATE chats SET title = ? WHERE id = ? AND title = ?").run(text.split("\n")[0].trim().slice(0, 60) || NEW_CHAT, chat.id, NEW_CHAT);
       return { taskId: store.addTask({ projectId: chat.projectId, brief: text, chatId: chat.id }).id, started: true };
     });
   });

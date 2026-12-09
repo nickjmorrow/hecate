@@ -24,6 +24,15 @@ public struct ChatContext: Codable, Equatable, Sendable {
     public var windowTokens: Int?
     public var at: Date
 
+    /// The exact share used, a whole percent (nil when the window is not known): "62".
+    public var percent: Int? { fraction.map { Int(($0 * 100).rounded()) } }
+
+    /// "62% · 124k / 200k" (the chat header's pill), or "124k used" when the window is not known.
+    public var pill: String {
+        guard let percent, let windowTokens else { return summary }
+        return "\(percent)% · \(Self.short(usedTokens)) / \(Self.short(windowTokens))"
+    }
+
     /// 0 to 1, or nil when the window is not known.
     public var fraction: Double? {
         guard let windowTokens, windowTokens > 0 else { return nil }
@@ -117,10 +126,51 @@ public extension HubClient {
         return try await send(request("POST", "/v1/chats", body: ["kind": kind, "title": title]), as: Made.self).chat
     }
 
+    /// One chat's own events, oldest first.
+    func chatEvents(chat: String, latest: Int = 200) async throws -> [HubEvent] {
+        var r = request("GET", "/v1/chats/\(chat)/events")
+        r.url = r.url?.appending(queryItems: [URLQueryItem(name: "latest", value: String(latest))])
+        return try await send(r, as: [HubEvent].self)
+    }
+
+    /// Text to one chat: its open turn gets it, or it starts a new turn of that chat.
+    func chatMessage(chat: String, text: String) async throws -> MessageResult {
+        try await send(request("POST", "/v1/chats/\(chat)/messages", body: ["text": text]), as: MessageResult.self)
+    }
+
     /// Sets a project's icon (an SF Symbol name such as "hammer.fill"), or clears it with nil. His devices only.
     func setIcon(project: String, icon: String?) async throws {
         struct Done: Decodable {}
         _ = try await send(request("PUT", "/v1/projects/\(project)/icon", body: ["icon": icon ?? NSNull()]), as: Done.self)
+    }
+}
+
+/// The sidebar's calls through the store, which refreshes the board after each.
+public extension HubStore {
+    /// A new free-standing chat; its id, or nil when the hub refused (or has no such route yet).
+    func newChat() async -> String? {
+        var made: String?
+        await send("new-chat") { client in
+            let chat = try await client.newFreeChat(kind: "ask", title: "New chat")
+            made = chat.chatId
+            return chat
+        }
+        return made
+    }
+
+    /// Text to one chat; false if the hub refused it (the text stays for him to send again).
+    func message(chat: String, text: String) async -> Bool {
+        await send("message-\(chat)") { try await $0.chatMessage(chat: chat, text: text) }
+    }
+
+    /// Sets a project's icon, or clears it with nil.
+    func setIcon(project: String, icon: String?) async -> Bool {
+        await send("icon-\(project)") { try await $0.setIcon(project: project, icon: icon) }
+    }
+
+    /// Every chat the board lists, a project's other chats and the free ones, by id.
+    func chat(_ id: String) -> ChatAgent? {
+        ((board?.projects.flatMap { $0.agents ?? [] } ?? []) + (board?.chats ?? [])).first { $0.chatId == id }
     }
 }
 
