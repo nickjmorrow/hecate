@@ -244,7 +244,8 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
         const j = JSON.parse(String(row.land_before)) as { merge?: unknown; autoLanded?: unknown };
         const list = autoList(j.autoLanded);
         if (list.length && typeof j.merge === "string" && SHA.test(j.merge)) {
-          store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ?").run(chatId);
+          // An earlier stop of this chat keeps its own row (its files stay unseen); only a stop of this same merge is replaced.
+          store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ? AND merge_commit = ?").run(chatId, j.merge);
           store.db.prepare("INSERT INTO landing_stops (id, project_id, chat_id, merge_commit, auto_landed) VALUES (?, ?, ?, ?, ?)").run(randomUUID(), chat.projectId, chatId, j.merge, JSON.stringify(list));
         }
       } catch {
@@ -526,7 +527,33 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     // A journaled landing whose settling failed a moment ago waits too (it still holds its project's queue).
     if (!fresh && r.land_checked_at != null && Date.now() - Date.parse(String(r.land_checked_at)) < opts.retryMs) continue;
     // Settling a journaled landing writes his folder too: it waits for a ship of the project like any other claim.
-    if (!fresh && (shipPending(store, projectId) || store.sharedFolder(projectId))) continue;
+    if (!fresh && shipPending(store, projectId)) continue;
+    if (!fresh) {
+      // A journaled landing in a folder two projects share is held with the journal kept, and he is told (once): it finishes
+      // when one of the projects is moved.
+      const twin = store.sharedFolder(projectId);
+      if (twin) {
+        const note = `Landing interrupted · ${sharedNote(twin.name)}`;
+        setWaiting(store, chat, note, r.ready_task == null ? null : String(r.ready_task));
+        const group = `landheld:${chat.id}`; // not "land:", which is the answer path of a landing question
+        if (!store.db.prepare("SELECT 1 FROM inbox WHERE grp = ? AND status = 'open'").get(group)) {
+          store.addInbox({
+            projectId,
+            taskId: null,
+            group,
+            kind: "question",
+            title: `${chat.title}: a landing is held, its folder is shared`,
+            detail: `${sharedNote(twin.name)}\n\nThe landing was interrupted part way and is kept as it is; it finishes once the folder belongs to one project.`,
+            options: [
+              { label: "OK", text: "Got it" },
+              { label: "Dismiss", text: "Dismiss this" },
+            ],
+            defaultLabel: "OK",
+          });
+        }
+        continue;
+      }
+    }
     if (fresh) {
       const checked = r.land_checked_at == null ? 0 : Date.parse(String(r.land_checked_at));
       if (chat.state === "ready" && Date.now() - checked < opts.retryMs) continue;
@@ -741,13 +768,12 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         } else if (row.land_auto === 1) auto = autoList(b.autoLanded, touchedNow);
         // A stop of this chat's journaled landing kept its list: this record carries all of it, never filtered by what it
         // touched (those files may already be in his branch from the stopped landing and are still unseen).
-        const kept = store.db.prepare("SELECT auto_landed FROM landing_stops WHERE chat_id = ?").get(chatId) as { auto_landed: string } | undefined;
-        if (kept) {
+        for (const kept of store.db.prepare("SELECT auto_landed FROM landing_stops WHERE chat_id = ?").all(chatId) as { auto_landed: string }[]) {
           try {
             const have = new Set(auto.map((x) => x.file));
             for (const x of autoList(JSON.parse(kept.auto_landed))) if (!have.has(x.file)) auto.push(x);
           } catch {
-            // an unreadable list keeps the row: it stays unseen
+            // an unreadable list keeps the rows: they stay unseen
             keepStop = true;
           }
         }

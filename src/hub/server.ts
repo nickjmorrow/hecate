@@ -779,6 +779,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     abandonRunning(store);
     // A landing the old runner had claimed is no longer its: the next claim settles it (from its journal) or retries it.
     store.db.prepare("UPDATE chats SET land_claim = NULL WHERE land_claim IS NOT NULL").run();
+    // A landing left journaled says so, until the runner settles it.
+    store.db.prepare("UPDATE chats SET land_note = 'A landing was interrupted; it finishes when the runner settles it' WHERE state = 'landing' AND land_before IS NOT NULL").run();
     return { released: store.releaseOrphans() };
   });
 

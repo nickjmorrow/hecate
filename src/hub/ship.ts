@@ -174,10 +174,10 @@ export function landedSubject(store: Store, taskId: string): { commit: string; f
   return r ? { commit: String(r.merge_commit), files: JSON.parse(String(r.files)) } : null;
 }
 
-/** Why the task can't be shipped now, in words; null when it can. */
 /** What he is told when two projects share one folder (made before a folder could belong to only one project). */
 export const sharedNote = (other: string) => `This folder is also used by project ${other}; change one of them before shipping or landing here.`;
 
+/** Why the task can't be shipped now, in words; null when it can. */
 export function cannotShip(store: Store, taskId: string): string | null {
   const task = store.task(taskId);
   if (!task) return "no such task";
@@ -599,7 +599,7 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
       .prepare(
         `SELECT * FROM ships s WHERE state = 'queued'
            AND NOT EXISTS (SELECT 1 FROM ships o WHERE o.project_id = s.project_id AND o.state = 'running')
-           AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.project_id = s.project_id AND c.state = 'landing' AND c.land_claim IS NOT NULL AND (c.land_before IS NOT NULL OR c.land_claim_at IS NULL OR c.land_claim_at > ?))
+           AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.project_id = s.project_id AND c.state = 'landing' AND (c.land_before IS NOT NULL OR (c.land_claim IS NOT NULL AND (c.land_claim_at IS NULL OR c.land_claim_at > ?))))
          ORDER BY created_at, rowid LIMIT 1`,
       )
       .get(new Date(Date.now() - LAND_LEASE_MS).toISOString()) as Row | undefined;
