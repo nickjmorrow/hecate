@@ -3007,26 +3007,49 @@ test("a journaled landing that stops (any settle stop) keeps its auto-landed fil
       assert.equal((db.prepare("SELECT COUNT(*) AS n FROM ships WHERE state IN ('queued','running')").get() as { n: number }).n, 0);
       db.prepare("UPDATE ships SET state = 'running' WHERE id = 'hold'").run();
     }
+    // A later landing of the same chat that doesn't touch the file (it is already in his branch from the stopped one) must not
+    // drop it: the stop's whole list is carried into the new record, and it stays unseen.
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'hold'").run();
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c2', land_claim_at = ?, land_auto = 1 WHERE id = ?").run(new Date().toISOString(), b.id);
+    reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c2", before: "a".repeat(40), merge: "e".repeat(40), touched: ["B.md"], branch: "main", autoLanded: [] });
+    reportLanding(t.h.store, b.id, { outcome: "landed", claim: "c2", mergeCommit: "e".repeat(40), before: "a".repeat(40), touched: ["B.md"], branch: "main" });
+    assert.deepEqual((await autoLandedUnseen(t.h.store, "landstops")).map((w) => w.file), ["scripts/deploy.sh"], "still unseen after a later landing that doesn't touch it");
+    assert.equal((await autoShip(t.h.store, task))?.state, "refused", "auto-ship still refuses");
+    db.prepare("UPDATE ships SET state = 'running' WHERE id = 'hold'").run();
     // Seen in Ship (a ship he pressed, confirming that record), it no longer counts.
-    const [kept] = await unseenStops();
+    const [kept] = await autoLandedUnseen(t.h.store, "landstops");
     db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'hold'").run();
     db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('seen', ?, 'landstops', 'button', 'failed', '[]', ?)").run(task, JSON.stringify({ files: ["scripts/deploy.sh"], digests: {}, landings: [kept.autoLanded!.landing] }));
-    assert.deepEqual(await unseenStops(), [], "confirmed in Ship, it is seen");
+    assert.deepEqual(await autoLandedUnseen(t.h.store, "landstops"), [], "confirmed in Ship, it is seen");
 
-    // A claim past its lease (30 minutes) no longer holds ships back, and claimLanding clears it, keeping the journal.
+    // The lease (30 minutes) covers a claim that has not begun. A JOURNALED claim holds ships whatever its age (a merge may
+    // be live over a sleeping laptop), and claimLanding leaves it alone; a claim with no time counts as live.
     const old = new Date(Date.now() - 31 * 60_000).toISOString();
     const journal = JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["B.md"], autoLanded: [] });
+    const quiet = { retryMs: 0, folderBusy: async () => null };
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'hold'").run();
     db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c9', land_claim_at = ?, land_before = ? WHERE id = ?").run(old, journal, b.id);
     db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('q1', ?, 'landstops', 'button', 'queued', '[]', '{}')").run(task);
-    assert.ok(claimShip(t.h.store), "a ship is handed out past a stale claim");
+    assert.equal(claimShip(t.h.store), null, "an old claim on a journaled landing still holds the ship");
+    await claimLanding(t.h.store, quiet, null);
+    assert.equal((db.prepare("SELECT land_claim FROM chats WHERE id = ?").get(b.id) as { land_claim: string | null }).land_claim, "c9", "and is not cleared by age");
+    db.prepare("UPDATE chats SET land_claim_at = NULL, land_before = NULL WHERE id = ?").run(b.id);
+    assert.equal(claimShip(t.h.store), null, "a claim with no time (before the lease) counts as live");
+    db.prepare("UPDATE chats SET land_claim_at = ? WHERE id = ?").run(old, b.id);
+    assert.ok(claimShip(t.h.store), "a claim that never began, past its lease, no longer holds the ship");
     assert.equal((db.prepare("SELECT state FROM ships WHERE id = 'q1'").get() as { state: string }).state, "running");
-    // The ship runs, so nothing is handed out; but the stale claim is cleared, the journal kept.
-    await claimLanding(t.h.store, { retryMs: 0, folderBusy: async () => null }, null);
-    const cleared = db.prepare("SELECT land_claim, land_before FROM chats WHERE id = ?").get(b.id) as { land_claim: string | null; land_before: string | null };
-    assert.equal(cleared.land_claim, null, "the stale claim is cleared");
-    assert.equal(cleared.land_before, journal, "its journal is kept");
+    await claimLanding(t.h.store, quiet, null);
+    assert.equal((db.prepare("SELECT land_claim FROM chats WHERE id = ?").get(b.id) as { land_claim: string | null }).land_claim, null, "and is cleared");
     db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'q1'").run();
     db.prepare("UPDATE chats SET state = 'open', land_before = NULL WHERE id = ?").run(b.id);
+
+    // A project sharing its folder with another (made before one folder meant one project) holds its landings, with a note.
+    const path = (db.prepare("SELECT path FROM projects WHERE id = 'landstops'").get() as { path: string }).path;
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('landtwin', 'Twin', ?)").run(path);
+    db.prepare("UPDATE chats SET state = 'ready', land_claim = NULL, land_before = NULL, land_checked_at = NULL WHERE id = ?").run(b.id);
+    assert.equal(await claimLanding(t.h.store, quiet, null), null, "no landing in a shared folder");
+    assert.match((await t.chatNow(b.id)).landNote ?? "", /also used by project Twin; change one/);
+    db.prepare("DELETE FROM projects WHERE id = 'landtwin'").run();
   } finally {
     await t.stop();
   }

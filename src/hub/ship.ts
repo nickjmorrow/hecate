@@ -175,10 +175,15 @@ export function landedSubject(store: Store, taskId: string): { commit: string; f
 }
 
 /** Why the task can't be shipped now, in words; null when it can. */
+/** What he is told when two projects share one folder (made before a folder could belong to only one project). */
+export const sharedNote = (other: string) => `This folder is also used by project ${other}; change one of them before shipping or landing here.`;
+
 export function cannotShip(store: Store, taskId: string): string | null {
   const task = store.task(taskId);
   if (!task) return "no such task";
   const project = store.project(task.projectId)!;
+  const twin = store.sharedFolder(task.projectId);
+  if (twin) return sharedNote(twin.name);
   if (task.chat || !passedDone(store, taskId)) return "This task didn't finish with a pass, so there is nothing to ship.";
   // A chat with a folder of its own committed in its clone, not in his folder, which is where every ship runs and what
   // the Ship scan reads: its work ships only once it has landed there.
@@ -572,8 +577,11 @@ const KINDS: Record<"passed" | "failed" | "refused", "ship_done" | "ship_failed"
 
 /**
  * How long a landing's claim stays live (30 minutes: its longest steps, each git call and the merge, take a few minutes at
- * most). A claim older than this is taken for the runner's death: ships stop waiting for it and claimLanding clears it,
- * keeping the journal and the unseen records, so the landing is settled again and nothing queues for ever.
+ * most). The lease covers only a claim that has not begun (no journal): older than this, the runner is taken to have gone
+ * before writing anything, ships stop waiting for it and claimLanding clears it. A journaled claim (a merge may be live,
+ * however long a sleeping laptop or slow git takes) holds ships whatever its age; only a runner start clears it. A claim
+ * with no time (made before the lease existed) counts as live. (A heartbeat would need a new runner call and a refusal at
+ * `begin`; honouring every journaled claim needs neither, and a dead runner is cleared by its restart.)
  */
 export const LAND_LEASE_MS = 30 * 60_000;
 
@@ -591,12 +599,19 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
       .prepare(
         `SELECT * FROM ships s WHERE state = 'queued'
            AND NOT EXISTS (SELECT 1 FROM ships o WHERE o.project_id = s.project_id AND o.state = 'running')
-           AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.project_id = s.project_id AND c.state = 'landing' AND c.land_claim IS NOT NULL AND c.land_claim_at > ?)
+           AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.project_id = s.project_id AND c.state = 'landing' AND c.land_claim IS NOT NULL AND (c.land_before IS NOT NULL OR c.land_claim_at IS NULL OR c.land_claim_at > ?))
          ORDER BY created_at, rowid LIMIT 1`,
       )
       .get(new Date(Date.now() - LAND_LEASE_MS).toISOString()) as Row | undefined;
     if (!r) return null;
     const s = toShip(r);
+    const twin = store.sharedFolder(s.projectId);
+    if (twin) {
+      const note = sharedNote(twin.name);
+      store.db.prepare("UPDATE ships SET state = 'refused', note = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(note, s.id);
+      store.addEvent({ projectId: s.projectId, taskId: s.taskId, kind: "ship_refused", data: { shipId: s.id, trigger: s.trigger, note } });
+      return null;
+    }
     // Seen is checked when the ship runs, not only when it was queued: a ship that waited behind another may run a file
     // that landed (or is landing) after he confirmed. unseenLandings leaves out the landings this ship's confirmation
     // covers; anything else means it must not run, and he looks again (Ship asks him afresh).

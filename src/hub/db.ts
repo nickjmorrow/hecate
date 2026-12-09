@@ -642,11 +642,21 @@ function removeDeadTemps(copy: string): void {
 /** A folder's identity: its real path where it exists (links and the file system's own spelling resolved), else the resolved path, in Unicode NFC. */
 export function folderKey(path: string): string {
   let p = resolve(path);
-  try {
-    p = realpathSync.native(p);
-  } catch {
-    // not there yet: the path as given
+  // The deepest part that exists is resolved (its own spelling, links followed); what is not there yet stays as given, and
+  // on macOS (whose volumes ignore case by default) is compared without case, as the volume will when it is made.
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      p = realpathSync.native(p);
+      break;
+    } catch {
+      const up = dirname(p);
+      if (up === p) break;
+      rest.unshift(basename(p));
+      p = up;
+    }
   }
+  if (rest.length) p = join(p, ...rest.map((r) => (process.platform === "darwin" ? r.toLowerCase() : r)));
   return p.normalize("NFC");
 }
 
@@ -1016,18 +1026,36 @@ export class Store {
   upsertProject(p: { id: string; name: string; path: string; checkCommand?: string | null; budgetUsd?: number | null; sort?: number }): Project {
     // One folder, one project: a landing and a ship each wait only for the other of the same project, so two projects on
     // one folder could overlap. The folder is compared by its real path with Unicode normalisation (NFC/NFD spellings).
-    const key = folderKey(p.path);
-    for (const other of this.db.prepare("SELECT id, name, path FROM projects WHERE id != ?").all(p.id) as { id: string; name: string; path: string }[]) {
-      if (folderKey(other.path) === key) throw new HttpError(409, `${other.name} is already the project in this folder`);
+    // The check and the write are one transaction. A project whose folder is not being changed may always be saved (a name, a
+    // budget), so an existing duplicate can still be edited, while landings and ships stay held in it (sharedFolder).
+    return this.tx(() => {
+      const key = folderKey(p.path);
+      const mine = this.db.prepare("SELECT path FROM projects WHERE id = ?").get(p.id) as { path: string } | undefined;
+      if (!mine || folderKey(mine.path) !== key) {
+        for (const other of this.db.prepare("SELECT id, name, path FROM projects WHERE id != ?").all(p.id) as { id: string; name: string; path: string }[]) {
+          if (folderKey(other.path) === key) throw new HttpError(409, `${other.name} is already the project in this folder`);
+        }
+      }
+      this.db
+        .prepare(
+          `INSERT INTO projects (id, name, path, check_command, budget_usd, sort) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET name = excluded.name, path = excluded.path,
+             check_command = excluded.check_command, budget_usd = excluded.budget_usd, sort = excluded.sort`,
+        )
+        .run(p.id, p.name, p.path, p.checkCommand ?? null, p.budgetUsd ?? null, p.sort ?? 0);
+      return this.project(p.id)!;
+    });
+  }
+
+  /** Another project in the same folder (an old duplicate), if there is one: its landings and ships are held until one is changed. */
+  sharedFolder(projectId: string): { id: string; name: string } | null {
+    const me = this.db.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string } | undefined;
+    if (!me) return null;
+    const key = folderKey(me.path);
+    for (const o of this.db.prepare("SELECT id, name, path FROM projects WHERE id != ?").all(projectId) as { id: string; name: string; path: string }[]) {
+      if (folderKey(o.path) === key) return { id: o.id, name: o.name };
     }
-    this.db
-      .prepare(
-        `INSERT INTO projects (id, name, path, check_command, budget_usd, sort) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, path = excluded.path,
-           check_command = excluded.check_command, budget_usd = excluded.budget_usd, sort = excluded.sort`,
-      )
-      .run(p.id, p.name, p.path, p.checkCommand ?? null, p.budgetUsd ?? null, p.sort ?? 0);
-    return this.project(p.id)!;
+    return null;
   }
 
   project(id: string): Project | null {

@@ -82,6 +82,8 @@ function textOf(projectPath: string, rel: string): string {
   if (!lstatSync(p).isSymbolicLink()) return readFileSync(p, "utf8");
   const target = readlinkSync(p);
   let body: string;
+  const lexical = normalize(join(dirname(rel), target));
+  if (isAbsolute(target) || lexical === ".." || lexical.startsWith("../")) return `${target}\0${OUTSIDE}`;
   try {
     const real = realpathSync(p);
     const root = realpathSync(projectPath);
@@ -305,7 +307,14 @@ export function weakenedCheckFiles(before: CheckFiles, projectPath: string, comm
   };
   for (const [rel, old] of before.run) {
     const now = current(rel);
-    if (now === null || now === old) continue;
+    if (now === null) continue;
+    // A check file that is a link to something outside the project (an absolute path, or ../): what it runs can't be compared
+    // (git doesn't hold it and the worker may change it), so he is asked whenever one is there, changed or not.
+    if (now.endsWith(`\0${OUTSIDE}`)) {
+      found.push(`${rel} (a link to a file outside the project; it decides what the check runs)`);
+      continue;
+    }
+    if (now === old) continue;
     // A package.json that changed only in its inert fields (version, description, ...) runs the same; any other change
     // counts, whichever script the check uses, because the scripts, test config and dependencies all feed it.
     if (rel.split("/").pop() === "package.json" && !packageChanged(old, now, command)) continue;

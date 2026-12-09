@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
+import { startAndBaseline } from "../src/runner/session.ts";
 import { BASELINE_UNKNOWN, UNREADABLE, baselineFiles, changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
 
 function scratch() {
@@ -412,6 +413,52 @@ test("a check script named through a symlink: editing the file it points to asks
     writeFileSync(join(s.project, "tools/other.sh"), "node --test\n");
     symlinkSync("tools/other.sh", join(s.project, "ci.sh"));
     assert.equal(weakenedCheckFiles(fromCommit, s.project, "./ci.sh").length, 1, "retargeted");
+    // A link to outside the project (absolute, or ../) can't be compared: it is asked about every time, even unchanged.
+    rmSync(join(s.project, "ci.sh"));
+    symlinkSync(join(s.project, "..", "elsewhere.sh"), join(s.project, "ci.sh"));
+    assert.deepEqual(weakenedCheckFiles(fromCommit, s.project, "./ci.sh"), ["ci.sh (a link to a file outside the project; it decides what the check runs)"]);
+    git("add", "-A");
+    git("commit", "-qm", "an outside link, recorded");
+    const withLink = await readCheckFilesAt(env, s.project, [git("rev-parse", "HEAD").trim()], "./ci.sh");
+    assert.deepEqual(weakenedCheckFiles(withLink, s.project, "./ci.sh"), ["ci.sh (a link to a file outside the project; it decides what the check runs)"], "unchanged, still asked");
+    rmSync(join(s.project, "ci.sh"));
+    symlinkSync("../elsewhere.sh", join(s.project, "ci.sh"));
+    assert.equal(weakenedCheckFiles(withLink, s.project, "./ci.sh").length, 1, "a ../ link too");
+  } finally {
+    s.done();
+  }
+});
+
+test("a task's start in a clone whose HEAD can't be read (while its commit is intact) asks about every check file, whatever the working tree says", async () => {
+  const s = scratch();
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: s.project, encoding: "utf8" });
+  const env = { privatePaths: [s.priv], hubPort: 1 };
+  try {
+    git("init", "-q");
+    writeFileSync(join(s.project, "package.json"), '{"scripts":{"test":"node --test"}}\n');
+    git("add", "-A");
+    git("commit", "-qm", "recorded");
+    const recorded = git("rev-parse", "HEAD").trim();
+    assert.equal(git("ls-tree", "-r", recorded).includes("package.json"), true, "the commit's tree reads fine");
+    // The working tree now differs, and a worker could make it look like any baseline it likes.
+    writeFileSync(join(s.project, "package.json"), '{"scripts":{"test":"true"}}\n');
+    // With the empty tree stored in the repository, an unreadable HEAD read as "no commit yet" would look like a real baseline.
+    execFileSync("git", ["mktree"], { cwd: s.project, input: "" });
+    writeFileSync(join(s.project, ".git/HEAD"), "garbage\n");
+    const clone = await startAndBaseline(env, s.project, true, "npm test");
+    assert.equal(clone.start.unreadable, true);
+    assert.ok(clone.files!.run.has(BASELINE_UNKNOWN), "in a clone the start is unknown");
+    assert.equal(weakenedCheckFiles(clone.files!, s.project, "npm test").length, 1, "so the check file is asked about");
+    // The same with git working but saying the start is unreadable (the failure that reads as the empty tree): the baseline
+    // must not be taken from that tree, which would be an empty one and flag nothing.
+    git("init", "-q");
+    writeFileSync(join(s.project, ".git/HEAD"), "ref: refs/heads/main\n");
+    const said = { commit: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", dirty: new Map<string, string>(), unreadable: true as const };
+    const viaGit = await startAndBaseline(env, s.project, true, "npm test", said);
+    assert.ok(viaGit.files!.run.has(BASELINE_UNKNOWN), "an unreadable start is an unknown baseline even when git itself works");
+    const own = await startAndBaseline(env, s.project, false, "npm test");
+    assert.equal(own.files!.run.has(BASELINE_UNKNOWN), false, "in his own folder the working tree is the baseline");
+    assert.equal(weakenedCheckFiles(own.files!, s.project, "npm test").length, 0);
   } finally {
     s.done();
   }
