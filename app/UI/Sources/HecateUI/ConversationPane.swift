@@ -20,6 +20,8 @@
         @State private var nextModel: String?
         /// One of his Claude Code chats, open in a sheet.
         @State private var openChat: ClaudeChat?
+        /// The landing whose detail (every file, and Undo) is open, from a Landed row: the sheet is the conversation's own.
+        @State private var openLanding: LandingRef?
         /// The project's ship recipe, in a sheet.
         @State private var shipRecipe = false
         /// The messages showing, for the place kept across an automatic reload; and the one to scroll back to.
@@ -49,6 +51,7 @@
             }
             .background(LookA.window)
             .sheet(item: $openChat) { ChatSheetA(projectID: projectID, chat: $0).environment(store) }
+            .sheet(item: $openLanding) { LandingDetailSheetA(landingId: $0.id).environment(store) }
             .sheet(isPresented: $shipRecipe) { ShipRecipeSheetA(projectId: projectID, projectName: store.project(projectID)?.name ?? projectID).environment(store) }
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
                 guard let client = store.client else { return }
@@ -156,7 +159,7 @@
                     LazyVStack(alignment: .leading, spacing: 20) {
                         if let back { BackLinkA(action: back) }
                         ForEach(items) { item in
-                            TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), styled: feed.styled[item.id])
+                            TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding, styled: feed.styled[item.id])
                                 .onScrollVisibilityChange(threshold: 0.3) { seen in
                                     if seen { showing.insert(item.id) } else { showing.remove(item.id) }
                                     Place.shared.anchors[placeKey] = items.first { showing.contains($0.id) }.map { String($0.id) }
@@ -287,6 +290,10 @@
         let project: String
         /// Set on a check's verdict and a finished task: the task whose result "Open result" shows.
         var resultTask: String?
+        /// Set on a Landed row: the landing whose detail (every file, and Undo) the row opens.
+        var landingId: String?
+        /// The conversation's landing sheet: the link sets it.
+        var selectedLanding: Binding<LandingRef?> = .constant(nil)
         /// The agent's words already styled (kept by the conversation), so a refresh does not parse them again.
         var styled: AttributedString?
 
@@ -298,6 +305,7 @@
                         .buttonStyle(.plain).font(LookA.text(12, .medium)).foregroundStyle(LookA.working)
                         .padding(.leading, 12)
                 }
+                if let landingId { LandingLink(landingId: landingId, selected: selectedLanding).padding(.leading, 12) }
             }
         }
 
@@ -339,7 +347,7 @@
         private static func noteSymbol(_ kind: String) -> String {
             switch kind {
             case "task_stopped": "stop"
-            case "task_done": "checkmark"
+            case "task_done", "landed": "checkmark"
             case "ship_started", "ship_done": "shippingbox"
             default: "exclamationmark.triangle"
             }

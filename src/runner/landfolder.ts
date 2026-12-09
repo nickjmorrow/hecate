@@ -19,6 +19,7 @@ import { SAFE_GIT, isSwiftMarker, sandboxedExec } from "./check.ts";
 import { chatCopyFor, real, retireClone } from "./chatclone.ts";
 import { assertOwnGit } from "./selfrepo.ts";
 import { riskyChanges, type TreeView } from "./ship.ts";
+import { landsAutomatically, plain } from "./landwaits.ts";
 
 type Sandbox = { privatePaths: string[]; hubPort: number };
 type Settings = Sandbox & { clonesDir: string; log: (line: string) => void };
@@ -209,6 +210,19 @@ function blockedParent(path: string, touched: string[], tracked: Set<string>): s
   return null;
 }
 
+/** Why a file is on Ship's risky list, in words that say when it runs: "runs on every push (CI workflow)". Other reasons stand as they are. */
+export function riskyWhy(why: string): string {
+  const known: Record<string, string> = {
+    CI: "runs on every push (CI workflow)",
+    "npm scripts and dependencies": "runs on npm install and npm scripts (package.json)",
+    "build settings": "changes what a build runs (build settings)",
+    executable: "can be run as a program (executable file)",
+    "a symlink": "points somewhere else when read (a symlink)",
+    "the recipe runs it": "runs when the project ships (a file its ship recipe runs)",
+  };
+  return known[why] ?? why;
+}
+
 type Report = {
   outcome: "begin" | "landed" | "waiting" | "catch_up" | "held" | "stopped" | "nothing";
   note?: string;
@@ -221,6 +235,8 @@ type Report = {
   digests?: string[];
   /** A hold for a commit whose check couldn't fully run: the hub names it from its own record. */
   unrun?: boolean;
+  /** Risky files that land on his setting, not his OK, each with why it is on the list (begin and landed). */
+  autoLanded?: { file: string; why: string; raw?: string; digest?: string }[];
 };
 
 /** Why his folder holds a landing that would write `touched` on top of `head`, or null: his uncommitted work and anything in the way. */
@@ -340,14 +356,26 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
   const markers = changed.filter((c) => isSwiftMarker(c.file) && (c.blob === null || blobAt(path, head, c.file) === null));
   const markerDigests = markers.map((c) => `${c.file}:${c.mode}:${c.blob ?? "gone"}`);
   if (markers.length && !markerDigests.every((d) => job.landOk.includes(d))) {
-    const named = markers.slice(0, 6).map((c) => `${c.file} (${c.blob ? "added" : "removed"})`).join(", ") + (markers.length > 6 ? ` and ${markers.length - 6} more` : "");
+    const named = markers.slice(0, 6).map((c) => `${plain(c.file, 200)} (${c.blob ? "added" : "removed"})`).join(", ") + (markers.length > 6 ? ` and ${markers.length - 6} more` : "");
     return report({ outcome: "held", note: `files that decide whether its check can run here: ${named}`, files: markers.map((c) => c.file), digests: markerDigests });
   }
   const risky =riskyChanges(path, job.recipe.steps, job.recipe.privacyCheck, touched, (f) => byFile.get(f)?.mode ?? null, treeView(path, tree)).filter((w) => !w.warnOnly);
-  const digests = risky.map((w) => `${w.file}:${byFile.get(w.file)?.mode}:${byFile.get(w.file)?.blob ?? "gone"}`);
-  if (risky.length && !digests.every((d) => job.landOk.includes(d))) {
-    const named = risky.slice(0, 6).map((w) => `${w.file} (${w.why})`).join(", ") + (risky.length > 6 ? ` and ${risky.length - 6} more` : "");
-    return report({ outcome: "held", note: named, files: risky.map((w) => w.file), digests });
+  // His setting "land automatically" (8 Dec 2026): when the verifier passed (only such commits are here) and no part of the check was left unrun
+  // (a commit with `unrun` set never gets here without his OK, and then still waits for these files), the files land without his OK, and the landing names each with why it is on the list.
+  // The Swift markers above are never covered by it.
+  // What always waits (src/runner/landwaits.ts: empty today, by his choice) is judged by that one list, whatever the setting says.
+  const digestOf = (w: { file: string }) => `${w.file}:${byFile.get(w.file)?.mode}:${byFile.get(w.file)?.blob ?? "gone"}`;
+  const waiting = risky.filter((w) => !job.landOk.includes(digestOf(w)));
+  const withMode = (w: { file: string; why: string }) => ({ file: w.file, why: w.why, mode: byFile.get(w.file)?.mode ?? null });
+  const automatic = waiting.filter((w) => landsAutomatically(job, withMode(w)));
+  const mustHold = waiting.filter((w) => !landsAutomatically(job, withMode(w)));
+  const auto = mustHold.length ? [] : automatic.map((w) => ({ file: w.file, why: riskyWhy(w.why), raw: w.why, digest: digestOf(w) }));
+  if (mustHold.length) {
+    // The setting in play: only the files that still wait are asked about (the rest land by it once those are OK'd).
+    // Otherwise every risky file is named, as it always was.
+    const listed = automatic.length ? mustHold : risky;
+    const named = listed.slice(0, 6).map((w) => `${plain(w.file, 200)} (${plain(w.why, 120)})`).join(", ") + (listed.length > 6 ? ` and ${listed.length - 6} more` : "");
+    return report({ outcome: "held", note: named, files: listed.map((w) => w.file), digests: listed.map(digestOf) });
   }
 
   const holds = folderHolds(path, head, touched);
@@ -368,7 +396,17 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
   if (again) return report({ outcome: "waiting", note: `Ready to land · waiting for your folder (${again})` });
 
   // Journal first. Then his branch moves only if it is still where it was; then the files.
-  await report({ outcome: "begin", before: head, merge, touched, branch });
+  // The hub looks at the setting once more as it journals: switched to "wait" meanwhile, it holds these files instead.
+  const began = await hub.call("POST", `/v1/chats/${encodeURIComponent(job.chatId)}/landing`, { outcome: "begin", before: head, merge, touched, branch, autoLanded: auto, claim: job.claim });
+  if (began?.held === true) {
+    progress.reported = true;
+    return "held";
+  }
+  // A ship of the project started meanwhile: the hub put the chat back in the queue, nothing was begun.
+  if (began?.wait === true) {
+    progress.reported = true;
+    return "waiting";
+  }
   const journal = { before: head, merge, branch, touched };
   const moved = his(path, ["update-ref", "-m", `Hecate: ${job.subject}`, ref, merge, head]);
   // Refused (his branch moved on a moment ago): nothing moved and no file was written.
@@ -394,13 +432,13 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
     const back = settle(path, journal, "put back");
     if (back.outcome === "stopped") return report({ outcome: "stopped", note: back.note });
     if (back.outcome === "landed") {
-      const r = await report({ outcome: "landed", mergeCommit: merge, before: head, touched, branch });
+      const r = await report({ outcome: "landed", mergeCommit: merge, before: head, touched, branch, autoLanded: auto });
       await retire();
       return r;
     }
     return report({ outcome: "waiting", note: `Ready to land · git wouldn't write its files into your folder (${firstLine(wrote.out)})` });
   }
-  const r = await report({ outcome: "landed", mergeCommit: merge, before: head, touched, branch });
+  const r = await report({ outcome: "landed", mergeCommit: merge, before: head, touched, branch, autoLanded: auto });
   await retire();
   return r;
 }

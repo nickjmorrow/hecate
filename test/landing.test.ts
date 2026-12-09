@@ -20,6 +20,12 @@ import { SWIFT_MARKERS as SWIFT_MARKERS_OF_CHECK, gitIn, isSwiftMarker as isSwif
 import { SWIFT_MARKERS, isSwiftMarker } from "../src/runner/splitcheck.ts";
 import { removeCopy } from "../src/runner/selfrepo.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
+import { ALWAYS_WAITS, alwaysWaitsText, fileAlwaysWaits, landsAutomatically, plain, type AlwaysWaits } from "../src/runner/landwaits.ts";
+import { autoLandedNote, claimLanding, ensureRiskyLanding, reportLanding, riskyLanding } from "../src/hub/landing.ts";
+import { autoLandedUnseen, autoShip, claimShip, requestShip, shipHooks, shipWarning, unconfirmed, unseenLandings } from "../src/hub/ship.ts";
+import { Store } from "../src/hub/db.ts";
+import { createHub } from "../src/hub/server.ts";
+import { DEFAULTS } from "../src/hub/config.ts";
 import { ownsMeet } from "../src/hub/db.ts";
 import { pickForLandingVerifier } from "../src/shared/models.ts";
 import { RULES } from "../src/shared/models.ts";
@@ -79,7 +85,11 @@ function snapshot(dir: string): Map<string, string> {
   return out;
 }
 
-async function setup(name: string, opts: { check?: boolean; ownRepo?: boolean } = {}) {
+/**
+ * `risky` is his setting for files that run on their own: these tests hold them for his OK ("wait") unless a test asks
+ * for "auto", or for "default" (the setting as a fresh hub has it, which is "auto").
+ */
+async function setup(name: string, opts: { check?: boolean; ownRepo?: boolean; risky?: "auto" | "wait" | "default" } = {}) {
   const clonesDir = join(scratch, `clones-${name}`);
   let busy: string | null = null;
   const h = await startHub({ clonesDir }, { landing: { retryMs: 300, folderBusy: async () => busy } });
@@ -103,7 +113,9 @@ async function setup(name: string, opts: { check?: boolean; ownRepo?: boolean } 
       log: process.env.SHOW ? (l: string) => console.log(l) : () => {},
     });
   let runner: ReturnType<typeof launch> | null = launch();
+  let answering: ReturnType<typeof setInterval> | undefined;
   await h.app("PUT", `/v1/projects/${name}`, { name: `Demo ${name}`, path: p.dir, ...(opts.check ? { checkCommand: "sh scripts/check.sh" } : {}) });
+  if (opts.risky !== "default") assert.equal((await h.app("PUT", "/v1/landing/settings", { riskyLanding: opts.risky ?? "wait" })).status, 200);
   const events = async () => (await h.app("GET", `/v1/projects/${name}/events`)).body as any[];
   const chat = async (title: string, extra: Record<string, unknown> = {}) => {
     const r = await h.app("POST", `/v1/projects/${name}/chats`, { kind: "build", title, ...extra });
@@ -176,7 +188,21 @@ async function setup(name: string, opts: { check?: boolean; ownRepo?: boolean } 
     startRunner() {
       runner = launch();
     },
+    /**
+     * For a test that adds a file deciding what the check runs (a Swift manifest, say): the guard asks him first
+     * ("The agent changed the files that check its work"), and from here on he always lets the check run.
+     */
+    answerCheckFiles() {
+      answering ??= setInterval(async () => {
+        try {
+          for (const i of (await h.app("GET", "/v1/inbox")).body) {
+            if (i.status === "open" && /files that check its work/.test(i.title)) await h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: "Run the check" });
+          }
+        } catch {}
+      }, 300);
+    },
     async stop() {
+      if (answering) clearInterval(answering);
       await runner?.stop();
       await h.stop();
     },
@@ -1579,7 +1605,7 @@ const SWIFT_WHY = "builds Swift, which can't run inside the check's sandbox yet"
 const NONE = `none of this project's check ran (swift test): it ${SWIFT_WHY}. Nothing of the check ran`;
 
 /** A project with a made-up Package.swift and the given check command (nothing here ever builds it). */
-async function swiftProject(name: string, checkCommand: string, opts: { check?: boolean } = {}) {
+async function swiftProject(name: string, checkCommand: string, opts: { check?: boolean; risky?: "auto" | "wait" | "default" } = {}) {
   const t = await setup(name, opts);
   writeFileSync(join(t.dir, "Package.swift"), "// stand-in manifest: never built\n");
   t.git("add", "-A");
@@ -1768,6 +1794,7 @@ const MARKER_HOLD = /^Ready to land, waiting for your OK: files that decide whet
 
 test("a chat that adds a Swift marker is held for his OK, and until he OKs it nothing is classified by it: another chat's failing script check still runs and is sent back; once it lands, a script part of a later check is held", { timeout: 900_000 }, async () => {
   const t = await setup("markadd");
+  t.answerCheckFiles();
   try {
     mkdirSync(join(t.dir, "scripts"), { recursive: true });
     writeFileSync(join(t.dir, "scripts", "guard.sh"), "test ! -f BAD.md\n");
@@ -2132,6 +2159,7 @@ test("a commit caught up with his branch is a new commit and needs a new OK; an 
 
 test("a catch-up turn classifies its check against his new tip: a marker that came into his folder since the chat started holds a script part the first judging let run", { timeout: 900_000 }, async () => {
   const t = await setup("catchmarker");
+  t.answerCheckFiles();
   try {
     mkdirSync(join(t.dir, "scripts"), { recursive: true });
     writeFileSync(join(t.dir, "scripts", "guard.sh"), "test ! -f BAD.md\n");
@@ -2151,6 +2179,35 @@ test("a catch-up turn classifies its check against his new tip: a marker that ca
     assert.match(held.landNote, /none of this project's check ran \(sh scripts\/guard\.sh\)/);
     assert.ok((await t.events()).some((e) => e.kind === "task_queued" && /This is a catch-up turn/.test(e.data.brief)));
     assert.equal(existsSync(join(t.dir, "b.md")), false);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a catch-up that brings in a file from his own folder that decides what the check runs asks nothing: the baseline is his new tip", { timeout: 900_000 }, async () => {
+  const t = await setup("catchconftest");
+  try {
+    mkdirSync(join(t.dir, "scripts"), { recursive: true });
+    writeFileSync(join(t.dir, "scripts", "guard.sh"), "test ! -f BAD.md\n");
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a guard");
+    assert.equal((await t.h.app("PUT", "/v1/projects/catchconftest", { name: "Demo catchconftest", path: t.dir, checkCommand: "sh scripts/guard.sh" })).status, 200);
+    const b = await t.chat("Waits");
+    t.setBusy("held by the test");
+    await t.build(b.id, "B", "b.md");
+    await t.waitChat(b.id, (c: any) => c.state === "ready", 300_000);
+    // Meanwhile his folder gets a conftest.py (a file that decides what a Python check runs).
+    mkdirSync(join(t.dir, "tests"), { recursive: true });
+    writeFileSync(join(t.dir, "tests", "conftest.py"), "import pytest\n");
+    t.git("add", "-A");
+    t.git("commit", "-qm", "a conftest");
+    t.setBusy(null);
+    await t.waitState(b.id, ["landed"], 400_000);
+    const ev = await t.events();
+    assert.ok(ev.some((e) => e.kind === "task_queued" && /This is a catch-up turn/.test(e.data.brief)), "a catch-up turn ran");
+    assert.equal(ev.some((e) => e.kind === "check_files_changed"), false, "his own file was not taken for the agent's change");
+    assert.equal((await t.h.app("GET", "/v1/inbox")).body.some((i: any) => /files that check its work/.test(i.title)), false);
+    assert.equal(existsSync(join(t.dir, "b.md")), true);
   } finally {
     await t.stop();
   }
@@ -2331,5 +2388,818 @@ test("a failed turn after a hold leaves an open chat with no question, and a hol
     assert.equal((await h.runner("POST", `/v1/chats/${chat.id}/landing`, { outcome: "held", claim: "k", files: [], digests: ["unrun:" + commit + ":" + first.task] })).status, 400, "a hold with no files and no unrun flag is refused");
   } finally {
     await h.stop();
+  }
+});
+
+// His choice of 8 Dec 2026, "land them like anything else": files that run on their own (Ship's risky list) land
+// without his OK when the check ran and passed and the verifier passed, and the landing names each file and why.
+
+test("land automatically (the default): a chat that changes a CI workflow and a build setting lands with no OK once check and verifier pass; the landing row names each file and why; Undo reverts it in one action", { timeout: 900_000 }, async () => {
+  const t = await setup("riskyauto", { check: true, risky: "auto" });
+  try {
+    const start = t.git("rev-parse", "HEAD");
+    const a = await t.chat("Add a pipeline");
+    const task = await t.build(a.id, "name: lanternci", ".github/workflows/ci.yml", "", `echo "* -text" > .gitattributes`);
+    await t.waitState(a.id, ["landed"], 400_000);
+    const ev = await t.events();
+    assert.equal(ev.some((e) => e.kind === "land_stopped"), false, "never held for his OK");
+    assert.ok(ev.some((e) => e.taskId === task && e.kind === "task_result" && e.data.checks.every((c: any) => c.ok) && e.data.checks.length), "its check ran and passed");
+    assert.ok(ev.some((e) => e.taskId === task && e.kind === "session_result" && e.data.role === "verifier"), "the verifier ran");
+    assert.equal(readFileSync(join(t.dir, ".github/workflows/ci.yml"), "utf8"), "Hello from Hecate\nname: lanternci\n");
+    assert.equal(existsSync(join(t.dir, ".gitattributes")), true);
+    // The landing row names each file and why it is on the list.
+    const row = (await t.landings()).landings[0];
+    assert.deepEqual(
+      row.autoLanded.map((f: any) => [f.file, f.why]).sort(),
+      [
+        [".gitattributes", "changes what a build runs (build settings)"],
+        [".github/workflows/ci.yml", "runs on every push (CI workflow)"],
+      ],
+    );
+    assert.match(row.note, /^Landed without waiting for your OK, as your setting says\. /);
+    assert.match(row.note, /\.github\/workflows\/ci\.yml: runs on every push \(CI workflow\)/);
+    assert.match(row.note, /\.gitattributes: changes what a build runs/);
+    const landedEvent = ev.find((e) => e.kind === "landed" && e.data.chatId === a.id);
+    assert.deepEqual(landedEvent.data.autoLanded.map((f: any) => f.file).sort(), [".gitattributes", ".github/workflows/ci.yml"]);
+    assert.equal((await t.h.app("GET", `/v1/landings/${row.id}`)).body.note, row.note);
+    t.assertNothingPushed();
+
+    // Undo is one action, as for any landing: a revert, landed through the same queue; the files are gone again.
+    const undo = await t.h.app("POST", `/v1/landings/${row.id}/undo`, {});
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    await t.waitState(undo.body.chat.id, ["landed"], 400_000);
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), false, "the revert took the workflow out again");
+    assert.equal(existsSync(join(t.dir, ".gitattributes")), false);
+    assert.equal(t.git("log", "-1", "--format=%s"), "Land: Undo: Add a pipeline");
+    assert.equal(t.git("diff", "--stat", start, "HEAD"), "", "his tree is as it was before the landing");
+    const after = (await t.landings()).landings;
+    assert.equal(after.find((l: any) => l.id === row.id).undoneBy, after[0].id);
+    assert.equal(after[0].autoLanded.length, 2, "the undo's own landing names the files it took out");
+    assert.equal((await t.h.app("POST", `/v1/landings/${row.id}/undo`, {})).status, 409);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("the setting: auto on a fresh hub; 'wait' holds the same files for his OK as before (and its land-ok path lands them); only his devices set it, and only auto or wait", { timeout: 900_000 }, async () => {
+  const t = await setup("riskywait", { risky: "default" });
+  try {
+    assert.deepEqual((await t.h.app("GET", "/v1/landing/settings")).body, { riskyLanding: "auto", alwaysWaits: alwaysWaitsText() });
+    assert.equal(t.h.store.setting("riskyLanding"), "auto", "stored explicitly on the hub's first start");
+    assert.equal((await t.h.runner("PUT", "/v1/landing/settings", { riskyLanding: "wait" })).status, 403);
+    assert.equal((await t.h.app("PUT", "/v1/landing/settings", { riskyLanding: "sometimes" })).status, 400);
+    assert.deepEqual((await t.h.app("PUT", "/v1/landing/settings", { riskyLanding: "wait" })).body, { riskyLanding: "wait", alwaysWaits: alwaysWaitsText() });
+    assert.deepEqual((await t.h.app("GET", "/v1/landing/settings")).body, { riskyLanding: "wait", alwaysWaits: alwaysWaitsText() });
+    const start = t.git("rev-parse", "HEAD");
+    const a = await t.chat("Add a pipeline");
+    await t.build(a.id, "name: lanternci", ".github/workflows/ci.yml");
+    const held = await t.waitChat(a.id, (c: any) => c.state === "open" && /^Ready to land, waiting for your OK: /.test(c.landNote ?? ""), 300_000);
+    assert.match(held.landNote, /\.github\/workflows\/ci\.yml \(CI\)/);
+    assert.equal(t.git("rev-parse", "HEAD"), start, "nothing landed");
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), false);
+    assert.equal((await t.h.app("POST", `/v1/chats/${a.id}/land-ok`, {})).status, 200);
+    await t.waitState(a.id, ["landed"], 300_000);
+    const row = (await t.landings()).landings[0];
+    assert.deepEqual([row.autoLanded, row.note], [[], null], "landed on his OK, not on the setting: nothing says automatic");
+    // Back to auto: this project has no check, and the verifier alone lets it land; the note says no check ran.
+    assert.equal((await t.h.app("PUT", "/v1/landing/settings", { riskyLanding: "auto" })).status, 200);
+    const b = await t.chat("Another pipeline");
+    await t.build(b.id, "name: second", ".github/workflows/second.yml");
+    await t.waitState(b.id, ["landed"], 300_000);
+    assert.equal(existsSync(join(t.dir, ".github/workflows/second.yml")), true);
+    assert.match((await t.landings()).landings[0].note, /No check ran on this work/);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("with the setting on, a chat whose check couldn't run still waits (and its risky file still waits for its own OK after that); a Swift marker is still held", { timeout: 900_000 }, async () => {
+  const t = await swiftProject("riskyunrun", "swift test", { risky: "auto" });
+  try {
+    const start = t.git("rev-parse", "HEAD");
+    const a = await t.chat("A pipeline, unchecked");
+    await t.build(a.id, "name: lanternci", ".github/workflows/ci.yml");
+    await t.waitChat(a.id, t.isHeld, 300_000);
+    assert.equal(t.git("rev-parse", "HEAD"), start);
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), false);
+    // His OK of the unrun commit doesn't cover the file: the check never ran on it, so it still waits for its own OK.
+    assert.equal((await t.ok(a.id, t.readyOf(a.id))).status, 200);
+    const held = await t.waitChat(a.id, (c: any) => c.state === "open" && /^Ready to land, waiting for your OK: /.test(c.landNote ?? ""), 300_000);
+    assert.match(held.landNote, /\.github\/workflows\/ci\.yml/);
+    assert.equal(t.git("rev-parse", "HEAD"), start);
+    assert.equal((await t.h.app("POST", `/v1/chats/${a.id}/land-ok`, {})).status, 200);
+    await t.waitState(a.id, ["landed"], 300_000);
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), true);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("with the setting on, a chat that adds a Swift marker is still held for his OK, whatever else lands", { timeout: 600_000 }, async () => {
+  const t = await setup("riskymarker", { check: true, risky: "auto" });
+  t.answerCheckFiles();
+  try {
+    const start = t.git("rev-parse", "HEAD");
+    const a = await t.chat("Adds a manifest and a pipeline");
+    await t.build(a.id, "// stand-in manifest: never built", "Package.swift", "", `mkdir -p .github/workflows && echo "name: x" > .github/workflows/ci.yml`);
+    const held = await t.waitChat(a.id, (c: any) => c.state === "open" && MARKER_HOLD.test(c.landNote ?? ""), 300_000);
+    assert.match(held.landNote, /Package\.swift \(added\)/);
+    assert.equal(t.git("rev-parse", "HEAD"), start, "nothing landed on its own");
+    assert.equal(existsSync(join(t.dir, "Package.swift")), false);
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), false);
+  } finally {
+    await t.stop();
+  }
+});
+
+// Round 2: what always waits, whatever the setting says, is one list (src/runner/landwaits.ts).
+
+/** Puts a kind of file on the always-wait list for the length of `fn` (it is empty by his choice of 8 Dec 2026). */
+async function withAlwaysWaits<T>(entry: AlwaysWaits, fn: () => Promise<T> | T): Promise<T> {
+  const list = ALWAYS_WAITS as AlwaysWaits[];
+  list.push(entry);
+  try {
+    return await fn();
+  } finally {
+    list.pop();
+  }
+}
+
+test("what always waits is one list, and it is empty today: the hold, the hub's own look and the Settings text all read it, so turning a kind back on is one entry", async () => {
+  assert.deepEqual(ALWAYS_WAITS, []);
+  assert.deepEqual(alwaysWaitsText(), []);
+  const ci = { file: ".github/workflows/ci.yml", why: "CI" };
+  const job = { riskyAuto: true, unrun: null };
+  for (const f of ["scripts/release.sh", ".claude/settings.json", ".mcp.json", "CLAUDE.md", "AGENTS.md", ".claude/hooks/Makefile"]) assert.equal(fileAlwaysWaits({ file: f, why: "make" }), false, f);
+  assert.equal(landsAutomatically(job, ci), true);
+  // Ship's list is case-blind: these are risky however they are spelled.
+  const riskyNames = riskyChanges("/nonexistent-project", [], null, ["claude.md", ".Claude/Settings.json", "docs/Agents.MD", ".MCP.json"], () => "100644");
+  assert.deepEqual(riskyNames.map((w) => w.file).sort(), [".Claude/Settings.json", ".MCP.json", "claude.md", "docs/Agents.MD"]);
+  assert.equal(landsAutomatically(job, { file: "CLAUDE.md", why: "instructions" }), true, "nothing waits by kind today");
+  assert.equal(landsAutomatically({ ...job, riskyAuto: false }, ci), false, "the setting");
+  assert.equal(landsAutomatically({ ...job, unrun: "swift test" }, ci), false, "a check part that could not run");
+  // One entry turns a kind back on: the hold, Settings (hub) and the hub's look at begin all follow.
+  const entry: AlwaysWaits = { id: "test", text: "Files named quarantine", file: (path) => path.startsWith("quarantine/") };
+  await withAlwaysWaits(entry, async () => {
+    assert.deepEqual(alwaysWaitsText(), ["Files named quarantine"]);
+    assert.equal(landsAutomatically(job, { file: "quarantine/x.sh", why: "executable" }), false);
+    assert.equal(landsAutomatically(job, ci), true);
+    const c = await claimedChat("onelist", { checked: true, setting: "auto" });
+    try {
+      assert.deepEqual((await c.h.app("GET", "/v1/landing/settings")).body.alwaysWaits, ["Files named quarantine"]);
+      const e = c.entry("quarantine/x.sh", "executable");
+      const r = await c.report({ outcome: "begin", before: c.before, merge: c.merge, branch: "main", touched: [e.file], autoLanded: [e] });
+      assert.deepEqual([r.status, r.body.held], [200, true], "the hub holds what the runner called automatic");
+    } finally {
+      await c.h.stop();
+    }
+  });
+  assert.deepEqual(alwaysWaitsText(), []);
+});
+
+test("a fresh hub stores his choice 'auto' explicitly once and says so; a stored 'wait' is kept; an unknown value fails closed to wait and is never rewritten", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hecate-first-"));
+  try {
+    const lines: string[] = [];
+    const fresh = new Store(join(dir, "fresh.sqlite"));
+    assert.equal(fresh.setting("riskyLanding"), null);
+    assert.equal(riskyLanding(fresh), "wait", "nothing stored is never read as auto");
+    ensureRiskyLanding(fresh, (l) => lines.push(l));
+    assert.equal(fresh.setting("riskyLanding"), "auto");
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /8 Dec 2026/);
+    ensureRiskyLanding(fresh, (l) => lines.push(l));
+    assert.equal(lines.length, 1, "once");
+    fresh.close();
+    // A hub that already has "wait" keeps it through its start; one with an unknown value is held and untouched.
+    for (const [stored, reads] of [["wait", "wait"], ["banana", "wait"]] as const) {
+      const store = new Store(join(dir, `${stored}.sqlite`));
+      store.setSetting("riskyLanding", stored);
+      const hub = createHub({ store, config: { ...DEFAULTS }, auth: () => null });
+      assert.equal(store.setting("riskyLanding"), stored);
+      assert.equal(riskyLanding(store), reads);
+      await hub.close();
+      store.close();
+    }
+    // A hub started over an empty database stores it through its own start.
+    const store = new Store(join(dir, "own.sqlite"));
+    const hub = createHub({ store, config: { ...DEFAULTS }, auth: () => null });
+    assert.equal(store.setting("riskyLanding"), "auto");
+    await hub.close();
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a landing's note is safe to show: line breaks and control characters in a file name are written out, a name is cut at 200 characters, the whole note at 1500", () => {
+  const note = autoLandedNote([{ file: "a\nb\r\u0007c.yml", why: "runs on every push (CI workflow)" }])!;
+  assert.doesNotMatch(note, /[\u0000-\u001f]/);
+  assert.match(note, /a\\u000ab\\u000d\\u0007c\.yml: runs on every push/);
+  const long = autoLandedNote([{ file: "x".repeat(500), why: "CI" }])!;
+  assert.ok(long.length < 400 && long.includes("x".repeat(199) + "…"));
+  const many = autoLandedNote(Array.from({ length: 50 }, (_, i) => ({ file: `d${i}/${"y".repeat(190)}`, why: "CI" })))!;
+  assert.ok(many.length <= 1500, "the whole note is capped");
+  const short = autoLandedNote(Array.from({ length: 50 }, (_, i) => ({ file: `f${i}.yml`, why: "CI" })))!;
+  assert.match(short, /f3\.yml: CI; and 46 more \(tap the row to see all of them\)$/);
+  assert.doesNotMatch(short, /f4\.yml/, "only the first names are in the note; the record has them all");
+  assert.equal(autoLandedNote([]), null);
+  // An astral control character is one escape; a cut never splits a surrogate pair.
+  assert.equal(plain("a\u{e0041}b", 50), "a\\u{e0041}b");
+  assert.equal(plain("\u{1f600}".repeat(5), 4), "\u{1f600}…");
+  assert.doesNotMatch(plain("\u{1f600}".repeat(5), 5), /[\ud800-\udbff](?![\udc00-\udfff])/);
+  // Invisible look-alikes are written out, and a backslash is doubled so a name can't imitate an escape.
+  for (const [ch, esc] of [["\u115f", "\\u115f"], ["\u1160", "\\u1160"], ["\u3164", "\\u3164"], ["\uffa0", "\\uffa0"], ["\u2800", "\\u2800"], ["\u00a0", "\\u00a0"], ["\u200b", "\\u200b"], ["\u034f", "\\u034f"]]) {
+    assert.equal(plain(`a${ch}b`, 50), `a${esc}b`, esc);
+  }
+  assert.equal(plain("a\\u000ab", 50), "a\\\\u000ab", "a literal backslash is doubled");
+  assert.notEqual(plain("a\\u000ab", 50), plain("a\nb", 50), "an escape can't be imitated");
+  assert.equal(plain("a b", 50), "a b", "an ordinary space stays");
+  // Plainly said when no check ran.
+  assert.match(autoLandedNote([{ file: "ci.yml", why: "CI" }], false)!, /No check ran on this work; only the independent verifier read it\. ci\.yml: CI/);
+  assert.doesNotMatch(autoLandedNote([{ file: "ci.yml", why: "CI" }], true)!, /No check ran/);
+});
+
+/** A hub with a made-up project and a build chat whose turn ended done on `commit`, then handed out as a landing job. */
+async function claimedChat(name: string, opts: { checked: boolean; setting: "auto" | "wait"; accepted?: string[] }) {
+  const h = await startHub({ clonesDir: join(scratch, `clones-${name}`) }, { landing: { retryMs: 300, folderBusy: async () => null } });
+  const dir = join(scratch, name);
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  await h.app("PUT", `/v1/projects/${name}`, { name, path: dir, checkCommand: "true" });
+  const chat = (await h.app("POST", `/v1/projects/${name}/chats`, { kind: "build", title: "Pipeline" })).body;
+  const task = (await h.app("POST", `/v1/projects/${name}/tasks`, { brief: "turn", chatId: chat.id })).body.id as string;
+  if (opts.checked) await h.runner("POST", "/v1/events", { projectId: name, taskId: task, kind: "task_result", data: { checks: [{ name: "project check", command: "true", ok: true, output: "" }], status: "passed" } });
+  const commit = "a".repeat(40);
+  assert.equal((await h.runner("POST", "/v1/events", { projectId: name, taskId: task, kind: "task_done", data: { chatHead: commit, ...(opts.accepted ? { checkFilesAccepted: opts.accepted } : {}) } })).status, 200);
+  h.store.db.prepare("UPDATE chats SET work_dir = ?, branch = ?, base_branch = 'main' WHERE id = ?").run(join(scratch, `clones-${name}`, "x"), "hecate/x", chat.id);
+  assert.equal((await h.app("PUT", "/v1/landing/settings", { riskyLanding: opts.setting })).status, 200);
+  const job = (await h.runner("POST", "/v1/landings/claim", {})).body.job;
+  const row = () => h.store.db.prepare("SELECT * FROM chats WHERE id = ?").get(chat.id) as any;
+  const entry = (file: string, raw = "CI") => ({ file, why: `runs it (${raw})`, raw, digest: `${file}:100644:${"b".repeat(40)}` });
+  const report = (b: Record<string, unknown>) => h.runner("POST", `/v1/chats/${chat.id}/landing`, { claim: job.claim, ...b });
+  return { h, chat, job, row, entry, report, commit, before: "c".repeat(40), merge: "d".repeat(40) };
+}
+
+test("the hub records whether a check ran and passed, and hands it out: not when the project had none to run", async () => {
+  const ran = await claimedChat("checkran", { checked: true, setting: "auto" });
+  const none = await claimedChat("checknone", { checked: false, setting: "auto" });
+  try {
+    assert.deepEqual([ran.job.riskyAuto, ran.job.checked], [true, true]);
+    assert.deepEqual([none.job.riskyAuto, none.job.checked], [true, false]);
+  } finally {
+    await ran.h.stop();
+    await none.h.stop();
+  }
+});
+
+test("a turn whose check files he let change counts as no check ran, though the check passed", async () => {
+  const accepted = await claimedChat("accepted", { checked: true, setting: "auto", accepted: ["tests/conftest.py"] });
+  try {
+    assert.deepEqual([accepted.job.riskyAuto, accepted.job.checked], [true, false], "the check ran, but on files the agent changed");
+  } finally {
+    await accepted.h.stop();
+  }
+});
+
+test("he switches to wait while a landing begins: the begin report holds the files for his OK instead, nothing journaled, nothing moved", async () => {
+  const c = await claimedChat("raceswitch", { checked: true, setting: "auto" });
+  try {
+    assert.equal((await c.h.app("PUT", "/v1/landing/settings", { riskyLanding: "wait" })).status, 200);
+    const f = ".github/workflows/ci.yml";
+    const r = await c.report({ outcome: "begin", before: c.before, merge: c.merge, branch: "main", touched: [f], autoLanded: [c.entry(f)] });
+    assert.deepEqual([r.status, r.body.held], [200, true]);
+    const row = c.row();
+    assert.equal(row.state, "open");
+    assert.equal(row.land_before, null, "no journal: nothing began");
+    assert.equal(row.land_claim, null);
+    assert.deepEqual(JSON.parse(row.land_ok).asked, [c.entry(f).digest], "asked about exactly those files");
+    assert.equal((await c.h.app("POST", `/v1/chats/${c.chat.id}/land-ok`, {})).status, 200, "his OK is the same land-ok path");
+  } finally {
+    await c.h.stop();
+  }
+});
+
+test("the hub looks again at begin: a claim not handed out on auto is held, whatever the runner says; a project with no check is not held", async () => {
+  const f = ".github/workflows/ci.yml";
+  const notAuto = await claimedChat("look-notau", { checked: true, setting: "wait" });
+  const noCheck = await claimedChat("look-noche", { checked: false, setting: "auto" });
+  try {
+    const e = notAuto.entry(f);
+    const r = await notAuto.report({ outcome: "begin", before: notAuto.before, merge: notAuto.merge, branch: "main", touched: [e.file], autoLanded: [e] });
+    assert.deepEqual([r.status, r.body.held], [200, true]);
+    assert.equal(notAuto.row().land_before, null);
+    const n = noCheck.entry(f);
+    const ok = await noCheck.report({ outcome: "begin", before: noCheck.before, merge: noCheck.merge, branch: "main", touched: [n.file], autoLanded: [n] });
+    assert.deepEqual([ok.status, ok.body.held], [200, undefined]);
+    const done = await noCheck.report({ outcome: "landed", mergeCommit: noCheck.merge, before: noCheck.before, touched: [n.file], branch: "main", autoLanded: [n] });
+    assert.match(done.body.landing.note, /No check ran on this work/, "the note says so plainly");
+  } finally {
+    await notAuto.h.stop();
+    await noCheck.h.stop();
+  }
+});
+
+test("a landing resumed under a new claim is recorded from its journal, and a hold's note is escaped", async () => {
+  const f = ".github/workflows/ci.yml";
+  const c = await claimedChat("resume", { checked: true, setting: "auto" });
+  try {
+    const e = c.entry(f);
+    assert.equal((await c.report({ outcome: "begin", before: c.before, merge: c.merge, branch: "main", touched: [f], autoLanded: [e] })).status, 200);
+    // The setting moves to wait and the claim is not an auto one: the journal still says what landed.
+    assert.equal((await c.h.app("PUT", "/v1/landing/settings", { riskyLanding: "wait" })).status, 200);
+    c.h.store.db.prepare("UPDATE chats SET land_auto = 0 WHERE id = ?").run(c.chat.id);
+    const done = await c.report({ outcome: "landed", mergeCommit: c.merge, before: c.before, touched: [f], branch: "main" });
+    assert.deepEqual(done.body.landing.autoLanded.map((x: any) => x.file), [f]);
+  } finally {
+    await c.h.stop();
+  }
+  const h = await claimedChat("heldnote", { checked: true, setting: "wait" });
+  try {
+    const bad = "x\ny\u202e.yml";
+    const r = await h.report({ outcome: "held", files: [bad], digests: [`${bad}:100644:${"b".repeat(40)}`], note: `${bad} (CI)` });
+    assert.equal(r.status, 200);
+    assert.doesNotMatch(h.row().land_note ?? "", /[\u0000-\u001f\u202e]/);
+    assert.match(h.row().land_note ?? "", /x\\u000ay\\u202e\.yml/);
+  } finally {
+    await h.h.stop();
+  }
+});
+
+test("the runner's list of automatic files isn't taken on trust: only files the landing touches, and none when the claim wasn't handed out on auto", async () => {
+  const f = ".github/workflows/ci.yml";
+  const on = await claimedChat("trust-on", { checked: true, setting: "auto" });
+  const off = await claimedChat("trust-off", { checked: true, setting: "wait" });
+  try {
+    // Begun on auto: a name it doesn't touch is dropped from the journal and from the record.
+    const begin = await on.report({ outcome: "begin", before: on.before, merge: on.merge, branch: "main", touched: [f, "a.md"], autoLanded: [on.entry(f), on.entry("elsewhere.yml")] });
+    assert.deepEqual([begin.status, begin.body.held], [200, undefined]);
+    assert.deepEqual(JSON.parse(on.row().land_before).autoLanded.map((x: any) => x.file), [f]);
+    const done = await on.report({ outcome: "landed", mergeCommit: on.merge, before: on.before, touched: [f, "a.md"], branch: "main", autoLanded: [on.entry(f), on.entry("elsewhere.yml")] });
+    assert.deepEqual(done.body.landing.autoLanded.map((x: any) => x.file), [f]);
+    assert.match(done.body.landing.note, /ci\.yml: runs it \(CI\)/);
+    // A claim handed out on "wait": whatever it says landed on the setting is dropped, and the record says nothing.
+    const gone = await off.report({ outcome: "landed", mergeCommit: off.merge, before: off.before, touched: [f], branch: "main", autoLanded: [off.entry(f)] });
+    assert.deepEqual([gone.body.landing.autoLanded, gone.body.landing.note], [[], null]);
+  } finally {
+    await on.h.stop();
+    await off.h.stop();
+  }
+});
+
+test("under auto a project with no check lands a risky file too, and the landing says no check ran", { timeout: 600_000 }, async () => {
+  const t = await setup("riskynocheck", { risky: "auto" });
+  try {
+    const a = await t.chat("A pipeline, no check");
+    const task = await t.build(a.id, "name: lanternci", ".github/workflows/ci.yml");
+    await t.waitState(a.id, ["landed"], 400_000);
+    const ev = await t.events();
+    assert.deepEqual(ev.find((e) => e.taskId === task && e.kind === "task_result")?.data.checks, [], "no check ran");
+    const row = (await t.landings()).landings[0];
+    assert.deepEqual(row.autoLanded.map((x: any) => x.file), [".github/workflows/ci.yml"]);
+    assert.match(row.note, /No check ran on this work; only the independent verifier read it/);
+    assert.equal(existsSync(join(t.dir, ".github/workflows/ci.yml")), true);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("under auto, a file the ship recipe runs lands too, named with why; auto-ship then refuses until he ships by hand once, and Ship shows the file", { timeout: 900_000 }, async () => {
+  const t = await setup("riskyrecipe", { check: true, risky: "auto" });
+  t.answerCheckFiles();
+  try {
+    assert.equal((await t.h.app("PUT", "/v1/projects/riskyrecipe/ship", { steps: ["sh scripts/release.sh"], autoShip: false, privacyCheck: null })).status, 200);
+    const a = await t.chat("A release script and a pipeline");
+    const task = await t.build(a.id, "echo release", "scripts/release.sh", "", `mkdir -p .github/workflows && echo "name: x" > .github/workflows/ci.yml`);
+    await t.waitState(a.id, ["landed"], 400_000);
+    const row = (await t.landings()).landings[0];
+    assert.deepEqual(row.autoLanded.map((x: any) => x.file).sort(), [".github/workflows/ci.yml", "scripts/release.sh"]);
+    assert.match(row.note, /scripts\/release\.sh: /);
+    assert.match(row.note, /The check doesn't test what the ship recipe does with these files\. Only the independent verifier read them\./);
+    const unseen = (await autoLandedUnseen(t.h.store, "riskyrecipe")).map((w) => w.file).sort();
+    assert.deepEqual(unseen, [".github/workflows/ci.yml", "scripts/release.sh"]);
+    assert.ok((await shipWarning(t.h.store, task)).some((w) => w.file === "scripts/release.sh" && w.autoLanded && /confirm it in Ship/.test(w.why)), "Ship shows them to confirm");
+    // The GET hands out, for each auto-landed entry, its landing id and digest.
+    const shown = (await t.h.app("GET", `/v1/tasks/${task}/ships`)).body.warning.filter((w: any) => w.autoLanded);
+    assert.deepEqual(shown.map((w: any) => w.file).sort(), [".github/workflows/ci.yml", "scripts/release.sh"]);
+    assert.ok(shown.every((w: any) => typeof w.autoLanded.landing === "string" && /^file:[0-9a-f]{40,64}$/.test(w.autoLanded.digest)));
+    // He confirms exactly what was shown; a second landing arrives on the same path after the sheet was opened.
+    const L1 = shown[0].autoLanded.landing as string;
+    const other = await t.chat("Lands after the sheet was opened");
+    t.h.store.db
+      .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES ('L2', 'riskyrecipe', ?, ?, 'late', ?, ?, ?, 'main', '[]', ?, 1)")
+      .run(other.id, task, row.mergeCommit, "f".repeat(40), "a".repeat(40), JSON.stringify([{ file: "scripts/release.sh", why: "runs when the project ships" }]));
+    const everyFile = (await shipWarning(t.h.store, task)).map((w) => w.file);
+    const refused = await t.h.app("POST", `/v1/tasks/${task}/ship`, { confirmed: everyFile, seen: shown.map((w: any) => ({ file: w.file, landing: w.autoLanded.landing, digest: w.autoLanded.digest })) });
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error ?? JSON.stringify(refused.body), /Something new landed/);
+    assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE project_id = 'riskyrecipe'").get() as { n: number }).n, 0, "nothing was queued");
+    assert.ok((await autoLandedUnseen(t.h.store, "riskyrecipe")).some((w) => w.autoLanded?.landing === "L2"), "L2 stays unseen");
+    // Auto-ship's last look is in the transaction that queues it: unseen landings refuse it.
+    assert.equal((await t.h.app("PUT", "/v1/projects/riskyrecipe/ship", { steps: ["sh scripts/release.sh"], autoShip: true, privacyCheck: null, allowEmails: ["@example.com"] })).status, 200);
+    const refusedAuto = await autoShip(t.h.store, task);
+    assert.equal(refusedAuto?.state, "refused");
+    // Looking again shows both; confirming that set marks only those ids as seen, and auto-ship wants the same.
+    const again = (await shipWarning(t.h.store, task)).filter((w) => w.autoLanded);
+    assert.equal(again.length, 3);
+    const unknown = await unconfirmed(t.h.store, task, everyFile, undefined, again.map((w) => ({ file: w.file, landing: w.autoLanded!.landing, digest: w.autoLanded!.digest })));
+    assert.equal(unknown.why, null);
+    assert.deepEqual([...unknown.landings].sort(), [L1, "L2"].sort());
+    // Queueing is refused in its transaction when a landing is not covered by what he confirmed (L2 was not sent).
+    assert.throws(() => requestShip(t.h.store, task, "button", everyFile, {}, [L1]), /Something new landed/);
+    const queued = requestShip(t.h.store, task, "button", everyFile, {}, [L1, "L2"]);
+    assert.deepEqual(await autoLandedUnseen(t.h.store, "riskyrecipe"), [], "the ids he sent are seen");
+    // Seen is checked again when the ship runs: a landing arrives while it waits in the queue, so it does not run.
+    // (a landing needs a chat of its own)
+    // (closed at once, so they don't count against the open-chat limit)
+    const pool: string[] = [];
+    for (const n of [3, 4, 5, 6, 7]) {
+      const c = await t.chat(`Late ${n}`);
+      t.h.store.db.prepare("UPDATE chats SET state = 'closed' WHERE id = ?").run(c.id);
+      pool.push(c.id);
+    }
+    const late = (id: string, file = "scripts/release.sh") =>
+      t.h.store.db
+        .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES (?, 'riskyrecipe', ?, ?, 'late', ?, ?, ?, 'main', '[]', ?, 1)")
+        .run(id, pool.shift()!, task, row.mergeCommit, "f".repeat(40), "a".repeat(40), JSON.stringify([{ file, why: "runs when the project ships" }]));
+    late("L3", "Makefile");
+    assert.equal(claimShip(t.h.store), null, "a ship queued before a landing does not run after it");
+    const after = t.h.store.db.prepare("SELECT state, note FROM ships WHERE id = ?").get(queued.id) as { state: string; note: string };
+    assert.equal(after.state, "refused");
+    assert.match(after.note, /Makefile.*landed after this ship was queued/);
+    // A landing mid-merge (only its journal is written) is unseen too: a ship queued over it is not claimed.
+    // (L2 stands for an Undo that restored the Makefile.)
+    t.h.store.db.prepare("UPDATE landings SET files = '[\"Makefile\"]' WHERE id = 'L2'").run();
+    t.h.store.db.prepare("UPDATE landings SET undone_by = 'L2' WHERE id = 'L3'").run();
+    t.h.store.db.prepare("UPDATE chats SET land_before = ? WHERE id = ?").run(JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["Makefile"], autoLanded: [{ file: "Makefile", why: "runs when the project ships" }] }), other.id);
+    assert.ok((await autoLandedUnseen(t.h.store, "riskyrecipe")).some((w) => w.autoLanded?.landing === `pending:${other.id}`), "a journal counts as unseen");
+    t.h.store.db.prepare("UPDATE ships SET state = 'queued', note = NULL, finished_at = NULL WHERE id = ?").run(queued.id);
+    assert.equal(claimShip(t.h.store), null, "a landing in progress stops a queued ship");
+    // The journal also refuses a button POST, which can't confirm a landing that has no id yet.
+    const sheet = (await shipWarning(t.h.store, task)).filter((w) => w.autoLanded);
+    t.h.store.db.prepare("UPDATE ships SET state = 'failed' WHERE id = ?").run(queued.id);
+    const mid = await unconfirmed(t.h.store, task, sheet.map((w) => w.file), undefined, sheet.map((w) => ({ file: w.file, landing: w.autoLanded!.landing, digest: w.autoLanded!.digest })));
+    assert.match(mid.why ?? "", /still being merged/);
+    t.h.store.db.prepare("UPDATE chats SET land_before = NULL WHERE id = ?").run(other.id);
+    // Races between the read and the transaction. A button POST: everything on the sheet is confirmed, then a landing arrives.
+    t.h.store.db.prepare("UPDATE ships SET state = 'failed' WHERE project_id = 'riskyrecipe'").run();
+    const nowSheet = (await shipWarning(t.h.store, task)).filter((w) => w.autoLanded);
+    assert.equal(nowSheet.length, 0, "everything was seen by the confirmed ship");
+    const before = (t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE project_id = 'riskyrecipe'").get() as { n: number }).n;
+    shipHooks.afterRead = () => {
+      shipHooks.afterRead = undefined;
+      late("L4");
+    };
+    const racedPost = await t.h.app("POST", `/v1/tasks/${task}/ship`, { confirmed: (await shipWarning(t.h.store, task)).map((w) => w.file), seen: [] });
+    assert.equal(racedPost.status, 409, JSON.stringify(racedPost.body));
+    assert.match(racedPost.body.error ?? JSON.stringify(racedPost.body), /Something new landed/);
+    assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE project_id = 'riskyrecipe'").get() as { n: number }).n, before, "the POST that raced a landing queued nothing");
+    // Auto-ship, on another task of the project with nothing risky of its own: a landing between its read and its queueing.
+    const b2 = await t.chat("A plain note");
+    const plainTask = await t.build(b2.id, "a note", "NOTES.md");
+    await t.waitState(b2.id, ["landed"], 400_000);
+    // He has seen everything so far (a ship he confirmed, recorded as failed), so auto-ship's own read finds nothing.
+    t.h.store.db
+      .prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('seen-all', ?, 'riskyrecipe', 'button', 'failed', '[]', ?)")
+      .run(task, JSON.stringify({ files: [], digests: {}, landings: ["L1", L1, "L2", "L3", "L4"] }));
+    assert.deepEqual(await autoLandedUnseen(t.h.store, "riskyrecipe"), []);
+    shipHooks.afterRead = () => {
+      shipHooks.afterRead = undefined;
+      late("L5");
+    };
+    const raced = await autoShip(t.h.store, plainTask);
+    assert.equal(raced?.state, "refused", "a landing between the read and the queueing refuses auto-ship");
+    assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE task_id = ? AND state = 'queued'").get(plainTask) as { n: number }).n, 0);
+    // The seam is a no-op unless the test flag is set (a real hub never sets it).
+    delete process.env.HECATE_TEST_HOOKS;
+    let called = false;
+    shipHooks.afterRead = () => {
+      called = true;
+    };
+    await autoShip(t.h.store, plainTask);
+    process.env.HECATE_TEST_HOOKS = "1";
+    shipHooks.afterRead = undefined;
+    assert.equal(called, false, "without the flag the hook never runs");
+    // A landing mid-merge (only its journal, no landings row yet) makes auto-ship refuse: all else is seen by now.
+    t.h.store.db
+      .prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('seen-all2', ?, 'riskyrecipe', 'button', 'failed', '[]', ?)")
+      .run(task, JSON.stringify({ files: [], digests: {}, landings: ["L5"] }));
+    assert.deepEqual(await autoLandedUnseen(t.h.store, "riskyrecipe"), [], "nothing unseen before the journal");
+    // The journal must be the refusal's only cause: with it absent nothing else on the Ship sheet would stop auto-ship.
+    assert.deepEqual((await shipWarning(t.h.store, plainTask)).filter((w) => !w.warnOnly), [], "no other warning");
+    t.h.store.db.prepare("UPDATE chats SET land_before = ? WHERE id = ?").run(JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["Makefile"], autoLanded: [{ file: "Makefile", why: "runs when the project ships" }] }), other.id);
+    assert.deepEqual((await shipWarning(t.h.store, plainTask)).filter((w) => !w.warnOnly).map((w) => w.autoLanded?.landing), [`pending:${other.id}`], "the journal alone is on the sheet");
+    const midMerge = await autoShip(t.h.store, plainTask);
+    assert.equal(midMerge?.state, "refused", "a journal alone refuses auto-ship");
+    assert.match(midMerge?.note ?? "", /Makefile/);
+    assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE task_id = ? AND state = 'queued'").get(plainTask) as { n: number }).n, 0);
+    t.h.store.db.prepare("UPDATE chats SET land_before = NULL WHERE id = ?").run(other.id);
+    // An Undo lifts only the files it restored: a landing of two files, one restored, still has the other unseen.
+    const plainLanding = (id: string, files: string[], auto: string[] | null) =>
+      t.h.store.db
+        .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES (?, 'riskyrecipe', ?, ?, 'u', ?, ?, ?, 'main', ?, ?, 1)")
+        .run(id, pool.shift()!, task, row.mergeCommit, "f".repeat(40), "a".repeat(40), JSON.stringify(files), auto ? JSON.stringify(auto.map((file) => ({ file, why: "runs when the project ships" }))) : null);
+    plainLanding("L6", ["X.sh", "Y.sh"], ["X.sh", "Y.sh"]);
+    plainLanding("L7", ["X.sh"], null);
+    t.h.store.db.prepare("UPDATE landings SET undone_by = 'L7' WHERE id = 'L6'").run();
+    assert.deepEqual(
+      (await autoLandedUnseen(t.h.store, "riskyrecipe")).filter((w) => w.autoLanded?.landing === "L6").map((w) => w.file),
+      ["Y.sh"],
+      "X.sh was restored by the Undo; Y.sh is still in his folder",
+    );
+  } finally {
+    shipHooks.afterRead = undefined;
+    await t.stop();
+  }
+});
+
+test("a landing and a ship of one project never overlap: no claim while a ship is queued or running, begin steps back, a ship waits for a live claim, and the landing goes on once the ship ends", { timeout: 900_000 }, async () => {
+  const t = await setup("shiporder", { risky: "auto" });
+  try {
+    const a = await t.chat("First");
+    const task = await t.build(a.id, "one", "A.md");
+    await t.waitState(a.id, ["landed"], 400_000);
+    const db = t.h.store.db;
+    const addShip = (id: string, state: string) => db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES (?, ?, 'shiporder', 'button', ?, '[]', '{}')").run(id, task, state);
+    const idle = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const claim = (id: string) => (db.prepare("SELECT land_claim FROM chats WHERE id = ?").get(id) as { land_claim: string | null }).land_claim;
+    // (a) A ship running (then queued): the chat that becomes ready is not claimed; it waits and says why.
+    addShip("s1", "running");
+    const b = await t.chat("Second");
+    await t.build(b.id, "two", "B.md");
+    await t.waitChat(b.id, (c) => c.state === "ready" && /waiting for the project's ship to finish/.test(c.landNote ?? ""), 60_000);
+    await idle(2500);
+    assert.equal(claim(b.id), null, "no claim while a ship is running");
+    assert.equal((await t.chatNow(b.id)).state, "ready");
+    // A ship that is only queued holds it back too. (The ship is queued and put back to running in one tick, so the runner
+    // can't take it between.)
+    const opts = { retryMs: 0, folderBusy: async () => null };
+    db.prepare("UPDATE ships SET state = 'queued' WHERE id = 's1'").run();
+    const whileQueued = claimLanding(t.h.store, opts, null);
+    db.prepare("UPDATE ships SET state = 'running' WHERE id = 's1'").run();
+    assert.equal(await whileQueued, null, "no claim while a ship is queued");
+    // A landing left journaled (its claim gone after a crash) is not claimed again while a ship runs: settling writes his folder.
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = NULL, land_before = ? WHERE id = ?").run(JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["B.md"], autoLanded: [] }), b.id);
+    assert.equal(await claimLanding(t.h.store, opts, null), null, "a journaled landing waits for the running ship");
+    assert.equal(claim(b.id), null);
+    db.prepare("UPDATE chats SET state = 'ready', land_before = NULL WHERE id = ?").run(b.id);
+    // (b) A claim handed out just before a ship started: begin refuses inside the hub and puts the chat back.
+    db.prepare("UPDATE ships SET state = 'running' WHERE id = 's1'").run();
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c1', land_auto = 1 WHERE id = ?").run(b.id);
+    const began = reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c1", before: "a".repeat(40), merge: "b".repeat(40), touched: ["B.md"], branch: "main" }) as any;
+    assert.equal(began.wait, true);
+    const after = db.prepare("SELECT state, land_claim, land_before, land_note FROM chats WHERE id = ?").get(b.id) as any;
+    assert.deepEqual([after.state, after.land_claim, after.land_before], ["ready", null, null]);
+    assert.match(after.land_note, /it started as this landing began/);
+    // (c) A live claim: a queued ship of the project is not handed out (the runner polls for one), and stays queued.
+    db.prepare("UPDATE ships SET state = 'queued' WHERE id = 's1'").run();
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c2', land_claim_at = ? WHERE id = ?").run(new Date().toISOString(), b.id);
+    assert.equal(claimShip(t.h.store), null, "a claimed landing holds the ship back");
+    await idle(2500);
+    assert.equal((db.prepare("SELECT state FROM ships WHERE id = 's1'").get() as { state: string }).state, "queued", "the runner was not given it");
+    // The claim gone, the ship is taken and runs first (the landing waits for it: nothing waits in a circle); once it
+    // ends, the landing goes on from the queue.
+    db.prepare("UPDATE chats SET state = 'ready', land_claim = NULL WHERE id = ?").run(b.id);
+    await until(async () => ((db.prepare("SELECT state FROM ships WHERE id = 's1'").get() as { state: string }).state !== "queued" ? true : null), 60_000, 200);
+    await t.waitState(b.id, ["landed"], 400_000);
+    assert.equal(existsSync(join(t.dir, "B.md")), true);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a journaled landing that stops (any settle stop) keeps each stop's auto-landed files unseen until he sees them; a journaled claim or journal holds ships whatever its age while a claim that never began expires; a held journaled landing in a shared folder says so; a folder can't move under a landing", { timeout: 900_000 }, async () => {
+  const t = await setup("landstops", { risky: "auto" });
+  try {
+    const db = t.h.store.db;
+    assert.equal((await t.h.app("PUT", "/v1/projects/landstops/ship", { steps: ["true"], autoShip: true, privacyCheck: null, allowEmails: ["@example.com"] })).status, 200);
+    const a = await t.chat("First");
+    const task = await t.build(a.id, "one", "A.md");
+    await t.waitState(a.id, ["landed"], 400_000);
+    // A ship runs while the second chat becomes ready, so the runner leaves it alone and the test drives its landing by hand.
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('hold', ?, 'landstops', 'button', 'running', '[]', '{}')").run(task);
+    const b = await t.chat("Second");
+    await t.build(b.id, "two", "B.md");
+    await t.waitChat(b.id, (c) => c.state === "ready" && /waiting for the project's ship to finish/.test(c.landNote ?? ""), 60_000);
+    assert.deepEqual((await shipWarning(t.h.store, task)).filter((w) => !w.warnOnly), [], "nothing else would stop an auto-ship");
+    const unseenStops = async () => (await autoLandedUnseen(t.h.store, "landstops")).filter((w) => w.autoLanded?.landing.startsWith("stopped:"));
+    // The four ways settling a journaled landing stops (landfolder.ts): git's lock, a file it couldn't finish writing, one
+    // it couldn't restore, his branch gone elsewhere. Each is reported as "stopped" after begin wrote the journal.
+    const notes = [
+      "a landing was cut short while git was writing in your folder (index.lock is left); look at it before landing again",
+      "a landing cut short couldn't finish writing scripts/deploy.sh (error); look at your folder",
+      "a landing that was put back couldn't restore scripts/deploy.sh (error); look at your folder",
+      "a landing was cut short and your branch main has moved somewhere else since; look at your folder",
+    ];
+    for (const [i, note] of notes.entries()) {
+      db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'hold'").run();
+      // Claimed and begun in one tick (the ship has ended), then stopped.
+      db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c1', land_claim_at = ?, land_auto = 1 WHERE id = ?").run(new Date().toISOString(), b.id);
+      const entry = { file: "scripts/deploy.sh", why: "runs when the project ships", raw: "runs when the project ships", digest: `scripts/deploy.sh:100755:${"c".repeat(40)}` };
+      reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c1", before: "a".repeat(40), merge: "b".repeat(40), touched: ["scripts/deploy.sh"], branch: "main", autoLanded: [entry] });
+      assert.ok((db.prepare("SELECT land_before FROM chats WHERE id = ?").get(b.id) as { land_before: string | null }).land_before, "the journal is written");
+      reportLanding(t.h.store, b.id, { outcome: "stopped", claim: "c1", note });
+      assert.equal((db.prepare("SELECT land_before FROM chats WHERE id = ?").get(b.id) as { land_before: string | null }).land_before, null, "the stop clears the journal");
+      assert.equal((db.prepare("SELECT COUNT(*) AS n FROM landings WHERE chat_id = ?").get(b.id) as { n: number }).n, 0, "no landing was recorded");
+      assert.deepEqual((await unseenStops()).map((w) => w.file), ["scripts/deploy.sh"], `stop ${i + 1}: the file stays unseen`);
+      const refused = await autoShip(t.h.store, task);
+      assert.equal(refused?.state, "refused", `stop ${i + 1}: auto-ship refuses`);
+      assert.match(refused?.note ?? "", /scripts\/deploy\.sh/);
+      assert.equal((db.prepare("SELECT COUNT(*) AS n FROM ships WHERE state IN ('queued','running')").get() as { n: number }).n, 0);
+      db.prepare("UPDATE ships SET state = 'running' WHERE id = 'hold'").run();
+    }
+    // A second stop of the same chat (another landing, another file) keeps the first stop's file: each stop has its own record.
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'hold'").run();
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c3', land_claim_at = ?, land_auto = 1 WHERE id = ?").run(new Date().toISOString(), b.id);
+    const ci = { file: ".github/workflows/ci.yml", why: "runs on its own", raw: "runs on its own", digest: `.github/workflows/ci.yml:100644:${"d".repeat(40)}` };
+    reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c3", before: "a".repeat(40), merge: "f".repeat(40), touched: [ci.file], branch: "main", autoLanded: [ci] });
+    reportLanding(t.h.store, b.id, { outcome: "stopped", claim: "c3", note: notes[3] });
+    // The same merge stopped a second time (another settle try) with another file: its row gains the file, nothing is lost.
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c4', land_claim_at = ?, land_auto = 1 WHERE id = ?").run(new Date().toISOString(), b.id);
+    const mk = { file: "Makefile", why: "runs on its own", raw: "runs on its own", digest: `Makefile:100644:${"e".repeat(40)}` };
+    reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c4", before: "a".repeat(40), merge: "f".repeat(40), touched: [mk.file], branch: "main", autoLanded: [mk] });
+    reportLanding(t.h.store, b.id, { outcome: "stopped", claim: "c4", note: notes[3] });
+    assert.deepEqual((await unseenStops()).map((w) => w.file).sort(), [".github/workflows/ci.yml", "Makefile", "scripts/deploy.sh"], "both stops' files stay unseen, and a repeat of one merge keeps both its lists");
+    assert.equal((await autoShip(t.h.store, task))?.state, "refused");
+    // Confirming a Ship that covers only the second one leaves the first unseen.
+    const second = (await unseenStops()).find((w) => w.file === ci.file)!;
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('part', ?, 'landstops', 'button', 'failed', '[]', ?)").run(task, JSON.stringify({ files: [ci.file], digests: {}, landings: [second.autoLanded!.landing] }));
+    assert.deepEqual((await unseenStops()).map((w) => w.file), ["scripts/deploy.sh"], "the other stop's file is still unseen");
+    db.prepare("DELETE FROM ships WHERE id = 'part'").run();
+    db.prepare("UPDATE ships SET state = 'running' WHERE id = 'hold'").run();
+    // A later landing of the same chat that doesn't touch the file (it is already in his branch from the stopped one) must not
+    // drop it: the stop's whole list is carried into the new record, and it stays unseen.
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'hold'").run();
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c2', land_claim_at = ?, land_auto = 1 WHERE id = ?").run(new Date().toISOString(), b.id);
+    reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c2", before: "a".repeat(40), merge: "e".repeat(40), touched: ["B.md"], branch: "main", autoLanded: [] });
+    reportLanding(t.h.store, b.id, { outcome: "landed", claim: "c2", mergeCommit: "e".repeat(40), before: "a".repeat(40), touched: ["B.md"], branch: "main" });
+    assert.deepEqual((await autoLandedUnseen(t.h.store, "landstops")).map((w) => w.file).sort(), [".github/workflows/ci.yml", "Makefile", "scripts/deploy.sh"], "still unseen after a later landing that doesn't touch them");
+    assert.equal((await autoShip(t.h.store, task))?.state, "refused", "auto-ship still refuses");
+    db.prepare("UPDATE ships SET state = 'running' WHERE id = 'hold'").run();
+    // Seen in Ship (a ship he pressed, confirming that record), it no longer counts.
+    const [kept] = await autoLandedUnseen(t.h.store, "landstops");
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'hold'").run();
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('seen', ?, 'landstops', 'button', 'failed', '[]', ?)").run(task, JSON.stringify({ files: ["scripts/deploy.sh"], digests: {}, landings: [kept.autoLanded!.landing] }));
+    assert.deepEqual(await autoLandedUnseen(t.h.store, "landstops"), [], "confirmed in Ship, it is seen");
+
+    // The lease (30 minutes) covers a claim that has not begun. A JOURNALED claim holds ships whatever its age (a merge may
+    // be live over a sleeping laptop), and claimLanding leaves it alone; a claim with no time counts as live.
+    const old = new Date(Date.now() - 31 * 60_000).toISOString();
+    const journal = JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["B.md"], autoLanded: [] });
+    const quiet = { retryMs: 0, folderBusy: async () => null };
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'hold'").run();
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c9', land_claim_at = ?, land_before = ? WHERE id = ?").run(old, journal, b.id);
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('q1', ?, 'landstops', 'button', 'queued', '[]', '{}')").run(task);
+    assert.equal(claimShip(t.h.store), null, "an old claim on a journaled landing still holds the ship");
+    await claimLanding(t.h.store, quiet, null);
+    assert.equal((db.prepare("SELECT land_claim FROM chats WHERE id = ?").get(b.id) as { land_claim: string | null }).land_claim, "c9", "and is not cleared by age");
+    db.prepare("UPDATE chats SET land_claim_at = NULL, land_before = NULL WHERE id = ?").run(b.id);
+    assert.equal(claimShip(t.h.store), null, "a claim with no time (before the lease) counts as live");
+    db.prepare("UPDATE chats SET land_claim_at = ? WHERE id = ?").run(old, b.id);
+    assert.ok(claimShip(t.h.store), "a claim that never began, past its lease, no longer holds the ship");
+    assert.equal((db.prepare("SELECT state FROM ships WHERE id = 'q1'").get() as { state: string }).state, "running");
+    await claimLanding(t.h.store, quiet, null);
+    assert.equal((db.prepare("SELECT land_claim FROM chats WHERE id = ?").get(b.id) as { land_claim: string | null }).land_claim, null, "and is cleared");
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'q1'").run();
+    db.prepare("UPDATE chats SET state = 'open', land_before = NULL WHERE id = ?").run(b.id);
+
+    // A project sharing its folder with another (made before one folder meant one project) holds its landings, with a note.
+    const path = (db.prepare("SELECT path FROM projects WHERE id = 'landstops'").get() as { path: string }).path;
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('landtwin', 'Twin', ?)").run(path);
+    db.prepare("UPDATE chats SET state = 'ready', land_claim = NULL, land_before = NULL, land_checked_at = NULL WHERE id = ?").run(b.id);
+    assert.equal(await claimLanding(t.h.store, quiet, null), null, "no landing in a shared folder");
+    assert.match((await t.chatNow(b.id)).landNote ?? "", /also used by project Twin; move Twin's folder/);
+    db.prepare("DELETE FROM projects WHERE id = 'landtwin'").run();
+
+    // A journal left with no claim (a runner restart clears claims) still holds the project's ships until it is settled,
+    // and the restart leaves a note on the chat saying so.
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = NULL, land_claim_at = NULL, land_before = ?, land_note = NULL WHERE id = ?").run(journal, b.id);
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('q2', ?, 'landstops', 'button', 'queued', '[]', '{}')").run(task);
+    assert.equal(claimShip(t.h.store), null, "a journal with no claim still holds the ship");
+    assert.equal((await t.h.runner("POST", "/v1/runner/started")).status, 200);
+    assert.match((await t.chatNow(b.id)).landNote ?? "", /landing was interrupted/, "the restart says so");
+    // A journaled landing in a folder two projects share is held with the journal kept, a note on the chat and an inbox item.
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'q2'").run();
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('landtwin', 'Twin', ?)").run(path);
+    // The twin has a ship waiting, so the journal is held (with no ship in either project it would settle, below).
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('tq', ?, 'landtwin', 'button', 'queued', '[]', '{}')").run(task);
+    let pushes = 0;
+    t.h.store.onInbox(() => {
+      pushes++;
+    });
+    const held = () => (db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE grp = ?").get(`landheld:${b.id}:landtwin`) as { n: number }).n;
+    assert.equal(await claimLanding(t.h.store, quiet, null), null);
+    assert.match((await t.chatNow(b.id)).landNote ?? "", /Landing interrupted · This folder is also used by project Twin; move Twin's folder/);
+    assert.equal((db.prepare("SELECT land_before FROM chats WHERE id = ?").get(b.id) as { land_before: string | null }).land_before, journal, "the journal is kept");
+    assert.equal(held(), 1, "and he is told");
+    // He answers it; the next passes (every few seconds) do not ask again, and no new push goes out.
+    db.prepare("UPDATE inbox SET status = 'answered', answer = 'Dismiss', answered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE grp = ?").run(`landheld:${b.id}:landtwin`);
+    const before = pushes;
+    for (let i = 0; i < 3; i++) await claimLanding(t.h.store, { ...quiet, retryMs: 0 }, null);
+    assert.equal(held(), 1, "once per hold, answered or not");
+    assert.equal(pushes, before, "no new push");
+    // The landing stopping or landing cancels an open item of the hold.
+    db.prepare("UPDATE inbox SET status = 'open', answer = NULL, answered_at = NULL WHERE grp = ?").run(`landheld:${b.id}:landtwin`);
+    db.prepare("UPDATE chats SET land_claim = 'c7' WHERE id = ?").run(b.id);
+    reportLanding(t.h.store, b.id, { outcome: "stopped", claim: "c7", note: "a landing was cut short; look at your folder" });
+    assert.equal((db.prepare("SELECT status FROM inbox WHERE grp = ?").get(`landheld:${b.id}:landtwin`) as { status: string }).status, "cancelled", "a stop cancels it");
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c8', land_before = ? WHERE id = ?").run(journal, b.id);
+    db.prepare("UPDATE inbox SET status = 'open', answer = NULL, answered_at = NULL WHERE grp = ?").run(`landheld:${b.id}:landtwin`);
+    db.prepare("DELETE FROM landings WHERE chat_id = ?").run(b.id); // (this chat's earlier landing in this test was made up)
+    reportLanding(t.h.store, b.id, { outcome: "landed", claim: "c8", mergeCommit: "b".repeat(40), before: "a".repeat(40), touched: ["B.md"], branch: "main" });
+    assert.equal((db.prepare("SELECT status FROM inbox WHERE grp = ?").get(`landheld:${b.id}:landtwin`) as { status: string }).status, "cancelled", "a landing cancels it");
+    // A project's folder can't be changed while a landing is journaled, and the refusal names the project to move instead.
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = NULL, land_before = ? WHERE id = ?").run(journal, b.id);
+    mkdirSync(`${path}-moved`, { recursive: true });
+    const moved = await t.h.app("PUT", "/v1/projects/landstops", { name: "landstops", path: `${path}-moved` });
+    assert.equal(moved.status, 409, JSON.stringify(moved.body));
+    assert.match(JSON.stringify(moved.body), /can't be changed while a landing or a ship is under way.*shares its folder with project Twin: move Twin's folder instead/);
+    assert.equal((db.prepare("SELECT path FROM projects WHERE id = 'landstops'").get() as { path: string }).path, path, "the folder is unchanged");
+    // With no ship in either project the journal settles in the shared folder (two old journals could never be moved otherwise).
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'tq'").run();
+    const settled = await claimLanding(t.h.store, { ...quiet, retryMs: 0 }, null);
+    assert.ok(settled, "a journaled landing is handed out in a shared folder when no ship is pending");
+    // And the twin can be moved out of the way.
+    mkdirSync(`${path}-twin`, { recursive: true });
+    assert.equal((await t.h.app("PUT", "/v1/projects/landtwin", { name: "Twin", path: `${path}-twin` })).status, 200);
+    assert.equal(t.h.store.sharedFolder("landstops"), null);
+    db.prepare("UPDATE chats SET state = 'open', land_claim = NULL, land_before = NULL, land_note = NULL WHERE id = ?").run(b.id);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("what landed unseen in a folder stays unseen for whoever ships from it: a project that moved away, a twin, a new project at the old folder; a third project's ship holds a journal too", { timeout: 900_000 }, async () => {
+  const t = await setup("folderunseen", { risky: "auto" });
+  try {
+    const db = t.h.store.db;
+    const a = await t.chat("First");
+    const task = await t.build(a.id, "one", "A.md");
+    await t.waitState(a.id, ["landed"], 400_000);
+    const folder = (db.prepare("SELECT path FROM projects WHERE id = 'folderunseen'").get() as { path: string }).path;
+    // P (folderunseen) auto-landed a risky file in this folder, still unseen; Q shares the folder (an old duplicate).
+    db.prepare("UPDATE landings SET auto_landed = ? WHERE chat_id = ?").run(JSON.stringify([{ file: "scripts/deploy.sh", why: "runs when the project ships" }]), a.id);
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('folderq', 'Q', ?)").run(folder);
+    const qTask = t.h.store.addTask({ projectId: "folderq", brief: "x" }).id;
+    assert.deepEqual(unseenLandings(t.h.store, "folderq").flatMap((l) => l.files.map((f) => f.file)), ["scripts/deploy.sh"], "Q sees it while P is still there");
+    // P is not busy, so it may move away; Q then owns the folder alone.
+    mkdirSync(`${folder}-p2`, { recursive: true });
+    assert.equal((await t.h.app("PUT", "/v1/projects/folderunseen", { name: "folderunseen", path: `${folder}-p2` })).status, 200);
+    assert.equal(t.h.store.sharedFolder("folderq"), null);
+    assert.deepEqual(unseenLandings(t.h.store, "folderq").flatMap((l) => l.files.map((f) => f.file)), ["scripts/deploy.sh"], "P's file is still unseen for Q");
+    assert.ok((await shipWarning(t.h.store, qTask)).some((w) => w.file === "scripts/deploy.sh" && w.autoLanded), "so Q's Ship lists it (and auto-ship refuses)");
+    // A new project taking the old folder after the move.
+    db.prepare("UPDATE projects SET path = ? WHERE id = 'folderq'").run(`${folder}-q`);
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('folderr', 'R', ?)").run(folder);
+    assert.deepEqual(unseenLandings(t.h.store, "folderr").flatMap((l) => l.files.map((f) => f.file)), ["scripts/deploy.sh"], "a new project at the old folder sees it");
+    // P itself, in its new folder, still counts it (it was recorded under P).
+    assert.equal(unseenLandings(t.h.store, "folderunseen").length, 1);
+    // Once a Ship confirms it, it is seen for everyone in that folder.
+    const id = unseenLandings(t.h.store, "folderr")[0].id;
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('sx', ?, 'folderr', 'button', 'failed', '[]', ?)").run(task, JSON.stringify({ files: ["scripts/deploy.sh"], digests: {}, landings: [id] }));
+    assert.deepEqual(unseenLandings(t.h.store, "folderr"), []);
+    assert.deepEqual(unseenLandings(t.h.store, "folderunseen"), []);
+    db.prepare("DELETE FROM ships WHERE id = 'sx'").run();
+    db.prepare("DELETE FROM projects WHERE id = 'folderr'").run();
+
+    // Three projects in one folder: a ship pending in the third holds a journaled settle in the first, and a twin's live claim holds it too.
+    db.prepare("UPDATE projects SET path = ? WHERE id = 'folderunseen'").run(folder);
+    db.prepare("INSERT INTO projects (id, name, path) VALUES ('twin1', 'T1', ?), ('twin2', 'T2', ?)").run(folder, folder);
+    const b = await t.chat("Second");
+    await t.build(b.id, "two", "B.md");
+    await t.waitChat(b.id, (c) => c.state === "ready" || c.state === "landed", 60_000);
+    const journal = JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["B.md"], autoLanded: [] });
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = NULL, land_before = ?, land_note = NULL WHERE id = ?").run(journal, b.id);
+    const quiet = { retryMs: 0, folderBusy: async () => null };
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('t2q', ?, 'twin2', 'button', 'queued', '[]', '{}')").run(task);
+    assert.equal(await claimLanding(t.h.store, quiet, null), null, "a ship pending in the third project holds the settle");
+    assert.equal((db.prepare("SELECT land_claim FROM chats WHERE id = ?").get(b.id) as { land_claim: string | null }).land_claim, null);
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 't2q'").run();
+    db.prepare("INSERT INTO chats (id, project_id, kind, title, state, land_claim, land_before, in_place) VALUES ('twinchat', 'twin1', 'build', 'T', 'landing', 'live', ?, 0)").run(journal);
+    assert.equal(await claimLanding(t.h.store, quiet, null), null, "a twin's landing with a live claim holds the settle");
+    db.prepare("UPDATE chats SET land_claim = NULL, state = 'closed', land_before = NULL WHERE id = 'twinchat'").run();
+    assert.ok(await claimLanding(t.h.store, quiet, null), "with neither, it settles");
+  } finally {
+    await t.stop();
+  }
+});
+
+test("under auto, Claude Code and agent-instruction files land too (he chose it, 8 Dec 2026), each named with why",{ timeout: 900_000 }, async () => {
+  const t = await setup("riskyagent", { check: true, risky: "auto" });
+  try {
+    const a = await t.chat("Agent files");
+    await t.build(a.id, "all: x", ".claude/hooks/Makefile", "", `echo "be nice" > AGENTS.md`);
+    // Writing under .claude asks him first, and a Makefile is one of the files that check its work: he allows both.
+    await until(async () => {
+      for (const i of (await t.h.app("GET", "/v1/inbox")).body.filter((x: any) => x.status === "open" && !x.group?.startsWith("land:"))) {
+        await t.h.app("POST", `/v1/inbox/${i.id}/answer`, { answer: /files that check its work/.test(i.title) ? "Run the check" : "Allow" });
+      }
+      const c = await t.chatNow(a.id);
+      return c.state === "landed" ? c : null;
+    }, 400_000, 300);
+    const row = (await t.landings()).landings[0];
+    assert.ok(row.autoLanded.some((x: any) => x.file === "AGENTS.md"), "AGENTS.md is named");
+    assert.equal(existsSync(join(t.dir, "AGENTS.md")), true);
+  } finally {
+    await t.stop();
   }
 });

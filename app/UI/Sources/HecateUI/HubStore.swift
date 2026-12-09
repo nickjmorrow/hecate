@@ -22,6 +22,11 @@ public final class HubStore {
     /// Whether workers get his Claude Code setup, and what that would be (OwnerSetup.swift).
     public internal(set) var ownerSetupOn = false
     public internal(set) var ownerSetupPreview: OwnerSetupPreview?
+    /// Whether files that run on their own (CI workflows, hooks, package scripts) land without his OK (LandingSetting.swift).
+    /// Unknown (nil) until the hub has answered: the switch is then off-limits, never shown as on.
+    public internal(set) var riskyLandAuto: Bool?
+    /// What always waits for his OK, whatever the setting says: the hub's one list.
+    public internal(set) var riskyAlwaysWaits: [String] = []
     /// How many screens showing the graph are open: while any is, it is refreshed with everything else.
     var graphWatchers = 0
     /// The task whose result page is open as a sheet on the Mac (Results.swift).

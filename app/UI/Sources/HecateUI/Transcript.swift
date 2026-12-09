@@ -57,11 +57,22 @@ public enum Transcript {
             case "task_failed", "task_stopped", "task_sent_back", "budget_blocked", "tool_denied", "message_unsent", "check_files_changed", "task_interrupted", "agent_nudged", "ship_started", "ship_done", "ship_failed", "ship_refused":
                 let line = EventText.line(e)
                 out.append(.note(id: e.seq, title: line.title, detail: line.detail, kind: e.kind))
+            case "landed":
+                // A chat's work came into his folder: a row of its own, naming the files that landed on his setting, with
+                // a way to the landing's detail (every file, and Undo): `landingId(_:)` is what the row opens.
+                let line = EventText.line(e)
+                let tap = landingId(e) == nil ? nil : "Use the link below to see every file, and Undo."
+                out.append(.note(id: e.seq, title: line.title, detail: [line.detail, tap].compactMap { $0 }.joined(separator: "\n"), kind: e.kind))
             default:
                 continue
             }
         }
         return out
+    }
+
+    /// The landing a `landed` event is about, for the row's tap.
+    public static func landingId(_ e: HubEvent) -> String? {
+        e.kind == "landed" ? e.data["landingId"]?.string : nil
     }
 
     /// What he typed that the agent never read because the task stopped first, if he has typed nothing since: the

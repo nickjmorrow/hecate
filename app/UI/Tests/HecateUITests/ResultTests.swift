@@ -73,6 +73,15 @@ let shipJSON = #"""
     #expect(warning == [ShipWarningFile(file: "bin/run", why: "executable")])
 }
 
+@Test func shipSendsBackExactlyTheAutoLandedEntriesItShowed() throws {
+    let json = #"[{"file":"bin/run","why":"executable"},{"file":"ci.yml","why":"landed without your OK","autoLanded":{"landing":"L1","digest":"file:abc"}},{"file":"ci.yml","why":"landed without your OK","autoLanded":{"landing":"L2","digest":"file:def"}}]"#
+    let shown = try HubJSON.decoder.decode([ShipWarningFile].self, from: Data(json.utf8))
+    #expect(shown[1].autoLanded == ShipWarningFile.AutoLandedRef(landing: "L1", digest: "file:abc"))
+    // The same path from two landings is two entries; the plain warned file isn't one.
+    #expect(ShipWarningFile.seen(shown) == [["file": "ci.yml", "landing": "L1", "digest": "file:abc"], ["file": "ci.yml", "landing": "L2", "digest": "file:def"]])
+    #expect(ShipWarningFile.seen([shown[0]]).isEmpty)
+}
+
 /// Ship fails closed: if the warning can't be read, it shows why and ships nothing.
 @MainActor @Test func shipDoesNotRunWhenTheWarningCantBeRead() async throws {
     let model = ResultModel()

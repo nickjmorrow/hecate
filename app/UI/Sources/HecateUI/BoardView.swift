@@ -293,6 +293,8 @@ struct ProjectPage: View {
     @Environment(HubStore.self) private var store
     let projectID: String
     @State private var events: [HubEvent] = []
+    /// A Landed row that was tapped: its detail lists every file that landed on his setting, with Undo.
+    @State private var openLanding: LandingRef?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Look.sectionGap) {
@@ -331,7 +333,16 @@ struct ProjectPage: View {
                     VStack(spacing: 0) {
                         ForEach(events.reversed()) { e in
                             let line = EventText.line(e)
-                            TimelineRow(title: line.title, detail: line.detail, time: DisplayFormat.ago(e.at), tone: EventText.tone(e))
+                            if e.kind == "landed", let landingId = e.data["landingId"]?.string {
+                                Button { openLanding = LandingRef(id: landingId) } label: {
+                                    TimelineRow(title: line.title, detail: line.detail, time: DisplayFormat.ago(e.at), tone: EventText.tone(e))
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint("Shows every file that landed, and Undo")
+                            } else {
+                                TimelineRow(title: line.title, detail: line.detail, time: DisplayFormat.ago(e.at), tone: EventText.tone(e))
+                            }
                         }
                     }
                     .padding(.vertical, Space.xs)
@@ -339,6 +350,7 @@ struct ProjectPage: View {
                 }
             }
         }
+        .sheet(item: $openLanding) { LandingDetailSheetA(landingId: $0.id).environment(store) }
         .task(id: "\(projectID)-\(store.board?.seq ?? 0)") {
             if let client = store.client, let e = try? await client.events(project: projectID) { events = e }
         }

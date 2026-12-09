@@ -9,10 +9,11 @@ import { randomUUID } from "node:crypto";
 import { unrunDigest } from "../runner/check.ts";
 import { validCheckFile } from "../runner/judged.ts";
 import { CHAT_ENDS, TASK_ENDS, type HubEvent, type InboxItem, type Landing, type ProjectChat } from "../shared/types.ts";
-import { HttpError, type Store } from "./db.ts";
+import { HttpError, folderKey, type Store } from "./db.ts";
 import type { Config, Role } from "./config.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
-import { recipe } from "./ship.ts";
+import { LAND_LEASE_MS, recipe, sharedNote } from "./ship.ts";
+import { alwaysWaitsText, fileAlwaysWaits, plain } from "../runner/landwaits.ts";
 
 type Row = Record<string, unknown>;
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
@@ -74,6 +75,63 @@ export interface LandJob {
   unrun: string | null;
   /** Whether he has OK'd exactly this commit as the turn that judged it left it (always false when `unrun` is null). Kept apart from landOk. */
   unrunOk: boolean;
+  /** His setting "land automatically": risky files land without his OK when the check ran and passed (never with `unrun`, never the Swift markers). */
+  riskyAuto: boolean;
+  /** Whether, by the latest judgement of readyCommit, at least one check ran and every one that ran passed. Auto-landing needs it. */
+  checked: boolean;
+}
+
+/** How files on Ship's risky list land: "auto" (his choice of 8 Dec 2026) or "wait" for his OK. */
+export type RiskyLanding = "auto" | "wait";
+
+/** The stored setting; anything but "auto" (nothing stored, unreadable, unknown) fails closed to "wait". */
+export function riskyLanding(store: Store): RiskyLanding {
+  return store.setting("riskyLanding") === "auto" ? "auto" : "wait";
+}
+
+export function setRiskyLanding(store: Store, v: RiskyLanding): void {
+  store.setSetting("riskyLanding", v);
+}
+
+/**
+ * On a hub's first start (nothing stored) writes his answered choice of 8 Dec 2026, "auto", explicitly, once, and says
+ * so. From then on the stored value is the only truth: a stored "wait" (or anything unknown) is never touched.
+ */
+export function ensureRiskyLanding(store: Store, log: (line: string) => void = (l) => console.log(l)): void {
+  if (store.setting("riskyLanding") !== null) return;
+  setRiskyLanding(store, "auto");
+  log('landing: stored "auto" for the setting "Land files that run on their own" (your choice of 8 Dec 2026); change it in Settings');
+}
+
+const NOTE_NAMES = 4;
+
+/** Each file that landed on his setting, with why it is on the list, as the landing's note says it. Safe to show: names are escaped and cut. */
+export function autoLandedNote(list: { file: string; why: string }[], checked = true): string | null {
+  if (!list.length) return null;
+  // The first few names fit a row of the Activity list; the full list is the landing's own `autoLanded` (GET /v1/landings/:id), which the apps show when the row is tapped.
+  const shown = list.slice(0, NOTE_NAMES).map((f) => `${plain(f.file, 200)}: ${plain(f.why, 120)}`).join("; ");
+  // Said plainly when nothing but the verifier read them: no check ran on this work (a project with none, or its check files were changed).
+  // A file the ship recipe runs is never exercised by the project's check, so it is said of those files even when a check ran.
+  const how = !checked
+    ? " No check ran on this work; only the independent verifier read it."
+    : list.some((f) => /ship recipe runs/.test(f.why))
+      ? " The check doesn't test what the ship recipe does with these files. Only the independent verifier read them."
+      : "";
+  const note = `Landed without waiting for your OK, as your setting says.${how} ${shown}${list.length > NOTE_NAMES ? `; and ${list.length - NOTE_NAMES} more (tap the row to see all of them)` : ""}`;
+  return note.length > 1500 ? `${note.slice(0, 1499)}…` : note;
+}
+
+/**
+ * What a runner reports as landed automatically: a list of {file, why}, anything else dropped; with `touched`, only
+ * files the landing touches (the runner's list is never taken on trust).
+ */
+function autoList(v: unknown, touched?: string[]): { file: string; why: string }[] {
+  if (!Array.isArray(v)) return [];
+  const among = touched ? new Set(touched) : null;
+  return v
+    .filter((x): x is { file: string; why: string } => typeof x?.file === "string" && typeof x?.why === "string" && x.file.length <= 4096 && (!among || among.has(x.file)))
+    .slice(0, 5000)
+    .map((x) => ({ file: x.file, why: x.why.slice(0, 200) }));
 }
 
 const fail = (status: number, message: string): never => {
@@ -84,6 +142,12 @@ const SHA = /^[0-9a-f]{40,64}$/;
 const now = () => new Date().toISOString();
 
 function toLanding(r: Row): Landing {
+  let auto: { file: string; why: string }[] = [];
+  try {
+    auto = r.auto_landed == null ? [] : autoList(JSON.parse(String(r.auto_landed)));
+  } catch {
+    auto = [];
+  }
   return {
     id: String(r.id),
     projectId: String(r.project_id),
@@ -99,6 +163,8 @@ function toLanding(r: Row): Landing {
     undoChatId: r.undo_chat_id == null ? null : String(r.undo_chat_id),
     undoneBy: r.undone_by == null ? null : String(r.undone_by),
     undoes: r.undoes == null ? null : String(r.undoes),
+    autoLanded: auto,
+    note: autoLandedNote(auto, r.auto_checked !== 0),
   };
 }
 
@@ -126,6 +192,25 @@ export function landingQueue(store: Store, projectId: string): ProjectChat[] {
   return rows.map((r) => store.chat(String(r.id))!);
 }
 
+/** Whether, by the latest judgement of this commit, a check ran and everything that ran passed (recorded at the turn's end). */
+function checkRan(store: Store, chatId: string, commit: unknown): boolean {
+  return (store.db.prepare("SELECT check_ran FROM chat_commits WHERE chat_id = ? AND commit_id = ?").get(chatId, String(commit)) as Row | undefined)?.check_ran === 1;
+}
+
+/**
+ * A task's last result lists the project's own check as run, and everything that ran passed. The acceptance command
+ * alone doesn't count: the brief (written by an agent) names it, not the owner.
+ */
+function checksRan(store: Store, taskId: string): boolean {
+  const r = store.db.prepare("SELECT data FROM events WHERE task_id = ? AND kind = 'task_result' ORDER BY seq DESC LIMIT 1").get(taskId) as Row | undefined;
+  try {
+    const checks = (JSON.parse(String(r?.data ?? "{}")) as { checks?: { name?: unknown; ok?: unknown }[] }).checks;
+    return Array.isArray(checks) && checks.some((c) => c?.name === "project check") && checks.every((c) => c?.ok === true);
+  } catch {
+    return false;
+  }
+}
+
 const chatRow = (store: Store, id: string) => store.db.prepare("SELECT * FROM chats WHERE id = ?").get(id) as Row | undefined;
 
 /** Another task of the chat is queued, running or waiting for him. */
@@ -151,6 +236,34 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
     const row = chatRow(store, chatId);
     // A landing under way (journaled) is settled by the runner first; its journal is never dropped for a hold.
     if (asked?.unrun && row?.land_before != null) return;
+    // A journaled landing that stops here was not cleanly put back (a clean put-back reports "waiting" or "nothing", never
+    // "stopped"): its files may be in his folder. The files it landed on his setting stay counted as unseen, in a record that
+    // outlives the journal, until he confirms them in Ship or the chat's landing is recorded.
+    if (row?.land_before != null) {
+      try {
+        const j = JSON.parse(String(row.land_before)) as { merge?: unknown; autoLanded?: unknown };
+        const list = autoList(j.autoLanded);
+        if (list.length && typeof j.merge === "string" && SHA.test(j.merge)) {
+          // An earlier stop of this chat keeps its own row (its files stay unseen); a second stop of this same merge joins the
+          // row it has (the two lists are merged, never one replaced by the other).
+          const same = store.db.prepare("SELECT auto_landed FROM landing_stops WHERE chat_id = ? AND merge_commit = ?").get(chatId, j.merge) as { auto_landed: string } | undefined;
+          if (same) {
+            try {
+              const have = new Set(list.map((x) => x.file));
+              for (const x of autoList(JSON.parse(same.auto_landed))) if (!have.has(x.file)) list.push(x);
+            } catch {
+              // an unreadable old list is replaced by this one
+            }
+          }
+          store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ? AND merge_commit = ?").run(chatId, j.merge);
+          store.db
+            .prepare("INSERT INTO landing_stops (id, project_id, chat_id, merge_commit, auto_landed, folder) VALUES (?, ?, ?, ?, ?, ?)")
+            .run(randomUUID(), chat.projectId, chatId, j.merge, JSON.stringify(list), folderKey(String(store.project(chat.projectId)?.path ?? "")));
+        }
+      } catch {
+        // a journal that can't be read names no files
+      }
+    }
     const taskId = (row?.ready_task as string | null) ?? null;
     // Held because part of the check couldn't run here (no risky files named), not because of what it changes.
     const unrun = !!asked?.unrun;
@@ -166,6 +279,7 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
         .run(`Stopped: ${reason}`, JSON.stringify({ ...landOk(row ?? {}), asked: [], unrunAsked: null }), chatId);
     }
     store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
+    store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp LIKE ? AND status = 'open'").run(`landheld:${chatId}:%`);
     store.addInbox({
       projectId: chat.projectId,
       taskId: null,
@@ -266,6 +380,7 @@ export function okLanding(store: Store, chatId: string, commit?: string, task?: 
       .prepare("UPDATE chats SET state = 'ready', ready_at = COALESCE(ready_at, ?), land_ok = ?, land_note = NULL, land_checked_at = NULL WHERE id = ?")
       .run(now(), JSON.stringify({ asked: [], ok: [...new Set([...held.ok, ...held.asked])], unrunAsked: null, unrunOk }), chatId);
     store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
+    store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp LIKE ? AND status = 'open'").run(`landheld:${chatId}:%`);
     return store.chat(chatId)!;
   });
 }
@@ -301,6 +416,9 @@ export function afterTaskEvent(store: Store, e: HubEvent, chatManifest?: unknown
     // Sticky: once a part of the check couldn't run on a commit, a later turn that changed nothing can't clear it. It
     // clears only when the project's check command itself has changed since and that check fully ran.
     store.db.prepare("UPDATE chat_commits SET unrun_task = ? WHERE chat_id = ? AND commit_id = ?").run(task.id, chat.id, head);
+    // Whether a check actually ran and passed: the turn's last task_result (the one the verdict was made on) lists each
+    // check that ran, and none ran when the project has no check and no acceptance command.
+    store.db.prepare("UPDATE chat_commits SET check_ran = ? WHERE chat_id = ? AND commit_id = ?").run(checksRan(store, task.id) && !(Array.isArray(d.checkFilesAccepted) && d.checkFilesAccepted.length) ? 1 : 0, chat.id, head);
     const was = store.db.prepare("SELECT unrun, check_cmd FROM chat_commits WHERE chat_id = ? AND commit_id = ?").get(chat.id, head) as Row | undefined;
     const cmd = store.project(chat.projectId)?.checkCommand ?? null;
     if (typeof d.checkNotRun === "string" && d.checkNotRun) {
@@ -371,6 +489,11 @@ function folderTask(store: Store, projectId: string): boolean {
     .get(projectId);
 }
 
+/** Whether a ship of the project is queued or running. */
+function shipPending(store: Store, projectId: string): boolean {
+  return !!store.db.prepare("SELECT 1 FROM ships WHERE project_id = ? AND state IN ('queued','running')").get(projectId);
+}
+
 /** Anything running anywhere: a claimed task or a ship (Hecate's own repo lands only then, as the supervisor reloads). */
 function anythingRunning(store: Store): boolean {
   const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
@@ -402,12 +525,60 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     const chat = store.chat(String(r.id))!;
     if (chat.state === "catching_up") continue;
     // Being landed right now (its claim is live): nobody else takes it, and it holds its project's queue.
-    if (chat.state === "landing" && r.land_claim != null) continue;
+    // A claim that never began (no journal) and is older than its lease (LAND_LEASE_MS) is a runner that went away before it
+    // wrote anything: it is cleared here. A journaled claim is never aged out (a merge may be live however long it takes, a
+    // laptop asleep): only a runner start (/v1/runner/started) clears it. A claim with no time (made before the lease existed)
+    // counts as live.
+    if (chat.state === "landing" && r.land_claim != null) {
+      const at = r.land_claim_at == null ? Date.now() : Date.parse(String(r.land_claim_at));
+      if (r.land_before != null || !(Date.now() - at >= LAND_LEASE_MS)) continue;
+      store.db.prepare("UPDATE chats SET land_claim = NULL, land_claim_at = NULL WHERE id = ? AND land_claim = ?").run(chat.id, String(r.land_claim));
+      r.land_claim = null;
+    }
     const path = String(r.project_path);
     // A landing claimed and never begun (the runner stopped before its journal) goes through every gate again.
     const fresh = chat.state === "ready" || r.land_before == null;
     // A journaled landing whose settling failed a moment ago waits too (it still holds its project's queue).
     if (!fresh && r.land_checked_at != null && Date.now() - Date.parse(String(r.land_checked_at)) < opts.retryMs) continue;
+    // Settling a journaled landing writes his folder too: it waits for a ship of the project like any other claim.
+    if (!fresh && shipPending(store, projectId)) continue;
+    if (!fresh) {
+      // A journaled landing in a folder two projects share is held with the journal kept, and he is told (once): it finishes
+      // when one of the projects is moved.
+      // Settling a journal only finishes or puts back what the interrupted landing began, so it goes on in a shared folder when
+      // no ship of either project is queued or running (two old journals could otherwise never be moved or settled).
+      // Every project in the folder counts: none may have a ship pending or a landing being settled right now.
+      const twins = store.sharedFolders(projectId);
+      const twin = twins[0];
+      const twinBusy = twins.some(
+        (t) => shipPending(store, t.id) || store.db.prepare("SELECT 1 FROM chats WHERE project_id = ? AND state = 'landing' AND land_claim IS NOT NULL").get(t.id),
+      );
+      if (twin && !twinBusy) {
+        // settles below, like any journaled landing
+      } else if (twin) {
+        const note = `Landing interrupted · ${sharedNote(twin.name)}`;
+        setWaiting(store, chat, note, r.ready_task == null ? null : String(r.ready_task));
+        // Asked once per hold (per twin): any item in the group, open or answered, means he was asked. Not "land:", which is
+        // the answer path of a landing question.
+        const group = `landheld:${chat.id}:${twin.id}`;
+        if (!store.db.prepare("SELECT 1 FROM inbox WHERE grp = ? AND status != 'cancelled'").get(group)) {
+          store.addInbox({
+            projectId,
+            taskId: null,
+            group,
+            kind: "question",
+            title: `${chat.title}: a landing is held, its folder is shared`,
+            detail: `${sharedNote(twin.name)}\n\nThe landing was interrupted part way and is kept as it is; it finishes once ${twin.name} has a folder of its own.`,
+            options: [
+              { label: "OK", text: "Got it" },
+              { label: "Dismiss", text: "Dismiss this" },
+            ],
+            defaultLabel: "OK",
+          });
+        }
+        continue;
+      }
+    }
     if (fresh) {
       const checked = r.land_checked_at == null ? 0 : Date.parse(String(r.land_checked_at));
       if (chat.state === "ready" && Date.now() - checked < opts.retryMs) continue;
@@ -417,8 +588,19 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
         store.db.prepare("UPDATE chats SET state = 'ready' WHERE id = ?").run(chat.id);
         setWaiting(store, chat, note, taskId);
       };
+      const twin = store.sharedFolder(projectId);
+      if (twin) {
+        wait(`Ready to land · ${sharedNote(twin.name)}`);
+        continue;
+      }
       if (folderTask(store, projectId)) {
         wait("Ready to land · waiting for your folder (a task of Hecate's is working in it)");
+        continue;
+      }
+      // A ship of the project (queued or running) goes first, in every project: its steps run from the folder, and a
+      // landing that merged files between two of its steps would have them run unseen. It is tried again when the ship ends.
+      if (shipPending(store, projectId)) {
+        wait("Ready to land · waiting for the project's ship to finish");
         continue;
       }
       let busy: string | null = null;
@@ -455,9 +637,10 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     // Claimed: the chat is "landing" from now (no turn of it starts, it can't be closed) until the runner reports, and
     // only reports carrying this claim are taken. Checked and set at once, so two claims never take the same job.
     const claim = randomUUID();
+    const auto = riskyLanding(store) === "auto";
     const took = store.db
-      .prepare("UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')")
-      .run(now(), claim, chat.id);
+      .prepare("UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ?, land_claim_at = ?, land_auto = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')")
+      .run(now(), claim, now(), auto ? 1 : 0, chat.id);
     if (Number(took.changes) !== 1) continue;
     let journal: LandJob["journal"] = null;
     if (r.land_before != null) {
@@ -505,6 +688,8 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       landOk: landOk(r).ok,
       unrun: unrunInfo(store, chat.id, r.ready_commit)?.reason ?? null,
       unrunOk: unrunInfo(store, chat.id, r.ready_commit)?.digest === landOk(r).unrunOk,
+      riskyAuto: auto,
+      checked: checkRan(store, chat.id, r.ready_commit),
     };
   }
   return null;
@@ -549,9 +734,30 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
       case "begin": {
         if (typeof b.before !== "string" || !SHA.test(b.before) || typeof b.merge !== "string" || !SHA.test(b.merge)) fail(400, "before and merge must be commits");
         if (typeof b.branch !== "string" || !b.branch) fail(400, "branch must be named");
+        const touched = files(b.touched);
+        // A ship of the project claimed since this landing was (a ship runs its steps from the folder): nothing is begun, the
+        // chat goes back in the queue and is claimed again once the ship has ended. (claimShip leaves a project with a live
+        // claim alone, so this is only the window between the two hub calls.)
+        if (store.db.prepare("SELECT 1 FROM ships WHERE project_id = ? AND state = 'running'").get(chat.projectId)) {
+          store.db.prepare("UPDATE chats SET state = 'ready', land_claim = NULL, land_before = NULL WHERE id = ?").run(chatId);
+          setWaiting(store, { ...chat, state: "ready" }, "Ready to land · waiting for the project's ship (it started as this landing began)", taskId);
+          return { ok: true, wait: true } as any;
+        }
+        // Files the runner says land on his setting: the hub looks again, as it journals, at the setting, at the claim's
+        // own record and at what it knows of the commit. Anything not covered is held for his OK instead, nothing begun.
+        const said: { file: string; raw?: unknown; digest?: unknown }[] = (Array.isArray(b.autoLanded) ? b.autoLanded : []).filter((x: any) => typeof x?.file === "string" && touched.includes(x.file));
+        const allowed = row.land_auto === 1 && riskyLanding(store) === "auto" && unrunInfo(store, chatId, row.ready_commit) === null;
+        const modeOf = (d: unknown) => (typeof d === "string" ? d.split(":").slice(-2, -1)[0] ?? null : null);
+        const refused = said.filter((x) => !allowed || fileAlwaysWaits({ file: x.file, why: typeof x.raw === "string" ? x.raw : "", mode: modeOf(x.digest) }));
+        if (refused.length) {
+          const digests = refused.map((x) => (typeof x.digest === "string" ? x.digest : fail(400, "a file landed on the setting names its digest")));
+          store.db.prepare("UPDATE chats SET land_claim = NULL WHERE id = ?").run(chatId);
+          stopLanding(store, chatId, refused.slice(0, 6).map((x) => plain(x.file, 200)).join(", "), { files: refused.map((x) => x.file), digests });
+          return { ok: true, held: true } as any;
+        }
         store.db
           .prepare("UPDATE chats SET state = 'landing', land_before = ? WHERE id = ?")
-          .run(JSON.stringify({ before: b.before, merge: b.merge, branch: String(b.branch).slice(0, 200), touched: files(b.touched) }), chatId);
+          .run(JSON.stringify({ before: b.before, merge: b.merge, branch: String(b.branch).slice(0, 200), touched, autoLanded: autoList(said, touched) }), chatId);
         return { ok: true };
       }
       case "held": {
@@ -564,25 +770,54 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         const held = files(b.files);
         const digests = files(b.digests);
         if (!held.length || !digests.length) fail(400, "a hold names its files");
-        stopLanding(store, chatId, note || held.join(", "), { files: held, digests });
+        stopLanding(store, chatId, plain(note || held.slice(0, 6).join(", "), 1000), { files: held, digests });
         return { ok: true };
       }
       case "landed": {
         if (typeof b.mergeCommit !== "string" || !SHA.test(b.mergeCommit) || typeof b.before !== "string" || !SHA.test(b.before)) fail(400, "mergeCommit and before must be commits");
         const id = randomUUID();
         const branch = typeof b.branch === "string" ? b.branch.slice(0, 200) : (chat.baseBranch ?? "");
+        // Files that landed on his setting, not his OK: as the runner says now, else as the journal of this landing says.
+        // Only files this landing touched, and none at all when the claim wasn't handed out on "auto".
+        const touchedNow = files(b.touched);
+        // The hub's own journal from begin (validated there) is the record; the runner's list only when there is no journal
+        // (a landing that never journaled), and then only on a claim handed out on auto.
+        let auto: { file: string; why: string }[] = [];
+        let keepStop = false;
+        if (row.land_before != null) {
+          try {
+            auto = autoList(JSON.parse(String(row.land_before)).autoLanded, touchedNow);
+          } catch {
+            auto = [];
+          }
+        } else if (row.land_auto === 1) auto = autoList(b.autoLanded, touchedNow);
+        // A stop of this chat's journaled landing kept its list: this record carries all of it, never filtered by what it
+        // touched (those files may already be in his branch from the stopped landing and are still unseen).
+        for (const kept of store.db.prepare("SELECT auto_landed FROM landing_stops WHERE chat_id = ?").all(chatId) as { auto_landed: string }[]) {
+          try {
+            const have = new Set(auto.map((x) => x.file));
+            for (const x of autoList(JSON.parse(kept.auto_landed))) if (!have.has(x.file)) auto.push(x);
+          } catch {
+            // an unreadable list keeps the rows: they stay unseen
+            keepStop = true;
+          }
+        }
         store.db
-          .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, undoes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-          .run(id, chat.projectId, chatId, taskId, chat.title, b.mergeCommit, b.before, String(row.ready_commit), branch, JSON.stringify(files(b.touched)), chat.undoOf);
+          .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, undoes, auto_landed, auto_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+          .run(id, chat.projectId, chatId, taskId, chat.title, b.mergeCommit, b.before, String(row.ready_commit), branch, JSON.stringify(files(b.touched)), chat.undoOf, auto.length ? JSON.stringify(auto) : null, auto.length ? (checkRan(store, chatId, row.ready_commit) ? 1 : 0) : null);
+        store.db.prepare("UPDATE landings SET folder = ? WHERE id = ?").run(folderKey(String(store.project(chat.projectId)?.path ?? "")), id);
         if (chat.undoOf) store.db.prepare("UPDATE landings SET undone_by = ? WHERE id = ? AND undone_by IS NULL").run(id, chat.undoOf);
+        // The landing is recorded now (with its own auto_landed list): what an earlier stop of it kept is replaced by it.
+        if (!keepStop) store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ?").run(chatId);
         store.db.prepare("UPDATE chats SET state = 'landed', land_before = NULL, land_note = NULL WHERE id = ?").run(chatId);
         store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
+        store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp LIKE ? AND status = 'open'").run(`landheld:${chatId}:%`);
         const made = landing(store, id)!;
         store.addEvent({
           projectId: chat.projectId,
           taskId,
           kind: "landed",
-          data: { chatId, title: chat.title, landingId: id, mergeCommit: made.mergeCommit, branch, files: made.files.length, ...(chat.undoOf ? { undoes: chat.undoOf } : {}) },
+          data: { chatId, title: chat.title, landingId: id, mergeCommit: made.mergeCommit, branch, files: made.files.length, ...(made.autoLanded.length ? { autoLanded: made.autoLanded, note: made.note } : {}), ...(chat.undoOf ? { undoes: chat.undoOf } : {}) },
         });
         return { ok: true, landing: made };
       }
@@ -780,6 +1015,14 @@ export function landingRoutes(route: RouteFn, store: Store, config: Config, opts
   route("GET", "/v1/projects/:id/landings", ["app"], (_r, _b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
     return { landings: landings(store, p.id), queue: landingQueue(store, p.id) };
+  });
+  /** How files on Ship's risky list land: "auto" (the default) or "wait" for his OK. His devices only. */
+  // `alwaysWaits` is the one list (src/runner/landwaits.ts) of what waits for his OK whatever the setting says; the apps show it.
+  route("GET", "/v1/landing/settings", ["app"], () => ({ riskyLanding: riskyLanding(store), alwaysWaits: alwaysWaitsText() }));
+  route("PUT", "/v1/landing/settings", ["app"], (_r, b) => {
+    if (b?.riskyLanding !== "auto" && b?.riskyLanding !== "wait") fail(400, 'riskyLanding must be "auto" or "wait"');
+    setRiskyLanding(store, b.riskyLanding);
+    return { riskyLanding: riskyLanding(store), alwaysWaits: alwaysWaitsText() };
   });
   route("GET", "/v1/landings/:id", ["app"], (_r, _b, p) => landing(store, p.id) ?? fail(404, "no such landing"));
   /** Undo, from his devices only: a revert of the landing, landed through the same queue and gates. */

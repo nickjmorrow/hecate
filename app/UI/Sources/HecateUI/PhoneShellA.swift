@@ -340,6 +340,12 @@ struct PhoneMoreScreen: View {
     /// Nil leaves the card out.
     var rules: Binding<Bool>?
     var rulesHelp = ""
+    /// Whether files that run on their own land without his OK (the same setting as the Mac's Settings). Nil leaves the card out.
+    var riskyAuto: Binding<Bool>?
+    /// False until the hub has answered: the switch is then dimmed and does nothing, and the card says it is reading.
+    var riskyLoaded = true
+    /// What always waits whatever it says (the hub's list, as a sentence); empty until the hub has answered.
+    var riskyWaits = ""
     /// False in the render test, whose image renderer can't draw a scroll view's content.
     var scrolls = true
 
@@ -376,6 +382,14 @@ struct PhoneMoreScreen: View {
                     .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(LookA.cardBorder).allowsHitTesting(false))
                     .clipShape(.rect(cornerRadius: LookA.inputRadius, style: .continuous))
             switchCard
+            if let riskyAuto {
+                HStack {
+                    Text("Landing").lookAText(12, .medium, line: 16).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                }
+                .padding(.horizontal, 2).padding(.top, 6)
+                riskyCard(riskyAuto)
+            }
             if let rules {
                 HStack {
                     Text("Your rules and skills").lookAText(12, .medium, line: 16).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
@@ -413,6 +427,25 @@ struct PhoneMoreScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
+    }
+
+    private func riskyCard(_ on: Binding<Bool>) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(RiskyLandingText.title).lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
+                Text(!riskyLoaded ? RiskyLandingText.loading : on.wrappedValue ? RiskyLandingText.on : RiskyLandingText.off).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
+                if riskyLoaded, on.wrappedValue { Text(RiskyLandingText.help).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.muted) }
+                if !riskyWaits.isEmpty { Text(riskyWaits).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.muted) }
+            }
+            .padding(.top, 12)
+            Spacer(minLength: 0)
+            PhoneSwitchA(isOn: on, label: RiskyLandingText.label)
+                .disabled(!riskyLoaded).opacity(riskyLoaded ? 1 : 0.4)
+        }
+        .padding(.leading, 15).padding(.trailing, 11).padding(.top, 2).padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LookA.card, in: .rect(cornerRadius: LookA.inputRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(LookA.cardBorder))
     }
 
     private func rulesCard(_ rules: Binding<Bool>) -> some View {

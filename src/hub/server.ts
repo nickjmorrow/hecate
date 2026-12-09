@@ -6,7 +6,7 @@
 import { AUTO, checkChoice, type ModelEntry } from "../shared/models.ts";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { Store, HttpError } from "./db.ts";
+import { Store, HttpError, folderKey } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
 import { expand, roleFor, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
@@ -20,7 +20,7 @@ import { resultRoutes } from "./results.ts";
 import { pushRoutes, type PushOptions } from "./push.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes, trackAutoShip } from "./ship.ts";
-import { afterTaskEvent, landingAnswered, landingRoutes, type LandingOptions } from "./landing.ts";
+import { afterTaskEvent, ensureRiskyLanding, landingAnswered, landingRoutes, type LandingOptions } from "./landing.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { setupView } from "./setup.ts";
@@ -206,6 +206,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   // The hub's id: made once and kept with the database, so a database started over has a new one. The app reads
   // everything again when it sees the id change, even if the event seq happens to have come back above its saved one.
   if (store.setting("hubEpoch") === null) store.setSetting("hubEpoch", randomUUID());
+  // His answered choice of 8 Dec 2026 for files that run on their own, stored once on a hub's first start.
+  ensureRiskyLanding(store);
   // Whether the runner counted as online at the last look. A heartbeat timing out is a change with no request behind it,
   // so a timer looks for it and tells the stream.
   let lastOnline = runnerOnline(store);
@@ -265,14 +267,14 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     } else return fail(400, "give folders (a list of folder names) or active (days, 1 to 365)");
     const added: { id: string; name: string }[] = [];
     const skipped: { name: string; why: string }[] = [];
-    const taken = new Set(store.projects().map((p) => p.path));
+    const taken = new Set(store.projects().map((p) => folderKey(p.path)));
     for (const name of names) {
       const path = resolve(root, name);
       const why =
         name.startsWith(".") || basename(name) !== name ? "not a folder name"
         : !existsSync(path) || !lstatSync(path).isDirectory() ? "no such folder (or a link)"
         : resolve(realpathSync(path), "..") !== realpathSync(root) ? "outside the projects folder"
-        : taken.has(path) ? "already a project"
+        : taken.has(folderKey(path)) ? "already a project"
         : !idFor(name) || store.project(idFor(name)) ? "its id is taken"
         : null;
       if (why) {
@@ -280,7 +282,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
         continue;
       }
       store.upsertProject({ id: idFor(name), name, path, checkCommand: detectCheck(path) });
-      taken.add(path);
+      taken.add(folderKey(path));
       added.push({ id: idFor(name), name });
     }
     return { added, skipped };
@@ -777,6 +779,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     abandonRunning(store);
     // A landing the old runner had claimed is no longer its: the next claim settles it (from its journal) or retries it.
     store.db.prepare("UPDATE chats SET land_claim = NULL WHERE land_claim IS NOT NULL").run();
+    // A landing left journaled says so, until the runner settles it.
+    store.db.prepare("UPDATE chats SET land_note = 'A landing was interrupted; it finishes when the runner settles it' WHERE state = 'landing' AND land_before IS NOT NULL").run();
     return { released: store.releaseOrphans() };
   });
 

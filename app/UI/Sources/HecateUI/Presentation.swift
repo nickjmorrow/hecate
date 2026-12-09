@@ -74,7 +74,7 @@ public enum EventText {
         case "inbox_opened", "task_sent_back", "budget_blocked", "plan_limited": .warning
         case "inbox_answered", "tool_use", "assistant_text", "session_started": .info
         case "verdict": e.data["result"]?.string == "pass" ? .done : .danger
-        case "task_done", "ship_done": .done
+        case "task_done", "ship_done", "landed": .done
         case "task_failed", "tool_denied", "ship_failed", "ship_refused": .danger
         case "ship_started": .accent
         case "user_message": .info
@@ -133,6 +133,8 @@ public enum EventText {
         case "task_done":
             let said = [d["summary"]?.string, d["landNote"]?.string].compactMap(\.self)
             return ("Done", said.isEmpty ? nil : said.joined(separator: "\n"))
+        // A chat's work came into his folder. Files that landed on his setting, not his OK, are named in the note.
+        case "landed": return ("Landed", d["note"]?.string)
         case "task_failed": return ("Failed", d["reason"]?.string)
         case "budget_blocked": return ("Stopped by the spend cap", d["reason"]?.string)
         case "user_message": return ("You said", d["text"]?.string)

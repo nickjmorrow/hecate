@@ -280,12 +280,16 @@ extension HubStore {
                                 notifications: Binding(get: { push.enabled }, set: { on in Task { await push.set(on) } }),
                                 note: push.note,
                                 rules: Binding(get: { store.ownerSetupOn }, set: { on in Task { await store.setOwnerSetup(on) } }),
-                                rulesHelp: PhoneToolsText.rulesHelp(store.ownerSetupPreview))
+                                rulesHelp: PhoneToolsText.rulesHelp(store.ownerSetupPreview),
+                                riskyAuto: Binding(get: { store.riskyLandAuto ?? false }, set: { on in Task { await store.setRiskyLanding(auto: on) } }),
+                                riskyLoaded: store.riskyLandAuto != nil,
+                                riskyWaits: RiskyLandingText.alwaysWaits(store.riskyAlwaysWaits))
                     .toolbar(.hidden, for: .navigationBar)
                     .task(id: tabIsVisible) {
                         guard tabIsVisible else { return }
                         await store.loadGraph()
                         await store.loadOwnerSetup()
+                        await store.loadRiskyLanding()
                     }
                     .watchesGraph()
                     .navigationDestination(for: AppTab.self) { tab in
@@ -439,6 +443,8 @@ extension HubStore {
         @Environment(\.tabIsVisible) private var tabIsVisible
         let projectID: String
         @State private var feed: ConversationFeed
+        /// The landing whose detail (every file, and Undo) is open, from a Landed row: the sheet is the conversation's own.
+        @State private var openLanding: LandingRef?
         private var draft: Binding<String> {
             Binding(get: { store.drafts[projectID] ?? "" }, set: { text in
                 store.drafts[projectID] = text.isEmpty ? nil : text
@@ -468,6 +474,7 @@ extension HubStore {
                 }
             }
             .background(PhoneLook.window)
+            .sheet(item: $openLanding) { LandingDetailSheetA(landingId: $0.id).environment(store) }
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")-\(tabIsVisible)") {
                 guard tabIsVisible, let client = store.client else { return }
                 let seq = store.board?.seq ?? 0
@@ -555,6 +562,7 @@ extension HubStore {
                 VStack(alignment: .leading, spacing: 4) {
                     PhoneToolRow(symbol: Self.noteSymbol(kind), title: title, detail: detail)
                     if kind == "task_done" || kind == "task_failed", let task = feed.event(id)?.taskId { openResult(task) }
+                    if let landing = feed.event(id).flatMap(Transcript.landingId) { LandingLink(landingId: landing, selected: $openLanding).padding(.leading, 10) }
                 }
             }
         }
@@ -566,7 +574,7 @@ extension HubStore {
         private static func noteSymbol(_ kind: String) -> String {
             switch kind {
             case "task_stopped": "stop"
-            case "task_done": "checkmark"
+            case "task_done", "landed": "checkmark"
             case "ship_started", "ship_done": "shippingbox"
             default: "exclamationmark.triangle"
             }
