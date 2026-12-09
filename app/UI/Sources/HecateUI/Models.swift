@@ -13,7 +13,7 @@ public struct Board: Codable, Equatable, Sendable {
     /// His open questions, oldest first (missing from an older hub).
     public var questions: [BoardQuestion]?
     /// Free-standing chats that are not over (missing from an older hub).
-    public var chats: [ChatAgent]?
+    public var chats: [FreeChat]?
     /// Whether the orchestrator is in a turn now (missing from an older hub).
     public var orchestrator: OrchestratorRun?
     /// Problems agents reported in the last day, newest first: information only (missing from an older hub).
@@ -281,7 +281,11 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     public enum Status: String, Codable, Sendable { case open, answered, cancelled }
 
     public var id: String
+    /// The project it came from; for a one-off chat's item (which the hub sends with no project) the chat's id, so a
+    /// row, a thread and a lookup still have something that names where it belongs.
     public var projectId: String
+    /// The one-off chat that asked; nil for a project's item.
+    public var chatId: String?
     public var kind: Kind
     public var title: String
     public var detail: String?
@@ -297,6 +301,54 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     public var image: String?
     /// Set while the question is snoozed (the hub leaves a snoozed question out of this list until then).
     public var snoozedUntil: Date?
+
+    /// What the item's heading calls where it came from when no project of his is named.
+    public var fallbackName: String { chatId != nil ? "Chats" : projectId }
+
+    private enum Keys: String, CodingKey {
+        case id, projectId, chatId, kind, title, detail, command, options, defaultLabel, status, answer, usedDefault, createdAt, answeredAt, image, snoozedUntil
+    }
+
+    /// projectId is optional on the wire (a one-off chat's item has none; an older hub always sent one).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        id = try c.decode(String.self, forKey: .id)
+        chatId = try c.decodeIfPresent(String.self, forKey: .chatId)
+        projectId = try c.decodeIfPresent(String.self, forKey: .projectId) ?? chatId ?? ""
+        kind = try c.decode(Kind.self, forKey: .kind)
+        title = try c.decode(String.self, forKey: .title)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        command = try c.decodeIfPresent(String.self, forKey: .command)
+        options = try c.decode([Option].self, forKey: .options)
+        defaultLabel = try c.decode(String.self, forKey: .defaultLabel)
+        status = try c.decode(Status.self, forKey: .status)
+        answer = try c.decodeIfPresent(String.self, forKey: .answer)
+        usedDefault = try c.decode(Bool.self, forKey: .usedDefault)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        answeredAt = try c.decodeIfPresent(Date.self, forKey: .answeredAt)
+        image = try c.decodeIfPresent(String.self, forKey: .image)
+        snoozedUntil = try c.decodeIfPresent(Date.self, forKey: .snoozedUntil)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(projectId, forKey: .projectId)
+        try c.encodeIfPresent(chatId, forKey: .chatId)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(detail, forKey: .detail)
+        try c.encodeIfPresent(command, forKey: .command)
+        try c.encode(options, forKey: .options)
+        try c.encode(defaultLabel, forKey: .defaultLabel)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(answer, forKey: .answer)
+        try c.encode(usedDefault, forKey: .usedDefault)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(answeredAt, forKey: .answeredAt)
+        try c.encodeIfPresent(image, forKey: .image)
+        try c.encodeIfPresent(snoozedUntil, forKey: .snoozedUntil)
+    }
 }
 
 public struct HubEvent: Codable, Equatable, Identifiable, Sendable {

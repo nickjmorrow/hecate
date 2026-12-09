@@ -52,6 +52,7 @@ export async function startHub(config: Partial<Config> = {}, hubOptions: Omit<Pa
     dir,
     store,
     url,
+    routes: hub.routes,
     config: cfg,
     app: (m: string, p: string, b?: unknown) => call(APP, m, p, b),
     runner: (m: string, p: string, b?: unknown) => call(RUNNER, m, p, b),

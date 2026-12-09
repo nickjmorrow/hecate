@@ -27,7 +27,7 @@ import { basename, join, resolve } from "node:path";
 import { setupView } from "./setup.ts";
 import { graphView } from "./graph.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
-import { sidebarRoutes } from "./sidebar.ts";
+import { originOf, sidebarRoutes } from "./sidebar.ts";
 import { appIconBytes } from "./appicon.ts";
 import { addAttachments, attachmentBytes, attachmentRoutes, attachments, checkAttachments, copyAttachments } from "./attachments.ts";
 import { ownerSetupView, toolRoutes } from "./tools.ts";
@@ -65,6 +65,8 @@ interface Route {
   keys: string[];
   roles: Role[] | "public";
   handler: Handler;
+  /** The path as written, with its :params (for the list the hub gives tests). */
+  path: string;
 }
 
 /**
@@ -196,7 +198,7 @@ export function checkOptions(options: unknown): (Option & { picture?: unknown })
   });
 }
 
-export function createHub(opts: HubOptions): { server: Server; notify: () => void; sweep: () => Promise<number>; tick: (now?: Date) => number; close: () => Promise<void> } {
+export function createHub(opts: HubOptions): { server: Server; notify: () => void; routes: { method: string; path: string; roles: Role[] | "public" }[]; sweep: () => Promise<number>; tick: (now?: Date) => number; close: () => Promise<void> } {
   const { store, config } = opts;
   const auth = opts.auth ?? roleFor;
   const streams = new Set<ServerResponse>();
@@ -247,7 +249,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   const route = (method: string, path: string, roles: Route["roles"], handler: Handler) => {
     const keys: string[] = [];
     const pattern = new RegExp("^" + path.replace(/:(\w+)/g, (_, k) => (keys.push(k), "([^/]+)")) + "$");
-    routes.push({ method, pattern, keys, roles, handler });
+    routes.push({ method, pattern, keys, roles, handler, path });
   };
 
   route("GET", "/v1/health", "public", () => ({ ok: true }));
@@ -278,7 +280,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
         : !existsSync(path) || !lstatSync(path).isDirectory() ? "no such folder (or a link)"
         : resolve(realpathSync(path), "..") !== realpathSync(root) ? "outside the projects folder"
         : taken.has(folderKey(path)) ? "already a project"
-        : !idFor(name) || store.project(idFor(name)) ? "its id is taken"
+        : !idFor(name) || store.place(idFor(name)) ? "its id is taken" // place(): the private id of the free chats' home is taken too
         : null;
       if (why) {
         skipped.push({ name, why });
@@ -457,13 +459,15 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   });
   route("POST", "/v1/projects/suggestions/refresh", ["app"], async () => ({ made: await sweep(store, config.inactiveAfterDays, chatAt) }));
 
-  route("GET", "/v1/projects/:id", ["app", "runner"], (_r, _b, p) => store.project(p.id) ?? fail(404, "no such project"));
+  route("GET", "/v1/projects/:id", ["app"], (_r, _b, p) => store.project(p.id) ?? fail(404, "no such project"));
+  // The runner's way to the row a task works in: a project, or the private home of free chats (never offered to the apps).
+  route("GET", "/v1/places/:id", ["runner"], (_r, _b, p) => store.place(p.id) ?? fail(404, "no such place"));
   route("PUT", "/v1/projects/:id", ["app"], (_r, b, p) => {
     // An id names folders (a chat's clone lives under it): lower-case letters, digits and dashes only, never `..`.
     if (!safeId(p.id) || !/^[a-z0-9][a-z0-9-]*$/.test(p.id)) fail(400, "a project's id is lower-case letters, digits and dashes");
-    // The hidden home of his free-standing chats is not a project to rewrite, and no project may share its folder.
+    // The private home of free chats is not a project: its id is not found here (an upsert would rewrite it), and no project may share its folder.
     const home = store.homeProject();
-    if (store.project(p.id)?.kind === "home") fail(409, "that is not a project");
+    if (home && home.id === p.id) fail(404, "no such project");
     if (typeof b.path === "string" && b.path) {
       const same = (a: string, c: string) => resolve(a) === resolve(c) || realThrough(a) === realThrough(c);
       if ((home && same(b.path, home.path)) || same(b.path, join(expand(config.projectsDir), ".chats"))) fail(409, "that folder belongs to Hecate's own chats");
@@ -471,6 +475,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return store.upsertProject({ ...b, id: p.id });
   });
   route("GET", "/v1/projects/:id/events", ["app", "runner"], (_r, _b, p, url) => {
+    if (!store.project(p.id)) fail(404, "no such project");
     const latest = url.searchParams.get("latest");
     if (latest === null) return store.events(p.id, Number(url.searchParams.get("after") ?? 0));
     const n = Number(latest);
@@ -666,7 +671,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return store
       .inbox(status as "open" | "answered" | "all", limit ?? undefined, role === "app" && url.searchParams.get("harness") === "1")
       .filter((i) => !hidden(i))
-      .map((i) => ({ ...i, stale: i.status === "open" && Date.parse(i.createdAt) < before }));
+      .map((i) => ({ ...i, ...(role === "app" ? originOf(store, i) : {}), stale: i.status === "open" && Date.parse(i.createdAt) < before }));
   });
 
   /** A task's own answered questions, newest first, however many other answers there are (the worker's record). */
@@ -684,7 +689,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("POST", "/v1/inbox", ["runner"], (_r, b) => {
     if (b.kind !== "question" && b.kind !== "approval") fail(400, "kind must be question or approval");
-    const project = store.project(String(b.projectId)) ?? fail(404, "no such project");
+    const project = store.place(String(b.projectId)) ?? fail(404, "no such project"); // the runner asks for a turn of a free chat too
     const asked = checkOptions(b.options);
     const def = typeof b.defaultLabel === "string" ? b.defaultLabel : asked[0].label;
     if (!asked.some((o) => o.label === def)) fail(400, "default must be one of the options");
@@ -713,7 +718,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const out = store.answer(p.id, answer, usedDefault);
     wake(p.id);
     landingAnswered(store, out);
-    return out;
+    return { ...out, ...originOf(store, out) };
   });
 
   /** "Use all defaults": questions only. An approval is never granted by default. */
@@ -751,7 +756,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (!EVENT_KINDS.includes(b.kind)) fail(400, "unknown event kind");
     // A reported problem goes through its own route, which caps them per task.
     if (b.kind === "agent_problem") fail(400, "report a problem with POST /v1/tasks/:id/problems");
-    if (!store.project(b.projectId)) fail(404, "no such project");
+    if (!store.place(b.projectId)) fail(404, "no such project"); // the runner reports a free chat's turns too
     const ends = TASK_ENDS.includes(b.kind) && typeof b.taskId === "string";
     // A task ends once: a second end event (a replay) changes nothing, least of all a chat's landing state.
     if (ends && store.db.prepare(`SELECT 1 FROM events WHERE task_id = ? AND kind IN (${TASK_ENDS.map((k) => `'${k}'`).join(",")})`).get(b.taskId)) fail(409, "that task has already ended");
@@ -998,6 +1003,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   return {
     server,
     notify,
+    /** Every route (method, path with its :params, roles), so a test can walk them all. */
+    routes: routes.map((r) => ({ method: r.method, path: r.path, roles: r.roles })),
     /** Starts the tasks schedules have come due for; returns how many. */
     tick: (now?: Date) => {
       const n = timetable.tick(now);

@@ -6,7 +6,10 @@ import Foundation
 /// An open question as the board lists it (the inbox has the full item, with its detail and pictures).
 public struct BoardQuestion: Codable, Equatable, Identifiable, Sendable {
     public var id: String
-    public var projectId: String
+    /// The project that asked; nil for a one-off chat (and for an older hub, which sent its private id: see chatId).
+    public var projectId: String?
+    /// The one-off chat that asked; nil for a project's question.
+    public var chatId: String?
     /// The project's name; "Chats" for a free-standing chat.
     public var project: String?
     public var title: String
@@ -121,11 +124,30 @@ public struct ProjectAgents: Codable, Equatable, Sendable {
     public var counts: AgentCounts
 }
 
-/// GET /v1/chats: the free-standing chats, which belong to a built-in home project (nil until the first is made). A turn
-/// is added to one with the ordinary task call for `projectId` and the chat's id.
+/// A one-off chat: a concept of its own, not a project. It has no project, no folder, nothing to ship or land; the hub
+/// reaches it only through /v1/chats (a turn: POST /v1/chats/:id/messages).
+public struct FreeChat: Codable, Equatable, Identifiable, Sendable {
+    public var chatId: String
+    public var title: String
+    /// "ask" (questions) or "artifact" (makes a file to publish).
+    public var kind: String
+    public var state: AgentState
+    /// Working, but its turn has not started yet.
+    public var queued: Bool
+    /// The chat's own state: "open", "closed"...
+    public var chatState: String
+    public var startedBy: String
+    /// The turn that is open, if any.
+    public var task: ChatAgent.Turn?
+    public var lastActiveAt: Date
+    public var context: ChatContext?
+
+    public var id: String { chatId }
+}
+
+/// GET /v1/chats: the one-off chats (none before the first is made).
 public struct FreeChats: Codable, Equatable, Sendable {
-    public var projectId: String?
-    public var chats: [ChatAgent]
+    public var chats: [FreeChat]
     public var counts: AgentCounts
 }
 
@@ -141,8 +163,8 @@ public extension HubClient {
     }
 
     /// A new free-standing chat: `kind` is "ask" (questions) or "artifact" (makes a file to publish).
-    func newFreeChat(kind: String, title: String) async throws -> ChatAgent {
-        struct Made: Decodable { var chat: ChatAgent }
+    func newFreeChat(kind: String, title: String) async throws -> FreeChat {
+        struct Made: Decodable { var chat: FreeChat }
         return try await send(request("POST", "/v1/chats", body: ["kind": kind, "title": title]), as: Made.self).chat
     }
 
@@ -198,9 +220,14 @@ public extension HubStore {
         await send("icon-\(project)") { try await $0.setIcon(project: project, icon: icon) }
     }
 
-    /// Every chat the board lists, a project's other chats and the free ones, by id.
+    /// A project's other chat the board lists, by id.
     func chat(_ id: String) -> ChatAgent? {
-        ((board?.projects.flatMap { $0.agents ?? [] } ?? []) + (board?.chats ?? [])).first { $0.chatId == id }
+        (board?.projects.flatMap { $0.agents ?? [] } ?? []).first { $0.chatId == id }
+    }
+
+    /// A one-off chat the board lists, by id.
+    func freeChat(_ id: String) -> FreeChat? {
+        (board?.chats ?? []).first { $0.chatId == id }
     }
 }
 

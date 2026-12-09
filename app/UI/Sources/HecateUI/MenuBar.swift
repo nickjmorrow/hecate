@@ -80,7 +80,7 @@
 
         public static func line(_ item: InboxItem, project: String?) -> String {
             let title = item.title.count > 60 ? String(item.title.prefix(59)) + "…" : item.title
-            return "\(project ?? item.projectId)\(item.kind == .approval ? " (approval)" : ""): \(title)"
+            return "\(project ?? item.fallbackName)\(item.kind == .approval ? " (approval)" : ""): \(title)"
         }
     }
 #endif

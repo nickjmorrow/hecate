@@ -1,6 +1,6 @@
 // The board: each project's state worked out from its events, stamped with the hub's clock.
 // Nothing here is typed by an agent; an agent's words only ever appear as "doing" and "last done".
-import { agents, freeChats } from "./sidebar.ts";
+import { agents, freeChats, originOf } from "./sidebar.ts";
 import { appIconInfo } from "./appicon.ts";
 import { CHAT_ENDS, PROBLEM_KINDS, TASK_ENDS as TASK_END_KINDS, type BoardProblem, type BoardQuestion, type HubEvent, type ProblemKind, type ProjectState } from "../shared/types.ts";
 import type { Store } from "./db.ts";
@@ -175,8 +175,8 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
     .slice(0, MAX_BOARD_QUESTIONS)
     .map((i) => ({
       id: i.id,
-      projectId: i.projectId,
-      project: store.project(i.projectId)?.name ?? null,
+      ...originOf(store, i),
+      project: store.place(i.projectId)?.name ?? null, // place(): a one-off chat's question is named "Chats"
       title: i.title,
       options: i.options.map((o) => o.label),
       defaultLabel: i.defaultLabel,
@@ -252,7 +252,7 @@ export function recentProblems(store: Store, now = Date.now()): BoardProblem[] {
       seq: Number(r.seq),
       at: String(r.at),
       projectId,
-      project: store.project(projectId)?.name ?? null,
+      project: store.place(projectId)?.name ?? null,
       taskId: r.task_id == null ? null : String(r.task_id),
       role: d.role === "verifier" ? "verifier" : "worker",
       kind: (PROBLEM_KINDS as readonly string[]).includes(String(d.kind)) ? (d.kind as ProblemKind) : "other",

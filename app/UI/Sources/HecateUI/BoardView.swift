@@ -71,7 +71,7 @@ struct BoardSections: View {
                     VStack(spacing: compact ? 8 : 10) {
                         ForEach(questions) { q in
                             // Only a project on the board has a chat to open; a free-standing chat's question is answered in the inbox.
-                            QuestionCardA(question: q, compact: compact, open: board.projects.contains { $0.id == q.projectId } ? { selection?.wrappedValue = q.projectId } : nil)
+                            QuestionCardA(question: q, compact: compact, open: q.projectId.flatMap { id in board.projects.contains { $0.id == id } ? { selection?.wrappedValue = id } : nil })
                         }
                     }
                 }

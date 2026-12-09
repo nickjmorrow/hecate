@@ -85,7 +85,7 @@ test("no project can be the home or share its folder", async () => {
     assert.equal((await h.app("PUT", "/v1/projects/orchard", { name: "Orchard", path: join(projectsDir, ".chats") })).status, 409);
     await h.app("POST", "/v1/chats", { kind: "ask", title: "New chat" });
     const path = h.store.homeProject()!.path;
-    assert.equal((await h.app("PUT", "/v1/projects/chats", { name: "Mine", path: join(scratch, "else") })).status, 409);
+    assert.equal((await h.app("PUT", "/v1/projects/chats", { name: "Mine", path: join(scratch, "else") })).status, 404, "the home's id is not a project's");
     assert.equal(h.store.homeProject()!.path, path, "the home's path is not rewritten");
     assert.equal((await h.app("PUT", "/v1/projects/orchard", { name: "Orchard", path })).status, 409);
     assert.equal(h.store.project("orchard"), null);
@@ -139,7 +139,9 @@ test("nothing ships from the hidden home of free chats: no recipe, no ship of a 
     assert.ok(r.status >= 400, `refused, got ${r.status}`);
     const count = () => (h.store.db.prepare("SELECT COUNT(*) AS n FROM ships").get() as any).n;
     assert.equal(count(), 0);
-    // A row that is already there (older data) is refused when the runner asks, never handed out.
+    // The table refuses the row itself; a row that is already there (older data, from before the trigger) is refused when the runner asks, never handed out.
+    assert.throws(() => h.store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan) VALUES ('new', ?, 'chats', 'button', '[\"echo hi\"]')").run(task.id), /nothing to ship/);
+    h.store.db.exec("DROP TRIGGER ships_not_for_chats; DROP TRIGGER ships_not_moved_to_chats");
     h.store.db.prepare("INSERT INTO ships (id, task_id, project_id, via, plan) VALUES ('old', ?, 'chats', 'button', '[\"echo hi\"]')").run(task.id);
     const claim = await h.runner("POST", "/v1/ships/claim");
     assert.equal(claim.body.ship, null);

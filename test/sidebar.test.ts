@@ -131,7 +131,7 @@ test("a database from just before this change (no icon, kind or context columns)
     first.close();
     // Take the new columns off, as a database made by the version before looks.
     const db = new DatabaseSync(file);
-    db.exec("DROP INDEX projects_one_home; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN kind; ALTER TABLE chats DROP COLUMN context_used; ALTER TABLE chats DROP COLUMN context_window; ALTER TABLE chats DROP COLUMN context_at;");
+    db.exec("DROP TRIGGER ships_not_for_chats; DROP TRIGGER ships_not_moved_to_chats; DROP INDEX projects_one_home; ALTER TABLE projects DROP COLUMN icon; ALTER TABLE projects DROP COLUMN kind; ALTER TABLE chats DROP COLUMN context_used; ALTER TABLE chats DROP COLUMN context_window; ALTER TABLE chats DROP COLUMN context_at;");
     assert.equal((db.prepare("PRAGMA table_info(projects)").all() as any[]).some((c) => c.name === "icon"), false);
     db.close();
 
@@ -227,7 +227,7 @@ test("free chats live in a home project that is hidden from the project lists, m
   try {
     const api = mount(s.store, { projectsDir });
     assert.deepEqual(api.table.get("POST /v1/chats")?.roles, ["app"]);
-    assert.deepEqual(api.call("GET /v1/chats"), { projectId: null, chats: [], counts: { working: 0, waiting: 0, done: 0 } });
+    assert.deepEqual(api.call("GET /v1/chats"), { chats: [], counts: { working: 0, waiting: 0, done: 0 } });
     assert.equal(existsSync(join(projectsDir, ".chats")), false, "nothing is made before the first chat");
 
     assert.throws(() => api.call("POST /v1/chats", {}, { kind: "build", title: "x" }), /kind must be/);
@@ -239,17 +239,19 @@ test("free chats live in a home project that is hidden from the project lists, m
     assert.equal(made.chat.title, "Research doc on kilns");
     assert.equal(made.chat.kind, "artifact");
     assert.equal(made.chat.state, "done");
-    assert.equal(made.chat.projectId, made.projectId);
+    assert.equal("projectId" in made.chat || "projectId" in made, false, "a one-off chat names no project");
+    const home = s.store.homeProject()!;
     assert.equal(statSync(join(projectsDir, ".chats")).isDirectory(), true);
-    assert.equal(s.store.project(made.projectId)?.path, join(projectsDir, ".chats"));
-    assert.equal(s.store.project(made.projectId)?.kind, "home");
+    assert.equal(s.store.place(home.id)?.path, join(projectsDir, ".chats"));
+    assert.equal(s.store.place(home.id)?.kind, "home");
+    assert.equal(s.store.project(home.id), null, "and project() does not find the row it is stored in");
     assert.deepEqual(s.store.projects(), [], "not among his projects");
     assert.deepEqual(board(s.store, 25).projects, []);
 
     api.call("POST /v1/chats", {}, { kind: "ask", title: "Second" });
     const list = api.call("GET /v1/chats");
     assert.deepEqual(list.chats.map((c: any) => c.title).sort(), ["Research doc on kilns", "Second"]);
-    assert.equal(list.projectId, made.projectId);
+    assert.equal("projectId" in list, false);
     assert.equal(s.store.db.prepare("SELECT COUNT(*) AS n FROM projects WHERE kind = 'home'").get()!.n, 1);
     assert.throws(() => s.store.db.prepare("INSERT INTO projects (id, name, path, kind) VALUES ('chats-9', 'Chats', '/x', 'home')").run(), "a second home is refused by the table");
   } finally {
@@ -266,7 +268,8 @@ test("a project of his already called chats keeps its id; the home takes the nex
     s.store.upsertProject({ id: "chats-2", name: "More", path: "/Users/me/Projects/more" });
     const api = mount(s.store, { projectsDir });
     const made = api.call("POST /v1/chats", {}, { kind: "ask", title: "x" });
-    assert.equal(made.projectId, "chats-3");
+    assert.equal("projectId" in made, false);
+    assert.equal(s.store.homeProject()!.id, "chats-3");
     assert.deepEqual(s.store.projects().map((p) => p.id), ["chats", "chats-2"]);
   } finally {
     s.done();
@@ -279,8 +282,12 @@ test("work goes on in a free chat through the ordinary task route, and shows as 
   const h = await startHub({ projectsDir });
   try {
     const api = mount(h.store, { projectsDir });
-    const { projectId, chat } = api.call("POST /v1/chats", {}, { kind: "artifact", title: "Research doc" });
-    const task = (await h.app("POST", `/v1/projects/${projectId}/tasks`, { brief: "Write the doc on glazes", chatId: chat.chatId })).body;
+    const { chat } = api.call("POST /v1/chats", {}, { kind: "artifact", title: "Research doc" });
+    const projectId = h.store.homeProject()!.id;
+    // The turn goes through the chat's own route; the project's task route does not find the home.
+    assert.equal((await h.app("POST", `/v1/projects/${projectId}/tasks`, { brief: "x", chatId: chat.chatId })).status, 404);
+    const sent = (await h.app("POST", `/v1/chats/${chat.chatId}/messages`, { text: "Write the doc on glazes" })).body;
+    const task = h.store.task(sent.taskId)!;
     assert.equal(task.chatId, chat.chatId);
     let mine = api.call("GET /v1/chats").chats[0];
     assert.deepEqual([mine.state, mine.queued, mine.task?.id], ["working", true, task.id], "queued, not picked up yet");

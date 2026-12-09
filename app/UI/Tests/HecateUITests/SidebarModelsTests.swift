@@ -56,17 +56,28 @@ private let boardWithQuestions = """
 }
 
 @Test func freeChatsDecodeBeforeAndAfterTheFirstIsMade() throws {
-    let none = try fxDecode(FreeChats.self, #"{"projectId":null,"chats":[],"counts":{"working":0,"waiting":0,"done":0}}"#)
-    #expect(none.projectId == nil)
+    let none = try fxDecode(FreeChats.self, #"{"chats":[],"counts":{"working":0,"waiting":0,"done":0}}"#)
     #expect(none.chats.isEmpty)
+    // A one-off chat names no project and no folder: its fields are the chat's own.
     let one = try fxDecode(FreeChats.self, """
-    {"projectId":"chats","counts":{"working":1,"waiting":0,"done":0},"chats":[{"chatId":"c9","projectId":"chats","title":"Research doc","kind":"artifact",
-     "state":"working","queued":true,"chatState":"open","inPlace":true,"startedBy":"owner","task":{"id":"t9","brief":"Write it"},
+    {"counts":{"working":1,"waiting":0,"done":0},"chats":[{"chatId":"c9","title":"Research doc","kind":"artifact",
+     "state":"working","queued":true,"chatState":"open","startedBy":"owner","task":{"id":"t9","brief":"Write it"},
      "lastActiveAt":"2026-12-07T11:00:00.000Z","context":null}]}
     """)
-    #expect(one.projectId == "chats")
     #expect(one.chats.first?.kind == "artifact")
     #expect(one.chats.first?.queued == true)
+}
+
+@Test func aOneOffChatsQuestionDecodesWithAChatIdAndNoProject() throws {
+    let q = try fxDecode(BoardQuestion.self, #"{"id":"q1","projectId":null,"chatId":"c9","project":"Chats","title":"Which?","options":["Yes","No"],"defaultLabel":"No","createdAt":"2026-12-07T11:00:00.000Z","stale":false}"#)
+    #expect(q.projectId == nil && q.chatId == "c9")
+    let old = try fxDecode(BoardQuestion.self, #"{"id":"q1","projectId":"kiln","project":"Kiln","title":"Which?","options":["Yes","No"],"defaultLabel":"No","createdAt":"2026-12-07T11:00:00.000Z","stale":false}"#)
+    #expect(old.projectId == "kiln" && old.chatId == nil)
+    let item = try fxDecode(InboxItem.self, """
+    {"id":"i1","projectId":null,"chatId":"c9","kind":"question","title":"Which?","detail":null,"command":null,"options":[{"label":"Yes","text":"Do it."},{"label":"No","text":"Don't."}],
+     "defaultLabel":"No","status":"open","answer":null,"usedDefault":false,"createdAt":"2026-12-07T11:00:00.000Z","answeredAt":null}
+    """)
+    #expect(item.chatId == "c9" && item.projectId == "c9" && item.fallbackName == "Chats")
 }
 
 @Test func contextUsedReadsAsAFractionAndWords() {
