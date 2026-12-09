@@ -53,6 +53,44 @@ public extension ProjectState {
     var canRetry: Bool { self == .failed || self == .stopped || self == .paused || self == .capped }
 }
 
+/// The Mac footer's usage lines. Runs on his Claude subscription, so the plan's own windows come first; with none known,
+/// what Hecate measured this month; a dollar figure only for API-key spend, labelled as that.
+public enum UsageFooter {
+    /// "Plan · 5h 23% · week 41%", or nil when neither window is known.
+    public static func plan(_ p: Board.PlanUse?) -> String? {
+        guard let p else { return nil }
+        var parts = ["Plan"]
+        if let v = p.fiveHourPct { parts.append("5h \(Int(v.rounded()))%") }
+        if let v = p.sevenDayPct { parts.append("week \(Int(v.rounded()))%") }
+        return parts.count > 1 ? parts.joined(separator: " · ") : nil
+    }
+
+    /// "This month: 1.2M tokens · 34 sessions (subscription)", or nil when nothing was measured.
+    public static func measured(_ m: Board.PlanMonth?) -> String? {
+        guard let m, m.tokens > 0 || m.sessions > 0 else { return nil }
+        let tokens: String =
+            m.tokens >= 1_000_000 ? String(format: "%.1fM", Double(m.tokens) / 1_000_000)
+            : m.tokens >= 1000 ? String(format: "%.0fk", Double(m.tokens) / 1000) : "\(m.tokens)"
+        return "This month: \(tokens) tokens · \(m.sessions) \(m.sessions == 1 ? "session" : "sessions") (subscription)"
+    }
+
+    /// "API key $1.20 / $25.00", only when API-key spend this month is above zero.
+    public static func api(_ s: Board.Spend) -> String? {
+        s.monthUsd > 0 ? "API key \(Money.usd(s.monthUsd)) / \(Money.usd(s.monthCapUsd))" : nil
+    }
+
+    /// The footer's lines, top to bottom: the plan's windows, else what was measured; then the API key's, if it paid.
+    public static func lines(_ s: Board.Spend) -> [String] {
+        [plan(s.plan) ?? measured(s.planMonth), api(s)].compactMap { $0 }
+    }
+
+    /// The same lines on one line, for the iPhone's headers; nil when there is nothing to say.
+    public static func headline(_ s: Board.Spend) -> String? {
+        let all = lines(s)
+        return all.isEmpty ? nil : all.joined(separator: " · ")
+    }
+}
+
 public enum Money {
     /// "$0.42", "$12.00"; anything above zero but under half a cent reads "<$0.01" so it never looks free.
     public static func usd(_ value: Double) -> String {

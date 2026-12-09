@@ -48,8 +48,12 @@ public struct Board: Codable, Equatable, Sendable {
         public var planMonthUsd: Double
         /// Which credential pays now.
         public var billing: Billing?
+        /// How full his plan's 5-hour and 7-day windows are, as Claude Code last reported them; nil when not known.
+        public var plan: PlanUse?
+        /// What Hecate measured of the plan's use this month.
+        public var planMonth: PlanMonth?
 
-        enum CodingKeys: String, CodingKey { case monthUsd, monthCapUsd, totalUsd, byModel, recent, planMonthUsd, billing }
+        enum CodingKeys: String, CodingKey { case monthUsd, monthCapUsd, totalUsd, byModel, recent, planMonthUsd, billing, plan, planMonth }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -60,7 +64,23 @@ public struct Board: Codable, Equatable, Sendable {
             recent = try c.decodeIfPresent([SessionUse].self, forKey: .recent) ?? []
             planMonthUsd = try c.decodeIfPresent(Double.self, forKey: .planMonthUsd) ?? 0
             billing = try c.decodeIfPresent(Billing.self, forKey: .billing)
+            plan = try c.decodeIfPresent(PlanUse.self, forKey: .plan)
+            planMonth = try c.decodeIfPresent(PlanMonth.self, forKey: .planMonth)
         }
+    }
+
+    /// The plan's windows as a percent (0-100); a window that is not known is nil.
+    public struct PlanUse: Codable, Equatable, Sendable {
+        public var fiveHourPct: Double?
+        public var sevenDayPct: Double?
+        public var fiveHourResetsAt: Date?
+        public var sevenDayResetsAt: Date?
+        public var at: Date?
+    }
+
+    public struct PlanMonth: Codable, Equatable, Sendable {
+        public var tokens: Int
+        public var sessions: Int
     }
 
     /// Which credential pays: his Claude plan first ("ready"), the API key while the plan is used up ("limited", until

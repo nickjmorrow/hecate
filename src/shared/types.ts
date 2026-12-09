@@ -378,6 +378,8 @@ export interface BoardQuestion {
   title: string;
   options: string[];
   defaultLabel: string;
+  /** No answer is the usual one (the inbox item's `risky`). */
+  risky: boolean;
   createdAt: string;
   /** Open longer than the hub's stale-after hours. */
   stale: boolean;

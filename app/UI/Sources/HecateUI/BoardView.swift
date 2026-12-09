@@ -19,7 +19,7 @@ public struct BoardView: View {
         }
         .scrollContentBackground(.hidden)
         .overlay {
-            if store.board?.projects.isEmpty ?? false {
+            if store.board.map({ BoardList.count($0.projects) == 0 }) ?? false {
                 EmptyStateA("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
             } else if store.board == nil {
                 LoadingOrError()
@@ -32,10 +32,18 @@ public struct BoardView: View {
 
     /// The drawing's "5 projects"; a board that has gone stale says so, where B1 had its Live pill.
     private var fact: String? {
-        guard let n = store.board?.projects.count else { return nil }
+        guard let n = store.board.map({ BoardList.count($0.projects) }) else { return nil }
         let count = n == 1 ? "1 project" : "\(n) projects"
         return store.live ? count : "\(count) · reconnecting"
     }
+}
+
+/// The projects the Board lists and counts.
+enum BoardList {
+    /// The hub's board lists every project, archived ones too (the sidebar reads that whole list and folds them itself),
+    /// so the Board view leaves archived ones out. Inactive ones stay.
+    static func shown(_ projects: [ProjectRow]) -> [ProjectRow] { projects.filter { $0.shownStatus != .archived } }
+    static func count(_ projects: [ProjectRow]) -> Int { shown(projects).count }
 }
 
 /// Goals, then projects as cards. On iPhone a card pushes its page; on the Mac (`selection` set) it opens the
@@ -46,6 +54,7 @@ struct BoardSections: View {
     var compact = PagePlatform.compact
 
     var body: some View {
+        let projects = BoardList.shown(board.projects)
         PageBodyA(compact: compact) {
             if !board.runner.online {
                 NoteA(title: "The runner is not running", message: "Live sessions show as stuck until it is back.")
@@ -68,15 +77,15 @@ struct BoardSections: View {
                 }
             }
             VStack(alignment: .leading, spacing: 10) {
-                SectionHeadA(title: "Projects", sub: compact ? nil : (board.projects.count == 1 ? "1 project" : "\(board.projects.count) projects"))
+                SectionHeadA(title: "Projects", sub: compact ? nil : (projects.count == 1 ? "1 project" : "\(projects.count) projects"))
                 if compact {
-                    VStack(spacing: 10) { ForEach(board.projects) { card($0) } }
+                    VStack(spacing: 10) { ForEach(projects) { card($0) } }
                 } else {
                     // Two columns, as the drawing's grid; an odd last card leaves its neighbour empty.
                     VStack(spacing: 12) {
-                        ForEach(Array(stride(from: 0, to: board.projects.count, by: 2)), id: \.self) { i in
+                        ForEach(Array(stride(from: 0, to: projects.count, by: 2)), id: \.self) { i in
                             WeightedRow(weights: [1, 1], spacing: 12) {
-                                ForEach(board.projects[i..<min(i + 2, board.projects.count)]) { card($0) }
+                                ForEach(projects[i..<min(i + 2, projects.count)]) { card($0) }
                             }
                         }
                     }

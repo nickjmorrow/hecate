@@ -84,11 +84,11 @@ private func labels(_ options: [Option]) -> [String] { options.map(\.label) }
         #expect(withRisk.risky == true)
     }
 
-    @Test func aPushKeepsTheOrderForARiskyQuestionAndPicksNothingForOneWithoutADefault() throws {
+    @Test func aPushOffersAnOrdinaryQuestionItsOptionsDefaultFirstAndARiskyOneOnlyOpen() throws {
         let ordinary = NotifyActions.plan(for: try make("question", ["Yes", "No"], default: "No", risky: false))
         let risky = NotifyActions.plan(for: try make("question", ["Yes", "No"], default: "No", risky: true))
         #expect(ordinary.labels == ["No", "Yes"])
-        #expect(risky.labels == ordinary.labels)
+        #expect(risky.labels.isEmpty && risky.actions == [NotifyActions.open])
         let approval = NotifyActions.plan(for: try make("approval", ["Allow", "Deny"], default: "Deny", risky: false))
         #expect(approval.actions.map(\.title) == ["Yes", "No", "Open"], "Allow is first, as ever")
     }

@@ -147,6 +147,10 @@ export class HubClient {
   putBilling(b: { plan: string; until: string | null; problem: string | null }) {
     return this.call("PUT", "/v1/runner/billing", b);
   }
+  /** How full the plan's windows are (percentages and reset times, never a credential). */
+  putPlanUsage(u: { fiveHourPct: number | null; sevenDayPct: number | null; fiveHourResetsAt: string | null; sevenDayResetsAt: string | null; at: string }) {
+    return this.call("PUT", "/v1/runner/plan-usage", u);
+  }
   putModels(models: ModelEntry[]) {
     return this.call("PUT", "/v1/runner/models", { models });
   }

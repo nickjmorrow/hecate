@@ -72,11 +72,11 @@ async function hub(push: Partial<Config["push"]>, apnsUrl = "http://127.0.0.1:1"
   };
 }
 
-const ask = (h: Awaited<ReturnType<typeof hub>>, kind: "question" | "approval") =>
+const ask = (h: Awaited<ReturnType<typeof hub>>, kind: "question" | "approval", risky = false) =>
   h.runner("POST", "/v1/inbox", {
     projectId: "kiln",
     kind,
-    ...(kind === "approval" ? { command: "rm -rf build" } : {}),
+    ...(kind === "approval" ? { command: risky ? "rm -rf build" : "npm test", callTool: "Bash" } : {}),
     title: kind === "approval" ? "Run rm on the old build?" : "Use the system setting as default?",
     options: kind === "approval" ? [{ label: "Allow", text: "" }, { label: "Deny", text: "" }] : [{ label: "Yes", text: "" }, { label: "No", text: "" }],
     defaultLabel: kind === "approval" ? "Deny" : "Yes",
@@ -183,6 +183,23 @@ test("the provider token is ES256 with the key id and team id, and verifies agai
   const sig = Buffer.from(s, "base64url");
   assert.equal(sig.length, 64, "raw r||s, not DER");
   assert.ok(verify("sha256", Buffer.from(`${h}.${c}`), { key: publicKey, dsaEncoding: "ieee-p1363" }, sig));
+});
+
+test("a risky approval or question goes out in the risky category, never the approval one with its Yes", async () => {
+  const apns = await fakeApns();
+  const h = await hub({}, apns.url);
+  try {
+    await h.app("POST", "/v1/devices/push", { token: TOKEN, platform: "ios", env: "sandbox" });
+    await ask(h, "approval", true);
+    await until(() => apns.calls.length === 1);
+    assert.equal(apns.calls[0].body.aps.category, "hecate.risky");
+  } finally {
+    await h.stop();
+    await apns.close();
+  }
+  const item: any = { id: "i1", projectId: "atlas", kind: "question", title: "Which?", risky: true };
+  assert.equal(payloadFor(item, "Atlas").aps.category, "hecate.risky");
+  assert.equal(payloadFor({ ...item, risky: false }, "Atlas").aps.category, "hecate.question");
 });
 
 test("the alert's shape for an approval and for a question", () => {

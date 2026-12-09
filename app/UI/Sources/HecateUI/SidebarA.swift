@@ -238,7 +238,7 @@
         /// usage against the cap with a thin bar (opens Costs). While the hub can't be reached, a line says so above it.
         private var foot: some View {
             let spend = store.board?.spend
-            let summary = spend.map { "\(Money.usd($0.monthUsd)) of \(Money.usd($0.monthCapUsd)) this month" }
+            let summary = spend.map { UsageFooter.lines($0).joined(separator: ", ") }.flatMap { $0.isEmpty ? nil : $0 }
             return VStack(alignment: .leading, spacing: 0) {
                 if !store.live {
                     HStack(spacing: 8) {
@@ -266,22 +266,23 @@
                 .padding(.bottom, 8)
                 Button { pick = .tab(.costs) } label: {
                     VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text("Monthly usage").font(LookA.text(10)).foregroundStyle(pick == .tab(.costs) ? LookA.ink : LookA.costs)
-                            Spacer()
-                            if let spend {
-                                Text("\(Money.usd(spend.monthUsd)) / \(Money.usd(spend.monthCapUsd))").font(LookA.text(10)).monospacedDigit().foregroundStyle(LookA.secondary)
-                            }
-                        }
+                        Text("Usage").font(LookA.text(10)).foregroundStyle(pick == .tab(.costs) ? LookA.ink : LookA.costs)
                         if let spend {
-                            GeometryReader { g in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(LookA.inputBorder)
-                                    Capsule().fill(LookA.done)
-                                        .frame(width: g.size.width * min(1, spend.monthCapUsd > 0 ? spend.monthUsd / spend.monthCapUsd : 0))
-                                }
+                            // The plan's windows (else what was measured this month), and the API key's dollars only if it paid.
+                            ForEach(UsageFooter.lines(spend), id: \.self) { line in
+                                Text(line).font(LookA.text(10)).monospacedDigit().foregroundStyle(LookA.secondary)
                             }
-                            .frame(height: 3)
+                            // The bar shows the API key's cap while it has paid; else the plan's 5-hour window.
+                            let fill = spend.monthUsd > 0 ? (spend.monthCapUsd > 0 ? spend.monthUsd / spend.monthCapUsd : 0) : (spend.plan?.fiveHourPct.map { $0 / 100 })
+                            if let fill {
+                                GeometryReader { g in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(LookA.inputBorder)
+                                        Capsule().fill(LookA.done).frame(width: g.size.width * min(1, max(0, fill)))
+                                    }
+                                }
+                                .frame(height: 3)
+                            }
                             // While the plan is used up, the sidebar says the API key is paying.
                             if spend.billing?.plan == "limited" {
                                 Text("Plan limit: the API key pays\(spend.billing?.until.map { " until \($0.formatted(date: .omitted, time: .shortened))" } ?? "")")
@@ -296,7 +297,7 @@
                 .buttonStyle(.plain)
                 .overlay(alignment: .top) { Rectangle().fill(LookA.rule).frame(height: 1) }
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(summary.map { "Monthly usage: \($0)" } ?? "Monthly usage")
+                .accessibilityLabel(summary.map { "Usage: \($0)" } ?? "Usage")
                 .accessibilityAddTraits(.isButton)
             }
             .padding(.top, 4)

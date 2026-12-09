@@ -21,6 +21,8 @@ export interface PushOptions {
 /** The category an alert asks the app to show: approvals carry Yes / No / Open; a question's options vary, so it carries Open only. */
 export const APPROVAL_CATEGORY = "hecate.approval";
 export const QUESTION_CATEGORY = "hecate.question";
+/** A risky approval or question: Deny and Open at most, never an Allow or a Yes, so a lock-screen tap can't grant it. */
+export const RISKY_CATEGORY = "hecate.risky";
 
 const b64 = (x: Buffer | string) => Buffer.from(x).toString("base64url");
 const JWT_MS = 50 * 60_000;
@@ -44,7 +46,7 @@ export function payloadFor(item: InboxItem, projectName: string | null) {
   return {
     aps: {
       alert: { title: "Hecate", body: item.kind === "approval" ? `Approval needed in ${who}` : `Question in ${who}` },
-      category: item.kind === "approval" ? APPROVAL_CATEGORY : QUESTION_CATEGORY,
+      category: item.risky ? RISKY_CATEGORY : item.kind === "approval" ? APPROVAL_CATEGORY : QUESTION_CATEGORY,
       "thread-id": item.projectId,
     },
     inboxId: item.id,

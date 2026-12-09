@@ -47,7 +47,9 @@
         #expect(s.workDetail == "2 active")
         #expect(s.boardDetail == "5 projects")
         #expect(s.costsDetail == "$4.12")
-        #expect(s.header == "$4.12 / $25")
+        #expect(s.header == nil, "no usage line until the hub has given one")
+        #expect(PhoneMoreSummary(active: 2, projects: 5, monthUsd: 0, capUsd: 25).costsDetail == nil, "no dollar figure while nothing was paid by the API key")
+        #expect(PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25, usage: "Plan · 5h 23%").header == "Plan · 5h 23%")
         #expect(PhoneMoreSummary(active: nil, projects: 1, monthUsd: nil, capUsd: nil).boardDetail == "1 project")
         #expect(PhoneMoreSummary(active: nil, projects: nil, monthUsd: nil, capUsd: nil).header == nil)
     }

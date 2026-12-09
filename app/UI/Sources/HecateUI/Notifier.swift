@@ -12,6 +12,8 @@ enum NotifyActions {
     /// The category pushes from the hub name: approvals carry Yes / No / Open, a question's options vary so it carries Open only.
     static let approvalCategory = "hecate.approval"
     static let questionCategory = "hecate.question"
+    /// A risky item: Deny and Open at most, never Allow, Yes or an option.
+    static let riskyCategory = "hecate.risky"
     static let openID = "open"
     static let yesID = "yes"
     static let noID = "no"
@@ -46,6 +48,11 @@ enum NotifyActions {
     }
 
     static func plan(for item: InboxItem) -> Plan {
+        // A risky item can't be allowed or answered from a notification: Deny (an approval) and Open only.
+        if item.isRisky {
+            let deny = item.kind == .approval ? [Action(id: noID, title: "Deny", foreground: false)] : []
+            return Plan(category: riskyCategory, actions: deny + [open], labels: [])
+        }
         if item.kind == .approval {
             return Plan(category: approvalCategory, actions: [
                 Action(id: yesID, title: "Yes", foreground: false), Action(id: noID, title: "No", foreground: false), open,
@@ -80,6 +87,7 @@ enum NotifyActions {
         [
             category(Plan(category: approvalCategory, actions: [Action(id: yesID, title: "Yes", foreground: false), Action(id: noID, title: "No", foreground: false), open], labels: [])),
             category(Plan(category: questionCategory, actions: [open], labels: [])),
+            category(Plan(category: riskyCategory, actions: [Action(id: noID, title: "Deny", foreground: false), open], labels: [])),
         ]
     }
 
@@ -194,7 +202,7 @@ enum NotifyActions {
         let center = UNUserNotificationCenter.current()
             let (title, body) = Self.words(item, project: projectName)
             let plan = NotifyActions.plan(for: item)
-            if plan.category != NotifyActions.approvalCategory, plan.category != NotifyActions.questionCategory, made[plan.category] == nil {
+            if plan.category != NotifyActions.approvalCategory, plan.category != NotifyActions.questionCategory, plan.category != NotifyActions.riskyCategory, made[plan.category] == nil {
                 // Only the oldest layouts go, so recent notifications keep their buttons.
                 while madeOrder.count >= 30 { made[madeOrder.removeFirst()] = nil }
                 made[plan.category] = NotifyActions.category(plan)

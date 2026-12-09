@@ -41,6 +41,8 @@ export interface BillingOptions {
   now?: () => number;
   /** Told whenever what the app shows changes. */
   onState?: (s: BillingState) => void;
+  /** Told when the plan's usage windows (5-hour, 7-day) change, as plan-paid sessions show them. */
+  onUsage?: (u: PlanUsage) => void;
   log?: (s: string) => void;
 }
 
@@ -52,9 +54,12 @@ export class Billing {
   private key: string | null;
   private keyStamp = "";
   private refusedStamp = "";
+  /** The plan's usage windows, from plan-paid sessions' messages and usage request. */
+  readonly usage: PlanUsageWatch;
 
   constructor(o: BillingOptions) {
     this.o = o;
+    this.usage = new PlanUsageWatch({ onUsage: (u) => o.onUsage?.(u), now: o.now, log: o.log });
     this.key = o.apiKey;
     this.refreshKey(true);
   }
@@ -183,13 +188,120 @@ export class Billing {
 
   /** The plan reported its limit: the API key pays until it resets. */
   planLimited(resetsAt: number | null) {
+    // A reset time beyond 60 days (or one a Date can't hold) is not believed: the usual hour's wait instead.
     const until =
-      resetsAt && resetsAt > this.now() ? resetsAt : this.now() + PLAN_RETRY_MS;
+      resetsAt && resetsAt > this.now() && resetsAt <= this.now() + RESET_AHEAD_MS ? resetsAt : this.now() + PLAN_RETRY_MS;
     this.blockedUntil = Math.max(this.blockedUntil, until);
     this.o.log?.(
       `the Claude plan reported its limit; the API key pays until ${new Date(this.blockedUntil).toISOString()}`,
     );
     this.report();
+  }
+}
+
+/** How full his Claude plan's windows are, as Claude Code reported them (percent 0-100, ISO reset times), and when. */
+export interface PlanUsage {
+  fiveHourPct: number | null;
+  sevenDayPct: number | null;
+  fiveHourResetsAt: string | null;
+  sevenDayResetsAt: string | null;
+  at: string;
+}
+
+const pct = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v * 10) / 10)) : null);
+/** How far back and ahead a reset time may lie (from now) to be believed. */
+export const RESET_PAST_MS = 86_400_000;
+export const RESET_AHEAD_MS = 60 * 86_400_000;
+/** A time in ms as ISO text, or null when it is not a number or lies outside now minus a day to now plus 60 days (never throws). */
+export const isoOf = (ms: unknown, now: number): string | null =>
+  typeof ms === "number" && Number.isFinite(ms) && ms >= now - RESET_PAST_MS && ms <= now + RESET_AHEAD_MS ? new Date(ms).toISOString() : null;
+
+/**
+ * Pure: the plan windows in a `rate_limit_event` message (only five_hour and seven_day carry a utilization), merged
+ * over `prev`; null when the message holds none. The event's utilization is a fraction (0.41 is 41 percent) as far as
+ * the SDK's types say: inferred, not checked against a live reply, so a value above 1 is taken as already a percent.
+ */
+export function planUsageFromEvent(x: any, prev: PlanUsage | null, now: number): PlanUsage | null {
+  if (x?.type !== "rate_limit_event") return null;
+  const i = x.rate_limit_info;
+  const kind = i?.rateLimitType;
+  if ((kind !== "five_hour" && kind !== "seven_day") || typeof i.utilization !== "number" || !Number.isFinite(i.utilization)) return null;
+  const value = pct(i.utilization <= 1 ? i.utilization * 100 : i.utilization);
+  const resets = isoOf(typeof i.resetsAt === "number" ? i.resetsAt * 1000 : null, now);
+  const base: PlanUsage = prev ?? { fiveHourPct: null, sevenDayPct: null, fiveHourResetsAt: null, sevenDayResetsAt: null, at: new Date(now).toISOString() };
+  return kind === "five_hour"
+    ? { ...base, fiveHourPct: value, fiveHourResetsAt: resets ?? base.fiveHourResetsAt, at: new Date(now).toISOString() }
+    : { ...base, sevenDayPct: value, sevenDayResetsAt: resets ?? base.sevenDayResetsAt, at: new Date(now).toISOString() };
+}
+
+/**
+ * Pure: the answer of the SDK's structured usage request (experimental) as plan usage, or null when plan limits do
+ * not apply (an API key: rate_limits_available is false) or it holds neither window.
+ */
+export function planUsageFromUsage(r: any, now: number): PlanUsage | null {
+  if (!r || r.rate_limits_available !== true || !r.rate_limits || typeof r.rate_limits !== "object") return null;
+  const w = (k: string) => {
+    const v = r.rate_limits[k];
+    return v && typeof v === "object" ? { pct: pct(v.utilization_precise ?? v.utilization), resets: isoOf(typeof v.resets_at === "string" ? Date.parse(v.resets_at) : null, now) } : { pct: null, resets: null };
+  };
+  const five = w("five_hour");
+  const seven = w("seven_day");
+  if (five.pct === null && seven.pct === null) return null;
+  return { fiveHourPct: five.pct, sevenDayPct: seven.pct, fiveHourResetsAt: five.resets, sevenDayResetsAt: seven.resets, at: new Date(now).toISOString() };
+}
+
+/** The least time between two asks of the structured usage request. */
+export const USAGE_ASK_MS = 60_000;
+
+/**
+ * Keeps the latest plan usage Claude Code has shown the runner and tells `onUsage` when it changes. It reads only
+ * what the SDK hands the runner (messages, and the usage request on a session's own query); no credential file.
+ */
+export class PlanUsageWatch {
+  private latest: PlanUsage | null = null;
+  private lastAsk = 0;
+  private lastSent = "";
+  private o: { onUsage: (u: PlanUsage) => void; now?: () => number; log?: (s: string) => void };
+  constructor(o: { onUsage: (u: PlanUsage) => void; now?: () => number; log?: (s: string) => void }) {
+    this.o = o;
+  }
+
+  private now() {
+    return (this.o.now ?? Date.now)();
+  }
+
+  private publish(u: PlanUsage | null) {
+    if (!u) return;
+    this.latest = u;
+    const key = JSON.stringify({ ...u, at: "" });
+    if (key === this.lastSent) return;
+    this.lastSent = key;
+    this.o.onUsage(u);
+  }
+
+  /** A message from a plan-paid session. */
+  message(x: unknown) {
+    // Whatever an event holds, it must never fail the session that carries it.
+    try {
+      this.publish(planUsageFromEvent(x, this.latest, this.now()));
+    } catch (e) {
+      this.o.log?.(`a plan usage event was ignored: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /**
+   * Asks the session's query for the structured usage, at most once a minute. A SDK without the (experimental) call,
+   * or one that fails, leaves the rate_limit_event values as the only source.
+   */
+  async ask(q: { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?: (o?: { skipBehaviors?: boolean }) => Promise<unknown> }) {
+    const call = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+    if (typeof call !== "function" || this.now() - this.lastAsk < USAGE_ASK_MS) return;
+    this.lastAsk = this.now();
+    try {
+      this.publish(planUsageFromUsage(await call.call(q, { skipBehaviors: true }), this.now()));
+    } catch (e) {
+      this.o.log?.(`the plan usage request failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 }
 

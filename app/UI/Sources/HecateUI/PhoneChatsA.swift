@@ -220,10 +220,11 @@ extension HubStore {
                     .foregroundStyle(PhoneLook.ink)
                     .accessibilityElement(children: .combine)
                     Spacer(minLength: 10)
-                    if let spend = store.board?.spend {
-                        Text(PhoneChatLine.spend(month: spend.monthUsd, cap: spend.monthCapUsd))
+                    if let line = store.board.flatMap({ UsageFooter.headline($0.spend) }) {
+                        Text(line)
                             .lookARole(.caption).monospacedDigit().foregroundStyle(PhoneLook.header)
-                            .accessibilityLabel("\(Money.usd(spend.monthUsd)) of \(Money.usd(spend.monthCapUsd)) this month")
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .accessibilityLabel("Usage: \(line)")
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)

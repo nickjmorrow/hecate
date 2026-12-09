@@ -120,6 +120,8 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
     log,
     // What the app shows: which credential pays now, and until when the plan is used up.
     onState: (b) => void hub.putBilling(b).catch(() => {}),
+    // How full the plan's 5-hour and 7-day windows are, for the app's usage line.
+    onUsage: (u) => void hub.putPlanUsage(u).catch(() => {}),
   });
   const classifiers = o.classifiers ?? [RULES, haikuClassifier({ billing, cwd: modelsDir() })];
   const settings: RunnerSettings = {
