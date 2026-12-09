@@ -73,7 +73,7 @@
             // pill already says the word when it follows the task, so then the subtitle gives the rest.
             let working = p.state == .working || p.state == .checking
             let rest = [working ? p.stateAt.map { Self.elapsed($0) } : nil, working ? Money.usd(p.costUsd) : nil].compactMap { $0 }
-            let extra = [.stuck, .stopped].contains(p.state) ? p.state.label.lowercased() : nil
+            let extra = [.stuck, .stopped, .capped].contains(p.state) ? p.state.label.lowercased() : nil
             let subtitle = ([extra] + rest).compactMap { $0 }.joined(separator: " · ")
             return HeaderA(title: p.name, subtitle: subtitle.isEmpty ? nil : subtitle, live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p))) {
                 HStack(spacing: 14) {

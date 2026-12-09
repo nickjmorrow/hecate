@@ -103,6 +103,11 @@ export interface Config {
   push: PushConfig;
   /** What workers get beyond the default. */
   worker: WorkerConfig;
+  /**
+   * Reasoning effort per role, as Claude Code's `effort` option takes it ("low", "medium", "high", "xhigh", "max"), or
+   * null for the model's own default. A model without effort levels ignores it (Claude Code lowers it silently).
+   */
+  effort: EffortConfig;
   /** The agent-setup review (off until `harness.tendUrl` is set in config.json). */
   harness: HarnessConfig;
   /**
@@ -132,6 +137,21 @@ export interface WorkerConfig {
 }
 
 export const WORKER_DEFAULTS: WorkerConfig = { configAllow: [] };
+
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+export interface EffortConfig {
+  worker: EffortLevel | null;
+  verifier: EffortLevel | null;
+  orchestrator: EffortLevel | null;
+}
+
+/**
+ * Worker: high, for long multi-step changes where thinking pays, inside its 60 minutes. Verifier: high, the last
+ * judgement before his folder, read-only and short. Orchestrator: medium, for short routing turns under a $0.50 cap
+ * (work that needs planning is put on Opus by Automatic anyway).
+ */
+export const EFFORT_DEFAULTS: EffortConfig = { worker: "high", verifier: "high", orchestrator: "medium" };
 
 export const DEFAULTS: Config = {
   port: 8803,
@@ -168,6 +188,7 @@ export const DEFAULTS: Config = {
   ownerSetup: false,
   push: PUSH_DEFAULTS,
   worker: WORKER_DEFAULTS,
+  effort: EFFORT_DEFAULTS,
   harness: HARNESS_DEFAULTS,
   chatsPerProject: 5,
   askChats: 3,
@@ -217,8 +238,17 @@ export function loadConfig(): Config {
     const unknown = Object.keys(g).filter((k) => !(k in WORKER_DEFAULTS));
     if (unknown.length) throw new Error(`${file}: worker has no setting "${unknown[0]}" (known: ${Object.keys(WORKER_DEFAULTS).join(", ")})`);
   }
-  const config = { ...DEFAULTS, ...given, push: { ...PUSH_DEFAULTS, ...(given.push ?? {}) }, worker: { ...WORKER_DEFAULTS, ...(given.worker ?? {}) } };
+  if ("effort" in given) {
+    const g = given.effort;
+    if (typeof g !== "object" || g === null || Array.isArray(g)) throw new Error(`${file}: effort must be an object like { "worker": "high", "verifier": "high", "orchestrator": "medium" }`);
+    const unknown = Object.keys(g).filter((k) => !(k in EFFORT_DEFAULTS));
+    if (unknown.length) throw new Error(`${file}: effort has no setting "${unknown[0]}" (known: ${Object.keys(EFFORT_DEFAULTS).join(", ")})`);
+  }
+  const config = { ...DEFAULTS, ...given, push: { ...PUSH_DEFAULTS, ...(given.push ?? {}) }, worker: { ...WORKER_DEFAULTS, ...(given.worker ?? {}) }, effort: { ...EFFORT_DEFAULTS, ...(given.effort ?? {}) } };
   config.worker = { configAllow: validateConfigAllow(config.worker.configAllow, `${file}: worker.configAllow`) };
+  for (const [role, level] of Object.entries(config.effort)) {
+    if (level !== null && !(EFFORT_LEVELS as readonly unknown[]).includes(level)) throw new Error(`${file}: effort.${role} must be null or one of ${EFFORT_LEVELS.join(", ")}`);
+  }
   if ("harness" in given) {
     const g = given.harness;
     if (typeof g !== "object" || g === null || Array.isArray(g)) throw new Error(`${file}: harness must be an object like { "tendUrl": "http://…" }`);

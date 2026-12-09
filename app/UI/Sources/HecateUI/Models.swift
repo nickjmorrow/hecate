@@ -16,6 +16,8 @@ public struct Board: Codable, Equatable, Sendable {
     public var chats: [ChatAgent]?
     /// Whether the orchestrator is in a turn now (missing from an older hub).
     public var orchestrator: OrchestratorRun?
+    /// Problems agents reported in the last day, newest first: information only (missing from an older hub).
+    public var problems: [BoardProblem]?
 
     public struct OrchestratorRun: Codable, Equatable, Sendable {
         public var running: Bool
@@ -100,7 +102,8 @@ public struct Board: Codable, Equatable, Sendable {
 }
 
 public enum ProjectState: String, Codable, Sendable, CaseIterable {
-    case idle, queued, working, waiting, checking, done, failed, paused, stuck, stopped
+    /// capped: its last task was stopped at one of its limits (turns, work time, silence), not failed.
+    case idle, queued, working, waiting, checking, done, failed, paused, stuck, stopped, capped
 }
 
 public struct Verdict: Codable, Equatable, Sendable {
@@ -115,6 +118,10 @@ public struct ProjectRow: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     /// An SF Symbol name he picked for it in the sidebar; nil until he does (missing from an older hub).
     public var icon: String?
+    /// Whether the hub found an app icon in its folder (GET /v1/projects/:id/icon.png), and that file's modification time in ms
+    /// (missing from an older hub).
+    public var appIcon: Bool?
+    public var appIconAt: Double?
     /// How full its Main chat's context window is (nil until the runner reports it).
     public var context: ChatContext?
     /// Its other chats that are not over, each an agent with its own state (missing from an older hub).
@@ -176,7 +183,7 @@ public enum ProjectStatus: String, Codable, Sendable, CaseIterable, Identifiable
     public static func from(_ state: ProjectState) -> ProjectStatus {
         switch state {
         case .queued, .working, .stuck: .working
-        case .waiting, .failed: .waiting
+        case .waiting, .failed, .capped: .waiting
         case .checking: .checking
         case .done, .idle: .done
         case .paused, .stopped: .paused

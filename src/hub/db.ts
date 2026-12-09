@@ -1788,7 +1788,7 @@ export class Store {
     const data = JSON.parse(String(last.data));
     const result = this.latestResult(String(last.id));
     const outcome =
-      last.kind === "task_done" ? `done: ${data.summary ?? ""}` : last.kind === "task_stopped" ? "stopped by the owner" : last.kind === "budget_blocked" ? `stopped at a spend cap: ${data.reason ?? ""}` : `failed: ${data.reason ?? ""}`;
+      last.kind === "task_done" ? `done: ${data.summary ?? ""}` : last.kind === "task_stopped" ? "stopped by the owner" : last.kind === "budget_blocked" ? `stopped at a spend cap: ${data.reason ?? ""}` : last.kind === "task_capped" ? `stopped at a limit: ${data.reason ?? ""}` : `failed: ${data.reason ?? ""}`;
     // One line per fact: an agent's text can't start a line of its own in the note.
     const flat = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
     const name = (f: string) => (flat(f).length > 120 ? flat(f).slice(0, 119) + "…" : flat(f));
@@ -1930,6 +1930,11 @@ export class Store {
         ? `SELECT * FROM inbox ${skip ? "WHERE " + skip : ""} ORDER BY created_at DESC LIMIT ?`
         : `SELECT * FROM inbox WHERE status = '${status}' ${skip ? "AND " + skip : ""} ORDER BY created_at ${status === "open" ? "ASC" : "DESC"} LIMIT ?`;
     return (this.db.prepare(sql).all(limit) as Row[]).map(toItem);
+  }
+
+  /** A task's own answered items, newest first (the record a worker is given after a compaction). */
+  answeredForTask(taskId: string, limit = 20): InboxItem[] {
+    return (this.db.prepare("SELECT * FROM inbox WHERE task_id = ? AND status = 'answered' ORDER BY answered_at DESC, created_at DESC LIMIT ?").all(taskId, limit) as Row[]).map(toItem);
   }
 
   /** Hides an open question from his devices until `until` (an ISO time); null brings it back now. */

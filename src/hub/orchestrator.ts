@@ -297,23 +297,23 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     compactions: Number(get("compactions") ?? 0),
   }));
   /**
-   * What the runner did to its memory. compacted: one more compaction since the last fresh start. reoriented: what the re-orient step
-   * found the summary had dropped. restarted: the session is let go and the next wake-up starts from the note.
+   * What the runner did to its memory. compacted: one more compaction since the last fresh start; the record was given
+   * back to it straight after (as data), with what the summary had dropped. restarted: the session is let go and the
+   * next wake-up starts from the note.
    */
   route("POST", "/v1/orchestrator/memory", ["runner"], (_r, b) => {
     const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
     if (b.event === "compacted") {
+      const dropped = b.dropped === undefined ? [] : Array.isArray(b.dropped) ? b.dropped.filter((x: unknown) => typeof x === "string").slice(0, 50) : fail(400, "dropped must be a list");
       set("compactions", String(Number(get("compactions") ?? 0) + 1));
-      step("Summarised its conversation", text(b.detail, 400) || null);
-    } else if (b.event === "reoriented") {
-      const dropped = Array.isArray(b.dropped) ? b.dropped.filter((x: unknown) => typeof x === "string").slice(0, 50) : fail(400, "dropped must be a list");
-      step(dropped.length ? `Re-read the record: the summary had dropped ${dropped.length}` : "Re-read the record: nothing was dropped", text(b.detail, 1500) || null);
+      const detail = [text(b.detail, 400), dropped.length ? `The summary had dropped: ${dropped.join("; ")}` : ""].filter(Boolean).join("\n").slice(0, 1500);
+      step(dropped.length ? `Summarised its conversation and gave it the record (the summary had dropped ${dropped.length})` : "Summarised its conversation and gave it the record", detail || null);
     } else if (b.event === "restarted") {
       const note = text(b.handoff, 20_000) || fail(400, "handoff is required");
       set("handoff", note);
       set("compactions", "0");
       step("Started afresh from a handoff note", note.slice(0, 1500));
-    } else fail(400, "event must be compacted, reoriented or restarted");
+    } else fail(400, "event must be compacted or restarted");
     return { ok: true };
   });
   route("POST", "/v1/orchestrator/turn", ["runner"], (_r, b) => {

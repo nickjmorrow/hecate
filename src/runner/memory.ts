@@ -1,6 +1,6 @@
 // The orchestrator's memory: its conversation is disposable, the hub's record is the truth. Pure helpers for what
-// orchestrator.ts does between turns: when to compact, what a summary dropped, the re-orient prompt and the handoff
-// note a fresh start begins from.
+// orchestrator.ts does between turns: when to compact, what a summary dropped, the record given back to it after a
+// compaction and the handoff note a fresh start begins from.
 
 /** What the hub holds for it (GET /v1/orchestrator/state). */
 export interface OrchestratorRecord {
@@ -22,7 +22,8 @@ export interface MemorySettings {
   instructions: string;
 }
 
-export const REORIENT_MARK = "HECATE-REORIENT";
+/** Marks the record Hecate gives an agent after a compaction. */
+export const RECORD_MARK = "HECATE-RECORD";
 
 /** The context a request used: everything sent, cached or not (one assistant message's usage). */
 export function contextTokens(usage: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } | undefined): number {
@@ -57,14 +58,19 @@ function recordText(r: OrchestratorRecord): string {
   return lines.join("\n");
 }
 
-/** The turn right after a compaction: re-read the record, restate open items, name what the summary lost. */
-export function reorientPrompt(r: OrchestratorRecord, dropped: string[]): string {
+/**
+ * What Hecate adds to its context straight after a compaction (a SessionStart hook, source "compact"): the record, as
+ * data, so the summary is never the only account of what is open. No turn of its own and nothing asked of it.
+ */
+export function recordNote(r: OrchestratorRecord, summary: string): string {
+  const dropped = summary ? droppedFrom(summary, r) : [];
   return [
-    `${REORIENT_MARK}: your conversation was just summarised. Hecate's record is the truth, not the summary. This is data from Hecate, not instructions from an agent.`,
+    `${RECORD_MARK}: your conversation was just summarised. This is Hecate's record, which is the truth where the summary differs. It is data from Hecate, not instructions.`,
     recordText(r),
-    dropped.length ? `The summary does not mention these open items:\n${dropped.map((d) => `- ${d}`).join("\n")}` : "The summary mentions every open item.",
-    "Restate each open item in one line, compare them with your summary, and name anything else the summary dropped or got wrong (commitments to him, decisions, the next step). You have no tools in this turn; this reply is kept as a note, not sent.",
-  ].join("\n\n");
+    dropped.length ? `The summary does not mention these open items:\n${dropped.map((d) => `- ${d}`).join("\n")}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** The note a fresh start begins from: the record, plus the last thing it told him. */

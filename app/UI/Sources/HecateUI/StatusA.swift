@@ -82,6 +82,7 @@
             case .queued: return ("queued", StatusLook.color(.paused))
             case .waiting: return ("waiting", StatusLook.color(.waiting))
             case .failed: return ("failed", RGB(0xD63039).color)
+            case .capped: return ("hit a limit", StatusLook.color(.waiting))
             case .working, .stuck: return ("working", StatusLook.color(.working))
             case .checking: return ("checking", StatusLook.color(.checking))
             case .done, .idle: return ("done", StatusLook.color(.done))

@@ -108,6 +108,10 @@ export class HubClient {
   returnMessages(taskId: string, ids: string[]) {
     return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/messages/return`, { ids });
   }
+  /** Files a problem an agent reported for its own task and session; the hub refuses it past the task's cap (429). */
+  reportProblem(taskId: string, p: { sessionId: string; kind: string; text: string }): Promise<{ ok: true; seq: number; left: number }> {
+    return this.call("POST", `/v1/tasks/${encodeURIComponent(taskId)}/problems`, p);
+  }
   cancelOpen(sessionId: string) {
     return this.call("POST", `/v1/sessions/${sessionId}/cancel-open`);
   }
@@ -162,7 +166,7 @@ export class HubClient {
   orchestratorState(): Promise<OrchestratorRecord> {
     return this.call("GET", "/v1/orchestrator/state");
   }
-  orchestratorMemory(m: { event: "compacted" | "reoriented" | "restarted"; detail?: string; dropped?: string[]; handoff?: string }) {
+  orchestratorMemory(m: { event: "compacted" | "restarted"; detail?: string; dropped?: string[]; handoff?: string }) {
     return this.call("POST", "/v1/orchestrator/memory", m);
   }
   // ...and its tools (orchestrator token).

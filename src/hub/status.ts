@@ -131,6 +131,8 @@ export function ruleFor(state: ProjectState): { status: Status; rule: string } |
       return { status: "paused", rule: "you stopped its last task" };
     case "paused":
       return { status: "paused", rule: "a spend cap stopped its task" };
+    case "capped":
+      return { status: "waiting", rule: "its last task hit a limit: retry it or leave it" };
     default:
       return null;
   }

@@ -63,7 +63,7 @@ enum RL {
         case "passed": done
         case "failed": failed
         case "running": working
-        case "waiting", "stuck": waiting
+        case "waiting", "stuck", "capped": waiting
         default: muted
         }
     }
