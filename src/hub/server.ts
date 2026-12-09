@@ -6,7 +6,7 @@
 import { AUTO, checkChoice, type ModelEntry } from "../shared/models.ts";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { Store, HttpError } from "./db.ts";
+import { Store, HttpError, folderKey } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
 import { expand, roleFor, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
@@ -267,14 +267,14 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     } else return fail(400, "give folders (a list of folder names) or active (days, 1 to 365)");
     const added: { id: string; name: string }[] = [];
     const skipped: { name: string; why: string }[] = [];
-    const taken = new Set(store.projects().map((p) => p.path));
+    const taken = new Set(store.projects().map((p) => folderKey(p.path)));
     for (const name of names) {
       const path = resolve(root, name);
       const why =
         name.startsWith(".") || basename(name) !== name ? "not a folder name"
         : !existsSync(path) || !lstatSync(path).isDirectory() ? "no such folder (or a link)"
         : resolve(realpathSync(path), "..") !== realpathSync(root) ? "outside the projects folder"
-        : taken.has(path) ? "already a project"
+        : taken.has(folderKey(path)) ? "already a project"
         : !idFor(name) || store.project(idFor(name)) ? "its id is taken"
         : null;
       if (why) {
@@ -282,7 +282,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
         continue;
       }
       store.upsertProject({ id: idFor(name), name, path, checkCommand: detectCheck(path) });
-      taken.add(path);
+      taken.add(folderKey(path));
       added.push({ id: idFor(name), name });
     }
     return { added, skipped };

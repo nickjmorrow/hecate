@@ -6,8 +6,8 @@ import type { UpdateNote } from "./updates.ts";
 import { DEFAULTS, type ChatLimits } from "./config.ts";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, existsSync, linkSync, lstatSync, openSync, readdirSync, renameSync, unlinkSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { chmodSync, closeSync, existsSync, linkSync, lstatSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   CHAT_ENDS,
   CHAT_KINDS,
@@ -69,6 +69,8 @@ const LANDING_COLUMNS: [string, string][] = [
   ["head_commit", "TEXT"],
   ["land_ok", "TEXT"],
   ["land_claim", "TEXT"],
+  // When the live claim was handed out: a claim older than its lease (LAND_LEASE_MS in ship.ts) is stale and cleared.
+  ["land_claim_at", "TEXT"],
   // 1 when the setting was "auto" as this claim was handed out: the files a landing may name as landed automatically.
   ["land_auto", "INTEGER NOT NULL DEFAULT 0"],
 ];
@@ -194,6 +196,18 @@ CREATE TABLE IF NOT EXISTS landings (
   auto_checked INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS landings_one_per_chat ON landings(chat_id);
+
+-- A landing that was journaled and then stopped without a verified put-back (its files may be in his folder): the files it
+-- landed on his setting, kept as unseen until he sees them in Ship (or the chat's landing is recorded).
+CREATE TABLE IF NOT EXISTS landing_stops (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  chat_id TEXT NOT NULL,
+  merge_commit TEXT NOT NULL,
+  auto_landed TEXT NOT NULL CHECK (json_valid(auto_landed)),
+  stopped_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS landing_stops_one_per_chat ON landing_stops(chat_id);
 
 -- Every commit Hecate made on a build chat's branch (from its own fresh index, with parents it chose). A landing
 -- brings in only a chain of these: a commit the agent made itself never reaches his folder.
@@ -625,6 +639,17 @@ function removeDeadTemps(copy: string): void {
   }
 }
 
+/** A folder's identity: its real path where it exists (links and the file system's own spelling resolved), else the resolved path, in Unicode NFC. */
+export function folderKey(path: string): string {
+  let p = resolve(path);
+  try {
+    p = realpathSync.native(p);
+  } catch {
+    // not there yet: the path as given
+  }
+  return p.normalize("NFC");
+}
+
 export class Store {
   readonly db: DatabaseSync;
   /** Called (not awaited) with each inbox item as it opens; phone push listens here. */
@@ -640,6 +665,18 @@ export class Store {
     this.migrate();
     this.db.exec(SCHEMA);
     this.migrateChats();
+    // Nothing is changed or deleted: two projects on one folder (made before this was refused) are only reported.
+    for (const g of this.duplicateFolders()) console.error(`db: projects ${g.join(", ")} share one folder; a landing and a ship of one would not wait for the other's`);
+  }
+
+  /** Groups of project ids whose folders are the same folder (real path, Unicode-normalised). */
+  duplicateFolders(): string[][] {
+    const by = new Map<string, string[]>();
+    for (const p of this.db.prepare("SELECT id, path FROM projects ORDER BY rowid").all() as { id: string; path: string }[]) {
+      const k = folderKey(p.path);
+      by.set(k, [...(by.get(k) ?? []), p.id]);
+    }
+    return [...by.values()].filter((g) => g.length > 1);
   }
 
   /**
@@ -977,6 +1014,12 @@ export class Store {
   // Projects and goals
 
   upsertProject(p: { id: string; name: string; path: string; checkCommand?: string | null; budgetUsd?: number | null; sort?: number }): Project {
+    // One folder, one project: a landing and a ship each wait only for the other of the same project, so two projects on
+    // one folder could overlap. The folder is compared by its real path with Unicode normalisation (NFC/NFD spellings).
+    const key = folderKey(p.path);
+    for (const other of this.db.prepare("SELECT id, name, path FROM projects WHERE id != ?").all(p.id) as { id: string; name: string; path: string }[]) {
+      if (folderKey(other.path) === key) throw new HttpError(409, `${other.name} is already the project in this folder`);
+    }
     this.db
       .prepare(
         `INSERT INTO projects (id, name, path, check_command, budget_usd, sort) VALUES (?, ?, ?, ?, ?, ?)

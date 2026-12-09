@@ -21,7 +21,7 @@ import { SWIFT_MARKERS, isSwiftMarker } from "../src/runner/splitcheck.ts";
 import { removeCopy } from "../src/runner/selfrepo.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { ALWAYS_WAITS, alwaysWaitsText, fileAlwaysWaits, landsAutomatically, plain, type AlwaysWaits } from "../src/runner/landwaits.ts";
-import { autoLandedNote, ensureRiskyLanding, reportLanding, riskyLanding } from "../src/hub/landing.ts";
+import { autoLandedNote, claimLanding, ensureRiskyLanding, reportLanding, riskyLanding } from "../src/hub/landing.ts";
 import { autoLandedUnseen, autoShip, claimShip, requestShip, shipHooks, shipWarning, unconfirmed } from "../src/hub/ship.ts";
 import { Store } from "../src/hub/db.ts";
 import { createHub } from "../src/hub/server.ts";
@@ -2795,7 +2795,7 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
     assert.equal((t.h.store.db.prepare("SELECT COUNT(*) AS n FROM ships WHERE project_id = 'riskyrecipe'").get() as { n: number }).n, 0, "nothing was queued");
     assert.ok((await autoLandedUnseen(t.h.store, "riskyrecipe")).some((w) => w.autoLanded?.landing === "L2"), "L2 stays unseen");
     // Auto-ship's last look is in the transaction that queues it: unseen landings refuse it.
-    assert.equal((await t.h.app("PUT", "/v1/projects/riskyrecipe/ship", { steps: ["sh scripts/release.sh"], autoShip: true, privacyCheck: null })).status, 200);
+    assert.equal((await t.h.app("PUT", "/v1/projects/riskyrecipe/ship", { steps: ["sh scripts/release.sh"], autoShip: true, privacyCheck: null, allowEmails: ["@example.com"] })).status, 200);
     const refusedAuto = await autoShip(t.h.store, task);
     assert.equal(refusedAuto?.state, "refused");
     // Looking again shows both; confirming that set marks only those ids as seen, and auto-ship wants the same.
@@ -2884,7 +2884,10 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
       .prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('seen-all2', ?, 'riskyrecipe', 'button', 'failed', '[]', ?)")
       .run(task, JSON.stringify({ files: [], digests: {}, landings: ["L5"] }));
     assert.deepEqual(await autoLandedUnseen(t.h.store, "riskyrecipe"), [], "nothing unseen before the journal");
+    // The journal must be the refusal's only cause: with it absent nothing else on the Ship sheet would stop auto-ship.
+    assert.deepEqual((await shipWarning(t.h.store, plainTask)).filter((w) => !w.warnOnly), [], "no other warning");
     t.h.store.db.prepare("UPDATE chats SET land_before = ? WHERE id = ?").run(JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["Makefile"], autoLanded: [{ file: "Makefile", why: "runs when the project ships" }] }), other.id);
+    assert.deepEqual((await shipWarning(t.h.store, plainTask)).filter((w) => !w.warnOnly).map((w) => w.autoLanded?.landing), [`pending:${other.id}`], "the journal alone is on the sheet");
     const midMerge = await autoShip(t.h.store, plainTask);
     assert.equal(midMerge?.state, "refused", "a journal alone refuses auto-ship");
     assert.match(midMerge?.note ?? "", /Makefile/);
@@ -2927,6 +2930,18 @@ test("a landing and a ship of one project never overlap: no claim while a ship i
     await idle(2500);
     assert.equal(claim(b.id), null, "no claim while a ship is running");
     assert.equal((await t.chatNow(b.id)).state, "ready");
+    // A ship that is only queued holds it back too. (The ship is queued and put back to running in one tick, so the runner
+    // can't take it between.)
+    const opts = { retryMs: 0, folderBusy: async () => null };
+    db.prepare("UPDATE ships SET state = 'queued' WHERE id = 's1'").run();
+    const whileQueued = claimLanding(t.h.store, opts, null);
+    db.prepare("UPDATE ships SET state = 'running' WHERE id = 's1'").run();
+    assert.equal(await whileQueued, null, "no claim while a ship is queued");
+    // A landing left journaled (its claim gone after a crash) is not claimed again while a ship runs: settling writes his folder.
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = NULL, land_before = ? WHERE id = ?").run(JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["B.md"], autoLanded: [] }), b.id);
+    assert.equal(await claimLanding(t.h.store, opts, null), null, "a journaled landing waits for the running ship");
+    assert.equal(claim(b.id), null);
+    db.prepare("UPDATE chats SET state = 'ready', land_before = NULL WHERE id = ?").run(b.id);
     // (b) A claim handed out just before a ship started: begin refuses inside the hub and puts the chat back.
     db.prepare("UPDATE ships SET state = 'running' WHERE id = 's1'").run();
     db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c1', land_auto = 1 WHERE id = ?").run(b.id);
@@ -2937,7 +2952,7 @@ test("a landing and a ship of one project never overlap: no claim while a ship i
     assert.match(after.land_note, /it started as this landing began/);
     // (c) A live claim: a queued ship of the project is not handed out (the runner polls for one), and stays queued.
     db.prepare("UPDATE ships SET state = 'queued' WHERE id = 's1'").run();
-    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c2' WHERE id = ?").run(b.id);
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c2', land_claim_at = ? WHERE id = ?").run(new Date().toISOString(), b.id);
     assert.equal(claimShip(t.h.store), null, "a claimed landing holds the ship back");
     await idle(2500);
     assert.equal((db.prepare("SELECT state FROM ships WHERE id = 's1'").get() as { state: string }).state, "queued", "the runner was not given it");
@@ -2947,6 +2962,71 @@ test("a landing and a ship of one project never overlap: no claim while a ship i
     await until(async () => ((db.prepare("SELECT state FROM ships WHERE id = 's1'").get() as { state: string }).state !== "queued" ? true : null), 60_000, 200);
     await t.waitState(b.id, ["landed"], 400_000);
     assert.equal(existsSync(join(t.dir, "B.md")), true);
+  } finally {
+    await t.stop();
+  }
+});
+
+test("a journaled landing that stops (any settle stop) keeps its auto-landed files unseen until he sees them; a stale claim is cleared with the journal kept and no longer holds ships back", { timeout: 900_000 }, async () => {
+  const t = await setup("landstops", { risky: "auto" });
+  try {
+    const db = t.h.store.db;
+    assert.equal((await t.h.app("PUT", "/v1/projects/landstops/ship", { steps: ["true"], autoShip: true, privacyCheck: null, allowEmails: ["@example.com"] })).status, 200);
+    const a = await t.chat("First");
+    const task = await t.build(a.id, "one", "A.md");
+    await t.waitState(a.id, ["landed"], 400_000);
+    // A ship runs while the second chat becomes ready, so the runner leaves it alone and the test drives its landing by hand.
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('hold', ?, 'landstops', 'button', 'running', '[]', '{}')").run(task);
+    const b = await t.chat("Second");
+    await t.build(b.id, "two", "B.md");
+    await t.waitChat(b.id, (c) => c.state === "ready" && /waiting for the project's ship to finish/.test(c.landNote ?? ""), 60_000);
+    assert.deepEqual((await shipWarning(t.h.store, task)).filter((w) => !w.warnOnly), [], "nothing else would stop an auto-ship");
+    const unseenStops = async () => (await autoLandedUnseen(t.h.store, "landstops")).filter((w) => w.autoLanded?.landing.startsWith("stopped:"));
+    // The four ways settling a journaled landing stops (landfolder.ts): git's lock, a file it couldn't finish writing, one
+    // it couldn't restore, his branch gone elsewhere. Each is reported as "stopped" after begin wrote the journal.
+    const notes = [
+      "a landing was cut short while git was writing in your folder (index.lock is left); look at it before landing again",
+      "a landing cut short couldn't finish writing scripts/deploy.sh (error); look at your folder",
+      "a landing that was put back couldn't restore scripts/deploy.sh (error); look at your folder",
+      "a landing was cut short and your branch main has moved somewhere else since; look at your folder",
+    ];
+    for (const [i, note] of notes.entries()) {
+      db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'hold'").run();
+      // Claimed and begun in one tick (the ship has ended), then stopped.
+      db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c1', land_claim_at = ?, land_auto = 1 WHERE id = ?").run(new Date().toISOString(), b.id);
+      const entry = { file: "scripts/deploy.sh", why: "runs when the project ships", raw: "runs when the project ships", digest: `scripts/deploy.sh:100755:${"c".repeat(40)}` };
+      reportLanding(t.h.store, b.id, { outcome: "begin", claim: "c1", before: "a".repeat(40), merge: "b".repeat(40), touched: ["scripts/deploy.sh"], branch: "main", autoLanded: [entry] });
+      assert.ok((db.prepare("SELECT land_before FROM chats WHERE id = ?").get(b.id) as { land_before: string | null }).land_before, "the journal is written");
+      reportLanding(t.h.store, b.id, { outcome: "stopped", claim: "c1", note });
+      assert.equal((db.prepare("SELECT land_before FROM chats WHERE id = ?").get(b.id) as { land_before: string | null }).land_before, null, "the stop clears the journal");
+      assert.equal((db.prepare("SELECT COUNT(*) AS n FROM landings WHERE chat_id = ?").get(b.id) as { n: number }).n, 0, "no landing was recorded");
+      assert.deepEqual((await unseenStops()).map((w) => w.file), ["scripts/deploy.sh"], `stop ${i + 1}: the file stays unseen`);
+      const refused = await autoShip(t.h.store, task);
+      assert.equal(refused?.state, "refused", `stop ${i + 1}: auto-ship refuses`);
+      assert.match(refused?.note ?? "", /scripts\/deploy\.sh/);
+      assert.equal((db.prepare("SELECT COUNT(*) AS n FROM ships WHERE state IN ('queued','running')").get() as { n: number }).n, 0);
+      db.prepare("UPDATE ships SET state = 'running' WHERE id = 'hold'").run();
+    }
+    // Seen in Ship (a ship he pressed, confirming that record), it no longer counts.
+    const [kept] = await unseenStops();
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'hold'").run();
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('seen', ?, 'landstops', 'button', 'failed', '[]', ?)").run(task, JSON.stringify({ files: ["scripts/deploy.sh"], digests: {}, landings: [kept.autoLanded!.landing] }));
+    assert.deepEqual(await unseenStops(), [], "confirmed in Ship, it is seen");
+
+    // A claim past its lease (30 minutes) no longer holds ships back, and claimLanding clears it, keeping the journal.
+    const old = new Date(Date.now() - 31 * 60_000).toISOString();
+    const journal = JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["B.md"], autoLanded: [] });
+    db.prepare("UPDATE chats SET state = 'landing', land_claim = 'c9', land_claim_at = ?, land_before = ? WHERE id = ?").run(old, journal, b.id);
+    db.prepare("INSERT INTO ships (id, task_id, project_id, via, state, plan, confirmed) VALUES ('q1', ?, 'landstops', 'button', 'queued', '[]', '{}')").run(task);
+    assert.ok(claimShip(t.h.store), "a ship is handed out past a stale claim");
+    assert.equal((db.prepare("SELECT state FROM ships WHERE id = 'q1'").get() as { state: string }).state, "running");
+    // The ship runs, so nothing is handed out; but the stale claim is cleared, the journal kept.
+    await claimLanding(t.h.store, { retryMs: 0, folderBusy: async () => null }, null);
+    const cleared = db.prepare("SELECT land_claim, land_before FROM chats WHERE id = ?").get(b.id) as { land_claim: string | null; land_before: string | null };
+    assert.equal(cleared.land_claim, null, "the stale claim is cleared");
+    assert.equal(cleared.land_before, journal, "its journal is kept");
+    db.prepare("UPDATE ships SET state = 'failed' WHERE id = 'q1'").run();
+    db.prepare("UPDATE chats SET state = 'open', land_before = NULL WHERE id = ?").run(b.id);
   } finally {
     await t.stop();
   }

@@ -12,7 +12,7 @@ import { CHAT_ENDS, TASK_ENDS, type HubEvent, type InboxItem, type Landing, type
 import { HttpError, type Store } from "./db.ts";
 import type { Config, Role } from "./config.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
-import { recipe } from "./ship.ts";
+import { LAND_LEASE_MS, recipe } from "./ship.ts";
 import { alwaysWaitsText, fileAlwaysWaits, plain } from "../runner/landwaits.ts";
 
 type Row = Record<string, unknown>;
@@ -236,6 +236,21 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
     const row = chatRow(store, chatId);
     // A landing under way (journaled) is settled by the runner first; its journal is never dropped for a hold.
     if (asked?.unrun && row?.land_before != null) return;
+    // A journaled landing that stops here was not cleanly put back (a clean put-back reports "waiting" or "nothing", never
+    // "stopped"): its files may be in his folder. The files it landed on his setting stay counted as unseen, in a record that
+    // outlives the journal, until he confirms them in Ship or the chat's landing is recorded.
+    if (row?.land_before != null) {
+      try {
+        const j = JSON.parse(String(row.land_before)) as { merge?: unknown; autoLanded?: unknown };
+        const list = autoList(j.autoLanded);
+        if (list.length && typeof j.merge === "string" && SHA.test(j.merge)) {
+          store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ?").run(chatId);
+          store.db.prepare("INSERT INTO landing_stops (id, project_id, chat_id, merge_commit, auto_landed) VALUES (?, ?, ?, ?, ?)").run(randomUUID(), chat.projectId, chatId, j.merge, JSON.stringify(list));
+        }
+      } catch {
+        // a journal that can't be read names no files
+      }
+    }
     const taskId = (row?.ready_task as string | null) ?? null;
     // Held because part of the check couldn't run here (no risky files named), not because of what it changes.
     const unrun = !!asked?.unrun;
@@ -459,12 +474,12 @@ function folderTask(store: Store, projectId: string): boolean {
     .get(projectId);
 }
 
-/** Anything running anywhere: a claimed task or a ship (Hecate's own repo lands only then, as the supervisor reloads). */
 /** Whether a ship of the project is queued or running. */
 function shipPending(store: Store, projectId: string): boolean {
   return !!store.db.prepare("SELECT 1 FROM ships WHERE project_id = ? AND state IN ('queued','running')").get(projectId);
 }
 
+/** Anything running anywhere: a claimed task or a ship (Hecate's own repo lands only then, as the supervisor reloads). */
 function anythingRunning(store: Store): boolean {
   const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
   const task = store.db.prepare(`SELECT 1 FROM tasks t WHERE t.claimed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))`).get();
@@ -495,12 +510,21 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     const chat = store.chat(String(r.id))!;
     if (chat.state === "catching_up") continue;
     // Being landed right now (its claim is live): nobody else takes it, and it holds its project's queue.
-    if (chat.state === "landing" && r.land_claim != null) continue;
+    // A claim older than its lease (LAND_LEASE_MS) is the runner's death: it is cleared here, keeping the journal and the unseen
+    // records, and the chat goes through the gates again like one whose runner restarted.
+    if (chat.state === "landing" && r.land_claim != null) {
+      const at = r.land_claim_at == null ? 0 : Date.parse(String(r.land_claim_at));
+      if (Date.now() - at < LAND_LEASE_MS) continue;
+      store.db.prepare("UPDATE chats SET land_claim = NULL, land_claim_at = NULL WHERE id = ? AND land_claim = ?").run(chat.id, String(r.land_claim));
+      r.land_claim = null;
+    }
     const path = String(r.project_path);
     // A landing claimed and never begun (the runner stopped before its journal) goes through every gate again.
     const fresh = chat.state === "ready" || r.land_before == null;
     // A journaled landing whose settling failed a moment ago waits too (it still holds its project's queue).
     if (!fresh && r.land_checked_at != null && Date.now() - Date.parse(String(r.land_checked_at)) < opts.retryMs) continue;
+    // Settling a journaled landing writes his folder too: it waits for a ship of the project like any other claim.
+    if (!fresh && shipPending(store, projectId)) continue;
     if (fresh) {
       const checked = r.land_checked_at == null ? 0 : Date.parse(String(r.land_checked_at));
       if (chat.state === "ready" && Date.now() - checked < opts.retryMs) continue;
@@ -556,8 +580,8 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     const claim = randomUUID();
     const auto = riskyLanding(store) === "auto";
     const took = store.db
-      .prepare("UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ?, land_auto = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')")
-      .run(now(), claim, auto ? 1 : 0, chat.id);
+      .prepare("UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ?, land_claim_at = ?, land_auto = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')")
+      .run(now(), claim, now(), auto ? 1 : 0, chat.id);
     if (Number(took.changes) !== 1) continue;
     let journal: LandJob["journal"] = null;
     if (r.land_before != null) {
@@ -707,10 +731,23 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
             auto = [];
           }
         } else if (row.land_auto === 1) auto = autoList(b.autoLanded, touchedNow);
+        // A stop of this chat's journaled landing kept its list: if this record has none of its own, it carries that one.
+        if (!auto.length) {
+          const kept = store.db.prepare("SELECT auto_landed FROM landing_stops WHERE chat_id = ?").get(chatId) as { auto_landed: string } | undefined;
+          if (kept) {
+            try {
+              auto = autoList(JSON.parse(kept.auto_landed), touchedNow);
+            } catch {
+              auto = [];
+            }
+          }
+        }
         store.db
           .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, undoes, auto_landed, auto_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
           .run(id, chat.projectId, chatId, taskId, chat.title, b.mergeCommit, b.before, String(row.ready_commit), branch, JSON.stringify(files(b.touched)), chat.undoOf, auto.length ? JSON.stringify(auto) : null, auto.length ? (checkRan(store, chatId, row.ready_commit) ? 1 : 0) : null);
         if (chat.undoOf) store.db.prepare("UPDATE landings SET undone_by = ? WHERE id = ? AND undone_by IS NULL").run(id, chat.undoOf);
+        // The landing is recorded now (with its own auto_landed list): what an earlier stop of it kept is replaced by it.
+        store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ?").run(chatId);
         store.db.prepare("UPDATE chats SET state = 'landed', land_before = NULL, land_note = NULL WHERE id = ?").run(chatId);
         store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
         const made = landing(store, id)!;

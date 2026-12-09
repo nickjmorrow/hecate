@@ -369,6 +369,19 @@ export function unseenLandings(store: Store, projectId: string): { id: string; m
     const files = (Array.isArray(list) ? list : []).filter((x) => typeof x?.file === "string" && !restored.has(String(x.file))).map((x) => ({ file: String(x.file), why: String(x.why ?? "") }));
     if (files.length) out.push({ id: r.id, merge: r.merge_commit, files });
   }
+  // A landing that was journaled and stopped without a verified put-back (landing_stops): its files may be in his folder, and
+  // nothing else records them. It has an id of its own, so Ship can show it and his confirmation marks it seen.
+  for (const st of store.db.prepare("SELECT id, merge_commit, auto_landed FROM landing_stops WHERE project_id = ? ORDER BY stopped_at, rowid").all(projectId) as { id: string; merge_commit: string; auto_landed: string }[]) {
+    const id = `stopped:${st.id}`;
+    if (seenIds.has(id)) continue;
+    try {
+      const list = JSON.parse(st.auto_landed) as unknown;
+      const files = (Array.isArray(list) ? list : []).filter((x) => typeof x?.file === "string").map((x) => ({ file: String(x.file), why: String(x.why ?? "") }));
+      if (files.length) out.push({ id, merge: st.merge_commit, files });
+    } catch {
+      continue;
+    }
+  }
   // A landing under way (its journal is written, the landing is not recorded yet) counts as unseen too: its files are
   // about to be in his folder, and a ship that ran now could run them. It has no landing id yet, so it can't be confirmed.
   for (const c of store.db.prepare("SELECT id, land_before FROM chats WHERE project_id = ? AND land_before IS NOT NULL ORDER BY rowid").all(projectId) as { id: string; land_before: string }[]) {
@@ -558,11 +571,19 @@ async function autoShipChecked(store: Store, taskId: string, projectId: string):
 const KINDS: Record<"passed" | "failed" | "refused", "ship_done" | "ship_failed" | "ship_refused"> = { passed: "ship_done", failed: "ship_failed", refused: "ship_refused" };
 
 /**
+ * How long a landing's claim stays live (30 minutes: its longest steps, each git call and the merge, take a few minutes at
+ * most). A claim older than this is taken for the runner's death: ships stop waiting for it and claimLanding clears it,
+ * keeping the journal and the unseen records, so the landing is settled again and nothing queues for ever.
+ */
+export const LAND_LEASE_MS = 30 * 60_000;
+
+/**
  * Hands the oldest queued ship to the runner, with what it needs to run it; one at a time per project. A project with a
- * landing claimed (its chat is "landing" and the claim is live, from the claim to its report) is passed over: the ship
- * stays queued and is taken once the landing is recorded, when the unseen check below looks at what it brought.
- * Order, so nothing waits in a circle: a ship waits only for a landing already claimed; a landing is claimed only while
- * the project has no ship queued or running (claimLanding), and a landing that finds a ship running at `begin` steps back.
+ * landing claimed (its chat is "landing" and the claim is live: handed out less than LAND_LEASE_MS ago, not yet reported)
+ * is passed over: the ship stays queued and is taken once the landing is recorded, when the unseen check below looks at
+ * what it brought. Order, so nothing waits in a circle: a ship waits only for a landing already claimed; a landing,
+ * a first claim or the re-claim of one left journaled alike, is claimed only while the project has no ship queued or
+ * running (claimLanding), and a landing that finds a ship running at `begin` steps back.
  */
 export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
   return store.tx(() => {
@@ -570,10 +591,10 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
       .prepare(
         `SELECT * FROM ships s WHERE state = 'queued'
            AND NOT EXISTS (SELECT 1 FROM ships o WHERE o.project_id = s.project_id AND o.state = 'running')
-           AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.project_id = s.project_id AND c.state = 'landing' AND c.land_claim IS NOT NULL)
+           AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.project_id = s.project_id AND c.state = 'landing' AND c.land_claim IS NOT NULL AND c.land_claim_at > ?)
          ORDER BY created_at, rowid LIMIT 1`,
       )
-      .get() as Row | undefined;
+      .get(new Date(Date.now() - LAND_LEASE_MS).toISOString()) as Row | undefined;
     if (!r) return null;
     const s = toShip(r);
     // Seen is checked when the ship runs, not only when it was queued: a ship that waited behind another may run a file

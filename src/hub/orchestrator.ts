@@ -8,7 +8,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { HttpError, type Store } from "./db.ts";
+import { HttpError, folderKey, type Store } from "./db.ts";
 import { board } from "./board.ts";
 import { RESTING, STATUSES, isStatus, setStatuses, statusOf } from "./status.ts";
 import { expand, type Config, type Role } from "./config.ts";
@@ -491,6 +491,10 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (resolve(realpathSync(path), "..") !== realpathSync(root)) missing();
     const id = idFor(name);
     if (!id || store.project(id)) fail(409, `can't make "${name}" a project: the id ${id || "(empty)"} is taken or empty`);
+    // One folder, one project (a landing and a ship wait for each other per project).
+    const key = folderKey(path);
+    const same = store.projects().find((p) => folderKey(p.path) === key);
+    if (same) fail(409, `can't make "${name}" a project: ${same.name} is already the project in this folder`);
     return { id, path };
   }
 }

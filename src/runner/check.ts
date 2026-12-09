@@ -13,7 +13,7 @@ import type { CommitIdentity } from "../shared/types.ts";
 import { createHash } from "node:crypto";
 import { existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, matchesGlob, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, matchesGlob, normalize } from "node:path";
 import { allowedSecretish, configAllow, configEntriesDenied, configAllowPaths, homePrivatePaths, homePrivatePrefixes, userHome } from "./private-paths.ts";
 import { serviceRules } from "./sandboxrules.ts";
 
@@ -69,13 +69,27 @@ export interface CheckFiles {
   tests: Map<string, string>;
 }
 
+const OUTSIDE = "(outside the project)";
+const NOT_A_FILE = "(not a file)";
+
 /**
- * What a check file holds as git keeps it: a symlink is its target text (git stores exactly that), never what the target
- * file holds, so an unchanged link compares equal to its baseline blob and a changed link differs.
+ * What a check file holds. A symlink is its link text (git stores exactly that) and, after a NUL, what the file it points to
+ * holds (a placeholder when that is outside the project, missing or not a file): a link retargeted, or its target edited,
+ * differs; an unchanged link equals the baseline built the same way from git (readCheckFilesAt).
  */
 function textOf(projectPath: string, rel: string): string {
   const p = join(projectPath, rel);
-  return lstatSync(p).isSymbolicLink() ? readlinkSync(p) : readFileSync(p, "utf8");
+  if (!lstatSync(p).isSymbolicLink()) return readFileSync(p, "utf8");
+  const target = readlinkSync(p);
+  let body: string;
+  try {
+    const real = realpathSync(p);
+    const root = realpathSync(projectPath);
+    body = real === root || real.startsWith(root + "/") ? readFileSync(p, "utf8") : OUTSIDE;
+  } catch {
+    body = NOT_A_FILE;
+  }
+  return `${target}\0${body}`;
 }
 
 function read(projectPath: string, patterns: string[]): Map<string, string> {
@@ -140,16 +154,53 @@ export async function readCheckFilesAt(s: { privatePaths: string[]; hubPort: num
   const words = command.split(/[\s;&|()<>'"]+/).filter((w) => w && !w.startsWith("-") && !w.startsWith("/") && !w.includes("..")).map((w) => normalize(w));
   for (const commit of commits) {
     if (!/^[0-9a-f]{7,64}$/.test(commit)) return unknown();
-    const listed = await git(["ls-tree", "-r", "-z", "--name-only", commit], 32 << 20);
+    const listed = await git(["ls-tree", "-r", "-z", commit], 32 << 20);
     if (!listed.ok) return unknown();
-    for (const rel of listed.stdout.split("\0")) {
-      if (!rel || rel.split("/").some((seg) => SKIP.includes(seg))) continue;
+    const tree = new Map<string, string>(); // path -> mode
+    for (const e of listed.stdout.split("\0")) {
+      const m = e.match(/^(\d{6}) \w+ [0-9a-f]+\t(.+)$/s);
+      if (m) tree.set(m[2], m[1]);
+    }
+    const show = async (rel: string) => {
+      const b = await git(["show", `${commit}:${rel}`], 8 << 20);
+      return b.ok ? b.stdout : null;
+    };
+    for (const [rel, mode] of tree) {
+      if (rel.split("/").some((seg) => SKIP.includes(seg))) continue;
       const wanted = RUN_FILES.some((g) => matchesGlob(rel, g)) || TEST_FILES.some((g) => matchesGlob(rel, g)) || words.includes(rel);
       if (!wanted) continue;
-      const blob = await git(["show", `${commit}:${rel}`], 8 << 20);
+      let text = await show(rel);
       // A blob that can't be shown whole is kept as unreadable (never dropped, which would make it a "new file"): the
       // file counts as changed whatever it holds now.
-      all.set(rel, blob.ok ? blob.stdout : UNREADABLE);
+      if (text !== null && mode === "120000") {
+        // A symlink: its link text and what it points to in this commit (links followed), as textOf reads the working tree.
+        let target = text;
+        let at = rel;
+        let body: string | null = NOT_A_FILE;
+        for (let hops = 0; ; hops++) {
+          const next = normalize(join(dirname(at), target));
+          if (isAbsolute(target) || next === ".." || next.startsWith("../")) {
+            body = OUTSIDE;
+            break;
+          }
+          const m = tree.get(next);
+          if (m === undefined || hops > 8) break;
+          const content = await show(next);
+          if (content === null) {
+            body = null;
+            break;
+          }
+          if (m === "120000") {
+            target = content;
+            at = next;
+            continue;
+          }
+          body = content;
+          break;
+        }
+        text = body === null ? null : `${text}\0${body}`;
+      }
+      all.set(rel, text ?? UNREADABLE);
     }
   }
   const run = new Map<string, string>();
@@ -157,6 +208,17 @@ export async function readCheckFilesAt(s: { privatePaths: string[]; hubPort: num
   const tests = new Map<string, string>();
   for (const [rel, text] of all) if (!run.has(rel) && TEST_FILES.some((g) => matchesGlob(rel, g))) tests.set(rel, text);
   return { run, tests };
+}
+
+/**
+ * The check files a task starts from. In a chat's clone: Hecate's recorded commit (HEAD was pinned to it), never the working
+ * tree, whatever a failed turn left there; a HEAD git couldn't read is an unknown start, which asks him. In his own folder
+ * (or with no recorded commit) the working tree is the baseline, his edits included.
+ */
+export async function baselineFiles(s: { privatePaths: string[]; hubPort: number }, path: string, start: StartPoint, inClone: boolean, command: string): Promise<CheckFiles> {
+  if (inClone && start.unreadable) return unknownBaseline();
+  if (inClone && start.commit) return readCheckFilesAt(s, path, [start.commit], command);
+  return readCheckFiles(path, command);
 }
 
 /** Lines of `now` that are not part of `old`, if `old` survives in it whole and in order; null if it does not. */

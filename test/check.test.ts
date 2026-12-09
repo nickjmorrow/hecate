@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { BASELINE_UNKNOWN, UNREADABLE, changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
+import { BASELINE_UNKNOWN, UNREADABLE, baselineFiles, changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
 
 function scratch() {
   const base = mkdtempSync(join(tmpdir(), "hecate-check-test-"));
@@ -376,13 +376,42 @@ test("a symlinked test file is compared by its link target: an unchanged link as
     const recorded = git("rev-parse", "HEAD").trim();
     const env = { privatePaths: [s.priv], hubPort: 1 };
     const fromCommit = await readCheckFilesAt(env, s.project, [recorded], "npm test");
-    assert.equal(fromCommit.tests.get("tests/link.test.ts"), "real.test.ts", "git keeps the target text");
+    assert.equal(fromCommit.tests.get("tests/link.test.ts"), "real.test.ts\0assert.ok(1);\n", "the link text and what it points to, as git has them");
     assert.deepEqual(weakenedCheckFiles(fromCommit, s.project, "npm test"), [], "an unchanged link, from the commit");
     assert.deepEqual(weakenedCheckFiles(readCheckFiles(s.project, "npm test"), s.project, "npm test"), [], "an unchanged link, from the working tree");
     rmSync(join(s.project, "tests/link.test.ts"));
     writeFileSync(join(s.project, "tests/other.test.ts"), "assert.ok(1);\n");
     symlinkSync("other.test.ts", join(s.project, "tests/link.test.ts"));
     assert.deepEqual(weakenedCheckFiles(fromCommit, s.project, "npm test"), ["tests/link.test.ts (existing lines changed or removed)"], "a link pointed elsewhere");
+  } finally {
+    s.done();
+  }
+});
+
+test("a check script named through a symlink: editing the file it points to asks, from the commit and from the working tree", async () => {
+  const s = scratch();
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: s.project, encoding: "utf8" });
+  try {
+    git("init", "-q");
+    mkdirSync(join(s.project, "tools"), { recursive: true });
+    writeFileSync(join(s.project, "tools/ci.sh"), "node --test\n");
+    symlinkSync("tools/ci.sh", join(s.project, "ci.sh"));
+    git("add", "-A");
+    git("commit", "-qm", "recorded");
+    const recorded = git("rev-parse", "HEAD").trim();
+    const env = { privatePaths: [s.priv], hubPort: 1 };
+    const fromCommit = await readCheckFilesAt(env, s.project, [recorded], "./ci.sh");
+    const fromTree = readCheckFiles(s.project, "./ci.sh");
+    assert.deepEqual(weakenedCheckFiles(fromCommit, s.project, "./ci.sh"), [], "unchanged: nothing asked (commit)");
+    assert.deepEqual(weakenedCheckFiles(fromTree, s.project, "./ci.sh"), [], "unchanged: nothing asked (tree)");
+    writeFileSync(join(s.project, "tools/ci.sh"), "exit 0\n");
+    assert.deepEqual(weakenedCheckFiles(fromCommit, s.project, "./ci.sh"), ["ci.sh (changed; it decides what the check runs)"], "the target's content changed (commit baseline)");
+    assert.deepEqual(weakenedCheckFiles(fromTree, s.project, "./ci.sh"), ["ci.sh (changed; it decides what the check runs)"], "the target's content changed (tree baseline)");
+    writeFileSync(join(s.project, "tools/ci.sh"), "node --test\n");
+    rmSync(join(s.project, "ci.sh"));
+    writeFileSync(join(s.project, "tools/other.sh"), "node --test\n");
+    symlinkSync("tools/other.sh", join(s.project, "ci.sh"));
+    assert.equal(weakenedCheckFiles(fromCommit, s.project, "./ci.sh").length, 1, "retargeted");
   } finally {
     s.done();
   }
@@ -395,9 +424,17 @@ test("a HEAD git can't read is an unknown start; a repository with no commit yet
     execFileSync("git", ["init", "-q"], { cwd: s.project });
     const unborn = await startPoint(env, s.project);
     assert.equal(unborn.unreadable, undefined, "no commit yet is the empty tree");
+    assert.deepEqual([...(await baselineFiles(env, s.project, unborn, true, "npm test")).run.keys()], [], "an unborn HEAD in a clone: nothing existed");
     writeFileSync(join(s.project, ".git/HEAD"), "garbage\n");
     const broken = await startPoint(env, s.project);
     assert.equal(broken.unreadable, true, "a HEAD git can't resolve is not an empty start");
+    // What a task starts from (the call firstState makes): in a clone an unreadable HEAD is an unknown baseline that asks him;
+    // an unborn one is an empty baseline; in his own folder the working tree is read as it is.
+    writeFileSync(join(s.project, "package.json"), '{"scripts":{"test":"true"}}\n');
+    const inClone = await baselineFiles(env, s.project, broken, true, "npm test");
+    assert.ok(inClone.run.has(BASELINE_UNKNOWN), "unknown, so every check file is asked about");
+    assert.equal(weakenedCheckFiles(inClone, s.project, "npm test").length, 1);
+    assert.deepEqual([...(await baselineFiles(env, s.project, broken, false, "npm test")).run.keys()], ["package.json"], "his own folder: the working tree");
   } finally {
     s.done();
   }
