@@ -20,7 +20,7 @@ The Swift perf tests do nothing unless `HECATE_PERF_FIXTURES` is set, so `app/sc
 
 | What | Size |
 |---|---|
-| Projects | 20 (Kiln, Atlas, Orchard, Demo, Abacus, Forge, Lantern, Quill, Harbor, then "Kiln 2" …) |
+| Projects | 20 (Kiln, Atlas, Orchard, Demo, Abacus, Anvil, Lantern, Quill, Harbor, then "Kiln 2" …) |
 | Claude Code chats | 300 (60 in Kiln, the list shows 50); one Kiln chat of 400 messages |
 | Kiln's conversation | 660 events over 6 tasks (the app shows the latest 300: 193 transcript rows, 91 of them agent text) |
 | Other projects | 2 finished tasks each (~40 events), 8 projects with a task waiting on an open question |

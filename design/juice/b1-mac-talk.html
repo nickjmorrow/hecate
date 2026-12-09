@@ -1074,18 +1074,18 @@
               <div class="pane-toolbar">
                 <div class="conv-header-left">
                   <span class="pane-sub">Board / Kiln</span>
-                  <span class="state-pill pill-working" id="forgeStatusPill">Working</span>
+                  <span class="state-pill pill-working" id="anvilStatusPill">Working</span>
                 </div>
                 <div class="conv-header-right">
                   <span class="conv-cost">$0.31 · Sonnet 5.5</span>
-                  <button type="button" class="stop-btn" id="forgeStopBtn">
+                  <button type="button" class="stop-btn" id="anvilStopBtn">
                     <span class="stop-square" aria-hidden="true"></span>
                     <span>Stop</span>
                   </button>
                 </div>
               </div>
 
-              <div class="conv-scroll" id="forgeTranscript">
+              <div class="conv-scroll" id="anvilTranscript">
                 <div class="msg-owner">Run the tests and fix any that fail</div>
 
                 <div class="msg-agent">I'll run the test suite first to see what's failing.</div>
@@ -1122,7 +1122,7 @@
                   <div class="tool-result">All 20 tests passing in 1.4s</div>
                 </div>
 
-                <div class="inline-approval" id="forgeApproval">
+                <div class="inline-approval" id="anvilApproval">
                   <div class="approval-head">
                     <span class="approval-title">Push to origin/main?</span>
                     <span class="kind-tag">Approval</span>
@@ -1141,8 +1141,8 @@
               </div>
 
               <div class="composer-wrap">
-                <form class="composer-box" id="forgeForm">
-                  <input type="text" class="composer-input" id="forgeInput" placeholder="Message Kiln…" aria-label="Message Kiln">
+                <form class="composer-box" id="anvilForm">
+                  <input type="text" class="composer-input" id="anvilInput" placeholder="Message Kiln…" aria-label="Message Kiln">
                   <button type="submit" class="send-btn" aria-label="Send message">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
                   </button>
@@ -1383,7 +1383,7 @@
   <script>
     (function () {
       /* Window 1: Kiln inline approval */
-      const approval = document.getElementById('forgeApproval');
+      const approval = document.getElementById('anvilApproval');
       if (approval) {
         approval.querySelector('.js-kiln-approve').addEventListener('click', () => {
           approval.innerHTML = '<div class="approval-head"><span class="approval-title">Push to origin/main?</span><span class="state-pill pill-done">Allowed</span></div>';
@@ -1394,8 +1394,8 @@
       }
 
       /* Window 1: Stop button */
-      const stopBtn = document.getElementById('forgeStopBtn');
-      const statusPill = document.getElementById('forgeStatusPill');
+      const stopBtn = document.getElementById('anvilStopBtn');
+      const statusPill = document.getElementById('anvilStatusPill');
       if (stopBtn && statusPill) {
         stopBtn.addEventListener('click', () => {
           statusPill.textContent = 'Stopped';
@@ -1424,7 +1424,7 @@
         });
       }
 
-      bindComposer('forgeForm', 'forgeInput', 'forgeTranscript');
+      bindComposer('anvilForm', 'anvilInput', 'anvilTranscript');
       bindComposer('demoForm', 'demoInput', 'demoTranscript');
 
       /* Window 2: Atlas Retry */

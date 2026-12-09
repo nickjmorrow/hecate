@@ -402,10 +402,10 @@ test("once a clone is made nothing outside the sandbox writes under its .git: a 
 });
 
 test("a copy's .git must be its own folder: a file, a link or a commondir naming another is refused, for chat clones and Hecate's own task clones", () => {
-  const p = project("forge");
-  const root = join(scratch, "clones-forge");
-  const a = openClone(root, { id: "forge", path: p.dir }, { id: "chat-a", workDir: null }).path;
-  const b = openClone(root, { id: "forge", path: p.dir }, { id: "chat-b", workDir: null }).path;
+  const p = project("anvil");
+  const root = join(scratch, "clones-anvil");
+  const a = openClone(root, { id: "anvil", path: p.dir }, { id: "chat-a", workDir: null }).path;
+  const b = openClone(root, { id: "anvil", path: p.dir }, { id: "chat-b", workDir: null }).path;
   assert.doesNotThrow(() => assertOwnGit(a));
   const swap = (to: () => void) => {
     renameSync(join(a, ".git"), join(a, "kept-git"));
@@ -479,7 +479,7 @@ test("links planted in one clone, into another clone and his folder, change noth
   }
 });
 
-test("the hub records a chat's clone only at its own place in the clones folder, and forgets it only once it is gone", async () => {
+test("the hub records a chat's clone only at its own place in the clones folder, and anvilts it only once it is gone", async () => {
   const root = join(scratch, "clones-quay");
   mkdirSync(root, { recursive: true });
   const h = await startHub({ clonesDir: root });

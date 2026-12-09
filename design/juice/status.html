@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hecate — Forge</title>
+  <title>Hecate — Anvil</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -1388,7 +1388,7 @@
     <section class="chat-column" aria-label="Conversation">
       <header class="chat-header">
         <div class="chat-header-title">
-          <span id="header-title">Forge</span>
+          <span id="header-title">Anvil</span>
           <button class="header-status-pill" id="header-status-pill" type="button" aria-haspopup="menu" aria-expanded="false">
             <span class="status-dot dot-working live" id="header-dot"></span>
             <span id="header-status-text">Working · set by rule, 2 min ago</span>
@@ -1431,9 +1431,9 @@
                   <button class="btn-inline ghost btn-skip" type="button">Skip</button>
                 </div>
               </div>
-              <div class="suggestion-row" data-project="Forge" data-status="working">
+              <div class="suggestion-row" data-project="Anvil" data-status="working">
                 <div class="suggestion-left">
-                  <span class="suggestion-name">Forge</span>
+                  <span class="suggestion-name">Anvil</span>
                   <span class="suggestion-activity">task running</span>
                 </div>
                 <div class="suggestion-right">
@@ -1473,10 +1473,10 @@
             </div>
           </div>
 
-          <!-- Forge Transcript -->
+          <!-- Anvil Transcript -->
           <div class="user-turn">
             <div class="user-bubble">
-              Get the parser tests green in Forge, then update Atlas's README with the new test count.
+              Get the parser tests green in Anvil, then update Atlas's README with the new test count.
             </div>
             <div class="msg-meta">13:27</div>
           </div>
@@ -1503,10 +1503,10 @@
               </div>
             </div>
 
-            <div class="approval-card" id="forge-approval">
+            <div class="approval-card" id="anvil-approval">
               <div class="approval-header">
                 <span class="approval-title">Push to origin/main?</span>
-                <span class="approval-source">Forge</span>
+                <span class="approval-source">Anvil</span>
               </div>
               <div class="approval-cmd">git push origin main</div>
               <div class="approval-actions">
@@ -1534,8 +1534,8 @@
               class="composer-textarea"
               id="composer-input"
               rows="2"
-              placeholder="Message Forge…"
-              aria-label="Message Forge"
+              placeholder="Message Anvil…"
+              aria-label="Message Anvil"
             ></textarea>
             <div class="composer-toolbar">
               <div class="composer-left">
@@ -1593,7 +1593,7 @@
       };
 
       const projects = [
-        { id: 'forge',   name: 'Forge',   status: 'working',  meta: 'working',  rule: 'set by rule, 2 min ago' },
+        { id: 'anvil',   name: 'Anvil',   status: 'working',  meta: 'working',  rule: 'set by rule, 2 min ago' },
         { id: 'atlas',   name: 'Atlas',   status: 'working',  meta: 'working',  rule: 'set by rule, 4 min ago' },
         { id: 'quill',   name: 'Quill',   status: 'waiting',  meta: 'waiting',  rule: 'set by rule, 6 min ago' },
         { id: 'lantern', name: 'Lantern', status: 'checking', meta: 'checking', rule: 'set by rule, 1 min ago' },
@@ -1604,7 +1604,7 @@
         { id: 'kiln',    name: 'Kiln',    status: 'archived', meta: 'archived', rule: 'archived, 3 days ago' }
       ];
 
-      let activeProjectId = 'forge';
+      let activeProjectId = 'anvil';
       let activeFilter = 'all';
       const selectedIds = new Set(['orchard', 'demo']);
 
