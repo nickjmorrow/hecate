@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 // that uses it lives in session.ts. Paths are compared case-insensitively: macOS folders don't tell case apart.
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { LEGACY_REVIEW_NAME as REVIEW_DIR } from "../legacy.ts";
 
 export type GuardAction = "pass" | "approve" | "deny";
 export interface GuardResult {
@@ -43,7 +44,7 @@ const MERGE_TOOLS = /(^|__)(ship_it|merge_changes)$/i;
  * Anything that names the harness's ship, merge or batch tools: the scripts, their modules, and the MCP tools. Naming one is
  * enough; the verb isn't matched, so quoting, flags and variants don't matter.
  */
-const HARNESS_NAMES = /ship\.py|changes\.py|batch\.py|ship_it|merge_changes|ops\.ship|ops\.changes|ops\.tend\.batch/i;
+const HARNESS_NAMES = new RegExp(`ship\\.py|changes\\.py|batch\\.py|ship_it|merge_changes|ops\\.ship|ops\\.changes|ops\\.${REVIEW_DIR}\\.batch`, "i");
 /**
  * The programs allowed to read a harness script, and the only options each takes (an explicit list, not a list of bad ones):
  * single letters, which may be bundled (every letter must be listed; digits too where `digits` is set, for `-5` or `-n20`), and
@@ -65,8 +66,8 @@ const READ_OPTIONS: Record<string, { letters: string; long: string[]; digits?: b
 const GIT_SUBCOMMANDS = new Set(["log", "diff", "show", "blame", "status"]);
 const GIT_OPTIONS = { letters: "pn", long: ["--oneline", "--stat", "--shortstat", "--numstat", "--follow", "--patch", "--no-patch", "--no-color", "--name-only", "--name-status", "--abbrev-commit", "--graph", "--decorate", "--short", "--branch", "--grep"], digits: true };
 /** The names a path part (or a module) may have, and the full paths, that a glob in a word could expand to. */
-const HARNESS_PARTS = ["ops", "tend", "ship.py", "changes.py", "batch.py", "ops.ship", "ops.changes", "ops.tend.batch", "tend.batch"];
-const HARNESS_PATHS = ["ops/ship.py", "ops/changes.py", "ops/tend/batch.py", "tend/batch.py"];
+const HARNESS_PARTS = ["ops", REVIEW_DIR, "ship.py", "changes.py", "batch.py", "ops.ship", "ops.changes", `ops.${REVIEW_DIR}.batch`, `${REVIEW_DIR}.batch`];
+const HARNESS_PATHS = ["ops/ship.py", "ops/changes.py", `ops/${REVIEW_DIR}/batch.py`, `${REVIEW_DIR}/batch.py`];
 /** The only characters a word may hold once a harness name is in the command (and, as a file argument, glob characters). */
 const PLAIN_WORD = /^[A-Za-z0-9._/:@^=,+-]+$/;
 const GLOB_WORD = /^[A-Za-z0-9._/:@^=,+*?[\]{}!-]+$/;
@@ -142,7 +143,7 @@ export function runsHarnessMerge(cmd: string): boolean {
   // and reads `$'…'` and `$"…"` (ANSI-C escapes and all) as text with no `$`, so a name can hide in either.
   // (Only where part of a harness name is in the text, joined as bash would: other commands use both everyday.)
   const joined = cmd.replace(/\\\r?\n|\\\r/g, "");
-  if (/ops|tend|ship|changes|batch/i.test(joined)) {
+  if (new RegExp(`ops|${REVIEW_DIR}|ship|changes|batch`, "i").test(joined)) {
     if (/\\[\r\n]/.test(cmd)) return true;
     if (/\$['"]/.test(cmd)) return true;
   }
@@ -165,7 +166,7 @@ export function runsHarnessMerge(cmd: string): boolean {
   return !(allowed && optionsListed(words.slice(1), allowed));
 }
 // This is defence in depth, best effort: a text match can't see through variables or a script that builds the name. The
-// security boundary is the device-signed decision, checked by Tend's hub and the GitHub check; see the README.
+// security boundary is the device-signed decision, checked by the review service's hub and the GitHub check; see the README.
 
 /** The owner's Ask-first list, as command patterns. Each needs a yes in the inbox. */
 const ASK_FIRST: [RegExp, string][] = [

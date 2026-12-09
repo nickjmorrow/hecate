@@ -1,5 +1,5 @@
 // The owner's agent-setup review ("harness") inside Hecate: a proxy to the review service whose address is
-// `harness.tendUrl` in config.json (empty: off, and every route says it is not set up).
+// `harness.reviewUrl` in config.json (empty: off, and every route says it is not set up).
 //
 //   GET  /v1/harness/changes | log | status   passed through
 //   POST /v1/harness/decisions                {statement, signature} relayed untouched; the hub never signs
@@ -49,7 +49,7 @@ export const harnessTitle = (n: number) => `${n} agent-setup change${n === 1 ? "
 export function harnessRoutes(route: RouteFn, store: Store, config: Config, opts: HarnessOptions = {}) {
   store.db.exec(SCHEMA);
   const doFetch = opts.fetch ?? fetch;
-  const base = () => (config.harness?.tendUrl ?? "").replace(/\/+$/, "");
+  const base = () => (config.harness?.reviewUrl ?? "").replace(/\/+$/, "");
   let inboxTrouble = false;
   const off = () => new Reply(404, { error: "the agent-setup review is not set up" });
 

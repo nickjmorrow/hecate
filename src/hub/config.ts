@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { LEGACY_REVIEW_NAME } from "../legacy.ts";
 import { homePrivatePaths, userHome, validateConfigAllow } from "../runner/private-paths.ts";
 
 export interface PushConfig {
@@ -19,14 +20,14 @@ export const PUSH_DEFAULTS: PushConfig = { enabled: false, keyFile: "~/.hecate/a
 
 export interface HarnessConfig {
   /** Where the owner's agent-setup review service listens (http or https). Empty: the feature is off. Never put a real address in a repo. */
-  tendUrl: string;
+  reviewUrl: string;
   /** Minutes between the hub's own looks at the review service, which keep the inbox count and its push current. 0 turns the look off. */
   pollMinutes: number;
   /** Origin sources (by prefix) that are scheduled jobs rather than chats, so the app can label them. Empty by default. */
   jobSources: string[];
 }
 
-export const HARNESS_DEFAULTS: HarnessConfig = { tendUrl: "", pollMinutes: 5, jobSources: [] };
+export const HARNESS_DEFAULTS: HarnessConfig = { reviewUrl: "", pollMinutes: 5, jobSources: [] };
 
 /**
  * Whether the hub may talk to the review service at this address. https anywhere; plain http only where the traffic
@@ -108,7 +109,7 @@ export interface Config {
    * null for the model's own default. A model without effort levels ignores it (Claude Code lowers it silently).
    */
   effort: EffortConfig;
-  /** The agent-setup review (off until `harness.tendUrl` is set in config.json). */
+  /** The agent-setup review (off until `harness.reviewUrl` is set in config.json). */
   harness: HarnessConfig;
   /**
    * Chats that may work at once. A chat in his own folder is always alone in its project; these limit chats with their
@@ -251,13 +252,20 @@ export function loadConfig(): Config {
   }
   if ("harness" in given) {
     const g = given.harness;
-    if (typeof g !== "object" || g === null || Array.isArray(g)) throw new Error(`${file}: harness must be an object like { "tendUrl": "http://…" }`);
-    const unknown = Object.keys(g).filter((k) => !(k in HARNESS_DEFAULTS));
+    if (typeof g !== "object" || g === null || Array.isArray(g)) throw new Error(`${file}: harness must be an object like { "reviewUrl": "http://…" }`);
+    // A config written before the rename holds the old key: read it as reviewUrl, unless reviewUrl is set (that one wins).
+    const legacyKey = `${LEGACY_REVIEW_NAME}Url`;
+    if (legacyKey in g) {
+      const rest = { ...g };
+      delete rest[legacyKey];
+      given.harness = "reviewUrl" in g ? rest : { ...rest, reviewUrl: g[legacyKey] };
+    }
+    const unknown = Object.keys(given.harness).filter((k) => !(k in HARNESS_DEFAULTS));
     if (unknown.length) throw new Error(`${file}: harness has no setting "${unknown[0]}" (known: ${Object.keys(HARNESS_DEFAULTS).join(", ")})`);
   }
   config.harness = { ...HARNESS_DEFAULTS, ...(given.harness ?? {}) };
-  if (typeof config.harness.tendUrl !== "string" || (config.harness.tendUrl !== "" && !harnessUrlOk(config.harness.tendUrl))) {
-    throw new Error(`${file}: harness.tendUrl must be empty or an https address (http only for this Mac, a private network or a tailnet), with no user name or password`);
+  if (typeof config.harness.reviewUrl !== "string" || (config.harness.reviewUrl !== "" && !harnessUrlOk(config.harness.reviewUrl))) {
+    throw new Error(`${file}: harness.reviewUrl must be empty or an https address (http only for this Mac, a private network or a tailnet), with no user name or password`);
   }
   if (!Array.isArray(config.harness.jobSources) || config.harness.jobSources.some((x: unknown) => typeof x !== "string" || !x)) throw new Error(`${file}: harness.jobSources must be a list of non-empty text`);
   if (!Number.isInteger(config.harness.pollMinutes) || config.harness.pollMinutes < 0) throw new Error(`${file}: harness.pollMinutes must be a whole number, 0 or more`);
