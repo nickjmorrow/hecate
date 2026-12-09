@@ -44,7 +44,7 @@ function fix(): Fix {
       'if [ "$1 $2" = ". -read" ]; then',
       '  rec=$(echo "$3" | sed "s#^/##; s#/#__#")',
       '  [ -f "$D/$rec" ] || exit 56',
-      '  if [ -n "${4:-}" ]; then awk -v a="$4:" \'index($0,a)==1{p=1;print;next} p&&/^ /{print;next} {p=0}\' "$D/$rec"; else cat "$D/$rec"; fi',
+      '  if [ -n "${4:-}" ]; then awk -v a="$4:" -v n="dsAttrTypeNative:$4:" \'index($0,a)==1||index($0,n)==1{p=1;print;next} p&&!/^[A-Za-z][A-Za-z0-9:_.-]*:/{print;next} {p=0}\' "$D/$rec"; else cat "$D/$rec"; fi',
       "  exit 0",
       "fi",
       'echo "dscl: unexpected call: $*" >&2; exit 99',
@@ -82,6 +82,21 @@ function run(f: Fix, script: string, args: string[], env: Record<string, string>
 
 const record = (f: Fix, kind: "Users" | "Groups", name: string, lines: string[]) => writeFileSync(join(f.fake, `${kind}__${name}`), lines.join("\n") + "\n");
 const goodUser = ["RecordName: _hecatecheck", "UniqueID: 460", "PrimaryGroupID: 460", "UserShell: /usr/bin/false", "NFSHomeDirectory: /private/var/hecate-check/home", "RealName:", " Hecate checks", "Password: *", "IsHidden: 1", "GeneratedUID: ABC"];
+// The shape dscl really gives for the records setup made (read from a Mac that ran it; every value here is made up): macOS
+// adds the native IsHidden (dscl stores IsHidden under that name), the record daemon's version, and for the user a policy plist.
+const policyPlist = (...keys: string[]) => [
+  "dsAttrTypeNative:accountPolicyData:",
+  ' <?xml version="1.0" encoding="UTF-8"?>',
+  '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+  '<plist version="1.0">',
+  "<dict>",
+  ...keys.flatMap((k) => [`\t<key>${k}</key>`, "\t<real>1700000000.5</real>"]),
+  "</dict>",
+  "</plist>",
+  "",
+];
+const realUser = [...policyPlist("creationTime"), "dsAttrTypeNative:IsHidden: 1", "dsAttrTypeNative:record_daemon_version: 10030000", "AppleMetaNodeLocation: /Local/Default", "GeneratedUID: 00000000-0000-4000-8000-000000000001", "NFSHomeDirectory: /private/var/hecate-check/home", "Password: *", "PrimaryGroupID: 460", "RealName:", " Hecate checks", "RecordName: _hecatecheck", "RecordType: dsRecTypeStandard:Users", "UniqueID: 460", "UserShell: /usr/bin/false"];
+const realGroup = ["dsAttrTypeNative:record_daemon_version: 10030000", "AppleMetaNodeLocation: /Local/Default", "GeneratedUID: 00000000-0000-4000-8000-000000000002", "Password: *", "PrimaryGroupID: 460", "RealName:", " Hecate checks", "RecordName: _hecatecheck", "RecordType: dsRecTypeStandard:Groups"];
 const goodGroup = ["RecordName: _hecatecheck", "PrimaryGroupID: 460", "Password: *", "RealName:", " Hecate checks"];
 
 /** The digest the scripts print and the one-line command checks: each file hashed with its name, then that list. */
@@ -935,6 +950,61 @@ test("the dry run says which commit the files came from, and warns when checks-u
   }
 });
 
+test("the records as macOS really stores them (native IsHidden, record daemon version, a policy plist) pass setup's and uninstall's preflight; anything that changes who the user is does not", () => {
+  const withReal = (f: Fix, user = realUser, group = realGroup) => {
+    record(f, "Users", "_hecatecheck", user);
+    record(f, "Groups", "_hecatecheck", group);
+    writeFileSync(join(f.fake, "list_Users"), "daemon 1\n_hecatecheck 460\n");
+    writeFileSync(join(f.fake, "list_Groups"), "wheel 0\n_hecatecheck 460\n");
+  };
+  const f = fix();
+  try {
+    withReal(f);
+    const s = run(f, SETUP, ["--dry-run"]);
+    assert.equal(s.code, 0, s.out);
+    assert.doesNotMatch(s.out, /dscl . -create/, "the user and group are recognised as setup's, nothing is planned again");
+    const u = run(f, UNINSTALL, ["--dry-run"]);
+    assert.equal(u.code, 0, u.out);
+    assert.match(u.out, /Preflight passed/);
+  } finally {
+    f.cleanup();
+  }
+  // The user record with another value for accountPolicyData (its first line is the key; the value follows).
+  const withPlist = (lines: string[]) => [...lines.join("\n").split("\n"), ...realUser.slice(policyPlist("creationTime").length)];
+  const bad: [string, string[], string[], RegExp][] = [
+    ["a policy key beyond macOS's bookkeeping", withPlist(policyPlist("creationTime", "passwordPolicy")), realGroup, /accountPolicyData holds more than macOS's own bookkeeping: it is not a dictionary/],
+    ["a key split across lines", withPlist(policyPlist("creationTime").map((l) => l.replace("<key>creationTime</key>", "<key>creation\nTime</key>"))), realGroup, /accountPolicyData holds more than macOS's own bookkeeping: it is not a dictionary/],
+    ["a key hidden behind a nested dictionary", withPlist(policyPlist("creationTime").map((l) => (l === "</dict>" ? "\t<key>failedLoginCount</key>\n\t<dict><key>creationTime</key><real>1</real></dict>\n</dict>" : l))), realGroup, /accountPolicyData holds more than macOS's own bookkeeping: it is not a dictionary/],
+    ["a string value", withPlist(policyPlist("creationTime").map((l) => (l === "</dict>" ? "\t<key>failedLoginCount</key>\n\t<string>x</string>\n</dict>" : l))), realGroup, /accountPolicyData holds more than macOS's own bookkeeping: it is not a dictionary/],
+    ["a top level that is not a dictionary", withPlist(["dsAttrTypeNative:accountPolicyData:", ' <?xml version="1.0" encoding="UTF-8"?>', '<plist version="1.0">', "<array><real>1</real></array>", "</plist>"]), realGroup, /accountPolicyData holds more than macOS's own bookkeeping: it is not a dictionary/],
+    ["a value that is not a plist (hex)", withPlist(["dsAttrTypeNative:accountPolicyData:", " 6275706c6973743030d0", ""]), realGroup, /accountPolicyData holds more than macOS's own bookkeeping: plutil cannot read it/],
+    ["a value that is garbage", withPlist(["dsAttrTypeNative:accountPolicyData:", " <plist><dict><key>creationTime", ""]), realGroup, /accountPolicyData holds more than macOS's own bookkeeping: plutil cannot read it/],
+    ["an AuthenticationAuthority", [...realUser, "AuthenticationAuthority: ;ShadowHash;"], realGroup, /attribute setup did not set: AuthenticationAuthority/],
+    ["the native IsHidden with another value", realUser.map((l) => l.replace("IsHidden: 1", "IsHidden: 0")), realGroup, /IsHidden=0/],
+    ["another shell", realUser.map((l) => l.replace("/usr/bin/false", "/bin/zsh")), realGroup, /UserShell=\/bin\/zsh/],
+    ["a real password hash", realUser.map((l) => l.replace("Password: *", "Password: ********")), realGroup, /Password=\*+ /],
+    ["another home", realUser.map((l) => l.replace("/private/var/hecate-check/home", "/Users/x")), realGroup, /NFSHomeDirectory=\/Users\/x/],
+    ["a group member", realUser, [...realGroup, "GroupMembership: someone"], /attribute setup did not set: GroupMembership/],
+    ["another native attribute", [...realUser, "dsAttrTypeNative:something_else: 1"], realGroup, /attribute setup did not set: dsAttrTypeNative:something_else/],
+  ];
+  for (const [name, user, group, why] of bad) {
+    const g = fix();
+    try {
+      withReal(g, user, group);
+      const r = run(g, SETUP, ["--dry-run"]);
+      assert.equal(r.code, 1, `${name}: ${r.out}`);
+      assert.match(r.out, why, name);
+      if (/accountPolicyData/.test(why.source)) {
+        const u = run(g, UNINSTALL, ["--dry-run"]);
+        assert.equal(u.code, 1, `uninstall, ${name}: ${u.out}`);
+        assert.match(u.out, why, `uninstall, ${name}`);
+      }
+    } finally {
+      g.cleanup();
+    }
+  }
+});
+
 test("uninstall refuses when a record carries what setup did not set", () => {
   const cases: [string, (f: Fix) => void, RegExp][] = [
     ["a password", (f) => record(f, "Users", "_hecatecheck", goodUser.map((l) => l.replace("Password: *", "Password: ********"))), /has a password set/],
@@ -956,5 +1026,83 @@ test("uninstall refuses when a record carries what setup did not set", () => {
     } finally {
       f.cleanup();
     }
+  }
+});
+
+/** The state after the first real run stopped at step 4: user, group, folders, wrapper, profile and config installed, no sudoers rule, leftovers in root's folder. */
+function halfInstalled(f: Fix): void {
+  record(f, "Users", "_hecatecheck", realUser);
+  record(f, "Groups", "_hecatecheck", realGroup);
+  writeFileSync(join(f.fake, "list_Users"), "daemon 1\n_hecatecheck 460\n");
+  writeFileSync(join(f.fake, "list_Groups"), "wheel 0\n_hecatecheck 460\n");
+  // The config text exactly as setup writes it, taken from a fresh dry run's plan.
+  const fresh = run(f, SETUP, ["--dry-run"]);
+  const m = fresh.out.match(/would write \/usr\/local\/libexec\/hecate-check\/config \(root:wheel 0644\) with exactly:\n((?: {6}\| .*\n)+)/);
+  assert.ok(m, fresh.out);
+  const config = m[1].split("\n").filter(Boolean).map((l) => l.replace(/^ {6}\| ?/, "")).join("\n") + "\n";
+  const at = (p: string) => join(f.prefix, p);
+  for (const [d, m2] of [["usr/local", 0o755], ["usr/local/libexec", 0o755], ["usr/local/libexec/hecate-check", 0o755], ["private/var/hecate-check", 0o755], ["private/var/hecate-check/inbox", 0o2750], ["private/var/hecate-check/home", 0o700], ["private/var/hecate-check/home/results", 0o700], ["private/var/hecate-check/home/work", 0o700], ["private/etc/sudoers.d", 0o755], ["private/var/root", 0o750]] as const) {
+    mkdirSync(at(d), { recursive: true });
+    chmodSync(at(d), m2);
+  }
+  writeFileSync(at("usr/local/libexec/hecate-check/run"), readFileSync(join(SOURCE, "run")), { mode: 0o755 });
+  writeFileSync(at("usr/local/libexec/hecate-check/check.sb"), readFileSync(join(SOURCE, "check.sb")), { mode: 0o644 });
+  writeFileSync(at("usr/local/libexec/hecate-check/config"), config, { mode: 0o644 });
+  writeFileSync(at("usr/local/libexec/hecate-check/created-parent"), "", { mode: 0o644 });
+  for (const p of ["usr/local/libexec/hecate-check/run"]) chmodSync(at(p), 0o755);
+  chmodSync(at("usr/local/libexec/hecate-check/config"), 0o644);
+  chmodSync(at("usr/local/libexec/hecate-check/check.sb"), 0o644);
+  const acl = spawnSync("/bin/chmod", ["+a", `user:${me} allow list,search,read,readattr,readextattr,readsecurity,delete,delete_child,file_inherit,directory_inherit`, at("private/var/hecate-check/home")]);
+  assert.equal(acl.status, 0, String(acl.stderr));
+  // Leftovers of the stopped run: a staged sudoers file, a copy folder, and (killed, not interrupted) the .new file.
+  writeFileSync(at("private/var/root/hecate-sudoers.AbCdEf"), "stale\n", { mode: 0o400 });
+  mkdirSync(at("private/var/root/hecate-checks-user.AbCdEf/c"), { recursive: true });
+}
+
+test("a re-run from the half-installed state (everything but the sudoers rule, leftovers in root's folder) plans only the sudoers rule, and needs no --update", () => {
+  const f = fix();
+  try {
+    halfInstalled(f);
+    const mine = { HC_TEST_ROOT_UID: String(userInfo().uid) };
+    const r = run(f, SETUP, ["--dry-run"], mine);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Preflight passed/);
+    assert.doesNotMatch(r.out, /would run:/, "no dscl, folder, ACL or file step is planned again");
+    assert.match(r.out, /ok: \/usr\/local\/libexec\/hecate-check\/run is already this repo's/);
+    assert.match(r.out, /ok: \/usr\/local\/libexec\/hecate-check\/check\.sb is already this repo's/);
+    assert.match(r.out, /ok: \/usr\/local\/libexec\/hecate-check\/config is already as setup writes it/);
+    assert.match(r.out, /ok: the ACL on home/);
+    assert.match(r.out, /would write \/private\/etc\/sudoers\.d\/hecate-check \(root:wheel 0440\)/);
+    assert.equal((r.out.match(/would write /g) ?? []).length, 1, "the sudoers rule is the only file written");
+    // The plain command is enough: the dry run prints it, and the plan never says --update.
+    assert.ok(r.out.split("\n").some((l) => l.startsWith("  /usr/bin/sudo /bin/sh -c '") && !l.includes("--update")), r.out);
+    // A .new file an earlier, killed run left in the includedir does not refuse the run (it is inert, and step 4 removes it).
+    writeFileSync(join(f.prefix, "private/etc/sudoers.d/hecate-check.new"), "stale\n", { mode: 0o400 });
+    writeFileSync(join(f.prefix, "private/etc/sudoers"), "#includedir /private/etc/sudoers.d\n");
+    const withNew = run(f, SETUP, ["--dry-run"], mine);
+    assert.equal(withNew.code, 0, withNew.out);
+    // Differences are still refused without --update, and planned with it.
+    writeFileSync(join(f.prefix, "usr/local/libexec/hecate-check/run"), "#!/bin/sh\n# an older wrapper\n", { mode: 0o755 });
+    refused(run(f, SETUP, ["--dry-run"], mine), /the installed wrapper is not this repo's version \(run again with --update/);
+    const upd = run(f, SETUP, ["--dry-run", "--update"], mine);
+    assert.equal(upd.code, 0, upd.out);
+    assert.match(upd.out, /would run: \/usr\/bin\/install -o root -g wheel -m 0755 .*\/run \/usr\/local\/libexec\/hecate-check\/run\.new/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("a re-run from the half-installed state refuses a folder on the way that nobody but root can enter, and a wrong mode, naming it", () => {
+  const f = fix();
+  try {
+    halfInstalled(f);
+    const mine = { HC_TEST_ROOT_UID: String(userInfo().uid) };
+    chmodSync(join(f.prefix, "usr/local"), 0o700);
+    refused(run(f, SETUP, ["--dry-run"], mine), /\/usr\/local cannot be entered by other users/);
+    chmodSync(join(f.prefix, "usr/local"), 0o755);
+    chmodSync(join(f.prefix, "private/var/hecate-check/home/work"), 0o755);
+    refused(run(f, SETUP, ["--dry-run"], mine), /home\/work is 0755, setup makes it 0700/);
+  } finally {
+    f.cleanup();
   }
 });
