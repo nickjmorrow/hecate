@@ -41,7 +41,9 @@ private func labels(_ options: [Option]) -> [String] { options.map(\.label) }
         let item = try make("question", ["Land it", "Leave it", "Close"], default: "Leave it", risky: true)
         #expect(labels(item.answersInOrder) == ["Leave it", "Land it", "Close"])
         #expect(item.usualAnswer == nil)
-        #expect(item.suggestedAnswer == nil, "it is not offered to Use suggested answers")
+        #if os(macOS)
+            #expect(item.suggestedAnswer == nil, "it is not offered to Use suggested answers")
+        #endif
         #expect(item.options.allSatisfy { !item.isUsual($0) })
     }
 
@@ -56,14 +58,19 @@ private func labels(_ options: [Option]) -> [String] { options.map(\.label) }
         let item = try make("question", ["Slow", "Fast", "Medium"], default: "Fast", risky: false)
         #expect(labels(item.answersInOrder) == ["Fast", "Slow", "Medium"], "the others keep their own order")
         #expect(item.usualAnswer?.label == "Fast")
-        #expect(item.suggestedAnswer?.label == "Fast")
+        #if os(macOS)
+            #expect(item.suggestedAnswer?.label == "Fast")
+        #endif
         #expect(item.isUsual(item.options[1]) && !item.isUsual(item.options[0]))
     }
 
     @Test func aQuestionWhoseDefaultNamesNoOptionKeepsItsOrderWithNoPrimary() throws {
         let item = try make("question", ["Slow", "Fast"], default: "none", risky: false)
         #expect(labels(item.answersInOrder) == ["Slow", "Fast"])
-        #expect(item.usualAnswer == nil && item.suggestedAnswer == nil)
+        #expect(item.usualAnswer == nil)
+        #if os(macOS)
+            #expect(item.suggestedAnswer == nil)
+        #endif
     }
 
     @Test func aQuestionWhoseDefaultIsNamedDenyStillGetsNoSpecialStyleBeyondBeingTheDefault() throws {

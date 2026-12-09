@@ -18,6 +18,12 @@
             }
         }
 
+        /// What a window opens on: the place the last build kept as it reloaded, else where this copy of the app last
+        /// was (a window that was closed and reopened), else the orchestrator (a fresh launch).
+        static func start(reloaded: String?, lastSeen: String?) -> MacPick {
+            (reloaded.flatMap(MacPick.init(saved:)) ?? lastSeen.flatMap(MacPick.init(saved:))) ?? .tab(.orchestrator)
+        }
+
         init?(saved: String) {
             if saved.hasPrefix("project:") {
                 self = .project(String(saved.dropFirst(8)))

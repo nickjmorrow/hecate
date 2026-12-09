@@ -186,17 +186,18 @@ extension View {
     }
 }
 
-/// The iPhone's tabs, as the drawing's tab bar: Chats, Schedules, Inbox, More (design/juice/work-board-costs.html, 05-06).
-/// More holds the screens the bar has no room for (Work, Board, Costs, How it works). Plain, so the render test and the
-/// Mac's test host can draw them.
-enum PhoneTab: Hashable, CaseIterable {
-    case chats, schedules, inbox, more
+/// The iPhone's tabs, as the drawing's tab bar: Orchestrator, Board, Chats, More (design/juice/work-board-costs.html, 05-06).
+/// The orchestrator's chat is first and what a cold launch opens; Board is his open questions, then what is in progress
+/// and done. More holds the screens the bar has no room for (Inbox, Schedules, Work, Board, Costs, How it works).
+/// Plain, so the render test and the Mac's test host can draw them.
+enum PhoneTab: String, Hashable, CaseIterable {
+    case orchestrator, board, chats, more
 
     var title: String {
         switch self {
+        case .orchestrator: "Orchestrator"
+        case .board: "Board"
         case .chats: "Chats"
-        case .schedules: "Schedules"
-        case .inbox: "Inbox"
         case .more: "More"
         }
     }
@@ -204,36 +205,45 @@ enum PhoneTab: Hashable, CaseIterable {
     /// The drawing's line icon.
     var icon: FeatherIcon.Name {
         switch self {
+        case .orchestrator: .orchestrator
+        case .board: .board
         case .chats: .chat
-        case .schedules: .clock
-        case .inbox: .inbox
         case .more: .more
         }
     }
 
-    /// What VoiceOver says: the tab's name, and for Inbox how many items wait ("Inbox, 3 waiting"); nothing extra at 0.
+    /// What VoiceOver says: the tab's name, and for Board how many questions wait ("Board, 3 waiting"); nothing extra at 0.
     func accessibilityName(waiting: Int) -> String {
-        self == .inbox && waiting > 0 ? "\(title), \(waiting) waiting" : title
+        self == .board && waiting > 0 ? "\(title), \(waiting) waiting" : title
     }
 
-    /// The tab a `hecate://open?tab=` link opens, and the screen inside More it pushes, if any.
+    /// The tab a cold launch opens.
+    static let coldLaunch = PhoneTab.orchestrator
+
+    /// The tab to start on: the one kept for this scene (`rawValue` of a tab), else the cold-launch tab. A name that is
+    /// not a tab (an older build's, or none) counts as nothing kept.
+    static func start(restored: String?) -> PhoneTab {
+        restored.flatMap(PhoneTab.init(rawValue:)) ?? coldLaunch
+    }
+
+    /// The tab a `hecate://open?tab=` link opens, and the screen inside More it pushes, if any. Inbox and Schedules now
+    /// live in More.
     static func opening(_ tab: AppTab) -> (PhoneTab, AppTab?) {
         switch tab {
-        case .orchestrator: (.chats, nil)
-        case .inbox: (.inbox, nil)
-        case .schedules: (.schedules, nil)
-        case .graph, .board, .costs, .how: (.more, tab)
+        case .orchestrator: (.orchestrator, nil)
+        case .board: (.board, nil)
+        case .inbox, .schedules, .graph, .costs, .how: (.more, tab)
         }
     }
 }
 
 /// The drawing's tab bar: four equal tabs, icon over a 10.5 pt label, the picked one in the ink colour and the others
-/// muted, an amber dot on Inbox while something waits for him, a hairline above. SwiftUI has no tab-bar trait, so each
+/// muted, an amber dot on Board while a question waits for him, a hairline above. SwiftUI has no tab-bar trait, so each
 /// tab says "tab N of 4" as its value and the group is a container named "Tabs".
 struct PhoneTabBarA: View {
     let selection: PhoneTab
-    /// How many items wait in the Inbox: the amber dot, and the count in the tab's spoken name.
-    let inboxCount: Int
+    /// How many questions wait on the Board: the amber dot, and the count in the tab's spoken name.
+    let boardCount: Int
     let select: (PhoneTab) -> Void
 
     var body: some View {
@@ -246,7 +256,7 @@ struct PhoneTabBarA: View {
                     }
                     .foregroundStyle(tab == selection ? LookA.ink : LookA.muted)
                     .overlay(alignment: .top) {
-                        if tab == .inbox, inboxCount > 0 {
+                        if tab == .board, boardCount > 0 {
                             Circle().fill(LookA.waiting).frame(width: 6, height: 6).offset(x: 18, y: -2).accessibilityHidden(true)
                         }
                     }
@@ -255,7 +265,7 @@ struct PhoneTabBarA: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(tab.accessibilityName(waiting: inboxCount))
+                .accessibilityLabel(tab.accessibilityName(waiting: boardCount))
                 .accessibilityValue("tab \(index + 1) of \(PhoneTab.allCases.count)")
                 .accessibilityAddTraits(tab == selection ? .isSelected : [])
             }
@@ -274,7 +284,7 @@ struct PhoneTabBarA: View {
 /// screens take its room.
 struct PhoneShellLayout<Content: View>: View {
     let selection: PhoneTab
-    let inboxCount: Int
+    let boardCount: Int
     let barHidden: Bool
     let select: (PhoneTab) -> Void
     @ViewBuilder var content: Content
@@ -283,7 +293,7 @@ struct PhoneShellLayout<Content: View>: View {
         VStack(spacing: 0) {
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
             if !barHidden {
-                PhoneTabBarA(selection: selection, inboxCount: inboxCount, select: select)
+                PhoneTabBarA(selection: selection, boardCount: boardCount, select: select)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -306,8 +316,11 @@ struct PhoneMoreSummary: Equatable {
     var capUsd: Double?
     /// The header's usage line (UsageFooter.headline: the plan's windows, else what was measured, then the API key's dollars if it paid).
     var usage: String?
+    /// Items waiting in the Inbox (approvals and questions).
+    var inbox: Int?
 
-    init(active: Int?, projects: Int?, monthUsd: Double?, capUsd: Double?, usage: String? = nil) {
+    init(active: Int?, projects: Int?, monthUsd: Double?, capUsd: Double?, usage: String? = nil, inbox: Int? = nil) {
+        self.inbox = inbox
         self.active = active
         self.projects = projects
         self.monthUsd = monthUsd
@@ -321,9 +334,12 @@ struct PhoneMoreSummary: Equatable {
                   projects: store.board.map { BoardList.count($0.projects) },
                   monthUsd: store.board?.spend.monthUsd,
                   capUsd: store.board?.spend.monthCapUsd,
-                  usage: store.board.flatMap { UsageFooter.headline($0.spend) })
+                  usage: store.board.flatMap { UsageFooter.headline($0.spend) },
+                  inbox: store.board == nil ? nil : store.inbox.count)
     }
 
+    /// "3 waiting"; nothing at 0.
+    var inboxDetail: String? { inbox.flatMap { $0 > 0 ? "\($0) waiting" : nil } }
     var workDetail: String? { active.map { "\($0) active" } }
     var boardDetail: String? { projects.map { $0 == 1 ? "1 project" : "\($0) projects" } }
     /// Dollars only for API-key spend this month; on the subscription the row says nothing.
@@ -331,7 +347,7 @@ struct PhoneMoreSummary: Equatable {
     var header: String? { usage }
 }
 
-/// 06: the More tab: a header with the month's spend, a card of rows (Work, Board, Costs, How it works), and the
+/// 06: the More tab: a header with the month's spend, a card of rows (Inbox, Schedules, Work, Board, Costs, How it works), and the
 /// notifications switch. A row opens its screen through `NavigationLink(value: AppTab)`.
 struct PhoneMoreScreen: View {
     let summary: PhoneMoreSummary
@@ -371,9 +387,11 @@ struct PhoneMoreScreen: View {
     private var content: some View {
         VStack(spacing: 12) {
             VStack(spacing: 0) {
-                        row(.graph, "Work", .work, summary.workDetail)
+                        row(.inbox, "Inbox", .inbox, summary.inboxDetail)
                         divider
-                        row(.board, "Board", .board, summary.boardDetail)
+                        row(.schedules, "Schedules", .clock, nil)
+                        divider
+                        row(.graph, "Work", .work, summary.workDetail)
                         divider
                         row(.costs, "Costs", .costs, summary.costsDetail, mono: true)
                         divider
