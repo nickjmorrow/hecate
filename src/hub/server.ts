@@ -66,7 +66,7 @@ type Handler = (req: IncomingMessage, body: any, params: Record<string, string>,
  * `scopeOf` and that names the token's own project: any other answer, and a route that declares nothing, is a 404.
  */
 export interface RouteOpts {
-  scopeOf?: (params: Record<string, string>, body: any) => string | null;
+  scopeOf?: (params: Record<string, string>, body: any) => string | typeof ANY_PROJECT | null;
 }interface Route {
   method: string;
   pattern: RegExp;

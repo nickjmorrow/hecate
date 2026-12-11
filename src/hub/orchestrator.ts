@@ -50,8 +50,11 @@ const MAX_STEPS_SHOWN = 2000;
 type Row = Record<string, unknown>;
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL, role: Role | null, scope: string | null) => unknown, opts?: RouteOpts) => void;
 
-/** What a route answers when it touches no one project and its handler narrows what a scoped token sees (a project id is never this). */
-export const ANY_PROJECT = "*";
+/**
+ * What a route answers when it touches no one project and its handler narrows what a scoped token sees. A symbol, not a
+ * string: a string can come from a request (a body's projectId, a URL), a symbol never can, so no input can equal it.
+ */
+export const ANY_PROJECT: unique symbol = Symbol("any project");
 /** The most orchestrator turns that run at once: the global one, and one project's. */
 export const MAX_TURNS_AT_ONCE = 2;
 
@@ -74,7 +77,8 @@ export function postQuickResult(store: Store, taskId: string, data: Record<strin
   if (!task?.spec?.quick) return;
   const row = store.db.prepare("SELECT origin, orch_scope FROM tasks WHERE id = ?").get(taskId) as Row;
   const scope = String(row.orch_scope);
-  if (row.origin !== "orchestrator" || !scope) return;
+  // The main orchestrator's quick edit is posted too (in its own conversation, scope ''): pendingFor never wakes it for this task_done.
+  if (row.origin !== "orchestrator") return;
   const files = store.latestResult(taskId)?.filesChanged ?? [];
   const cost = store.spent({ taskId });
   const said = String(data.summary ?? "Done.").replace(/\s+/g, " ").trim().slice(0, 300);

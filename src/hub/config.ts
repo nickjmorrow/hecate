@@ -1,5 +1,5 @@
 // Hub and runner settings, kept in ~/.hecate (outside any repo). Tests point HECATE_HOME elsewhere.
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -311,7 +311,7 @@ export function loadConfig(): Config {
 
 /** app: his devices. runner: the runner. orchestrator: the orchestrator agent's tools (no answering, no caps). */
 export type Role = "app" | "runner" | "orchestrator";
-interface TokenEntry {
+export interface TokenEntry {
   name: string;
   role: Role;
   sha256: string;
@@ -331,6 +331,41 @@ function tokensFile(): string {
   return join(home(), "tokens.json");
 }
 
+/**
+ * Changes the token list as one step: one writer at a time (a lock folder, taken by mkdir, which is atomic; the hub and the runner
+ * are two processes), the new list written to a temp file in the same folder (mode 600) and renamed over the old one, so a reader
+ * sees the whole old list or the whole new one, never half of either. A lock that can't be taken is an error, never a write without it.
+ */
+export function changeTokens(change: (all: TokenEntry[]) => TokenEntry[]): void {
+  const file = tokensFile();
+  const lock = `${file}.lock`;
+  let taken = false;
+  for (let i = 0; i < 200 && !taken; i++) {
+    try {
+      mkdirSync(lock, { mode: 0o700 });
+      taken = true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      // A lock left by a process that died (older than 10 s) is cleared; anything younger is waited for.
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 10_000) rmSync(lock, { recursive: true, force: true });
+      } catch {
+        // gone meanwhile
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  if (!taken) throw new Error("the token list is locked by another process");
+  try {
+    const next = JSON.stringify(change(readTokens()), null, 2);
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    writeFileSync(tmp, next, { mode: 0o600 });
+    renameSync(tmp, file);
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
+
 function readTokens(): TokenEntry[] {
   const f = tokensFile();
   return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : [];
@@ -345,8 +380,7 @@ export function issueToken(name: string, role: Role, scope?: string): string {
   ensureHome();
   if (scope !== undefined && (role !== "orchestrator" || !SCOPE.test(scope))) throw new Error("a scope is a project id, and only an orchestrator token has one");
   const token = randomBytes(24).toString("base64url");
-  const rest = readTokens().filter((t) => t.name !== name);
-  writeFileSync(tokensFile(), JSON.stringify([...rest, { name, role, sha256: hash(token), ...(scope ? { scope } : {}) }], null, 2), { mode: 0o600 });
+  changeTokens((all) => [...all.filter((t) => t.name !== name), { name, role, sha256: hash(token), ...(scope ? { scope } : {}) }]);
   return token;
 }
 
@@ -394,7 +428,7 @@ export function scopedOrchestratorToken(projectId: string, archived = false): st
 export function revokeScopedOrchestratorToken(projectId: string): void {
   if (!SCOPE.test(projectId)) return;
   const f = tokensFile();
-  if (existsSync(f)) writeFileSync(f, JSON.stringify(readTokens().filter((t) => t.name !== `orchestrator:${projectId}`), null, 2), { mode: 0o600 });
+  if (existsSync(f)) changeTokens((all) => all.filter((t) => t.name !== `orchestrator:${projectId}`));
   rmSync(join(home(), "orchestrator-tokens", scopeFile(projectId)), { force: true });
 }
 

@@ -683,3 +683,50 @@ test("a runner token is not an orchestrator token, and an unknown token reaches 
     await h.stop();
   }
 });
+
+test("a quick edit started by the global orchestrator is posted in its own conversation, and the any-project marker can't come from a request", async () => {
+  const h = await withProjects("global-quick", ["alpha"]);
+  try {
+    const started = (await h.orch("POST", "/v1/orchestrator/quick", { projectId: "alpha", change: "Rename x", files: ["src/a.ts"] })).body.taskId as string;
+    await h.runner("POST", "/v1/events", { projectId: "alpha", taskId: started, kind: "task_result", data: { status: "passed", summary: "ok", filesChanged: ["src/a.ts"], outsideOwned: [], checks: [], verdict: { pass: true, reasons: [], checked: [] } } });
+    await h.runner("POST", "/v1/events", { projectId: "alpha", taskId: started, kind: "task_done", data: { summary: "Renamed x to y." } });
+    const posted = (await h.app("GET", "/v1/chat")).body.filter((m: any) => m.from === "orchestrator" && /Renamed x to y/.test(m.text));
+    assert.equal(posted.length, 1, "reported inline, in the global conversation");
+    assert.equal((await h.runner("GET", "/v1/orchestrator/pending")).body.finished.length, 0, "and no second turn");
+    // A body or URL can say "*": it is a project id like any other, and it is not the marker.
+    const star = await h.orchOf("alpha")("POST", "/v1/orchestrator/ask", { projectId: "*", question: "Which?", options: yesNo, default: "Yes" });
+    assert.equal(star.status, 404);
+    assert.equal((await h.orchOf("alpha")("GET", "/v1/orchestrator/projects/*")).status, 404);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a claim that fails in any way is no turn: the runner doesn't start one and waits before asking again", async () => {
+  const logs: string[] = [];
+  let asked = 0;
+  const hub: any = {
+    orchestratorPending: async () => ({ messages: [{ id: "1", text: "hi" }], finished: [], answers: [] }),
+    orchestratorRun: async () => {
+      asked++;
+      throw new Error("hub unreachable");
+    },
+  };
+  const o: any = { hub, project: { id: "backoff-probe" }, log: (s: string) => logs.push(s) };
+  assert.equal(await orchestratorTick(o, new AbortController()), false);
+  assert.equal(asked, 1);
+  assert.equal(await orchestratorTick(o, new AbortController()), false, "backing off");
+  assert.equal(asked, 1, "not asked again at once");
+});
+
+test("the token list is changed as one step: the lock is released and an entry's removal keeps the others", async () => {
+  const { changeTokens } = await import("../src/hub/config.ts");
+  const before = scopedOrchestratorToken("atomic-a");
+  const other = scopedOrchestratorToken("atomic-b");
+  assert.equal(authFor(before)?.scope, "atomic-a");
+  changeTokens((all) => all);
+  assert.equal(existsSync(join(process.env.HECATE_HOME!, "tokens.json.lock")), false, "the lock is released");
+  revokeScopedOrchestratorToken("atomic-a");
+  assert.equal(authFor(before), null);
+  assert.equal(authFor(other)?.scope, "atomic-b", "the other entry is kept");
+});

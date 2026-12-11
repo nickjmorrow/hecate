@@ -323,17 +323,29 @@ const SIDE_TURN_CAP_USD = 1;
 
 export const ORCHESTRATOR_TOOLS = ["list_projects", "read_project", "read_record", "set_project_status", "start_task", "quick_edit", "message_task", "stop_task", "retry_task", "ask_owner"].map((t) => `mcp__hecate__${t}`);
 
+/** When each orchestrator (the main one, or a project's) may next try to claim a turn slot after a claim that failed. */
+const CLAIM_BACKOFF = new Map<string, number>();
+const CLAIM_BACKOFF_MS = 5_000;
+const claimKey = (o: OrchestratorSettings) => o.project?.id ?? "";
+
 /** One wake-up: if anything is pending, run a turn and post its reply. Returns whether it ran. */
 export async function orchestratorTick(o: OrchestratorSettings, abort: AbortController): Promise<boolean> {
+  if (Date.now() < (CLAIM_BACKOFF.get(claimKey(o)) ?? 0)) return false;
   const p = await o.hub.orchestratorPending();
   if (!p.messages.length && !p.finished.length && !p.answers.length) return false;
   // The turn slot is claimed BEFORE the budget is read, so the budget the hub works out (it takes off what the other running
   // turn may spend) is for a turn that really holds a slot. The hub shows Stop only while the slot is held, hears a stop request
   // on the next look, and lets at most two orchestrator turns run at once: a refusal means the turn waits for the next look.
-  let claimed = true;
-  await o.hub.orchestratorRun(true).catch((e) => {
-    if (/ 409 /.test(String(e))) claimed = false;
-  });
+  // Fail closed: only a clear success holds the slot. Any error (a refusal, the hub down, a timeout, anything else) means no turn
+  // now, and the next try waits a few seconds (a failing hub is not asked again every second).
+  let claimed = false;
+  try {
+    await o.hub.orchestratorRun(true);
+    claimed = true;
+  } catch (e) {
+    CLAIM_BACKOFF.set(claimKey(o), Date.now() + CLAIM_BACKOFF_MS);
+    if (!/ 409 /.test(String(e))) o.log?.(`orchestrator: could not claim a turn slot (${e instanceof Error ? e.message : e}); trying again shortly`);
+  }
   if (!claimed) return false;
   try {
     return await wake(o, abort, p);
