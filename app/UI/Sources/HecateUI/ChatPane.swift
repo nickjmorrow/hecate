@@ -42,6 +42,7 @@
                 }
             }
             .background(LookA.window)
+            .watchesLive(.chat(chatID), store: store)
             .task(id: "\(chatID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
                 if let client = store.client, let e = try? await client.chatEvents(chat: chatID) { events = e }
             }
@@ -57,12 +58,16 @@
 
         private func transcript(_ c: Shown) -> some View {
             let items = Transcript.items(events)
+            // Its stored rows, then its replies still being written; a stored reply keeps its live row's identity.
+            let lines = TranscriptLine.build(items, events: events, live: store.liveRows(.chat(chatID)))
             // A project's chat counts its project's questions; a one-off chat counts its own, by the chat's id.
             let asked = (store.board?.questions ?? []).filter { q in c.projectId.map { q.projectId == $0 } ?? (q.chatId == chatID) }.count
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(items) { TranscriptRow(item: $0, project: c.title, resultTask: nil, styled: nil) }
+                        ForEach(lines) { line in
+                            TranscriptRow(item: line.item ?? .agent(id: 0, text: ""), project: c.title, resultTask: nil, live: line.live)
+                        }
                         if asked > 0 { SyncedQuestionsChipA(count: asked) }
                         Color.clear.frame(height: 0).id("end")
                     }
@@ -70,12 +75,13 @@
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
                 }
+                // New text takes the view down only while he is at the end; his own message always does.
+                .followBottom(proxy, force: events.last { $0.kind == "user_message" || $0.kind == "task_queued" }?.seq)
                 .overlay {
-                    if items.isEmpty {
+                    if lines.isEmpty {
                         Text("Type below to start this chat.").font(LookA.text(14)).foregroundStyle(LookA.muted)
                     }
                 }
-                .onChange(of: items.count) { proxy.scrollTo("end", anchor: .bottom) }
                 .onAppear { proxy.scrollTo("end", anchor: .bottom) }
             }
         }

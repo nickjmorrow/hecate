@@ -98,7 +98,8 @@
                             Group {
                                 switch turn {
                                 case let .owner(m): UserBubbleA(text: m.text, time: m.at)
-                                case let .reply(m): AgentTextA(text: Transcript.styled(m.text))
+                                // A reply and its live row go through one view, so the stored reply takes the live one's place.
+                                case .reply, .live: TurnReplyA(turn: turn)
                                 case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: $pick)
                                 }
                             }
@@ -107,7 +108,7 @@
                                 Place.shared.anchors[Self.placeKey] = turns.first { showing.contains($0.id) }?.id
                             }
                         }
-                        if thinking {
+                        if thinking, store.liveRows(.orchestrator).isEmpty {
                             Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
                                   systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
                                 .font(LookA.text(12)).foregroundStyle(LookA.muted)
@@ -118,6 +119,8 @@
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
                 }
+                // New text takes the view down only while he is at the end; his own message always does.
+                .followBottom(proxy, force: store.chat.last(where: \.isOwner)?.id)
                 .overlay {
                     if store.chat.isEmpty {
                         VStack(spacing: 8) {
@@ -128,9 +131,7 @@
                         .frame(maxWidth: 420)
                     }
                 }
-                .onChange(of: store.chat.count) { scroll(proxy) }
-                .onChange(of: turns.count) { scroll(proxy) }
-                .onChange(of: store.inbox.count) { scroll(proxy) }
+                .watchesLive(.orchestrator, store: store)
                 .onAppear {
                     resumeAt = Place.shared.takeAnchor(Self.placeKey)
                     scroll(proxy)
@@ -140,7 +141,7 @@
 
         /// The conversation with each request's tasks and the orchestrator's steps for it placed after its replies,
         /// before his next message.
-        private var turns: [ChatTurn] { ChatTurn.build(store.chat, graph: store.graph) }
+        private var turns: [ChatTurn] { ChatTurn.build(store.chat, graph: store.graph, live: store.liveRows(.orchestrator)) }
 
         private func send() {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)

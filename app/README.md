@@ -6,7 +6,7 @@ SwiftUI app for Mac and iPhone (macOS 15, iOS 18) on [SharedUI](https://github.c
 - **Inbox:** every question and approval from every project. Each shows its options with the suggested answer selected; approvals show the exact command, with Allow first. The usual answer is the primary button; on a risky item (the hub's `risky`) none is. "Use all suggestions" answers questions only, never approvals.
 - **Costs:** this month's estimated spend against the hard cap, all time, per project and per goal.
 
-The app holds no state of its own: it reads the hub and sends answers. It refreshes whenever the hub's `/v1/stream` says something changed, and retries every few seconds when the stream drops.
+The app holds no state of its own: it reads the hub and sends answers. It refreshes whenever the hub's `/v1/stream` says something changed, and retries every few seconds when the stream drops. Replies show as they are written: the stream asks for the conversations on screen (`?live=`), and each `event: live` frame changes only its own row (`LiveReplies.swift`, `LiveViews.swift`).
 
 ## Pairing
 

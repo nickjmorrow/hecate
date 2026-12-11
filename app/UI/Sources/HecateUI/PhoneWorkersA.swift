@@ -96,10 +96,12 @@ import SwiftUI
         var body: some View {
             if let agent = store.chat(chatID) {
                 let items = Transcript.items(events)
+                // Its stored rows, then its replies still being written; a stored reply keeps its live row's identity.
+                let lines = TranscriptLine.build(items, events: events, live: store.liveRows(.chat(chatID)))
                 let note = agent.workerNote(asking: agent.question(in: store.inbox))
-                PhoneChatScroll(trailingKey: "\(items.count)-\(agent.state.rawValue)", empty: items.isEmpty && note == nil,
+                PhoneChatScroll(trailingKey: "\(events.last { $0.kind == "user_message" || $0.kind == "task_queued" }?.seq ?? 0)", empty: lines.isEmpty && note == nil,
                                 emptyTitle: "No conversation yet", emptyMessage: "Type below to message this chat.") {
-                    ForEach(items) { item in row(item) }
+                    ForEach(lines) { line in row(line.item ?? .agent(id: 0, text: ""), live: line.live) }
                     if let note { Text(note).lookARole(.caption).foregroundStyle(PhoneLook.muted) }
                 } composer: {
                     PhoneComposer(draft: $draft, placeholder: "Message \(agent.title)…", fieldName: "Message to \(agent.title)",
@@ -107,6 +109,7 @@ import SwiftUI
                 }
                 .phoneChatTitle(title: agent.title, subtitle: agent.workerState.word, dot: WorkerLook.color(agent),
                                 live: agent.state == .working && !agent.queued) { EmptyView() }
+                .watchesLive(.chat(chatID), store: store)
                 .task(id: "\(chatID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
                     if let client = store.client, let e = try? await client.chatEvents(chat: chatID) { events = e }
                 }
@@ -115,10 +118,19 @@ import SwiftUI
             }
         }
 
-        @ViewBuilder private func row(_ item: TranscriptItem) -> some View {
+        /// A line: reply text (stored or live) always through the same view; thinking or a tool's input as live rows.
+        @ViewBuilder private func row(_ item: TranscriptItem, live: LiveRow?) -> some View {
+            if let live, live.kind != .text {
+                LiveStatusA(row: live, phone: true)
+            } else {
+                stored(item, live: live)
+            }
+        }
+
+        @ViewBuilder private func stored(_ item: TranscriptItem, live: LiveRow?) -> some View {
             switch item {
             case let .owner(_, text): PhoneBubble(text: text, time: nil)
-            case let .agent(_, text): PhoneAgentText(text: Transcript.styled(text))
+            case let .agent(_, text): ReplyBodyA(source: live.map { .live($0.box) } ?? .fixed(text), phone: true)
             case let .tool(_, title, result, _): PhoneToolRow(symbol: PhoneToolRow.symbol(forStep: title), title: title, detail: result)
             case let .asked(_, _, _, title, answer): Text(answer.map { "Asked: \(title) · \($0)" } ?? "Asked: \(title)").lookARole(.caption).foregroundStyle(PhoneLook.muted)
             case let .verdict(_, passed, text, _): Text("Check \(passed ? "passed" : "failed"): \(text)").lookARole(.caption).foregroundStyle(PhoneLook.muted)

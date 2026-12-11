@@ -157,7 +157,7 @@
 
         private func transcript(_ p: ProjectRow) -> some View {
             let items = feed.items
-            let turns = ChatTurn.build(store.projectChats[projectID] ?? [], graph: store.graph)
+            let turns = ChatTurn.build(store.projectChats[projectID] ?? [], graph: store.graph, live: store.liveRows(.projectOrchestrator(projectID)))
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
@@ -167,7 +167,7 @@
                             DisclosureGroup("Before the orchestrator (\(items.count))") {
                                 LazyVStack(alignment: .leading, spacing: 20) {
                                     ForEach(items) { item in
-                                        TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding, styled: feed.styled[item.id])
+                                        TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding)
                                     }
                                 }
                                 .padding(.top, 12)
@@ -179,7 +179,7 @@
                         ForEach(turns) { turn in
                             switch turn {
                             case let .owner(m): UserBubbleA(text: m.text, time: m.at)
-                            case let .reply(m): AgentTextA(text: Transcript.styled(m.text))
+                            case .reply, .live: TurnReplyA(turn: turn)
                             case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: .constant(.project(projectID)), showsInbox: false)
                             }
                         }
@@ -197,6 +197,9 @@
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
                 }
+                // New text takes the view down only while he is at the end; his own message always does.
+                .followBottom(proxy, anchor: Self.end, force: (store.projectChats[projectID] ?? []).last(where: \.isOwner)?.id)
+                .watchesLive(.projectOrchestrator(projectID), store: store)
                 .overlay {
                     if items.isEmpty, turns.isEmpty {
                         VStack(spacing: 8) {
@@ -207,8 +210,6 @@
                         .frame(maxWidth: 420)
                     }
                 }
-                .onChange(of: turns.count) { scroll(proxy) }
-                .onChange(of: store.inbox.count) { scroll(proxy) }
                 .onAppear { scroll(proxy) }
             }
         }
@@ -294,7 +295,6 @@
     /// One line of the conversation, drawn as look A draws it.
     struct TranscriptRow: View {
         @Environment(HubStore.self) private var store
-        @Environment(\.self) private var environment
         let item: TranscriptItem
         let project: String
         /// Set on a check's verdict and a finished task: the task whose result "Open result" shows.
@@ -303,8 +303,9 @@
         var landingId: String?
         /// The conversation's landing sheet: the link sets it.
         var selectedLanding: Binding<LandingRef?> = .constant(nil)
-        /// The agent's words already styled (kept by the conversation), so a refresh does not parse them again.
-        var styled: AttributedString?
+        /// Set when the line is a live stream, not yet stored: reply text draws through the same view as the stored
+        /// reply that will take its place (`item` is then `.agent`), and thinking or a tool's input as live rows.
+        var live: LiveRow?
 
         var body: some View {
             VStack(alignment: .leading, spacing: 6) {
@@ -319,11 +320,19 @@
         }
 
         @ViewBuilder private var row: some View {
+            if let live, live.kind != .text {
+                LiveStatusA(row: live)
+            } else {
+                stored
+            }
+        }
+
+        @ViewBuilder private var stored: some View {
             switch item {
             case let .owner(_, text):
                 UserBubbleA(text: text)
             case let .agent(_, text):
-                AgentTextA(text: codeSpans(styled ?? Transcript.styled(text)))
+                ReplyBodyA(source: live.map { .live($0.box) } ?? .fixed(text))
             case let .tool(_, title, result, failed):
                 // orch-a.html's Kiln view: a finished call has the design's tick and its result open under it.
                 ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : Self.symbol(title), title: title, detail: result,
@@ -341,16 +350,6 @@
             case let .note(_, title, detail, kind):
                 ToolRowA(symbol: Self.noteSymbol(kind), title: title, detail: detail)
             }
-        }
-
-        /// Inline code as A draws it: monospaced, a size down, on the tool row's colour.
-        private func codeSpans(_ text: AttributedString) -> AttributedString {
-            var out = text
-            for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
-                out[run.range].font = LookA.mono(13)
-                out[run.range].backgroundColor = LookA.tool.resolve(in: environment)
-            }
-            return out
         }
 
         private static func noteSymbol(_ kind: String) -> String {

@@ -235,25 +235,74 @@ public struct HubClient: Sendable {
     public func graph() async throws -> Graph { try await send(request("GET", "/v1/graph"), as: Graph.self) }
 
     /// What one line of the stream says: the hub's seq and id, and whether it is the first line (the hello on connect).
+    /// A hello to a client that asked for live replies also holds every live stream it reads.
     struct StreamNotice: Equatable, Sendable {
         var seq: Int?
         var epoch: String?
         var hello: Bool
+        var live: LiveCatchUp?
     }
 
-    /// Calls `onChange` each time the hub says something changed, until the task is cancelled or the stream drops.
-    func stream(onChange: @Sendable (StreamNotice) async -> Void) async throws {
+    /// One message of the stream: a notice that something changed (read everything again), or a live reply's frame.
+    enum StreamLine: Equatable, Sendable {
+        case notice(StreamNotice)
+        case live(LiveFrame)
+        /// A slow client caught up: every live stream it reads, as it stands.
+        case liveCatchUp(LiveCatchUp)
+        /// An `event: live` line this build can't read: passed over, never a refresh.
+        case ignored
+    }
+
+    /// Reads one SSE message: `event` is its `event:` field (nil for a plain `data:` line, which is a notice).
+    static func streamLine(event: String?, data: Substring, first: Bool) -> StreamLine {
+        let bytes = Data(data.utf8)
+        if event == "live" {
+            if let f = try? JSONDecoder().decode(LiveFrame.self, from: bytes) { return .live(f) }
+            if let c = try? JSONDecoder().decode(LiveCatchUp.self, from: bytes) { return .liveCatchUp(c) }
+            return .ignored
+        }
+        struct Line: Decodable { var seq: Int?; var epoch: String?; var live: LiveCatchUp? }
+        let parsed = try? JSONDecoder().decode(Line.self, from: bytes)
+        return .notice(StreamNotice(seq: parsed?.seq, epoch: parsed?.epoch, hello: first, live: first ? parsed?.live : nil))
+    }
+
+    /// The stream's address: `live` names the conversations whose live replies to send (`orch`, `orch:<project>`,
+    /// `chat:<id>`); nil asks for none, as an old client does.
+    func streamRequest(live: [String]?) -> URLRequest {
         var r = request("GET", "/v1/stream")
+        if let live { r.url = r.url?.appending(queryItems: [URLQueryItem(name: "live", value: live.joined(separator: ","))]) }
         r.timeoutInterval = 60 * 60
-        let (bytes, response) = try await session.bytes(for: r)
+        return r
+    }
+
+    /// Calls `onLine` for each message of the stream, until the task is cancelled or the stream drops.
+    func stream(live: [String]? = nil, onLine: @Sendable (StreamLine) async -> Void) async throws {
+        let (bytes, response) = try await session.bytes(for: streamRequest(live: live))
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.http((response as? HTTPURLResponse)?.statusCode ?? 0, "stream") }
         var first = true
-        for try await line in bytes.lines where line.hasPrefix("data:") {
-            struct Line: Decodable { var seq: Int?; var epoch: String? }
-            let parsed = try? JSONDecoder().decode(Line.self, from: Data(line.dropFirst(5).utf8))
-            await onChange(StreamNotice(seq: parsed?.seq, epoch: parsed?.epoch, hello: first))
-            first = false
+        var event: String?
+        for try await line in bytes.lines {
+            if line.hasPrefix("event:") {
+                event = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                continue
+            }
+            guard line.hasPrefix("data:") else {
+                if line.isEmpty { event = nil }
+                continue
+            }
+            let data = line.dropFirst(5).drop { $0 == " " }
+            let parsed = Self.streamLine(event: event, data: data, first: first)
+            event = nil
+            if case .notice = parsed { first = false }
+            await onLine(parsed)
         }
+    }
+
+    /// One live stream as the hub holds it, for a client that saw a gap in its text.
+    func liveSnapshot(sid: String) async throws -> LiveSnapshot {
+        var r = request("GET", "/v1/live")
+        r.url = r.url?.appending(queryItems: [URLQueryItem(name: "sid", value: sid)])
+        return try await send(r, as: LiveSnapshot.self)
     }
 }
 

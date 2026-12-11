@@ -358,17 +358,18 @@ extension HubStore {
         var body: some View {
             let subtitle = PhoneChatLine.activeTasks(activeCount)
             let busy = thinking || activeCount > 0
-            return PhoneChatScroll(trailingKey: "\(store.chat.count)-\(store.inbox.count)", empty: store.chat.isEmpty,
+            return PhoneChatScroll(trailingKey: store.chat.last(where: \.isOwner)?.id ?? "", empty: store.chat.isEmpty,
                                    emptyTitle: "Ask for anything",
                                    emptyMessage: "Say what you want done. The orchestrator picks the projects, writes the briefs, starts the agents and tells you how it went.") {
                 ForEach(turns) { turn in
                     switch turn {
                     case let .owner(m): PhoneBubble(text: m.text, time: m.at, files: m.attachments ?? [])
-                    case let .reply(m): PhoneAgentText(text: Transcript.styled(m.text))
+                    // A reply and its live row go through one view, so the stored reply takes the live one's place.
+                    case .reply, .live: TurnReplyA(turn: turn, phone: true)
                     case let .work(_, tasks, steps): work(tasks, steps)
                     }
                 }
-                if thinking {
+                if thinking, store.liveRows(.orchestrator).isEmpty {
                     Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
                           systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
                         .lookARole(.caption).foregroundStyle(PhoneLook.muted)
@@ -391,6 +392,7 @@ extension HubStore {
             }
             .onChange(of: store.chat.count) { if tabIsVisible { Task { await store.loadModels() } } }
             .watchesGraph()
+            .watchesLive(tabIsVisible ? .orchestrator : nil, store: store)
         }
 
         /// What it did for a request: its steps as tool rows, the tasks it started, and their open questions.
@@ -408,7 +410,7 @@ extension HubStore {
 
         /// The conversation with each request's tasks and the orchestrator's steps for it placed after its replies,
         /// before his next message (as on the Mac).
-        private var turns: [ChatTurn] { ChatTurn.build(store.chat, graph: store.graph) }
+        private var turns: [ChatTurn] { ChatTurn.build(store.chat, graph: store.graph, live: store.liveRows(.orchestrator)) }
 
         private func send() {
             let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -470,6 +472,7 @@ extension HubStore {
                 await store.loadGraph()
             }
             .onDisappear { store.watchProjectChat(projectID, false) }
+            .watchesLive(tabIsVisible ? .projectOrchestrator(projectID) : nil, store: store)
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")-\(tabIsVisible)") {
                 guard tabIsVisible, let client = store.client else { return }
                 let seq = store.board?.seq ?? 0
@@ -484,12 +487,12 @@ extension HubStore {
 
         private func chat(_ p: ProjectRow) -> some View {
             let items = feed.items
-            let turns = ChatTurn.build(store.projectChats[projectID] ?? [], graph: store.graph)
+            let turns = ChatTurn.build(store.projectChats[projectID] ?? [], graph: store.graph, live: store.liveRows(.projectOrchestrator(projectID)))
             let open = taskOpen(p)
             var stop: (() -> Void)?
             if open, let task = p.taskId, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
             let detail: ProjectState? = [.failed, .stuck, .stopped, .capped, .queued].contains(p.state) ? p.state : nil
-            return PhoneChatScroll(trailingKey: "\(items.count)-\(turns.count)-\(p.state.rawValue)", empty: items.isEmpty && turns.isEmpty,
+            return PhoneChatScroll(trailingKey: (store.projectChats[projectID] ?? []).last(where: \.isOwner)?.id ?? "", empty: items.isEmpty && turns.isEmpty,
                                    emptyTitle: "No conversation yet",
                                    emptyMessage: "Ask \(p.name)'s orchestrator for a change: a small edit runs in place, a bigger one becomes a task.") {
                 if let suggestion = p.suggestion {
@@ -509,7 +512,7 @@ extension HubStore {
                 ForEach(turns) { turn in
                     switch turn {
                     case let .owner(m): PhoneBubble(text: m.text, time: m.at, files: m.attachments ?? [])
-                    case let .reply(m): PhoneAgentText(text: Transcript.styled(m.text))
+                    case .reply, .live: TurnReplyA(turn: turn, phone: true)
                     case let .work(_, _, steps):
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(steps) { PhoneToolRow(symbol: PhoneToolRow.symbol(forStep: $0.text), title: $0.text, detail: $0.detail) }
@@ -559,7 +562,7 @@ extension HubStore {
             case let .owner(_, text):
                 PhoneBubble(text: text, time: nil)
             case let .agent(_, text):
-                PhoneAgentText(text: feed.styled[item.id] ?? Transcript.styled(text))
+                ReplyBodyA(source: .fixed(text), phone: true)
             case let .tool(_, title, result, failed):
                 PhoneToolRow(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : PhoneToolRow.symbol(forTool: title), title: title, detail: result)
             case let .asked(_, itemId, approval, title, answer):
@@ -620,9 +623,10 @@ extension HubStore {
 
     // MARK: Pieces
 
-    /// A transcript that opens at its end, follows new lines, lets a drag down hide the keyboard, and keeps the box
-    /// (which rides above the keyboard) under it.
+    /// A transcript that opens at its end, follows new lines while he is at the end, lets a drag down hide the keyboard,
+    /// and keeps the box (which rides above the keyboard) under it.
     struct PhoneChatScroll<Content: View, Composer: View>: View {
+        /// Changes with his own new message: the view goes to the end wherever he is.
         let trailingKey: String
         let empty: Bool
         let emptyTitle: String
@@ -645,8 +649,9 @@ extension HubStore {
                 // A short conversation starts at the top, as the design draws it; a long one opens at its end.
                 .defaultScrollAnchor(.top, for: .alignment)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
+                // New text takes the view down only while he is at the end (the Mac's rule too).
+                .followBottom(proxy, anchor: Self.end, force: trailingKey)
                 .overlay { if empty { EmptyStateA(emptyTitle, systemImage: "bubble.left.and.bubble.right", message: emptyMessage) {} } }
-                .onChange(of: trailingKey) { withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) } }
                 .onAppear { proxy.scrollTo(Self.end, anchor: .bottom) }
             }
             .background(PhoneLook.window)
