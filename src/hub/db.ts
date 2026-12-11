@@ -588,6 +588,26 @@ CREATE TABLE IF NOT EXISTS task_attachments (
 );
 CREATE INDEX IF NOT EXISTS task_attachments_message ON task_attachments(message_id);
 
+-- Progress plans (src/hub/plans.ts): what an orchestrator or a worker said it is doing, one row per version. scope is
+-- 'global' (the main orchestrator), 'project:<id>' (that project's orchestrator) or 'task:<id>' (that task's worker).
+-- steps is [{name, doneWhen: {<kind>: <id>}}]. Whether a step is done is never stored: the hub reads it from its own
+-- records. A re-plan is the next version; a version is never changed or removed, and versions follow one another.
+CREATE TABLE IF NOT EXISTS plans (
+  scope TEXT NOT NULL CHECK (scope = 'global' OR scope GLOB 'project:?*' OR scope GLOB 'task:?*'),
+  version INTEGER NOT NULL CHECK (version >= 1),
+  steps TEXT NOT NULL CHECK (json_valid(steps) AND json_type(steps) = 'array' AND json_array_length(steps) BETWEEN 1 AND 20),
+  written_by TEXT NOT NULL CHECK (length(written_by) > 0),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (scope, version)
+);
+CREATE TRIGGER IF NOT EXISTS plans_kept BEFORE UPDATE ON plans
+BEGIN SELECT RAISE(ABORT, 'a plan version is kept as written: set the plan again'); END;
+CREATE TRIGGER IF NOT EXISTS plans_never_removed BEFORE DELETE ON plans
+BEGIN SELECT RAISE(ABORT, 'plan history is never removed'); END;
+CREATE TRIGGER IF NOT EXISTS plans_in_order BEFORE INSERT ON plans
+WHEN NEW.version != COALESCE((SELECT MAX(version) FROM plans WHERE scope = NEW.scope), 0) + 1
+BEGIN SELECT RAISE(ABORT, 'a plan version follows the one before'); END;
+
 -- Files he attached to a message to the orchestrator (checked like a task's); the orchestrator passes them on to a task it starts.
 CREATE TABLE IF NOT EXISTS chat_attachments (
   id TEXT PRIMARY KEY,

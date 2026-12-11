@@ -965,6 +965,281 @@ describe("class 6, several workers, round 5: a journaled landing finishes beside
   });
 });
 
+// Progress plans: a plan is written only through set_plan (each writer its own scope), and only the hub marks a step
+// done, from its own records. Written against the API the lane introduces, so the plan module is loaded inside each test.
+const plansModule = async () => (await import("../src/hub/" + "plans.ts")) as Record<string, any>;
+const step = (name: string, doneWhen: Record<string, unknown>) => ({ name, doneWhen });
+const verified = (h: WorkerHub, taskId: string) => {
+  const t = h.store.task(taskId)!;
+  h.store.addEvent({ projectId: t.projectId, taskId, kind: "verdict", data: { result: "pass", text: "made-up pass" } });
+  h.store.addEvent({ projectId: t.projectId, taskId, kind: "task_done", data: { summary: "made-up done" } });
+};
+const workerSession = async (h: WorkerHub, projectId: string, taskId: string) => (await h.runner("POST", "/v1/sessions", { projectId, taskId, role: "worker" })).body.id as string;
+async function planHub(name: string) {
+  const h = await workersHub(name, ["alpha", "beta"]);
+  const a = (await startWorker(h, "alpha", ["src/a.ts"])).body.taskId as string;
+  const b = (await startWorker(h, "beta", ["src/a.ts"])).body.taskId as string;
+  return { h, a, b };
+}
+const planOf = async (h: WorkerHub, scope: string) => (await h.app("GET", `/v1/plans?scope=${encodeURIComponent(scope)}`)).body;
+
+describe("class 1, progress plans: each writer reaches only its own plan", () => {
+  test("a project orchestrator's token can't write another project's plan or the global plan", async () => {
+    const { h, a, b } = await planHub("plan-scope");
+    try {
+      assert.equal((await h.orchOf("alpha")("POST", "/v1/orchestrator/plan", { projectId: "beta", steps: [step("Fix beta", { taskVerified: b })] })).status, 404);
+      // With no project named, a project's token names no plan of its own: never the global one.
+      assert.equal((await h.orchOf("alpha")("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a })] })).status, 404);
+      assert.equal((await planOf(h, "project:beta")).current, null);
+      assert.equal((await planOf(h, "global")).current, null);
+      // The global orchestrator writes its own plan only, never a project's.
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { projectId: "alpha", steps: [step("Fix alpha", { taskVerified: a })] })).status, 403);
+      assert.equal((await planOf(h, "project:alpha")).current, null);
+      // Its own: each may write.
+      assert.equal((await h.orchOf("alpha")("POST", "/v1/orchestrator/plan", { projectId: "alpha", steps: [step("Fix alpha", { taskVerified: a })] })).status, 200);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix beta", { taskVerified: b })] })).status, 200);
+      assert.equal((await planOf(h, "project:alpha")).current.total, 1);
+      assert.equal((await planOf(h, "global")).current.total, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a worker writes only its own task's plan: the tool takes no task, and the hub refuses another task's session", async () => {
+    const { h, a, b } = await planHub("plan-worker");
+    try {
+      const sa = await workerSession(h, "alpha", a);
+      // The hub: task B's plan with task A's session is refused, and B has no plan.
+      assert.equal((await h.runner("PUT", `/v1/tasks/${b}/plan`, { sessionId: sa, steps: [step("B done", { taskVerified: b })] })).status, 400);
+      assert.equal((await planOf(h, `task:${b}`)).current, null);
+      // The tool: whatever task the agent names, the call goes to its own task.
+      const calls: unknown[][] = [];
+      const hub = { reportProblem: async () => ({ ok: true as const, seq: 1, left: 1 }), setTaskPlan: async (...x: unknown[]) => (calls.push(x), { version: 1, done: 0, total: 1 }) };
+      const { reportServer } = (await import("../src/runner/session.ts")) as Record<string, any>;
+      const server = reportServer(hub, a, sa, true) as { instance: { _registeredTools: Record<string, { handler?: Function; callback?: Function }> } };
+      const t = server.instance._registeredTools.set_plan;
+      assert.ok(t, "a worker has set_plan");
+      await (t.handler ?? t.callback)!({ taskId: b, steps: [step("Mine", { taskVerified: a })] }, {});
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0][0], a, "its own task, never the one it named");
+      // The reviewer has no set_plan.
+      const reviewer = reportServer(hub, a, sa, false) as { instance: { _registeredTools: Record<string, unknown> } };
+      assert.equal(reviewer.instance._registeredTools.set_plan, undefined);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a doneWhen naming a task, question, landing or worker in another project is refused", async () => {
+    const { h, a, b } = await planHub("plan-refs");
+    try {
+      const alpha = h.orchOf("alpha");
+      const betaChat = h.store.task(b)!.chatId!;
+      const q = h.store.addInbox({ projectId: "beta", kind: "question", title: "Which colour?", options: [{ label: "Red", text: "" }, { label: "Blue", text: "" }], defaultLabel: "Red" } as any);
+      for (const ref of [{ taskVerified: b }, { taskLanded: b }, { workerLanded: betaChat }, { questionAnswered: q.id }, { landingSeen: "no-such-landing" }, { taskVerified: "no-such-task" }]) {
+        const r = await alpha("POST", "/v1/orchestrator/plan", { projectId: "alpha", steps: [step("Fix alpha", { taskVerified: a }), step("Theirs", ref)] });
+        assert.equal(r.status, 400, JSON.stringify(ref));
+      }
+      // A worker's plan reaches only its own task's records: another task in its own project is outside it too.
+      const a2 = (await startWorker(h, "alpha", ["docs/x.md"])).body.taskId as string;
+      const sa = await workerSession(h, "alpha", a);
+      assert.equal((await h.runner("PUT", `/v1/tasks/${a}/plan`, { sessionId: sa, steps: [step("Other", { taskVerified: a2 })] })).status, 400);
+      assert.equal((await planOf(h, "project:alpha")).current, null);
+      assert.equal((await planOf(h, `task:${a}`)).current, null);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 1, progress plans: only the hub marks a step done", () => {
+  test("no route marks a step done, set_plan can't carry done, and a step is done only once the hub has recorded it", async () => {
+    const { h, a } = await planHub("plan-done");
+    try {
+      // An allowlist of the plan routes: exactly these, none of them a way to tick a step.
+      const planRoutes = h.routes.filter((r: { path: string }) => /plan/i.test(r.path) && !/\/v1\/runner\/plan-usage/.test(r.path)).map((r: { method: string; path: string }) => `${r.method} ${r.path}`).sort();
+      assert.deepEqual(planRoutes, ["GET /v1/plans", "POST /v1/orchestrator/plan", "PUT /v1/tasks/:id/plan"]);
+      for (const extra of [{ done: true }, { doneAt: "2026-12-11T00:00:00Z" }, { state: "done" }]) {
+        const r = await h.orch("POST", "/v1/orchestrator/plan", { steps: [{ ...step("Fix alpha", { taskVerified: a }), ...extra }] });
+        assert.equal(r.status, 400, JSON.stringify(extra));
+      }
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a })], done: 1 })).status, 400);
+      // A doneWhen the hub can't observe is refused; so is one with two events, or none.
+      for (const dw of [{}, { whenever: a }, { taskVerified: a, taskLanded: a }, { taskVerified: 7 }, null, "task verified"]) {
+        assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [{ name: "X", doneWhen: dw }] })).status, 400, JSON.stringify(dw));
+      }
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a })] })).status, 200);
+      assert.equal((await planOf(h, "global")).current.done, 0);
+      // His task_done alone (no passing verdict) is not verified.
+      h.store.addEvent({ projectId: "alpha", taskId: a, kind: "verdict", data: { result: "fail", text: "made-up fail" } });
+      assert.equal((await planOf(h, "global")).current.done, 0);
+      verified(h, a);
+      const now = (await planOf(h, "global")).current;
+      assert.deepEqual([now.done, now.total, now.steps[0].done], [1, 1, true]);
+      // The tool has no done field to send.
+      const { orchestratorTools } = (await import("../src/runner/orchestrator.ts")) as Record<string, any>;
+      const tools = (orchestratorTools({} as never, null, false, false) as any).instance._registeredTools;
+      assert.ok(tools.set_plan, "the orchestrator has set_plan");
+      const { stepsOf } = await plansModule();
+      assert.throws(() => stepsOf([{ name: "A", doneWhen: { taskVerified: a }, done: true }]));
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 3, progress plans: step names are plain text", () => {
+  // Blank-looking fillers (Hangul and halfwidth Hangul fillers, the blank Braille cell, the object replacement mark),
+  // alone or inside a name, and runs of spaces: each passes a letters-and-symbols check, and each reads as blank.
+  const BLANKISH = ["ㅤ", "Fixㅤit", "⠀", "Fix⠀it", "ᅟ", "ᅠFix", "ﾠ", "Fixﾠit", "ㅤㅤ", "￼", "Fix  it", "Fix   it"];
+  const BAD = ["", " ", "Fix\u0007it", "Fix\nit", "Fix\tit", " Fix it", "Fix it ", "Fix​it", "‮Fix it", "﻿Fix it", "Fix it", "Fix⁦it", "Fix͏it", "Fix it", "Fix\u{E0041}it", "x".repeat(121)];
+  test("a name with a control, invisible, bidi or odd space character, or too long, is refused; plain names pass", async () => {
+    const { checkStepName } = await plansModule();
+    for (const n of BAD) assert.throws(() => checkStepName(n), JSON.stringify(n));
+    for (const n of BLANKISH) assert.throws(() => checkStepName(n), JSON.stringify(n));
+    for (const n of ["Fix the login page", "Add dark mode (Mac & iPhone)", "Café menu: 3 new items", "Ship v1.2 — today?"]) assert.equal(checkStepName(n), n);
+    const { h, a } = await planHub("plan-names");
+    try {
+      for (const n of [...BAD, ...BLANKISH]) assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step(n, { taskVerified: a })] })).status, 400, JSON.stringify(n));
+      assert.equal((await planOf(h, "global")).current, null);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 1, progress plans: at most 20 steps, one event each", () => {
+  test("21 steps are refused, 20 are kept; the same event twice is refused", async () => {
+    const { h, a } = await planHub("plan-count");
+    try {
+      // 21 questions, each a distinct event the hub can observe.
+      const qs = Array.from({ length: 21 }, (_, i) =>
+        h.store.addInbox({ projectId: "alpha", kind: "question", title: `Question ${i + 1}?`, options: [{ label: "Yes", text: "" }, { label: "No", text: "" }], defaultLabel: "Yes" } as any).id as string);
+      const steps = (n: number) => qs.slice(0, n).map((id, i) => step(`Part ${i + 1}`, { questionAnswered: id }));
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: steps(21) })).status, 400);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [] })).status, 400);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: "all of it" })).status, 400);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a }), step("Fix alpha twice", { taskVerified: a })] })).status, 400, "one event twice");
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: steps(20) })).status, 200);
+      assert.equal((await planOf(h, "global")).current.total, 20);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a }), step("Land alpha", { taskLanded: a })] })).status, 200);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 8, progress plans: a check that errors fails closed", () => {
+  test("a ref lookup that throws refuses the plan and writes nothing", async () => {
+    const { h, a } = await planHub("plan-throws");
+    try {
+      const real = h.store.task.bind(h.store);
+      h.store.task = ((id: string) => {
+        if (id === a) throw new Error("made-up read failure");
+        return real(id);
+      }) as typeof h.store.task;
+      const r = await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a })] });
+      assert.notEqual(r.status, 200);
+      h.store.task = real;
+      assert.equal((await planOf(h, "global")).current, null);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 6, progress plans: re-planning keeps history no writer can change", () => {
+  test("a re-plan is a new version; old versions can't be rewritten, renumbered or removed", async () => {
+    const { h, a, b } = await planHub("plan-history");
+    try {
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a }), step("Fix beta", { taskVerified: b })] })).status, 200);
+      verified(h, a);
+      // The writer names no version, history or time: the hub numbers it.
+      for (const extra of [{ version: 1 }, { version: 7 }, { history: [] }, { replaces: 1 }, { at: "2020-01-01T00:00:00Z" }]) {
+        assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix beta", { taskVerified: b })], ...extra })).status, 400, JSON.stringify(extra));
+      }
+      const r = await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix beta", { taskVerified: b }), step("Fix alpha again", { taskVerified: a })] });
+      assert.equal(r.status, 200);
+      const got = await planOf(h, "global");
+      assert.equal(got.current.version, 2);
+      assert.ok(got.current.changedAt, "the tap view says the plan changed, and when");
+      // Done stays done when the same event reappears, under a new name.
+      assert.deepEqual(got.current.steps.map((s: { done: boolean }) => s.done), [false, true]);
+      assert.equal(got.history.length, 2);
+      assert.deepEqual(got.history[0].steps.map((s: { name: string }) => s.name), ["Fix alpha", "Fix beta"]);
+      // Not even the hub's own store rewrites a kept version.
+      assert.throws(() => h.store.db.prepare("UPDATE plans SET steps = '[]' WHERE version = 1").run());
+      assert.throws(() => h.store.db.prepare("UPDATE plans SET version = 3 WHERE version = 1").run());
+      assert.throws(() => h.store.db.prepare("DELETE FROM plans").run());
+      // Another writer's re-plan never touches this history.
+      const sa = await workerSession(h, "alpha", a);
+      assert.equal((await h.runner("PUT", `/v1/tasks/${a}/plan`, { sessionId: sa, steps: [step("Mine", { taskVerified: a })], version: 9 })).status, 400);
+      assert.equal((await planOf(h, "global")).history.length, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 1, progress plans: the number never lies", () => {
+  test("a first plan can't name an event that already happened, so it never opens part done", async () => {
+    const { h, a, b } = await planHub("plan-honest-first");
+    try {
+      verified(h, a);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a })] })).status, 400);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a }), step("Fix beta", { taskVerified: b })] })).status, 400);
+      assert.equal((await planOf(h, "global")).current, null);
+      // A project's orchestrator and a worker are held to it too.
+      assert.equal((await h.orchOf("alpha")("POST", "/v1/orchestrator/plan", { projectId: "alpha", steps: [step("Fix alpha", { taskVerified: a })] })).status, 400);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a done step may come back only from the version before; a re-plan that drops unfinished steps says so", async () => {
+    const { h, a, b } = await planHub("plan-honest-replan");
+    try {
+      const q = h.store.addInbox({ projectId: "beta", kind: "question", title: "Which colour?", options: [{ label: "Red", text: "" }, { label: "Blue", text: "" }], defaultLabel: "Red" } as any).id as string;
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a }), step("Fix beta", { taskVerified: b }), step("Pick a colour", { questionAnswered: q })] })).status, 200);
+      verified(h, a);
+      // Dropping the unfinished steps: 1/3 would read 1/1, so the row carries what was dropped.
+      const v2 = await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a })] });
+      assert.equal(v2.status, 200);
+      const now = (await planOf(h, "global")).current;
+      assert.deepEqual([now.done, now.total], [1, 1]);
+      assert.deepEqual(now.dropped, ["Fix beta", "Pick a colour"], "the tap view names the dropped steps");
+      // Fix beta is verified after v2 dropped it: it can't come back done in v3, since v2 didn't have it.
+      verified(h, b);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a }), step("Fix beta", { taskVerified: b })] })).status, 400);
+      // Dropping only finished steps drops nothing unfinished: no mark.
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Pick a colour", { questionAnswered: q })] })).status, 200);
+      assert.deepEqual((await planOf(h, "global")).current.dropped, []);
+      // A first version has dropped nothing.
+      assert.deepEqual((await planOf(h, "global")).history[0].dropped, []);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("an undone landing unticks its step", async () => {
+    const { h, a } = await planHub("plan-undo");
+    try {
+      const chat = h.store.task(a)!.chatId!;
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Alpha lands", { taskLanded: a }), step("Alpha's worker lands", { workerLanded: chat })] })).status, 200);
+      const land = h.store.db.prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, undoes) VALUES (?, 'alpha', ?, ?, ?, ?, ?, ?, 'main', ?)");
+      land.run("land-1", chat, a, "Fix alpha", "a".repeat(40), "b".repeat(40), "c".repeat(40), null);
+      assert.equal((await planOf(h, "global")).current.done, 2);
+      // He undoes it: the undo is a landing of its own, and the one it undid names it.
+      const undoTask = (await startWorker(h, "alpha", ["docs/x.md"])).body.taskId as string;
+      land.run("land-2", h.store.task(undoTask)!.chatId!, undoTask, "Undo Fix alpha", "d".repeat(40), "a".repeat(40), "e".repeat(40), "land-1");
+      h.store.db.prepare("UPDATE landings SET undone_by = 'land-2' WHERE id = 'land-1'").run();
+      assert.deepEqual((await planOf(h, "global")).current.steps.map((s: { done: boolean }) => s.done), [false, false]);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
 // Tests that already cover a class elsewhere, by name: the registry fails if one is renamed or removed.
 const COVERED: Record<string, string[]> = {
   "class 1: a denylist, then an allowlist": ["an allowlist, fail closed: every file the review named takes the full verifier; plain source and docs stay quick", "every other Bash call is risky, however harmless it looks"],

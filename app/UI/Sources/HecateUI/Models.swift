@@ -21,6 +21,10 @@ public struct Board: Codable, Equatable, Sendable {
 
     public struct OrchestratorRun: Codable, Equatable, Sendable {
         public var running: Bool
+        /// Its plan for the work he gave it (missing from an older hub, nil when it has none).
+        public var plan: PlanProgress?
+        /// A quiet hint when it keeps starting afresh (nil otherwise).
+        public var strain: String?
     }
 
     public struct Runner: Codable, Equatable, Sendable {
@@ -144,6 +148,10 @@ public struct ProjectRow: Codable, Equatable, Identifiable, Sendable {
     public var appIconAt: Double?
     /// How full its Main chat's context window is (nil until the runner reports it).
     public var context: ChatContext?
+    /// Its orchestrator's plan (missing from an older hub, nil when it has none): the row shows done/total only then.
+    public var plan: PlanProgress?
+    /// A quiet hint when its orchestrator keeps starting afresh, a limit compaction can't help with (nil otherwise).
+    public var strain: String?
     /// Its other chats that are not over, each an agent with its own state (missing from an older hub).
     public var agents: [ChatAgent]?
     public var state: ProjectState

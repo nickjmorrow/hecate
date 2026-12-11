@@ -24,19 +24,6 @@
         static func color(_ agent: ChatAgent) -> ThemeExtra { WorkerLook.color(agent) }
     }
 
-    /// "62%" in the row's meta: the exact share of the context window used, or nothing when it isn't known.
-    struct ContextPercentA: View {
-        let context: ChatContext?
-
-        var body: some View {
-            if let p = context?.percent {
-                Text("\(p)%").font(LookA.text(10, .medium)).monospacedDigit()
-                    .foregroundStyle(p >= 90 ? LookA.waiting : LookA.time)
-                    .accessibilityLabel("\(p) percent of the context used")
-            }
-        }
-    }
-
     /// The row's background: selected (picked on the multi-select) is the design's blue fill with its outline; open (the one
     /// shown) is the design's quiet grey with no outline, so the two never look alike.
     struct TreeRowBackground: ViewModifier {
@@ -55,7 +42,7 @@
         }
     }
 
-    /// A project in the sidebar: its icon, name, the context used by its Main chat and its status mark. A click opens it;
+    /// A project in the sidebar: its icon, name, its orchestrator's plan as done/total (when it has one) and its status mark. A click opens it;
     /// ⌘-click selects it and ⇧-click a range (no checkbox). The right-click menu sets its status and its icon.
     struct ProjectRowA: View {
         @Environment(HubStore.self) private var store
@@ -80,9 +67,11 @@
                 ProjectIconA(project: project)
                 Text(project.name).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(picked || hovering || selected ? LookA.ink : LookA.row)
+                    .layoutPriority(1)
                 Spacer(minLength: 6)
                 if let text = workers?.text {
-                    Text(text).font(LookA.text(10)).foregroundStyle(LookA.time).lineLimit(1).fixedSize()
+                    // The name keeps its room first: the worker count gives way (the open tree names each worker).
+                    Text(text).font(LookA.text(10)).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
                         .accessibilityHidden(true)
                     Button(action: toggle) {
                         Image(systemName: "chevron.right").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
@@ -93,7 +82,10 @@
                     .help(expanded ? "Hide its other chats" : "Show its other chats")
                     .accessibilityHidden(true)
                 }
-                ContextPercentA(context: project.context)
+                // How far its orchestrator's plan has got ("3/8"), only when it has one; no context percentage here.
+                // The quiet fresh-start mark where the row has room; the hover list says it too.
+                if workers?.text == nil || project.plan == nil { StrainMarkA(strain: project.strain) }
+                PlanCountA(plan: project.plan, title: project.name, strain: project.strain)
                 if status.resting {
                     Text(status == .inactive ? (project.status.map { Self.quiet($0.at) } ?? "inactive") : status.label.lowercased())
                         .font(LookA.text(10)).foregroundStyle(LookA.time)
@@ -121,7 +113,7 @@
             }
             .popover(isPresented: $choosingIcon, arrowEdge: .trailing) { IconPickerA(project: project) { choosingIcon = false }.environment(store) }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)\(workers?.text.map { ", \($0)" } ?? "")")
+            .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)\(project.plan.map { ", \($0.spoken)" } ?? "")\(workers?.text.map { ", \($0)" } ?? "")")
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(picked || selected ? .isSelected : [])
             .accessibilityAction { open() }
@@ -177,8 +169,9 @@
                         // The title has the room it needs; the state word goes on the line below with the reason.
                         Text(agent.title).font(LookA.text(11, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
                             .foregroundStyle(picked || hovering ? LookA.ink : LookA.secondary).layoutPriority(1)
-                        // No context percentage on a worker's row: that number is gone here (progress will replace it).
                         Spacer(minLength: 6)
+                        // Its plan's done/total, only when its worker set one.
+                        PlanCountA(plan: agent.plan, title: agent.title)
                     }
                     // Working is the usual and says nothing; every other state is named, then why, in the hub's words:
                     // "Waiting for B · both change a.ts", "Merging with A: both changed a.ts".
@@ -196,7 +189,7 @@
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(agent.title), \(worker.word)\(agent.workerNote(asking: asking).map { ". \($0)" } ?? "")")
+            .accessibilityLabel("\(agent.title), \(worker.word)\(agent.plan.map { ", \($0.spoken)" } ?? "")\(agent.workerNote(asking: asking).map { ". \($0)" } ?? "")")
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(picked ? .isSelected : [])
             .accessibilityAction(.default, open)
@@ -262,7 +255,7 @@
         }
     }
 
-    /// A one-off chat under CHATS: its title, the context used and its mark. No project, so no Ship, Land or Undo.
+    /// A one-off chat under CHATS: its title and its mark. No project, so no Ship, Land or Undo.
     struct FreeChatRowA: View {
         let chat: FreeChat
         let picked: Bool
@@ -276,7 +269,6 @@
                 Text(chat.title).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(picked || hovering ? LookA.ink : LookA.row)
                 Spacer(minLength: 6)
-                ContextPercentA(context: chat.context)
                 DotA(color: TreeLook.color(chat.state), live: chat.state == .working && !chat.queued)
                     .frame(width: 6, height: 6)
             }

@@ -5,6 +5,7 @@ import { appIconInfo } from "./appicon.ts";
 import { CHAT_ENDS, PROBLEM_KINDS, TASK_ENDS as TASK_END_KINDS, type BoardProblem, type BoardQuestion, type HubEvent, type ProblemKind, type ProjectState } from "../shared/types.ts";
 import type { Store } from "./db.ts";
 import { statusOf, suggestions } from "./status.ts";
+import { planView, strainHint } from "./plans.ts";
 
 /** How long the runner may stay silent before live rows are shown as stuck. */
 export const RUNNER_STALE_MS = 45_000;
@@ -148,6 +149,10 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       ...appIconInfo(p),
       /** How full its Main chat's context window is, as the runner last reported it. */
       context: main?.context ?? null,
+      /** Its orchestrator's plan (done/total and the steps), or null when it has none: the row then shows no number. */
+      plan: planView(store, { kind: "project", projectId: p.id }),
+      /** A quiet hint when its orchestrator keeps starting afresh (a limit compaction can't help with), else null. */
+      strain: strainHint(store, p.id, now),
       /** Its other chats that are not over, each an agent with its own state (Main is the project row itself). */
       agents: chats.filter((a) => a !== main && !CHAT_ENDS.includes(a.chatState)),
       ...d,
@@ -212,7 +217,7 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
     epoch: store.setting("hubEpoch"),
     runner: { online, lastSeen: store.runnerLastSeen() },
     /** Whether the orchestrator is in a turn now (the Stop button shows only then). */
-    orchestrator: { running: store.orchestratorRunning() },
+    orchestrator: { running: store.orchestratorRunning(), plan: planView(store, { kind: "global" }), strain: strainHint(store, "", now) },
     spend: {
       monthUsd: store.spent({ since }),
       monthCapUsd: monthlyCapUsd,

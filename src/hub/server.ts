@@ -18,6 +18,7 @@ import { chatCopyFor, safeId } from "../runner/chatclone.ts";
 import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { resultRoutes } from "./results.ts";
 import { problemRoutes } from "./problems.ts";
+import { planRoutes } from "./plans.ts";
 import { pushRoutes, type PushOptions } from "./push.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes, trackAutoShip } from "./ship.ts";
@@ -1008,6 +1009,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   resultRoutes(route, store);
   problemRoutes(route, store);
+  planRoutes(route, store);
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
   shipRoutes(route, store);
   landingRoutes(route, store, config, {

@@ -1,7 +1,7 @@
 // The runner's side of the hub API. It holds the runner token, which can post events and inbox
 // items and wait for answers, but cannot answer anything.
 import type { ModelEntry } from "../shared/models.ts";
-import type { Budget, EventKind, InboxItem, Option, Project, Task, TaskState, WorkerPlace } from "../shared/types.ts";
+import type { Budget, EventKind, InboxItem, Option, PlanStepInput, Project, Task, TaskState, WorkerPlace } from "../shared/types.ts";
 import type { Pending } from "./orchestrator.ts";
 import type { OrchestratorRecord } from "./memory.ts";
 
@@ -232,6 +232,14 @@ export class HubClient {
   }
   orchestratorRetry(taskId: string) {
     return this.call("POST", `/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/retry`, {});
+  }
+  /** Its plan: the global one, or (projectId) its own project's. The hub numbers the version and marks steps done. */
+  orchestratorPlan(steps: PlanStepInput[], projectId?: string) {
+    return this.call("POST", "/v1/orchestrator/plan", projectId ? { projectId, steps } : { steps });
+  }
+  /** A worker's plan for its own task (the runner's set_plan tool names the task and session, never the agent). */
+  setTaskPlan(taskId: string, p: { sessionId: string; steps: PlanStepInput[] }): Promise<{ version: number; done: number; total: number }> {
+    return this.call("PUT", `/v1/tasks/${encodeURIComponent(taskId)}/plan`, p);
   }
   orchestratorAsk(q: { projectId: string; question: string; picture?: string; options: (Option & { picture?: string })[]; default: string }) {
     return this.call("POST", "/v1/orchestrator/ask", q);

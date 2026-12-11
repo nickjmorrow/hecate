@@ -11,6 +11,8 @@ import SwiftUI
         var chosen: Bool?
         /// His tap: the new choice.
         var choose: (Bool) -> Void = { _ in }
+        /// His tap on a worker's plan count: the list shows its steps.
+        var showPlan: (PhonePlanShown) -> Void = { _ in }
 
         var body: some View {
             let summary = WorkerSummary(agents)
@@ -34,7 +36,7 @@ import SwiftUI
                 if open {
                     ForEach(agents) { agent in
                         NavigationLink(value: PhoneChatRoute.chat(agent.chatId)) {
-                            PhoneWorkerRow(agent: agent, asking: agent.question(in: store.inbox))
+                            PhoneWorkerRow(agent: agent, asking: agent.question(in: store.inbox), showPlan: showPlan)
                         }
                         .buttonStyle(.plain)
                     }
@@ -48,6 +50,7 @@ import SwiftUI
         let agent: ChatAgent
         /// The question the project has open, for a worker that waits on him.
         var asking: String?
+        var showPlan: (PhonePlanShown) -> Void = { _ in }
 
         var body: some View {
             let worker = agent.workerState
@@ -58,6 +61,11 @@ import SwiftUI
                     HStack(spacing: 6) {
                         Text(agent.title).lookARole(.secondary).foregroundStyle(PhoneLook.secondary).lineLimit(1)
                         Spacer(minLength: 6)
+                        // Its plan's done/total, only when its worker set one: a tap shows the steps.
+                        if let plan = agent.plan {
+                            let shown = PhonePlanShown(title: agent.title, plan: plan)
+                            PhonePlanCount(shown: shown) { showPlan(shown) }
+                        }
                         if worker != .working {
                             Text(worker.word).lookARole(.fine, .medium).foregroundStyle(WorkerLook.wordColor(worker))
                         }
@@ -72,7 +80,7 @@ import SwiftUI
             .frame(minHeight: TapTargets.minimum)
             .contentShape(.rect)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(agent.title), \(worker.word)\(note.map { ". \($0)" } ?? "")")
+            .accessibilityLabel("\(agent.title), \(worker.word)\(agent.plan.map { ", \($0.spoken)" } ?? "")\(note.map { ". \($0)" } ?? "")")
             .accessibilityAddTraits(.isButton)
         }
     }
