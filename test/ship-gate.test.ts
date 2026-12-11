@@ -327,7 +327,7 @@ test("what can change what a recipe runs: auto-ship refuses, the Ship button's w
       "Makefile: make",
       "lib/extra.mk: make",
       ".husky/pre-commit: git hooks",
-      "bin/run: executable",
+      "bin/run: a manifest, script, folder or setting that commands run by its name",
     ],
   );
 
@@ -338,14 +338,14 @@ test("what can change what a recipe runs: auto-ship refuses, the Ship button's w
     const task = await doneTask(h, "kiln", r.dir, { commit: head, changed: ["src/a.ts", "bin/run", ".github/workflows/ci.yml"] });
     const got = (await h.app("GET", `/v1/tasks/${task}/ships`)).body;
     assert.deepEqual(got.warning, [
-      { file: "bin/run", why: "executable" },
+      { file: "bin/run", why: "a manifest, script, folder or setting that commands run by its name" },
       { file: ".github/workflows/ci.yml", why: "CI" },
     ]);
     assert.equal(got.ships[0].state, "refused");
-    assert.equal(got.ships[0].note, "Auto-ship skipped: the task changed bin/run (executable), .github/workflows/ci.yml (CI), which can change what the recipe runs; press Ship after reading the diff.");
+    assert.equal(got.ships[0].note, "Auto-ship skipped: the task changed bin/run (a manifest, script, folder or setting that commands run by its name), .github/workflows/ci.yml (CI), which can change what the recipe runs; press Ship after reading the diff.");
     const held = await h.app("POST", `/v1/tasks/${task}/ship`);
     assert.equal(held.status, 409, "the hub holds it until he confirms the files");
-    assert.match(held.body.error, /bin\/run \(executable\), \.github\/workflows\/ci\.yml \(CI\)/);
+    assert.match(held.body.error, /bin\/run \(a manifest, script, folder or setting that commands run by its name\), \.github\/workflows\/ci\.yml \(CI\)/);
     assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`, { confirmed: ["bin/run"] })).status, 409, "every file must be confirmed");
     assert.equal((await h.app("POST", `/v1/tasks/${task}/ship`, { confirmed: ["bin/run", ".github/workflows/ci.yml"] })).status, 201, "his click still ships it");
 

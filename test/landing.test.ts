@@ -1226,9 +1226,9 @@ test("files that can change what runs as him (a package.json, a .gitattributes, 
     const cases = [
       { title: "Scripts", file: "package.json", run: undefined, named: /package\.json \(npm scripts and dependencies\)/ },
       { title: "Attributes", file: ".gitattributes", run: undefined, named: /\.gitattributes \(build settings\)/ },
-      { title: "Tool", file: "tool.sh", run: "chmod +x tool.sh", named: /tool\.sh \(executable\)/ },
+      { title: "Tool", file: "tool.sh", run: "chmod +x tool.sh", named: /tool\.sh \((?:executable|a manifest, script, folder or setting that commands run by its name)\)/ },
       { title: "Link", file: "l.md", run: "ln -s l.md link.md", named: /link\.md \(a symlink\)/ },
-      { title: "Mode", file: "m.md", run: "chmod +x run.sh", named: /run\.sh \(executable\)/ },
+      { title: "Mode", file: "m.md", run: "chmod +x run.sh", named: /run\.sh \((?:executable|a manifest, script, folder or setting that commands run by its name)\)/ },
     ];
     const chats: { id: string; task: string; c: (typeof cases)[number] }[] = [];
     for (const c of cases) {

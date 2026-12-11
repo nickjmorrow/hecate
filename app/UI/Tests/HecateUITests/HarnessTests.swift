@@ -75,7 +75,7 @@ import Testing
             #"{"at":"1970-01-01T00:00:00Z","decision":"reword","device":"feedfacefeedface","item":"docs/kiln/GUIDE.md#Firing","lane":"light","note":"add the \"why\", briefly","patch":"cd","v":1}"#)
     }
 
-    @Test func aStatementWithAnEmptyFieldIsNeverBuilt() throws {
+    @Test func aStatementWithAnEmptyFieldIsNeverBuilt() {
         let bare = HarnessChange(id: "x", section: .rules, kind: "", tone: .changed, location: "", title: "", origin: .chat(note: ""))
         let builder = StatementBuilder(keyID: "feedfacefeedface")
         #expect(throws: StatementBuilder.Failure.missing("patch")) { try builder.statement(.keep, for: bare) }
@@ -332,7 +332,7 @@ import Testing
         #expect(InboxItem.shown(all).map(\.id) == ["i-question", "i-approval"])
     }
 
-    @Test func aStatementTooLongForTheServiceIsNeverBuilt() throws {
+    @Test func aStatementTooLongForTheServiceIsNeverBuilt() {
         let long = HarnessDecision.reword(note: String(repeating: "x", count: StatementBuilder.maxStatementBytes))
         let change = HarnessChange(id: "x", section: .rules, kind: "", tone: .changed, location: "", title: "", origin: .chat(note: ""), item: "K1", changeHash: "ab")
         #expect(throws: StatementBuilder.Failure.tooLong) { try StatementBuilder(keyID: "feedfacefeedface").statement(long, for: change) }

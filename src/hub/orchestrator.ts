@@ -12,6 +12,8 @@ import { HttpError, folderKey, type Store } from "./db.ts";
 import { board } from "./board.ts";
 import { RESTING, STATUSES, isStatus, setStatuses, statusOf } from "./status.ts";
 import { expand, type Config, type Role } from "./config.ts";
+import type { RouteOpts } from "./server.ts";
+import { QUICK_BUDGET_USD, QUICK_MAX_FILES, literalPath, protectedFiles, quickCheckFor } from "./quick.ts";
 import { workspace } from "./workspace.ts";
 import { addChatAttachments, checkAttachments, chooseChatFiles, chatAttachments, copyChatAttachments, type ChatAttachmentInfo } from "./attachments.ts";
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
@@ -46,7 +48,45 @@ const STEP_DETAIL = 600;
 const MAX_STEPS_SHOWN = 2000;
 
 type Row = Record<string, unknown>;
-type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
+type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL, role: Role | null, scope: string | null) => unknown, opts?: RouteOpts) => void;
+
+/**
+ * What a route answers when it touches no one project and its handler narrows what a scoped token sees. A symbol, not a
+ * string: a string can come from a request (a body's projectId, a URL), a symbol never can, so no input can equal it.
+ */
+export const ANY_PROJECT: unique symbol = Symbol("any project");
+/** The most orchestrator turns that run at once: the global one, and one project's. */
+export const MAX_TURNS_AT_ONCE = 2;
+
+/** The orchestrator's key-value rows for one scope: '' (global) keeps the plain key, a project's is namespaced. */
+const keyFor = (scope: string, key: string) => (scope ? `s:${scope}:${key}` : key);
+
+/** How many orchestrator turns are running now, not counting `except` (a scope). */
+export function runningTurns(store: Store, except: string | null = null): number {
+  const rows = store.db.prepare("SELECT key FROM orchestrator WHERE value = '1' AND (key = 'running' OR key LIKE 's:%:running')").all() as Row[];
+  const skip = except === null ? null : keyFor(except, "running");
+  return rows.filter((r) => String(r.key) !== skip).length;
+}
+
+/**
+ * A quick edit's result, put in the project's chat the moment the task ends well: shown inline, with no second
+ * orchestrator turn. A failure is not posted here: it wakes the orchestrator, which decides what to tell him.
+ */
+export function postQuickResult(store: Store, taskId: string, data: Record<string, unknown>): void {
+  const task = store.task(taskId);
+  if (!task?.spec?.quick) return;
+  const row = store.db.prepare("SELECT origin, orch_scope FROM tasks WHERE id = ?").get(taskId) as Row;
+  const scope = String(row.orch_scope);
+  // The main orchestrator's quick edit is posted too (in its own conversation, scope ''): pendingFor never wakes it for this task_done.
+  if (row.origin !== "orchestrator") return;
+  const files = store.latestResult(taskId)?.filesChanged ?? [];
+  const cost = store.spent({ taskId });
+  const said = String(data.summary ?? "Done.").replace(/\s+/g, " ").trim().slice(0, 300);
+  // The worker's own words, in quotes and labelled as its report: the orchestrator did not say this and has not checked it.
+  const text = `Quick edit finished. The worker reports: "${said}" ${files.length ? `(${files.slice(0, 3).join(", ")}${files.length > 3 ? ", …" : ""}; ` : "("}$${cost.toFixed(2)}${data.commit ? `, commit ${String(data.commit)}` : ""})`;
+  store.db.prepare("INSERT INTO chat (id, sender, text, handled, scope) VALUES (?, 'orchestrator', ?, 1, ?)").run(randomUUID(), text, scope);
+  store.phase(taskId, "posted");
+}
 
 /** The server's own checks, shared so its rules and the orchestrator's are the same. */
 export interface Shared {
@@ -93,23 +133,32 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   const { checkSpec, briefText, budgetFor, checkOptions, stopTask } = shared;
   const db = store.db;
   const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
-  const get = (key: string): string | null => {
-    const r = db.prepare("SELECT value FROM orchestrator WHERE key = ?").get(key) as Row | undefined;
+  // Every conversation is one scope: '' is the global orchestrator, a project id is that project's chat. Its rows, its
+  // session and its cursor are its own; the caps and the tasks are everyone's.
+  const get = (key: string, scope = ""): string | null => {
+    const r = db.prepare("SELECT value FROM orchestrator WHERE key = ?").get(keyFor(scope, key)) as Row | undefined;
     return r ? String(r.value) : null;
   };
-  const set = (key: string, value: string) => db.prepare("INSERT INTO orchestrator (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  const set = (key: string, value: string, scope = "") =>
+    db.prepare("INSERT INTO orchestrator (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(keyFor(scope, key), value);
+  /** The scope a runner or app route is asked about (?scope=): '' or a real project, else 404 (a free chat is none). */
+  const scopeParam = (url: URL): string => {
+    const s = url.searchParams.get("scope") ?? "";
+    if (s && !store.project(s)) fail(404, "no such project");
+    return s;
+  };
   /** A message of his with its files, when it has any. */
   const withFiles = (m: ChatMessage, files: Map<string, ChatAttachmentInfo[]>): ChatMessage => (files.has(m.id) ? { ...m, attachments: files.get(m.id) } : m);
-  const chat = (limit: number): ChatMessage[] => {
-    const rows = db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(limit) as Row[];
+  const chat = (limit: number, scope = ""): ChatMessage[] => {
+    const rows = db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat WHERE scope = ? ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(scope, limit) as Row[];
     const files = chatAttachments(store, rows.map((r) => String(r.id)));
     return rows.map((r) => withFiles({ id: String(r.id), at: String(r.at), from: r.sender === "owner" ? "owner" : "orchestrator", text: String(r.text) }, files));
   };
   /** The conversation with the orchestrator's steps, each placed after the message it came after. */
-  const chatWithSteps = (limit: number): ChatMessage[] => {
-    const rows = db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(limit) as Row[];
+  const chatWithSteps = (limit: number, scope = ""): ChatMessage[] => {
+    const rows = db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat WHERE scope = ? ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(scope, limit) as Row[];
     const first = rows.length ? Number(rows[0].n) : 0;
-    const steps = db.prepare("SELECT * FROM (SELECT * FROM steps WHERE after >= ? ORDER BY n DESC LIMIT ?) ORDER BY n").all(first, MAX_STEPS_SHOWN) as Row[];
+    const steps = db.prepare("SELECT * FROM (SELECT * FROM steps WHERE scope = ? AND after >= ? ORDER BY n DESC LIMIT ?) ORDER BY n").all(scope, first, MAX_STEPS_SHOWN) as Row[];
     const files = chatAttachments(store, rows.map((r) => String(r.id)));
     const out: ChatMessage[] = [];
     const stepsAfter = (n: number) => {
@@ -123,15 +172,15 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     }
     return out;
   };
-  const latestChat = () => Number((db.prepare("SELECT COALESCE(MAX(rowid), 0) AS n FROM chat").get() as Row).n);
+  const latestChat = (scope = "") => Number((db.prepare("SELECT COALESCE(MAX(rowid), 0) AS n FROM chat WHERE scope = ?").get(scope) as Row).n);
   /**
    * Notes a tool call that worked, after the last message the current turn had when it began (kept when the runner
    * reads what is pending), so a message he sends mid-turn doesn't pull the turn's steps under it.
    */
-  const step = (text: string, detail: string | null = null) => {
-    const after = Number(get("turnAnchor") ?? latestChat());
+  const step = (text: string, detail: string | null = null, scope = "") => {
+    const after = Number(get("turnAnchor", scope) ?? latestChat(scope));
     const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
-    db.prepare("INSERT INTO steps (after, text, detail) VALUES (?, ?, ?)").run(after, cut(text.replace(/\s+/g, " ").trim(), STEP_TEXT), detail ? cut(detail.trim(), STEP_DETAIL) : null);
+    db.prepare("INSERT INTO steps (after, text, detail, scope) VALUES (?, ?, ?, ?)").run(after, cut(text.replace(/\s+/g, " ").trim(), STEP_TEXT), detail ? cut(detail.trim(), STEP_DETAIL) : null, scope);
   };
   const nameOf = (projectId: string) => store.project(projectId)?.name ?? projectId;
   /** A project the orchestrator may see: the hidden home of his free-standing chats is not one (404, as if it did not exist). */
@@ -141,24 +190,30 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!p && store.place(projectId)?.kind === "home") fail(404, "no such project");
     return p;
   };
-  const say = (from: "owner" | "orchestrator", text: string): ChatMessage => {
-    db.prepare("INSERT INTO chat (id, sender, text, handled) VALUES (?, ?, ?, ?)").run(randomUUID(), from, text, from === "owner" ? 0 : 1);
-    return chat(1)[0];
+  const say = (from: "owner" | "orchestrator", text: string, scope = ""): ChatMessage => {
+    db.prepare("INSERT INTO chat (id, sender, text, handled, scope) VALUES (?, ?, ?, ?, ?)").run(randomUUID(), from, text, from === "owner" ? 0 : 1, scope);
+    return chat(1, scope)[0];
   };
-  /** Marks a task as the orchestrator's, tied to the request it came from (for the graph). */
-  const markStarted = (taskId: string, requestId: string | null) =>
-    db.prepare("UPDATE tasks SET origin = 'orchestrator', request_id = ? WHERE id = ?").run(requestId, taskId);
-  /** The message of his a turn says it is answering, if it is one of his: what a task it starts is for. */
-  const requestFrom = (v: unknown) =>
-    typeof v === "string" && db.prepare("SELECT 1 FROM chat WHERE id = ? AND sender = 'owner'").get(v) ? v : null;
+  /** Marks a task as the orchestrator's (the scope that started it steers it), tied to the request it came from (for the graph). */
+  const markStarted = (taskId: string, requestId: string | null, scope = "") =>
+    db.prepare("UPDATE tasks SET origin = 'orchestrator', request_id = ?, orch_scope = ? WHERE id = ?").run(requestId, scope, taskId);
+  /** The message of his (in this conversation) a turn says it is answering: what a task it starts is for. */
+  const requestFrom = (v: unknown, scope = "") =>
+    typeof v === "string" && db.prepare("SELECT 1 FROM chat WHERE id = ? AND sender = 'owner' AND scope = ?").get(v, scope) ? v : null;
   const openStarted = () =>
     Number(
       (db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE origin = 'orchestrator' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))`).get() as Row).n,
     );
-  const ownTask = (id: string) => {
+  /**
+   * A task this token may steer: the orchestrator that started it steers it (message, retry, stop). The global one may
+   * also stop any task an orchestrator started. A task of the owner's is his alone, and he overrides both.
+   */
+  const ownTask = (id: string, scope: string, how: "steer" | "stop") => {
     const task = store.task(id) ?? fail(404, "no such task");
-    const origin = (db.prepare("SELECT origin FROM tasks WHERE id = ?").get(id) as Row).origin;
-    if (origin !== "orchestrator") fail(403, "that task is the owner's: only he can stop, retry or message it");
+    const row = db.prepare("SELECT origin, orch_scope FROM tasks WHERE id = ?").get(id) as Row;
+    if (row.origin !== "orchestrator") fail(403, "that task is the owner's: only he can stop, retry or message it");
+    if (scope && task.projectId !== scope) fail(404, "no such task");
+    if (String(row.orch_scope) !== scope && !(how === "stop" && !scope)) fail(403, "another orchestrator started that task, so only it (or he) can steer it");
     return task;
   };
   const checkBudget = (projectId: string, budgetUsd: number | null) => {
@@ -167,17 +222,19 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (budgetUsd > most) fail(400, `the brief asks for $${budgetUsd} but only $${most} is left`);
   };
   /** Whether his message the turn answers names the project. */
-  const named = (projectId: string, requestId: string | null) => {
+  const named = (projectId: string, requestId: string | null, scope = "") => {
+    // Writing in a project's own chat names it.
+    if (scope && requestId) return true;
     const name = nameOf(projectId).toLowerCase();
     const text = requestId ? String((db.prepare("SELECT text FROM chat WHERE id = ? AND sender = 'owner'").get(requestId) as Row | undefined)?.text ?? "") : "";
     const word = (w: string) => new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9])`, "i").test(text);
     return word(name) || word(projectId);
   };
   /** A resting project (inactive, archived) takes new work only when his message the turn answers names it. */
-  const wakeOnlyIfAsked = (projectId: string, requestId: string | null) => {
+  const wakeOnlyIfAsked = (projectId: string, requestId: string | null, scope = "") => {
     const s = statusOf(store, projectId);
     if (!s || !RESTING.includes(s.status)) return;
-    if (!named(projectId, requestId)) fail(409, `${nameOf(projectId)} is ${s.status}: start nothing there unless he asks for it by name (ask_owner if it seems needed)`);
+    if (!named(projectId, requestId, scope)) fail(409, `${nameOf(projectId)} is ${s.status}: start nothing there unless he asks for it by name (ask_owner if it seems needed)`);
   };
   const canStart = (projectId: string) => {
     if (store.openTask(projectId)) fail(409, "the project already has an open task: wait for it, message it, or stop it");
@@ -187,44 +244,52 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   };
 
   // His side: the conversation.
+  // `?scope=<project id>` reads or writes that project's chat (its own orchestrator); none is the global one.
   route("GET", "/v1/chat", ["app"], (_r, _b, _p, url) => {
     const n = Number(url.searchParams.get("limit") ?? 100);
-    return chatWithSteps(Number.isInteger(n) && n > 0 && n <= 500 ? n : 100);
+    return chatWithSteps(Number.isInteger(n) && n > 0 && n <= 500 ? n : 100, scopeParam(url));
   });
-  route("POST", "/v1/chat", ["app"], (_r, b) => {
+  route("POST", "/v1/chat", ["app"], (_r, b, _p, url) => {
+    const scope = scopeParam(url);
     const text = typeof b.text === "string" ? b.text.trim() : "";
     if (!text) fail(400, "text is required");
     if (text.length > MAX_CHAT) fail(400, `text is longer than ${MAX_CHAT} characters`);
     // His files are checked before anything is kept, like a task's, and stored with the message.
     const files = checkAttachments(b.attachments);
     return store.tx(() => {
-      const m = say("owner", text);
+      const m = say("owner", text, scope);
       addChatAttachments(store, m.id, files);
+      store.phase(m.id, "message");
       return withFiles(m, chatAttachments(store, [m.id]));
     });
   });
 
   // Stopping its run. The runner says when a turn starts and ends (a turn is not the same as a message waiting: it starts
   // when the runner picks the message up); he asks it to stop only while one runs; the runner sees the request on its
-  // next look and cuts the turn off, which ends with a "Stopped." reply.
-  route("GET", "/v1/orchestrator/run", ["app", "runner"], () => ({ running: get("running") === "1", stopRequested: get("stop_requested") === "1" }));
-  route("PUT", "/v1/orchestrator/run", ["runner"], (_r, b) => {
+  // next look and cuts the turn off, which ends with a "Stopped." reply. At most MAX_TURNS_AT_ONCE turns run at once.
+  route("GET", "/v1/orchestrator/run", ["app", "runner"], (_r, _b, _p, url) => {
+    const scope = scopeParam(url);
+    return { running: get("running", scope) === "1", stopRequested: get("stop_requested", scope) === "1" };
+  });
+  route("PUT", "/v1/orchestrator/run", ["runner"], (_r, b, _p, url) => {
+    const scope = scopeParam(url);
     if (typeof b.running !== "boolean") fail(400, "running must be true or false");
-    set("running", b.running ? "1" : "0");
-    set("stop_requested", "0");
+    if (b.running && runningTurns(store, scope) >= MAX_TURNS_AT_ONCE) fail(409, `${MAX_TURNS_AT_ONCE} orchestrator turns are already running: wait for one to end`);
+    set("running", b.running ? "1" : "0", scope);
+    set("stop_requested", "0", scope);
     return { running: b.running };
   });
-  route("POST", "/v1/orchestrator/stop", ["app"], () => {
-    if (get("running") !== "1") fail(409, "the orchestrator is not running a turn");
-    set("stop_requested", "1");
+  route("POST", "/v1/orchestrator/stop", ["app"], (_r, _b, _p, url) => {
+    const scope = scopeParam(url);
+    if (get("running", scope) !== "1") fail(409, "the orchestrator is not running a turn");
+    set("stop_requested", "1", scope);
     return { ok: true };
   });
 
-  // The runner's side: what wakes it, and its reply.
-  route("GET", "/v1/orchestrator/pending", ["runner"], () => {
-    set("turnAnchor", String(latestChat()));
-    const cursor = Number(get("cursor") ?? 0);
-    const unread = db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' AND handled = 0 ORDER BY rowid").all() as Row[];
+  /** What wakes one orchestrator: his unread messages, tasks it started that ended, and answers to its questions. */
+  const pendingFor = (scope: string) => {
+    const cursor = Number(get("cursor", scope) ?? 0);
+    const unread = db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' AND handled = 0 AND scope = ? ORDER BY rowid").all(scope) as Row[];
     const files = chatAttachments(store, unread.map((r) => String(r.id)));
     const messages = unread.map((r) => ({
       id: String(r.id),
@@ -232,12 +297,21 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       at: String(r.at),
       attachments: files.get(String(r.id)) ?? [],
     }));
+    // A quick edit that passed has already been shown in the project's chat (postQuickResult): it wakes nothing.
     const rows = db
       .prepare(
         `SELECT e.seq, e.kind, e.data, t.id AS task_id, t.project_id, p.name FROM events e JOIN tasks t ON t.id = e.task_id JOIN projects p ON p.id = t.project_id
-         WHERE t.origin = 'orchestrator' AND e.kind IN (${ends}) AND e.seq > ? ORDER BY e.seq`,
+         WHERE t.origin = 'orchestrator' AND t.orch_scope = ? AND e.kind IN (${ends}) AND e.seq > ?
+         AND NOT (e.kind = 'task_done' AND COALESCE(json_extract(t.spec, '$.quick'), 0) = 1) ORDER BY e.seq`,
       )
-      .all(cursor) as Row[];
+      .all(scope, cursor) as Row[];
+    return { cursor, messages, rows };
+  };
+  // The runner's side: what wakes it, and its reply.
+  route("GET", "/v1/orchestrator/pending", ["runner"], (_r, _b, _p, url) => {
+    const scope = scopeParam(url);
+    set("turnAnchor", String(latestChat(scope)), scope);
+    const { cursor, messages, rows } = pendingFor(scope);
     const finished = rows.map((r) => {
       const data = JSON.parse(String(r.data));
       const result = store.latestResult(String(r.task_id));
@@ -253,86 +327,113 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
         costUsd: store.spent({ taskId: String(r.task_id) }),
       };
     });
-    const answers = (db.prepare("SELECT * FROM inbox WHERE asked_by = 'orchestrator' AND status = 'answered' AND seen = 0 ORDER BY answered_at").all() as Row[]).map((r) => ({
+    const answers = (db.prepare("SELECT * FROM inbox WHERE asked_by = 'orchestrator' AND asked_scope = ? AND status = 'answered' AND seen = 0 ORDER BY answered_at").all(scope) as Row[]).map((r) => ({
       id: String(r.id),
       projectId: String(r.project_id),
       title: String(r.title),
       answer: String(r.answer),
       usedDefault: Number(r.used_default) === 1,
     }));
-    const model = get("orchestratorModel") ?? config.orchestratorModel;
+    const model = store.setting("orchestratorModel") ?? config.orchestratorModel;
     // A fresh start waits on a handoff note: no session to resume, the note goes first in its prompt.
-    const handoff = get("handoff");
+    const handoff = get("handoff", scope);
+    // The wake-up, for timing a request from his message on (once per message).
+    for (const m of messages) if (!db.prepare("SELECT 1 FROM phases WHERE subject = ? AND name = 'wake'").get(m.id)) store.phase(m.id, "wake");
     return {
       messages,
       finished,
       answers,
       cursor: rows.reduce((a, r) => Math.max(a, Number(r.seq)), cursor),
-      sdkSessionId: handoff ? null : get("sdk_session_id"),
+      sdkSessionId: handoff ? null : get("sdk_session_id", scope),
       model,
       handoff,
-      compactions: Number(get("compactions") ?? 0),
+      compactions: Number(get("compactions", scope) ?? 0),
+      // The quick-edit switch, read by the hub: the runner offers quick_edit to the model only while this is true.
+      quickEdit: config.quickEdit === true,
+    };
+  });
+  /**
+   * Which project chats have something waiting for their orchestrator (the runner takes them one at a time, the oldest
+   * message first), so it only starts a project's turn when there is one to run. Ids only.
+   */
+  route("GET", "/v1/orchestrator/scopes", ["runner"], () => {
+    const candidates = (db.prepare("SELECT scope AS s, MIN(rowid) AS n FROM chat WHERE scope != '' AND sender = 'owner' AND handled = 0 GROUP BY scope ORDER BY n").all() as Row[]).map((r) => String(r.s));
+    const others = (
+      db.prepare("SELECT orch_scope AS s FROM tasks WHERE orch_scope != '' AND origin = 'orchestrator' UNION SELECT asked_scope AS s FROM inbox WHERE asked_scope != '' AND asked_by = 'orchestrator'").all() as Row[]
+    ).map((r) => String(r.s));
+    const scopes = [...new Set([...candidates, ...others])].filter((s) => store.project(s) && statusOf(store, s)?.status !== "archived");
+    return {
+      scopes: scopes.filter((s) => {
+        const p = pendingFor(s);
+        const answered = db.prepare("SELECT 1 FROM inbox WHERE asked_by = 'orchestrator' AND asked_scope = ? AND status = 'answered' AND seen = 0 LIMIT 1").get(s);
+        return p.messages.length > 0 || p.rows.length > 0 || !!answered;
+      }),
     };
   });
   /**
    * The record its conversation is checked against: what it started and asked that is still open, his last requests
    * and the decisions he made on its questions. Read after each compaction and for a handoff note; short by design.
    */
-  route("GET", "/v1/orchestrator/state", ["runner"], () => ({
-    openTasks: (db.prepare("SELECT id, project_id, brief, claimed_at FROM tasks WHERE origin = 'orchestrator' ORDER BY created_at DESC, rowid DESC LIMIT 200").all() as Row[])
-      .filter((r) => !store.taskEnded(String(r.id)))
-      .slice(0, 20)
-      .map((r) => ({ id: String(r.id), projectId: String(r.project_id), project: nameOf(String(r.project_id)), what: String(r.brief).split("\n")[0].slice(0, 200), running: r.claimed_at != null })),
-    openQuestions: (db.prepare("SELECT id, project_id, title FROM inbox WHERE asked_by = 'orchestrator' AND status = 'open' ORDER BY rowid LIMIT 20").all() as Row[]).map((r) => ({
-      id: String(r.id),
-      projectId: String(r.project_id),
-      question: String(r.title).slice(0, 300),
-    })),
-    decisions: (db.prepare("SELECT id, project_id, title, answer FROM inbox WHERE asked_by = 'orchestrator' AND status = 'answered' ORDER BY answered_at DESC LIMIT 10").all() as Row[]).map((r) => ({
-      id: String(r.id),
-      projectId: String(r.project_id),
-      question: String(r.title).slice(0, 200),
-      answer: String(r.answer).slice(0, 200),
-    })),
-    requests: (db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' ORDER BY rowid DESC LIMIT 5").all() as Row[]).map((r) => ({ id: String(r.id), text: String(r.text).slice(0, 300), at: String(r.at) })),
-    compactions: Number(get("compactions") ?? 0),
-  }));
+  route("GET", "/v1/orchestrator/state", ["runner"], (_r, _b, _p, url) => {
+    const scope = scopeParam(url);
+    return {
+      openTasks: (db.prepare("SELECT id, project_id, brief, claimed_at FROM tasks WHERE origin = 'orchestrator' AND orch_scope = ? ORDER BY created_at DESC, rowid DESC LIMIT 200").all(scope) as Row[])
+        .filter((r) => !store.taskEnded(String(r.id)))
+        .slice(0, 20)
+        .map((r) => ({ id: String(r.id), projectId: String(r.project_id), project: nameOf(String(r.project_id)), what: String(r.brief).split("\n")[0].slice(0, 200), running: r.claimed_at != null })),
+      openQuestions: (db.prepare("SELECT id, project_id, title FROM inbox WHERE asked_by = 'orchestrator' AND asked_scope = ? AND status = 'open' ORDER BY rowid LIMIT 20").all(scope) as Row[]).map((r) => ({
+        id: String(r.id),
+        projectId: String(r.project_id),
+        question: String(r.title).slice(0, 300),
+      })),
+      decisions: (db.prepare("SELECT id, project_id, title, answer FROM inbox WHERE asked_by = 'orchestrator' AND asked_scope = ? AND status = 'answered' ORDER BY answered_at DESC LIMIT 10").all(scope) as Row[]).map((r) => ({
+        id: String(r.id),
+        projectId: String(r.project_id),
+        question: String(r.title).slice(0, 200),
+        answer: String(r.answer).slice(0, 200),
+      })),
+      requests: (db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' AND scope = ? ORDER BY rowid DESC LIMIT 5").all(scope) as Row[]).map((r) => ({ id: String(r.id), text: String(r.text).slice(0, 300), at: String(r.at) })),
+      compactions: Number(get("compactions", scope) ?? 0),
+    };
+  });
   /**
    * What the runner did to its memory. compacted: one more compaction since the last fresh start; the record was given
    * back to it straight after (as data), with what the summary had dropped. restarted: the session is let go and the
    * next wake-up starts from the note.
    */
-  route("POST", "/v1/orchestrator/memory", ["runner"], (_r, b) => {
+  route("POST", "/v1/orchestrator/memory", ["runner"], (_r, b, _p, url) => {
+    const scope = scopeParam(url);
     const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
     if (b.event === "compacted") {
       const dropped = b.dropped === undefined ? [] : Array.isArray(b.dropped) ? b.dropped.filter((x: unknown) => typeof x === "string").slice(0, 50) : fail(400, "dropped must be a list");
-      set("compactions", String(Number(get("compactions") ?? 0) + 1));
+      set("compactions", String(Number(get("compactions", scope) ?? 0) + 1), scope);
       const detail = [text(b.detail, 400), dropped.length ? `The summary had dropped: ${dropped.join("; ")}` : ""].filter(Boolean).join("\n").slice(0, 1500);
-      step(dropped.length ? `Summarised its conversation and gave it the record (the summary had dropped ${dropped.length})` : "Summarised its conversation and gave it the record", detail || null);
+      step(dropped.length ? `Summarised its conversation and gave it the record (the summary had dropped ${dropped.length})` : "Summarised its conversation and gave it the record", detail || null, scope);
     } else if (b.event === "restarted") {
       const note = text(b.handoff, 20_000) || fail(400, "handoff is required");
-      set("handoff", note);
-      set("compactions", "0");
-      step("Started afresh from a handoff note", note.slice(0, 1500));
+      set("handoff", note, scope);
+      set("compactions", "0", scope);
+      step("Started afresh from a handoff note", note.slice(0, 1500), scope);
     } else fail(400, "event must be compacted or restarted");
     return { ok: true };
   });
-  route("POST", "/v1/orchestrator/turn", ["runner"], (_r, b) => {
+  route("POST", "/v1/orchestrator/turn", ["runner"], (_r, b, _p, url) => {
+    const scope = scopeParam(url);
     const ids = (v: unknown): string[] => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v : fail(400, "ids must be a list of strings"));
     if (!Number.isInteger(b.cursor) || b.cursor < 0) fail(400, "cursor must be a whole number");
     const messages = ids(b.messages);
     const answers = ids(b.answers);
     db.exec("BEGIN IMMEDIATE");
     try {
-      for (const id of messages) db.prepare("UPDATE chat SET handled = 1 WHERE id = ? AND sender = 'owner'").run(id);
-      for (const id of answers) db.prepare("UPDATE inbox SET seen = 1 WHERE id = ? AND asked_by = 'orchestrator'").run(id);
-      if (b.cursor > Number(get("cursor") ?? 0)) set("cursor", String(b.cursor));
+      for (const id of messages) db.prepare("UPDATE chat SET handled = 1 WHERE id = ? AND sender = 'owner' AND scope = ?").run(id, scope);
+      for (const id of answers) db.prepare("UPDATE inbox SET seen = 1 WHERE id = ? AND asked_by = 'orchestrator' AND asked_scope = ?").run(id, scope);
+      if (b.cursor > Number(get("cursor", scope) ?? 0)) set("cursor", String(b.cursor), scope);
       if (typeof b.sdkSessionId === "string" && b.sdkSessionId) {
         // A new session after a handoff: the note has been read.
-        if (get("handoff") && b.sdkSessionId !== get("sdk_session_id")) db.prepare("DELETE FROM orchestrator WHERE key = 'handoff'").run();
-        set("sdk_session_id", b.sdkSessionId);
+        if (get("handoff", scope) && b.sdkSessionId !== get("sdk_session_id", scope)) db.prepare("DELETE FROM orchestrator WHERE key = ?").run(keyFor(scope, "handoff"));
+        set("sdk_session_id", b.sdkSessionId, scope);
       }
-      if (typeof b.reply === "string" && b.reply.trim()) say("orchestrator", b.reply.trim().slice(0, MAX_CHAT));
+      if (typeof b.reply === "string" && b.reply.trim()) say("orchestrator", b.reply.trim().slice(0, MAX_CHAT), scope);
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");
@@ -342,14 +443,23 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   });
 
   // Its tools.
-  route("GET", "/v1/orchestrator/board", ["orchestrator"], async (_r, _b, _p, url) => {
+  // Each route says which project it touches (scopeOf): a project's own orchestrator reaches only its own project, by
+  // construction (the dispatcher answers 404 for anything else, and for any route that declares nothing).
+  const ofId = { scopeOf: (p: Record<string, string>) => p.id ?? null };
+  const ofBody = { scopeOf: (_p: Record<string, string>, b: any) => (typeof b?.projectId === "string" ? b.projectId : null) };
+  /** The project a task is in, for a route named by the task. */
+  const ofTask = { scopeOf: (p: Record<string, string>) => store.task(p.id ?? "")?.projectId ?? null };
+  route("GET", "/v1/orchestrator/board", ["orchestrator"], async (_r, _b, _p, url, _role, token) => {
+    const scope = token ?? "";
     const b = board(store, config.monthlyCapUsd, Date.now(), config.staleAfterHours);
-    const ws = await workspace(expand(config.projectsDir), store.projects());
+    // A project's orchestrator sees its own project and the spend totals, no other project and no folders.
+    const mine = scope ? b.projects.filter((p) => p.id === scope) : b.projects;
+    const ws = scope ? null : await workspace(expand(config.projectsDir), store.projects());
     const all = url.searchParams.get("all") === "1";
-    const shown = all ? b.projects : b.projects.filter((p) => !(p.status && RESTING.includes(p.status.status)));
+    const shown = all || scope ? mine : mine.filter((p) => !(p.status && RESTING.includes(p.status.status)));
     const busy = shown.filter((p) => ["queued", "working", "waiting", "checking"].includes(p.state)).length;
-    const resting = b.projects.length - b.projects.filter((p) => !(p.status && RESTING.includes(p.status.status))).length;
-    step("Looked over your projects", `${shown.length} projects${all ? "" : ` (${resting} resting left out)`}, ${busy} busy, ${store.waitingCount()} waiting for you`);
+    const resting = scope ? 0 : b.projects.length - b.projects.filter((p) => !(p.status && RESTING.includes(p.status.status))).length;
+    step("Looked over your projects", `${shown.length} projects${all ? "" : ` (${resting} resting left out)`}, ${busy} busy, ${store.waitingCount()} waiting for you`, scope);
     return {
       spend: { monthUsd: b.spend.monthUsd, monthCapUsd: b.spend.monthCapUsd, perTaskCapUsd: config.perTaskCapUsd },
       waitingForOwner: store.waitingCount(),
@@ -367,11 +477,12 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
         budgetUsd: p.budgetUsd,
         checkCommand: store.project(p.id)?.checkCommand ?? null,
       })),
-      // Folders he has not made projects yet; start_task with a folder's name registers it.
-      folders: ws.projects.filter((f) => !f.hecateId).map((f) => f.name),
+      // Folders he has not made projects yet; start_task with a folder's name registers it (the global orchestrator only).
+      folders: ws ? ws.projects.filter((f) => !f.hecateId).map((f) => f.name) : [],
     };
-  });
-  route("GET", "/v1/orchestrator/projects/:id", ["orchestrator"], (_r, _b, p) => {
+  }, { scopeOf: () => ANY_PROJECT });
+  route("GET", "/v1/orchestrator/projects/:id", ["orchestrator"], (_r, _b, p, _u, _role, token) => {
+    const scope = token ?? "";
     const project = known(p.id) ?? fail(404, "no such project");
     const open = store.openTask(project.id);
     const last = db.prepare("SELECT id FROM tasks WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(project.id) as Row | undefined;
@@ -379,7 +490,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const ended = lastId ? store.taskEnded(lastId) : false;
     step(`Read ${project.name}'s progress`,
       open ? `${open.state?.park ? "waiting for you" : open.claimedAt ? "working" : "queued"}: ${open.brief.split("\n")[0]}`
-        : lastId ? (ended ? "its last task has ended" : "no open task") : "no tasks yet");
+        : lastId ? (ended ? "its last task has ended" : "no open task") : "no tasks yet", scope);
     return {
       id: project.id,
       name: project.name,
@@ -391,18 +502,46 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       // Kinds and short facts only: never a transcript.
       recent: store.latestEvents(project.id, 30).map((e) => ({ at: e.at, kind: e.kind, taskId: e.taskId, ...short(e.data) })),
     };
-  });
-  route("POST", "/v1/orchestrator/tasks", ["orchestrator"], (_r, b) => {
+  }, ofId);
+  /**
+   * What a project's orchestrator needs to know about its project: its open tasks (and who started each), its open
+   * questions and decisions, and its last 10 landings. Read-only; the global orchestrator may read it too.
+   */
+  route("GET", "/v1/orchestrator/projects/:id/record", ["orchestrator"], (_r, _b, p, _u, _role, token) => {
+    const project = known(p.id) ?? fail(404, "no such project");
+    const rows = (sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args) as Row[];
+    const record = {
+      id: project.id,
+      name: project.name,
+      openTasks: rows("SELECT id, brief, claimed_at, origin, orch_scope FROM tasks WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 100", project.id)
+        .filter((r) => !store.taskEnded(String(r.id)))
+        .slice(0, 20)
+        .map((r) => ({ id: String(r.id), what: String(r.brief).split("\n")[0].slice(0, 200), running: r.claimed_at != null, startedBy: r.origin === "orchestrator" ? (String(r.orch_scope) ? "project orchestrator" : "main orchestrator") : "owner" })),
+      questions: rows("SELECT id, title FROM inbox WHERE project_id = ? AND asked_by = 'orchestrator' AND status = 'open' ORDER BY rowid LIMIT 20", project.id).map((r) => ({ id: String(r.id), question: String(r.title).slice(0, 300) })),
+      decisions: rows("SELECT id, title, answer FROM inbox WHERE project_id = ? AND asked_by = 'orchestrator' AND status = 'answered' ORDER BY answered_at DESC LIMIT 10", project.id).map((r) => ({
+        id: String(r.id),
+        question: String(r.title).slice(0, 200),
+        answer: String(r.answer).slice(0, 200),
+      })),
+      landings: rows("SELECT id, title, landed_at, undone_by FROM landings WHERE project_id = ? ORDER BY rowid DESC LIMIT 10", project.id).map((r) => ({ id: String(r.id), title: String(r.title).slice(0, 200), at: String(r.landed_at), undone: r.undone_by != null })),
+    };
+    step(`Read ${project.name}'s record`, `${record.openTasks.length} open tasks, ${record.questions.length} questions, ${record.landings.length} landings`, token ?? "");
+    return record;
+  }, ofId);
+  route("POST", "/v1/orchestrator/tasks", ["orchestrator"], (_r, b, _p, _u, _role, token) => {
+    const scope = token ?? "";
     const spec = checkSpec({ objective: b.objective, acceptance: b.acceptance, owns: b.owns, outOfScope: b.outOfScope, budgetUsd: b.budgetUsd ?? null });
     const given = typeof b.projectId === "string" && b.projectId ? b.projectId : fail(400, "projectId is required");
-    // A folder is checked first and registered only once every other check has passed.
+    // A folder is checked first and registered only once every other check has passed. A project's orchestrator never
+    // registers a folder: its project is the only one it may start work in.
+    if (scope && !known(given)) fail(404, "no such project");
     const folder = known(given) ? null : checkFolder(given);
     const projectId = folder ? folder.id : given;
-    if (!folder) wakeOnlyIfAsked(projectId, requestFrom(b.requestId));
+    if (!folder) wakeOnlyIfAsked(projectId, requestFrom(b.requestId, scope), scope);
     canStart(projectId);
     checkBudget(projectId, spec.budgetUsd);
     // His files from the message this is for go with the task (all of them, or the names given).
-    const request = requestFrom(b.requestId);
+    const request = requestFrom(b.requestId, scope);
     const files = chooseChatFiles(store, request, b.attachments);
     if (folder) store.upsertProject({ id: folder.id, name: given, path: folder.path, checkCommand: detectCheck(folder.path) });
     let model: string = AUTO;
@@ -414,61 +553,112 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     // One transaction: a failure while copying the files leaves no task without its Started step.
     const task = store.tx(() => {
       const t = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec, model: model === AUTO ? undefined : model });
-      markStarted(t.id, request);
+      markStarted(t.id, request, scope);
       copyChatAttachments(store, request, t.id, files);
+      store.phase(t.id, "task_created");
       return t;
     });
-    step(`Started agent in ${nameOf(projectId)}`, `${spec.objective}\ndone when: ${spec.acceptance}${files.length ? `\nfiles: ${files.join(", ")}` : ""}`);
+    step(`Started agent in ${nameOf(projectId)}`, `${spec.objective}\ndone when: ${spec.acceptance}${files.length ? `\nfiles: ${files.join(", ")}` : ""}`, scope);
     return { taskId: task.id, projectId };
-  });
-  route("POST", "/v1/orchestrator/projects/:id/status", ["orchestrator"], (_r, b, p) => {
+  }, ofBody);
+  /**
+   * The quick path for a small edit: one or two named files, a small budget, a Haiku worker with no model-picking call
+   * and a light check. Same caps as any task. Whether the light check really applies is decided later, by the hub, from
+   * the files the diff touched (POST /v1/tasks/:id/quick-path), never from this request.
+   */
+  route("POST", "/v1/orchestrator/quick", ["orchestrator"], (_r, b, _p, _u, _role, token) => {
+    if (config.quickEdit !== true) fail(403, "quick edit is switched off: start a task with a full brief");
+    const scope = token ?? "";
+    const projectId = typeof b.projectId === "string" && b.projectId ? b.projectId : fail(400, "projectId is required");
+    const project = known(projectId) ?? fail(404, "no such project");
+    const change =typeof b.change === "string" && b.change.trim() ? b.change.trim() : fail(400, "change is required: what to change, in a sentence or two");
+    if (change.length > 2000) fail(400, "change is longer than 2000 characters");
+    const files: string[] = Array.isArray(b.files) && b.files.length >= 1 && b.files.length <= QUICK_MAX_FILES && b.files.every((f: unknown) => typeof f === "string")
+      ? [...new Set<string>(b.files.map((f: string) => f.trim()))]
+      : fail(400, `files must name one or two files (at most ${QUICK_MAX_FILES}): for more, start a task`);
+    for (const f of files) if (!literalPath(f)) fail(400, `"${f}" is not a plain file path in the project (no globs, folders, .. or absolute paths): for that, start a task`);
+    const guarded = protectedFiles(store, project.id, files);
+    if (guarded.length) fail(400, `${guarded[0].file} is ${guarded[0].why}: it can't be a quick edit, start a task for it`);
+    const acceptance =
+      typeof b.acceptance === "string" && b.acceptance.trim() ? b.acceptance.trim() : project.checkCommand ?? detectCheck(project.path) ?? fail(400, "no acceptance command: the project has no check command, so give one");
+    wakeOnlyIfAsked(project.id, requestFrom(b.requestId, scope), scope);
+    canStart(project.id);
+    checkBudget(project.id, QUICK_BUDGET_USD);
+    const spec: BriefSpec = { ...checkSpec({ objective: change, acceptance, owns: files, outOfScope: [], budgetUsd: QUICK_BUDGET_USD }), quick: true };
+    const request = requestFrom(b.requestId, scope);
+    const task = store.tx(() => {
+      // Haiku named outright: the model-picking call is skipped. The task runs in place, as a turn of Main.
+      const t = store.addTask({ projectId: project.id, goalId: null, brief: briefText(spec), spec, model: "haiku" });
+      markStarted(t.id, request, scope);
+      store.phase(t.id, "task_created");
+      return t;
+    });
+    step(`Started a quick edit in ${project.name}`, `${change}\nfiles: ${files.join(", ")}\ndone when: ${acceptance}`, scope);
+    return { taskId: task.id, projectId: project.id, quick: true };
+  }, ofBody);
+  route("POST", "/v1/orchestrator/projects/:id/status", ["orchestrator"], (_r, b, p, _u, _role, token) => {
+    const scope = token ?? "";
     if (!known(p.id)) fail(404, "no such project");
     if (!isStatus(b.status)) fail(400, `status must be one of ${STATUSES.join(", ")}`);
     const why = typeof b.why === "string" && b.why.trim() ? b.why.trim().slice(0, 300) : fail(400, "why is required");
+    // A project's own orchestrator never sets its project aside (it can't make itself inactive or archived): only the main one, or he.
+    if (scope && RESTING.includes(b.status)) fail(403, `only the main orchestrator or he sets a project ${b.status}`);
     // Setting a project aside is his call: only when his message names it.
-    if (RESTING.includes(b.status) && !named(p.id, requestFrom(b.requestId))) fail(409, `only he sets a project ${b.status}: do it when his message names ${nameOf(p.id)}, or ask him`);
+    if (RESTING.includes(b.status) && !named(p.id, requestFrom(b.requestId, scope), scope)) fail(409, `only he sets a project ${b.status}: do it when his message names ${nameOf(p.id)}, or ask him`);
     setStatuses(store, [{ projectId: p.id, status: b.status }], "orchestrator", why);
-    step(`Marked ${nameOf(p.id)} ${b.status}`, why);
+    step(`Marked ${nameOf(p.id)} ${b.status}`, why, scope);
     return { ok: true };
-  });
-  route("POST", "/v1/orchestrator/projects/:id/messages", ["orchestrator"], (_r, b, p) => {
+  }, ofId);
+  route("POST", "/v1/orchestrator/projects/:id/messages", ["orchestrator"], (_r, b, p, _u, _role, token) => {
+    const scope = token ?? "";
     if (!known(p.id)) fail(404, "no such project");
     const open = store.openTask(p.id) ?? fail(409, "the project has no open task");
-    ownTask(open.id);
+    ownTask(open.id, scope, "steer");
     const text = typeof b.text === "string" ? b.text.trim() : "";
     if (!text || text.length > MAX_CHAT) fail(400, `text is required, up to ${MAX_CHAT} characters`);
     store.addMessage(open, `(From the orchestrator) ${text}`);
-    step(`Wrote to the agent in ${nameOf(p.id)}`, text);
+    step(`Wrote to the agent in ${nameOf(p.id)}`, text, scope);
     return { taskId: open.id };
-  });
-  route("POST", "/v1/orchestrator/tasks/:id/stop", ["orchestrator"], (_r, _b, p) => {
-    const task = ownTask(p.id);
+  }, ofId);
+  route("POST", "/v1/orchestrator/tasks/:id/stop", ["orchestrator"], (_r, _b, p, _u, _role, token) => {
+    const scope = token ?? "";
+    const task = ownTask(p.id, scope, "stop");
     if (store.taskEnded(task.id)) fail(409, "the task has already ended");
     stopTask(task);
-    step(`Stopped the task in ${nameOf(task.projectId)}`, task.brief.split("\n")[0]);
+    step(`Stopped the task in ${nameOf(task.projectId)}`, task.brief.split("\n")[0], scope);
+    // The main orchestrator stopping a project orchestrator's task is written in that project's chat too.
+    const by = String((db.prepare("SELECT orch_scope FROM tasks WHERE id = ?").get(task.id) as Row).orch_scope);
+    if (by !== scope) step(`The main orchestrator stopped the task in ${nameOf(task.projectId)}`, task.brief.split("\n")[0], by);
     return { ok: true };
-  });
-  route("POST", "/v1/orchestrator/tasks/:id/retry", ["orchestrator"], (_r, _b, p) => {
-    const task = ownTask(p.id);
+  }, ofTask);
+  route("POST", "/v1/orchestrator/tasks/:id/retry", ["orchestrator"], (_r, _b, p, _u, _role, token) => {
+    const scope = token ?? "";
+    const task = ownTask(p.id, scope, "steer");
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
     const asked = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
-    wakeOnlyIfAsked(task.projectId, typeof asked === "string" ? asked : null);
-    canStart(task.projectId);
-    checkBudget(task.projectId, task.spec?.budgetUsd ?? null);
-    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: task.model, chatId: store.chatStillOpen(task.chatId) });
-    // A retry belongs to the same request as the task it repeats.
-    const was = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
-    markStarted(again.id, typeof was === "string" ? was : null);
-    step(`Started ${nameOf(task.projectId)}'s task again`, task.brief.split("\n")[0]);
+    wakeOnlyIfAsked(task.projectId, typeof asked === "string" ? asked : null, scope);
+    // One transaction: the check and the insert can't be interleaved with another start.
+    const again = store.tx(() => {
+      canStart(task.projectId);
+      checkBudget(task.projectId, task.spec?.budgetUsd ?? null);
+      const t = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: task.model, chatId: store.chatStillOpen(task.chatId) });
+      // A retry belongs to the same request as the task it repeats.
+      const was = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
+      markStarted(t.id, typeof was === "string" ? was : null, scope);
+      return t;
+    });
+    step(`Started ${nameOf(task.projectId)}'s task again`, task.brief.split("\n")[0], scope);
     return { taskId: again.id };
-  });
-  route("POST", "/v1/orchestrator/ask", ["orchestrator"], (_r, b) => {
+  }, ofTask);
+  route("POST", "/v1/orchestrator/ask", ["orchestrator"], (_r, b, _p, _u, _role, token) => {
+    const scope = token ?? "";
     if (!known(String(b.projectId))) fail(404, "no such project");
     const title = typeof b.question === "string" ? b.question.trim() : "";
     if (!title || title.length > 500) fail(400, "question is required, up to 500 characters");
     const choices = checkOptions(b.options);
     const def = typeof b.default === "string" ? b.default : fail(400, "default is required");
     if (!choices.some((o) => o.label === def)) fail(400, "default must be one of the options");
+    // The caps count every orchestrator's questions and everything waiting for him, whoever asked.
     const asked = Number((db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE asked_by = 'orchestrator' AND status = 'open'").get() as Row).n);
     if (asked >= MAX_QUESTIONS) fail(409, `${asked} of your questions are still waiting for him: wait for his answers`);
     const waiting = store.waitingCount();
@@ -479,10 +669,47 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       const options = withPictures(store, path, choices);
       const image = b.picture == null ? null : storePicture(store, path, b.picture);
       const item = store.addInbox({ projectId: String(b.projectId), kind: "question", title, options, defaultLabel: def, group: "orchestrator", image });
-      db.prepare("UPDATE inbox SET asked_by = 'orchestrator' WHERE id = ?").run(item.id);
-      step(`Asked you about ${nameOf(String(b.projectId))}`, `${title}\n${options.map((o) => (o.label === def ? `${o.label} (suggested)` : o.label)).join(" · ")}`);
+      db.prepare("UPDATE inbox SET asked_by = 'orchestrator', asked_scope = ? WHERE id = ?").run(scope, item.id);
+      step(`Asked you about ${nameOf(String(b.projectId))}`, `${title}\n${options.map((o) => (o.label === def ? `${o.label} (suggested)` : o.label)).join(" · ")}`, scope);
       return { itemId: item.id };
     });
+  }, ofBody);
+
+  // Timing of a request, from his message to the result shown: the stages noted for the task and for the message it
+  // came from, in order, with the time since the one before. (His devices and the runner read it; nothing decides on it.)
+  route("GET", "/v1/tasks/:id/timing", ["app", "runner"], (_r, _b, p) => {
+    const task = store.task(p.id) ?? fail(404, "no such task");
+    const request = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
+    const rows = store.phases(typeof request === "string" ? [task.id, request] : [task.id]);
+    let prev = rows[0]?.atMs ?? 0;
+    return {
+      taskId: task.id,
+      phases: rows.map((r) => {
+        const out = { name: r.name, atMs: r.atMs, sinceMs: r.atMs - prev };
+        prev = r.atMs;
+        return out;
+      }),
+      totalMs: rows.length ? rows[rows.length - 1].atMs - rows[0].atMs : 0,
+    };
+  });
+  // The runner notes the stages only it sees (a worker starting, a check ending).
+  route("POST", "/v1/tasks/:id/phase", ["runner"], (_r, b, p) => {
+    store.task(p.id) ?? fail(404, "no such task");
+    if (typeof b.name !== "string" || !/^[a-z_]{1,40}$/.test(b.name)) fail(400, "name must be lower case letters and underscores");
+    store.phase(p.id, b.name);
+    return { ok: true };
+  });
+  // A quick edit's worker has finished and the checks passed: may the light check judge it? Decided here, from the
+  // files the diff touched as the runner read them from git, never from what the orchestrator asked for.
+  route("POST", "/v1/tasks/:id/quick-path", ["runner"], (_r, b, p) => {
+    const task = store.task(p.id) ?? fail(404, "no such task");
+    const files = Array.isArray(b.files) && b.files.every((f: unknown) => typeof f === "string") ? (b.files as string[]) : fail(400, "files must be a list of paths");
+    const lines = Number.isInteger(b.changedLines) && b.changedLines >= 0 ? (b.changedLines as number) : null;
+    // Unknown (missing or not a list of paths) is the full verifier, never the light one.
+    const unseen = Array.isArray(b.unseen) && b.unseen.every((f: unknown) => typeof f === "string") ? (b.unseen as string[]) : null;
+    const answer = quickCheckFor(store, task, files, lines, unseen, config.quickEdit === true);
+    store.phase(task.id, answer.light ? "quick_light" : "quick_full");
+    return answer;
   });
 
   /**

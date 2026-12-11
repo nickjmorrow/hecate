@@ -11,6 +11,10 @@ public final class HubStore {
     public private(set) var answered: [InboxItem] = []
     /// His conversation with the orchestrator.
     public private(set) var chat: [ChatMessage] = []
+    /// Each open project chat's conversation with that project's own orchestrator, by project id (read while its page is open).
+    public private(set) var projectChats: [String: [ChatMessage]] = [:]
+    /// Project chats on screen now (a count each, for a Mac window and a phone tab both showing one): these are re-read with the board.
+    @ObservationIgnored var projectChatWatchers: [String: Int] = [:]
     public internal(set) var setup: Setup?
     public private(set) var graph: Graph?
     /// Tasks the hub starts on a timetable (Schedules).
@@ -61,9 +65,9 @@ public final class HubStore {
         return sent
     }
 
-    /// Sends a project's box; if the hub refuses, text and files go back into the box.
+    /// Sends a project's box to that project's own orchestrator (a project's chat is one); if the hub refuses, text and files go back into the box.
     public func sendProjectBox(_ project: String, text: String, files: [HubClient.OutgoingFile]) async -> Bool {
-        let sent = await message(project: project, text: text, files: files)
+        let sent = await say(text, files: files, in: project)
         if !sent { putBack(text, files: files, chat: project) }
         return sent
     }
@@ -209,6 +213,7 @@ public final class HubStore {
             async let talk = client.chat()
             let (board, inbox, answered, chat) = try await (b, open, done, talk)
             if chat != self.chat { self.chat = chat }
+            for project in projectChatWatchers.keys { await loadProjectChat(project) }
             // `at` and `runner.lastSeen` change on every read and are drawn nowhere: ignoring them, an unchanged
             // board is not assigned, so views reading it are not redrawn for nothing.
             adopt(board, force: force)
@@ -258,6 +263,26 @@ public final class HubStore {
     /// Sends text to the orchestrator; false if the hub refused it (the text stays for him to send again).
     public func say(_ text: String, files: [HubClient.OutgoingFile] = []) async -> Bool {
         await send("chat") { try await $0.chat(text: text, files: files) }
+    }
+
+    /// Sends text to one project's orchestrator (a project's chat): a small edit becomes a quick task that runs in place, and
+    /// its result is posted in that chat. False if the hub refused it (the text stays for him to send again).
+    public func say(_ text: String, files: [HubClient.OutgoingFile] = [], in project: String) async -> Bool {
+        let sent = await send("message-\(project)") { try await $0.chat(text: text, files: files, scope: project) }
+        if sent { await loadProjectChat(project) }
+        return sent
+    }
+
+    /// A project chat's conversation, read from the hub (an older hub that has no project chats leaves it empty).
+    public func loadProjectChat(_ project: String) async {
+        guard let client, let c = try? await client.chat(scope: project) else { return }
+        if c != projectChats[project] { projectChats[project] = c }
+    }
+
+    /// A project chat's page opened (`true`) or closed: while open, its conversation is re-read with the board.
+    public func watchProjectChat(_ project: String, _ on: Bool) {
+        let n = (projectChatWatchers[project] ?? 0) + (on ? 1 : -1)
+        projectChatWatchers[project] = n > 0 ? n : nil
     }
 
     /// A picture in a question, from the cache or the hub; nil when the hub can't give it.

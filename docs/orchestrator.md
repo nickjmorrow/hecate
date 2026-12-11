@@ -73,6 +73,53 @@ independent check's verdict as JSON.
 - One open task per project and at most 8 tasks it started open at once (the hub refuses more); nothing new while 5
   or more items wait for you, and at most 3 of its questions waiting at once. No agent starts another agent.
 - Its own turns are capped per request; it can ask you for more, not take it.
+- Those caps are global across the main orchestrator and every project orchestrator (the hub counts tasks with
+  `origin = orchestrator` and questions asked by it, whoever started them). At most 2 orchestrator turns run at once
+  (`PUT /v1/orchestrator/run` answers 409 to a third); each turn's budget has the other running turn's cap taken off.
+
+## One orchestrator per project
+
+A project's chat talks to that project's own orchestrator, next to the main one.
+
+- **Scoped token.** The hub issues each project orchestrator a token with a `scope` (the project id). In the dispatcher
+  every route declares which project it touches (`scopeOf`); a scoped token on a route that names another project, or
+  names none, gets 404 (a wrong role is 403 first). It reads and acts only on its own project (tasks, questions,
+  record, landings) and can start and steer that project's tasks. `ANY_PROJECT` marks only the board, whose handler
+  narrows what a scoped token sees. Global-only actions (other projects, goals, settings, the harness) are 403/404.
+  `test/project-orchestrator.test.ts` walks every route in the live route list and fails if one declares nothing.
+- **Archive.** Archiving a project revokes its orchestrator token (the hub forgets it and the file is removed; any
+  token for it gets 401 on every route) and none is issued while it is archived; unarchiving issues a fresh one.
+- **State.** Its conversation, steps, memory and running flags are kept under the scope (`chat.scope`, `steps.scope`,
+  `s:<scope>:<key>` rows in the `orchestrator` table). Tasks carry `orch_scope` and inbox items `asked_scope`, so
+  each is tagged with the orchestrator that started it.
+- **Who steers.** The orchestrator that started a task steers it; the main one may stop any orchestrator-started
+  task (written into both conversations); the owner overrides both. Verifier separation is unchanged.
+- **Chat.** `GET/POST /v1/chat?scope=<project>`. His edits are turns of the project's Main in place (no clone, no
+  landing); Main's earlier turns stay readable. `POST /v1/projects/:id/messages` stays for one release.
+
+### The quick path
+
+`quick_edit` takes one or two named files and at most $0.50. A Haiku worker runs with no classifier call; a separate
+light verifier (Sonnet, low effort, the diff only) checks it; the result is posted in the chat with no second
+orchestrator turn. The hub, not the orchestrator, decides whether the light check applies: after the worker runs
+and before the light verifier, `POST /v1/tasks/:id/quick-path` looks at the diff's actual paths and size. It falls
+back to the full verifier when the diff is over 20 changed lines, leaves the named files, or its size is unknown, and
+for any file that runs or that agents and git obey. It fails closed: a changed file is quick-eligible only if it is on
+an allowlist (`notPlainSource` in `src/hub/quick.ts`: no hidden path component, an extension that is plain source or docs,
+no data or config format at all: no `.json`, `.yaml`, `.toml`, `.xml`, `.ini`, `.plist` and the like; not a tool's
+config or setup file, not an agent's instructions) and also not protected by the lists below; anything else, and anything unknown, is the full verifier. The runner also reads the whole folder (ignored and
+untracked files, and `.git/` apart from what a commit moves) before the worker and after the check, and any change git
+did not list means the full verifier. There is one list of files that run as him: `src/shared/runfiles.ts`, used
+through Ship's classifier (`riskyChanges` and `recipeFiles` in `src/runner/ship.ts`, fed the ship recipe and the
+project's check and acceptance commands) and the risky classifier's `isProtected` (`src/shared/risky.ts`: any dot
+component, protected folders, key names; run names and folders such as `scripts/` and `bin/` come from the same list).
+`src/hub/quick.ts` adds no list of its own beyond the allowlist, only
+symlinks and test files (the check runs them as him).
+
+### Timing
+
+Each stage of a task is recorded in the `phases` table (`wake`, `claimed`, `worker_start`, `worker_end`, `check_start`,
+`check_end`, `verifier_start`, `verifier_end`, `posted`); read them with `GET /v1/tasks/:id/timing`.
 
 ## Can and can't, when first built
 

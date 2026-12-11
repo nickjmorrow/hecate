@@ -179,6 +179,12 @@ public struct HubClient: Sendable {
 
     /// His conversation with the orchestrator, oldest first.
     public func chat() async throws -> [ChatMessage] { try await send(request("GET", "/v1/chat"), as: [ChatMessage].self) }
+    /// A project's own conversation with its orchestrator (the project's chat), oldest first. Its tasks run in place.
+    public func chat(scope project: String) async throws -> [ChatMessage] {
+        var r = request("GET", "/v1/chat")
+        r.url = r.url?.appending(queryItems: [URLQueryItem(name: "scope", value: project)])
+        return try await send(r, as: [ChatMessage].self)
+    }
     /// Text to the orchestrator; it answers in the conversation.
     public func say(_ text: String) async throws -> ChatMessage {
         try await chat(text: text)
@@ -186,10 +192,11 @@ public struct HubClient: Sendable {
     /// Text to the orchestrator with files (at most `OutgoingFile.limit`, each at most `OutgoingFile.maxBytes`; the hub
     /// checks the kinds again from their bytes). It answers in the conversation and can pass the files on to the tasks
     /// it starts for this message.
-    public func chat(text: String, files: [OutgoingFile] = []) async throws -> ChatMessage {
+    public func chat(text: String, files: [OutgoingFile] = [], scope: String? = nil) async throws -> ChatMessage {
         var body: [String: Any] = ["text": text]
         if !files.isEmpty { body["attachments"] = files.map(\.json) }
         var r = request("POST", "/v1/chat", body: body)
+        if let scope { r.url = r.url?.appending(queryItems: [URLQueryItem(name: "scope", value: scope)]) }
         if !files.isEmpty { r.timeoutInterval = 60 } // up to 15 MB goes up
         return try await send(r, as: ChatMessage.self)
     }

@@ -4,6 +4,7 @@
 // new activity on it raises a suggestion instead. Suggestions are only ever applied by him.
 import { randomUUID } from "node:crypto";
 import type { ProjectState } from "../shared/types.ts";
+import { revokeScopedOrchestratorToken } from "./config.ts";
 import { HttpError, type Store } from "./db.ts";
 import { derive, runnerOnline } from "./board.ts";
 
@@ -76,7 +77,7 @@ export function setStatuses(
     if (!store.project(c.projectId)) throw new HttpError(404, `no such project: ${c.projectId}`);
     if (c.status !== null && !isStatus(c.status)) throw new HttpError(400, `status must be one of ${STATUSES.join(", ")}`);
   }
-  return store.tx(() =>
+  const done = store.tx(() =>
     changes.map((c) => {
       const prev = statusOf(store, c.projectId);
       // Undo of a status a rule had set puts it back as the rule's, so the rules keep it up to date.
@@ -99,6 +100,9 @@ export function setStatuses(
       return { projectId: c.projectId, prev };
     }),
   );
+  // An archived project's orchestrator token is revoked (a fresh one is issued if it is unarchived).
+  for (const c of changes) if (c.status === "archived") revokeScopedOrchestratorToken(c.projectId);
+  return done;
 }
 
 export function history(store: Store, projectId: string, limit = 50) {

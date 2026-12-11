@@ -388,43 +388,7 @@ extension HubStore {
 
         /// The conversation with each request's tasks and the orchestrator's steps for it placed after its replies,
         /// before his next message (as on the Mac).
-        private var turns: [Turn] {
-            let byRequest = Dictionary((store.graph?.requests ?? []).map { ($0.id, $0.tasks) }, uniquingKeysWith: { a, _ in a })
-            var out: [Turn] = []
-            var request: String?
-            var steps: [ChatMessage] = []
-            func close() {
-                let tasks = request.flatMap { byRequest[$0] } ?? []
-                if !tasks.isEmpty || !steps.isEmpty { out.append(.work(request ?? steps[0].id, tasks, steps)) }
-                steps = []
-            }
-            for m in store.chat {
-                if m.isOwner {
-                    close()
-                    request = m.id
-                    out.append(.owner(m))
-                } else if m.isStep {
-                    steps.append(m)
-                } else {
-                    out.append(.reply(m))
-                }
-            }
-            close()
-            return out
-        }
-
-        private enum Turn: Identifiable {
-            case owner(ChatMessage)
-            case reply(ChatMessage)
-            case work(String, [GraphTask], [ChatMessage])
-
-            var id: String {
-                switch self {
-                case let .owner(m), let .reply(m): m.id
-                case let .work(r, _, _): "work-\(r)"
-                }
-            }
-        }
+        private var turns: [ChatTurn] { ChatTurn.build(store.chat, graph: store.graph) }
 
         private func send() {
             let text = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -479,6 +443,13 @@ extension HubStore {
             }
             .background(PhoneLook.window)
             .sheet(item: $openLanding) { LandingDetailSheetA(landingId: $0.id).environment(store) }
+            .task(id: "\(projectID)-\(tabIsVisible)") {
+                guard tabIsVisible else { return }
+                store.watchProjectChat(projectID, true)
+                await store.loadProjectChat(projectID)
+                await store.loadGraph()
+            }
+            .onDisappear { store.watchProjectChat(projectID, false) }
             .task(id: "\(projectID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")-\(tabIsVisible)") {
                 guard tabIsVisible, let client = store.client else { return }
                 let seq = store.board?.seq ?? 0
@@ -493,18 +464,39 @@ extension HubStore {
 
         private func chat(_ p: ProjectRow) -> some View {
             let items = feed.items
+            let turns = ChatTurn.build(store.projectChats[projectID] ?? [], graph: store.graph)
             let open = taskOpen(p)
             var stop: (() -> Void)?
             if open, let task = p.taskId, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
             let detail: ProjectState? = [.failed, .stuck, .stopped, .capped, .queued].contains(p.state) ? p.state : nil
-            return PhoneChatScroll(trailingKey: "\(items.count)-\(p.state.rawValue)", empty: items.isEmpty,
-                                   emptyTitle: "No conversation yet", emptyMessage: "Type below to give \(p.name) a task.") {
+            return PhoneChatScroll(trailingKey: "\(items.count)-\(turns.count)-\(p.state.rawValue)", empty: items.isEmpty && turns.isEmpty,
+                                   emptyTitle: "No conversation yet",
+                                   emptyMessage: "Ask \(p.name)'s orchestrator for a change: a small edit runs in place, a bigger one becomes a task.") {
                 if let suggestion = p.suggestion {
                     Text("Suggested status: \(suggestion.status.label). \(suggestion.why)").lookARole(.footnote).foregroundStyle(PhoneLook.secondary)
                 }
-                ForEach(items) { item in
-                    row(item, project: p)
+                // Main's turns from before this project had its own orchestrator stay readable, folded.
+                if !items.isEmpty {
+                    DisclosureGroup("Before the orchestrator (\(items.count))") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(items) { item in row(item, project: p) }
+                        }
+                        .padding(.top, 8)
+                    }
+                    .lookARole(.caption).foregroundStyle(PhoneLook.muted)
                 }
+                // Its conversation with this project's orchestrator; a quick edit's result is posted here as a reply.
+                ForEach(turns) { turn in
+                    switch turn {
+                    case let .owner(m): PhoneBubble(text: m.text, time: m.at, files: m.attachments ?? [])
+                    case let .reply(m): PhoneAgentText(text: Transcript.styled(m.text))
+                    case let .work(_, _, steps):
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(steps) { PhoneToolRow(symbol: PhoneToolRow.symbol(forStep: $0.text), title: $0.text, detail: $0.detail) }
+                        }
+                    }
+                }
+                ForEach(store.inbox.filter { $0.projectId == projectID }) { InboxCard(item: $0) }
                 if p.state.isLive {
                     HStack(spacing: 8) {
                         PhoneDot(color: PhoneLook.color(p.state), live: true)
@@ -513,8 +505,8 @@ extension HubStore {
                     .lookARole(.caption).foregroundStyle(PhoneLook.muted)
                 }
             } composer: {
-                PhoneComposer(draft: draft, placeholder: open ? "Message \(p.name)…" : "New task for \(p.name)…",
-                              fieldName: open ? "Message to \(p.name)" : "New task for \(p.name)",
+                PhoneComposer(draft: draft, placeholder: "Ask \(p.name)'s orchestrator…",
+                              fieldName: "Message to \(p.name)'s orchestrator",
                               busy: store.sending.contains("message-\(projectID)"), stop: stop, send: send,
                               attachments: attachments,
                               warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)

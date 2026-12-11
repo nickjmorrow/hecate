@@ -8,9 +8,9 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Store, HttpError, folderKey } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
-import { expand, realThrough, roleFor, type Config, type Role } from "./config.ts";
+import { authFor, expand, realThrough, type Auth, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
-import { detectCheck, idFor, orchestratorRoutes } from "./orchestrator.ts";
+import { ANY_PROJECT, detectCheck, idFor, orchestratorRoutes, postQuickResult, runningTurns } from "./orchestrator.ts";
 import { busyReason, chatInfo, claudeDir, listChats, newestChat, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
 import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf, sweep, type Status } from "./status.ts";
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
@@ -43,7 +43,7 @@ export interface HubOptions {
   config: Config;
   host?: string;
   /** Overrides token lookup (tests). */
-  auth?: (token: string | undefined) => Role | null;
+  auth?: (token: string | undefined) => Role | Auth | null;
   /** Hecate's own checkout, whose project gets the first ship recipe once (default: OWN_REPO; null skips it). */
   shipSeedRepo?: string | null;
   /** Where phone push reaches APNs (tests only). */
@@ -59,13 +59,21 @@ export interface HubOptions {
   landing?: Partial<LandingOptions>;
 }
 
-type Handler = (req: IncomingMessage, body: any, params: Record<string, string>, url: URL, role: Role | null) => unknown | Promise<unknown>;
-interface Route {
+/** `scope`: the project a project orchestrator's token is limited to (null: an unscoped token). */
+type Handler = (req: IncomingMessage, body: any, params: Record<string, string>, url: URL, role: Role | null, scope: string | null) => unknown | Promise<unknown>;
+/**
+ * What a route says about the project it touches. A scoped orchestrator token reaches a route only if it declares
+ * `scopeOf` and that names the token's own project: any other answer, and a route that declares nothing, is a 404.
+ */
+export interface RouteOpts {
+  scopeOf?: (params: Record<string, string>, body: any) => string | typeof ANY_PROJECT | null;
+}interface Route {
   method: string;
   pattern: RegExp;
   keys: string[];
   roles: Role[] | "public";
   handler: Handler;
+  opts: RouteOpts;
   /** The path as written, with its :params (for the list the hub gives tests). */
   path: string;
 }
@@ -76,8 +84,8 @@ interface Route {
  * left.
  */
 /** What the orchestrator may spend on its next turn: the monthly cap less spend and what running tasks hold. */
-export function orchestratorBudget(store: Store, config: Config): Budget {
-  const held = store.holds().reduce((a, h) => a + h.usd, 0);
+export function orchestratorBudget(store: Store, config: Config, otherTurns = 0): Budget {
+  const held = store.holds().reduce((a, h) => a + h.usd, 0) + otherTurns * config.orchestratorTurnCapUsd;
   const left = Math.max(0, Math.round((config.monthlyCapUsd - store.spent({ since: monthStart() }) - held) * 10_000) / 10_000);
   const usd = Math.min(left, config.orchestratorTurnCapUsd);
   return { allowed: usd >= 0.001, remainingUsd: usd, reason: left <= config.orchestratorTurnCapUsd ? "the monthly cap" : "the orchestrator's limit per request" };
@@ -199,9 +207,12 @@ export function checkOptions(options: unknown): (Option & { picture?: unknown })
   });
 }
 
-export function createHub(opts: HubOptions): { server: Server; notify: () => void; routes: { method: string; path: string; roles: Role[] | "public" }[]; sweep: () => Promise<number>; tick: (now?: Date) => number; close: () => Promise<void> } {
+export function createHub(opts: HubOptions): { server: Server; notify: () => void; routes: { method: string; path: string; roles: Role[] | "public"; scoped: boolean }[]; sweep: () => Promise<number>; tick: (now?: Date) => number; close: () => Promise<void> } {
   const { store, config } = opts;
-  const auth = opts.auth ?? roleFor;
+  const authOf = (token: string | undefined): Auth | null => {
+    const a = (opts.auth ?? authFor)(token);
+    return a === null || typeof a === "object" ? a : { role: a, scope: null };
+  };
   const streams = new Set<ServerResponse>();
   const waiters = new Map<string, Set<() => void>>();
 
@@ -247,10 +258,10 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   };
 
   const routes: Route[] = [];
-  const route = (method: string, path: string, roles: Route["roles"], handler: Handler) => {
+  const route = (method: string, path: string, roles: Route["roles"], handler: Handler, opts: RouteOpts = {}) => {
     const keys: string[] = [];
     const pattern = new RegExp("^" + path.replace(/:(\w+)/g, (_, k) => (keys.push(k), "([^/]+)")) + "$");
-    routes.push({ method, pattern, keys, roles, handler, path });
+    routes.push({ method, pattern, keys, roles, handler, path, opts });
   };
 
   route("GET", "/v1/health", "public", () => ({ ok: true }));
@@ -783,6 +794,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     // After the reply: reading the task's commit takes a moment, and nothing waits on it (a failure or a concurrent
     // button ship is the next press's to handle).
     if (b.kind === "task_done" && typeof b.taskId === "string") trackAutoShip(autoShip(store, b.taskId));
+    // A quick edit that passed is shown in its project's chat at once, with no orchestrator turn to report it.
+    if (b.kind === "task_done" && typeof b.taskId === "string") postQuickResult(store, b.taskId, data);
     return event;
   });
 
@@ -794,10 +807,15 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return { text: store.handoff(task.projectId, task.id) };
   });
 
-  route("POST", "/v1/tasks/claim", ["runner"], () => ({ task: store.claimTask(config) }));
+  route("POST", "/v1/tasks/claim", ["runner"], () => {
+    const task = store.claimTask(config);
+    if (task) store.phase(task.id, "claimed");
+    return { task };
+  });
   route("GET", "/v1/budget", ["runner", "app"], (_r, _b, _p, url, role) => {
-    // The orchestrator's own turns: what the monthly cap leaves after held spend.
-    if (url.searchParams.get("for") === "orchestrator") return orchestratorBudget(store, config);
+    // The orchestrator's own turns: what the monthly cap leaves after held spend, and after what the other orchestrator
+    // turn running now may still spend (two turns at once never share one turn's cap).
+    if (url.searchParams.get("for") === "orchestrator") return orchestratorBudget(store, config, runningTurns(store, url.searchParams.get("scope") ?? ""));
     const x = {
       projectId: url.searchParams.get("projectId") ?? fail(400, "projectId is required"),
       taskId: url.searchParams.get("taskId"),
@@ -812,6 +830,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     store.clearHolds();
     // A turn the old runner was in the middle of is over.
     store.db.prepare("INSERT INTO orchestrator (key, value) VALUES ('running', '0'), ('stop_requested', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
+    store.db.prepare("UPDATE orchestrator SET value = '0' WHERE key LIKE 's:%:running' OR key LIKE 's:%:stop_requested'").run();
     abandonRunning(store);
     // A landing the old runner had claimed is no longer its: the next claim settles it (from its journal) or retries it.
     store.db.prepare("UPDATE chats SET land_claim = NULL WHERE land_claim IS NOT NULL").run();
@@ -966,7 +985,9 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const url = new URL(req.url ?? "/", "http://hub");
     try {
       const header = req.headers.authorization;
-      const role = auth(header?.startsWith("Bearer ") ? header.slice(7) : undefined);
+      const who = authOf(header?.startsWith("Bearer ") ? header.slice(7) : undefined);
+      const role = who?.role ?? null;
+      const scope = who?.scope ?? null;
 
       if (req.method === "GET" && url.pathname === "/v1/stream") {
         if (role !== "app" && role !== "runner") return send(res, 401, { error: "unauthorized" });
@@ -984,10 +1005,17 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       const m = url.pathname.match(r.pattern)!;
       const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
       const body = req.method === "GET" ? {} : await readJson(req);
+      // A project orchestrator's token reaches only routes that name its own project (default deny; 404, so ids don't leak).
+      if (scope !== null) {
+        // An archived project's orchestrator is revoked (its token file is also removed when the project is archived).
+        if (statusOf(store, scope)?.status === "archived") return send(res, 401, { error: "unauthorized" });
+        const touches = r.opts.scopeOf?.(params, body) ?? null;
+        if (touches !== ANY_PROJECT && touches !== scope) return send(res, 404, { error: "not found" });
+      }
       // What a write request can change, read before and after: the event seq, rows written (the runner's heartbeat
       // rows aside), and whether the runner counts as online. Only a change reaches the stream.
       const before = req.method === "GET" ? null : { seq: store.lastSeq(), rows: store.changeCount(), online: runnerOnline(store) };
-      const out = await r.handler(req, body, params, url, role);
+      const out = await r.handler(req, body, params, url, role, scope);
       if (req.method !== "GET") {
         try {
           applyRules(store);
@@ -1015,7 +1043,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     server,
     notify,
     /** Every route (method, path with its :params, roles), so a test can walk them all. */
-    routes: routes.map((r) => ({ method: r.method, path: r.path, roles: r.roles })),
+    routes: routes.map((r) => ({ method: r.method, path: r.path, roles: r.roles, scoped: !!r.opts.scopeOf })),
     /** Starts the tasks schedules have come due for; returns how many. */
     tick: (now?: Date) => {
       const n = timetable.tick(now);

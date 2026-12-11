@@ -1,5 +1,5 @@
 // Hub and runner settings, kept in ~/.hecate (outside any repo). Tests point HECATE_HOME elsewhere.
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, linkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -100,6 +100,11 @@ export interface Config {
   agentCommitIdentity: { name: string; email: string } | null;
   /** Workers and the reviewer load his Claude Code CLAUDE.md, rules and skills (copied into their own config folder). The app can override it. */
   ownerSetup: boolean;
+  /**
+   * The quick-edit switch (off by default). Off: the orchestrators are not offered quick_edit, the hub refuses the request, the
+   * quick-path route always answers "not eligible", and any task flagged quick gets the full verifier. On: the quick path as documented.
+   */
+  quickEdit: boolean;
   /** Phone push (off by default): see README. */
   push: PushConfig;
   /** What workers get beyond the default. */
@@ -187,6 +192,7 @@ export const DEFAULTS: Config = {
   agentCommitIdentity: null,
   // Off until he turns it on: what is copied is readable by every worker.
   ownerSetup: false,
+  quickEdit: false,
   push: PUSH_DEFAULTS,
   worker: WORKER_DEFAULTS,
   effort: EFFORT_DEFAULTS,
@@ -287,6 +293,7 @@ export function loadConfig(): Config {
     throw new Error(`${file}: agentCommitIdentity must be null or { "name": "…", "email": "…@…" }`);
   }
   if (typeof config.ownerSetup !== "boolean") throw new Error(`${file}: ownerSetup must be true or false`);
+  if (typeof config.quickEdit !== "boolean") throw new Error(`${file}: quickEdit must be true or false`);
   // By real path: a link can't bring the clones folder (whose subfolders the runner removes, and which workers write)
   // into his home folder's top, a private folder, a project or Hecate's home. Neither may hold the other.
   const clones = typeof config.clonesDir === "string" && expand(config.clonesDir).startsWith("/") ? realThrough(expand(config.clonesDir)) : "";
@@ -311,10 +318,18 @@ export function loadConfig(): Config {
 
 /** app: his devices. runner: the runner. orchestrator: the orchestrator agent's tools (no answering, no caps). */
 export type Role = "app" | "runner" | "orchestrator";
-interface TokenEntry {
+export interface TokenEntry {
   name: string;
   role: Role;
   sha256: string;
+  /** An orchestrator token for one project's chat: the project id. Absent: the global orchestrator (or any other role). */
+  scope?: string;
+}
+
+/** Who a token is: its role, and for a project orchestrator the one project it is limited to (null: no limit). */
+export interface Auth {
+  role: Role;
+  scope: string | null;
 }
 
 const hash = (t: string) => createHash("sha256").update(t).digest("hex");
@@ -323,23 +338,103 @@ function tokensFile(): string {
   return join(home(), "tokens.json");
 }
 
+/** The lock file of the token list (exported for the attack tests). */
+export function tokensLockFile(): string {
+  return `${tokensFile()}.lock`;
+}
+
+/** Writes a file whole: to a temp file beside it (the given mode), then renamed over it, so a reader never sees half of it. */
+export function writeFileAtomic(file: string, text: string, mode = 0o600): void {
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, text, { mode });
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/**
+ * Changes the token list as one step, by one writer at a time (the hub and the runner are two processes):
+ * - the lock is a file made with O_EXCL (flag "wx": only one process can create it) that holds its owner's name;
+ * - a lock older than 10 s is taken over only by an atomic rename (the owner read before is checked again on what was renamed,
+ *   and a lock that turns out to be someone's fresh one is put back);
+ * - the lock is released only if it still holds our name, so a lock another process now owns is never removed;
+ * - the new list goes to a temp file renamed over the old one, so a reader sees all of the old list or all of the new one.
+ * A lock that can't be taken is an error, never a write without it.
+ */
+export function changeTokens(change: (all: TokenEntry[]) => TokenEntry[]): void {
+  const lock = tokensLockFile();
+  const owner = `${process.pid}:${randomBytes(8).toString("hex")}`;
+  let taken = false;
+  for (let i = 0; i < 300 && !taken; i++) {
+    try {
+      writeFileSync(lock, owner, { flag: "wx", mode: 0o600 });
+      taken = true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      try {
+        const seen = readFileSync(lock, "utf8");
+        if (Date.now() - statSync(lock).mtimeMs > 10_000) {
+          const stale = `${lock}.stale.${randomBytes(6).toString("hex")}`;
+          renameSync(lock, stale);
+          if (readFileSync(stale, "utf8") === seen) rmSync(stale, { force: true });
+          else {
+            // What was renamed is not what was checked (a new owner took it meanwhile): give it back if the name is free.
+            try {
+              linkSync(stale, lock);
+            } catch {
+              // another lock exists now; the renamed one's owner will find its lock gone and its release does nothing
+            }
+            rmSync(stale, { force: true });
+          }
+        }
+      } catch {
+        // gone meanwhile: try again
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  if (!taken) throw new Error("the token list is locked by another process");
+  try {
+    writeFileAtomic(tokensFile(), JSON.stringify(change(readTokens()), null, 2));
+  } finally {
+    try {
+      if (readFileSync(lock, "utf8") === owner) rmSync(lock, { force: true });
+    } catch {
+      // already gone
+    }
+  }
+}
+
 function readTokens(): TokenEntry[] {
   const f = tokensFile();
   return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : [];
 }
 
-export function issueToken(name: string, role: Role): string {
+/** A project id as a token scope and file name: lower case letters, digits and dashes only. */
+const SCOPE = /^[a-z0-9][a-z0-9-]{0,254}$/;
+/** The token file of a project: its id, or for a long one a hash of it (a file name is at most 255 bytes). */
+const scopeFile = (projectId: string) => (projectId.length <= 64 ? projectId : `h-${hash(projectId).slice(0, 48)}`);
+
+export function issueToken(name: string, role: Role, scope?: string): string {
   ensureHome();
+  if (scope !== undefined && (role !== "orchestrator" || !SCOPE.test(scope))) throw new Error("a scope is a project id, and only an orchestrator token has one");
   const token = randomBytes(24).toString("base64url");
-  const rest = readTokens().filter((t) => t.name !== name);
-  writeFileSync(tokensFile(), JSON.stringify([...rest, { name, role, sha256: hash(token) }], null, 2), { mode: 0o600 });
+  changeTokens((all) => [...all.filter((t) => t.name !== name), { name, role, sha256: hash(token), ...(scope ? { scope } : {}) }]);
   return token;
 }
 
-export function roleFor(token: string | undefined): Role | null {
+export function authFor(token: string | undefined): Auth | null {
   if (!token) return null;
   const h = hash(token);
-  return readTokens().find((t) => t.sha256 === h)?.role ?? null;
+  const t = readTokens().find((x) => x.sha256 === h);
+  return t ? { role: t.role, scope: t.scope ?? null } : null;
+}
+
+export function roleFor(token: string | undefined): Role | null {
+  return authFor(token)?.role ?? null;
 }
 
 /** The runner's own token, kept in a mode-600 file only the runner reads. */
@@ -352,13 +447,41 @@ export function orchestratorToken(): string {
   return ownToken("orchestrator", "orchestrator-token");
 }
 
+/**
+ * One project's orchestrator token (a project chat talks to its own orchestrator): limited by the hub to that project,
+ * kept in a mode-600 file of its own under orchestrator-tokens/.
+ */
+export function scopedOrchestratorToken(projectId: string, archived = false): string {
+  if (!SCOPE.test(projectId)) throw new Error("not a project id");
+  if (archived) throw new Error(`${projectId} is archived: no orchestrator token is issued for it`);
+  const dir = join(ensureHome(), "orchestrator-tokens");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const f = join(dir, scopeFile(projectId));
+  if (existsSync(f)) {
+    const a = authFor(readFileSync(f, "utf8").trim());
+    if (a?.role === "orchestrator" && a.scope === projectId) return readFileSync(f, "utf8").trim();
+  }
+  const t = issueToken(`orchestrator:${projectId}`, "orchestrator", projectId);
+  writeFileAtomic(f, t);
+  return t;
+}
+
+/** Revokes a project's orchestrator token (the project was archived): the hub forgets it and its file is removed. A later call to scopedOrchestratorToken issues a fresh one. */
+export function revokeScopedOrchestratorToken(projectId: string): void {
+  if (!SCOPE.test(projectId)) return;
+  const f = tokensFile();
+  if (existsSync(f)) changeTokens((all) => all.filter((t) => t.name !== `orchestrator:${projectId}`));
+  rmSync(join(home(), "orchestrator-tokens", scopeFile(projectId)), { force: true });
+}
+
 function ownToken(role: "runner" | "orchestrator", file: string): string {
   const f = join(ensureHome(), file);
   if (existsSync(f)) {
     const t = readFileSync(f, "utf8").trim();
-    if (roleFor(t) === role) return t; // still known to the hub; a reset token list gets a new one below
+    const a = authFor(t);
+    if (a?.role === role && a.scope === null) return t; // still known to the hub; a reset token list gets a new one below
   }
   const t = issueToken(role, role);
-  writeFileSync(f, t, { mode: 0o600 });
+  writeFileAtomic(f, t);
   return t;
 }

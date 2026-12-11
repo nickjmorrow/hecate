@@ -70,40 +70,14 @@ export function forRisk(tool: string, input: Record<string, unknown>): { input: 
 const KEY_NAME = /\.(?:pem|key|p12|pfx|keystore)$|^id_|^service-account.*\.json$|^\.(?:netrc|npmrc|pypirc|pgpass)$|(?:^|\.)env(?:\.|$)|^\.env|^(?:claude|agents)\.md$|(?:^|[._-])(?:secrets?|credentials?|tokens?|passwords?|passwd|api[_-]?keys?|private[_-]?keys?|keychains?)(?:[._-]|$)/;
 const PROTECTED_DIRS = new Set([".git", ".claude", ".ssh", ".gnupg", ".aws", ".kube", ".docker"]);
 
-/**
- * Every file that commands run, so editing one is never ordinary (an edit there is a command later). This is its own list
- * here, not the runner's `RUN_FILES` (src/runner/check.ts): that list is the check's narrower one (what the project's check
- * runs), lives in the runner with its sandbox imports, and lacks lockfiles, CI, hooks, shell scripts and build config.
- */
-const RUN_DIRS = new Set(["scripts", "bin", ".github", ".gitlab", ".husky", ".githooks", ".circleci", ".buildkite"]);
-const RUN_NAME = new RegExp(
-  [
-    // manifests and lockfiles
-    "^(?:package\\.json|package-lock\\.json|npm-shrinkwrap\\.json|pnpm-lock\\.yaml|pnpm-workspace\\.yaml|yarn\\.lock|package\\.swift|package\\.resolved|cargo\\.toml|cargo\\.lock|pyproject\\.toml|poetry\\.lock|setup\\.cfg|setup\\.py|tox\\.ini|pytest\\.ini|gemfile|gemfile\\.lock|go\\.mod|go\\.sum|requirements.*\\.txt|build\\.gradle.*|pom\\.xml)$",
-    // scripts and make
-    "\\.(?:sh|bash|zsh|command|ps1|bat|cmd)$",
-    "^(?:makefile|gnumakefile|justfile)$|\\.mk$",
-    // build and tool config
-    "^tsconfig.*\\.json$",
-    "^(?:vite|vitest|webpack|rollup|babel|eslint|jest|karma|playwright|cypress|prettier|postcss|tailwind|next|svelte)\\.config\\.",
-    "^vitest\\.workspace\\.|^karma\\.conf\\.|^conftest\\.py$",
-    "^\\.(?:babelrc|eslintrc|mocharc|nycrc|prettierrc)",
-    "\\.(?:xcodeproj|xcworkspace|xcconfig|pbxproj)$",
-    "^(?:dockerfile.*|docker-compose.*\\.ya?ml|compose\\.ya?ml)$|\\.dockerfile$",
-    // CI, git config
-    "^\\.gitlab-ci\\.ya?ml$|^\\.travis\\.ya?ml$|^azure-pipelines\\.ya?ml$|^jenkinsfile$",
-    "^\\.gitattributes$|^\\.gitmodules$",
-  ].join("|"),
-);
-
 /** Whether a name or a path (lower-cased inside) is one of the protected ones, even inside the project. */
-function isProtected(path: string, dots = true): boolean {
+export function isProtected(path: string, dots = true): boolean {
   const segs = path.toLowerCase().split(/[\\/]/);
   // Any component that begins with "." (a dotfile or dot-directory anywhere in the path) is protected: no list of them.
   if (dots && segs.some((s) => s.startsWith(".") && s !== "." && s !== "..")) return true;
   // The hub's own list of files that run as him (shared with the ship code), then the names above.
   if (RISKY_RULES.some(([re]) => re.test(path.replaceAll("\\", "/")))) return true;
-  return segs.some((seg) => PROTECTED_DIRS.has(seg) || RUN_DIRS.has(seg) || KEY_NAME.test(seg) || RUN_NAME.test(seg));
+  return segs.some((seg) => PROTECTED_DIRS.has(seg) || KEY_NAME.test(seg));
 }
 
 function within(path: string, folder: string): boolean {

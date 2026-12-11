@@ -289,6 +289,8 @@ export interface BriefSpec {
   outOfScope: string[];
   /** The most this task may spend; the hub's caps still apply on top. */
   budgetUsd: number | null;
+  /** A quick edit (one or two named files, a small budget): the hub decides from the diff whether it gets the light check. */
+  quick?: true;
 }
 
 /** The reviewer's verdict, as structured output. */

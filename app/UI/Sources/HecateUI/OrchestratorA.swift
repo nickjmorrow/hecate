@@ -140,44 +140,7 @@
 
         /// The conversation with each request's tasks and the orchestrator's steps for it placed after its replies,
         /// before his next message.
-        private var turns: [Turn] {
-            let byRequest = Dictionary((store.graph?.requests ?? []).map { ($0.id, $0.tasks) }, uniquingKeysWith: { a, _ in a })
-            var out: [Turn] = []
-            var request: String?
-            var steps: [ChatMessage] = []
-            func close() {
-                let tasks = request.flatMap { byRequest[$0] } ?? []
-                if !tasks.isEmpty || !steps.isEmpty { out.append(.work(request ?? steps[0].id, tasks, steps)) }
-                steps = []
-            }
-            for m in store.chat {
-                if m.isOwner {
-                    close()
-                    request = m.id
-                    out.append(.owner(m))
-                } else if m.isStep {
-                    steps.append(m)
-                } else {
-                    out.append(.reply(m))
-                }
-            }
-            close()
-            return out
-        }
-
-        private enum Turn: Identifiable {
-            case owner(ChatMessage)
-            case reply(ChatMessage)
-            /// One request's tasks and the steps the orchestrator took for it.
-            case work(String, [GraphTask], [ChatMessage])
-
-            var id: String {
-                switch self {
-                case let .owner(m), let .reply(m): m.id
-                case let .work(r, _, _): "work-\(r)"
-                }
-            }
-        }
+        private var turns: [ChatTurn] { ChatTurn.build(store.chat, graph: store.graph) }
 
         private func send() {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -198,11 +161,13 @@
     }
 
     /// The tasks started for one request as A's task list, then any approvals or questions they wait on.
-    private struct TasksForRequest: View {
+    struct TasksForRequest: View {
         @Environment(HubStore.self) private var store
         let tasks: [GraphTask]
         var steps: [ChatMessage] = []
         @Binding var pick: MacPick
+        /// False where the page shows the open questions itself (a project's chat lists its own at the end).
+        var showsInbox = true
 
         var body: some View {
             VStack(alignment: .leading, spacing: 14) {
@@ -218,7 +183,7 @@
                     }
                 }
                 // A project has one open task at a time, so an open item of a project whose task here is open is that task's.
-                ForEach(store.inbox.filter { item in tasks.contains { !$0.ended && $0.projectId == item.projectId } }) { item in
+                ForEach(showsInbox ? store.inbox.filter { item in tasks.contains { !$0.ended && $0.projectId == item.projectId } } : []) { item in
                     InboxCardA(item: item, source: tasks.first { $0.projectId == item.projectId }?.project)
                 }
             }
