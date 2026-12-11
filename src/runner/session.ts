@@ -31,7 +31,7 @@ import {
 import { DONE_CHECK_TRIES, MAX_PROBLEMS_PER_TASK, PROBLEM_KINDS, type GitStep, type InboxItem, type Park, type Project, type ProjectChat, type Task, type TaskResult, type TaskState, type Verdict } from "../shared/types.ts";
 import { joinReasons } from "../shared/sentences.ts";
 import { commitDiff, taskDiff } from "./diff.ts";
-import { quietFingerprint, unseenChanges } from "./quiet.ts";
+import { quietFingerprint, unseenNow } from "./quiet.ts";
 import { runParts, runViaChecksUser } from "./checksuser.ts";
 import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, ownerHasSwiftMarker, type DependencySetup, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
@@ -1567,7 +1567,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           const counted = diff.files.every((f) => f.added !== null && f.removed !== null && !f.hadOwnerEdits);
           const lines = counted ? diff.files.reduce((a, f) => a + (f.added ?? 0) + (f.removed ?? 0), 0) : null;
           // Read after the check ended, so a file the check made counts; whatever changed that git did not list is unseen.
-          const unseen = unseenChanges(quietBefore, quietFingerprint(project.path), judgedFiles);
+          const unseen = await unseenNow(s, project.path, quietBefore, judgedFiles);
           light = (await hub.quickPath(task.id, judgedFiles, lines, unseen).catch(() => ({ light: false, reason: "the hub could not be asked" }))).light;
         } else if (task.spec?.quick) await hub.quickPath(task.id, judgedFiles ?? [], null, null).catch(() => undefined); // not eligible here: noted as the full check
         const reviewer = await hub.newSession(project.id, task.id, "verifier");

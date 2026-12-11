@@ -58,7 +58,73 @@ describe("class 5: two lists that drift", () => {
   });
 });
 
+describe("class 5, continued: one list of file names", () => {
+  // Every name that moved into src/shared/runfiles.ts (and the ones the review asked for): both guards must agree, each by itself.
+  const NAMES = [
+    "GEMINI.md", "gemini.md", "docs/GEMINI-notes.md", "CLAUDE.md", "CLAUDE-extra.md", "AGENTS.md", "agents-extra.md", "x/rules/style.mdc", ".github/copilot-instructions.md", "copilot-instructions.md",
+    "app.config.ts", "vitest.setup.ts", "jest.setup.js", "prettier.config.js", "eslintrc", "lib/prettierrc.js", "conftest.py", "sub/conftest.py", "sitecustomize.py", "noxfile.py",
+    "gulpfile.js", "Gruntfile.js", "Dangerfile", "Dangerfile.ts", "deno.json", "deno.jsonc", "x/deno.json", "setup.py", "package.json", "Makefile",
+  ];
+  const project = join(scratch, "one-list");
+  mkdirSync(project, { recursive: true });
+  for (const name of NAMES) {
+    test(`${name}: isProtected, isRisky and Ship's classifier all say risky`, () => {
+      assert.equal(isProtected(name), true, "isProtected");
+      assert.equal(isRisky({ kind: "approval", tool: "Edit", input: { file_path: join(project, name), old_string: "a", new_string: "b" }, projectPath: project }), true, "isRisky");
+      assert.equal(riskyChanges(project, [], null, [name]).length, 1, "riskyChanges");
+    });
+  }
+  test("plain source and docs are none of them", () => {
+    for (const name of ["src/a.ts", "src/arc/util.ts", "docs/x.md", "lib/util.py", "web/app.css", "src/View.swift"]) {
+      assert.equal(isProtected(name), false, name);
+      assert.equal(riskyChanges(project, [], null, [name]).length, 0, name);
+    }
+  });
+
+  // A second list of file names that run, anywhere in src/ but runfiles.ts, is how the lists drifted before: a line that names
+  // three or more such files is one. The two that remain are listed here as debt (a count each, never more); a new one fails.
+  const MARKERS = [/package(?:-lock)?\\?\.json/i, /tsconfig/i, /makefile/i, /dockerfile/i, /\.husky/i, /lefthook/i, /cargo\\?\.(?:toml|lock)/i, /pyproject/i, /conftest/i, /\.npmrc/i, /gemfile/i, /yarn\\?\.lock/i, /requirements/i, /\.githooks/i, /Package\\?\.swift/i, /go\\?\.mod/i, /copilot-instructions/i, /gemini/i];
+  const DEBT: Record<string, number> = { "src/shared/risky.ts": 1, "src/runner/ship-rules.ts": 1 };
+  test("no file but src/shared/runfiles.ts defines a list of files that run (known debt aside)", () => {
+    const root = join(import.meta.dirname, "..");
+    const walk = (d: string, out: string[] = []): string[] => {
+      for (const e of readdirSync(d, { withFileTypes: true })) (e.isDirectory() ? walk(join(d, e.name), out) : e.name.endsWith(".ts") && out.push(join(d, e.name)));
+      return out;
+    };
+    const found: Record<string, number> = {};
+    for (const file of walk(join(root, "src"))) {
+      const rel = file.slice(root.length + 1);
+      if (rel === "src/shared/runfiles.ts") continue;
+      for (const line of readFileSync(file, "utf8").split("\n")) {
+        const t = line.trim();
+        if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) continue; // prose, not a list
+        if (MARKERS.filter((m) => m.test(line)).length >= 3) found[rel] = (found[rel] ?? 0) + 1;
+      }
+    }
+    for (const [file, n] of Object.entries(found)) assert.ok(n <= (DEBT[file] ?? 0), `${file} defines its own list of files that run (${n} line${n > 1 ? "s" : ""}): add the names to src/shared/runfiles.ts and import them`);
+  });
+});
+
 describe("class 8: fail-open on a check that can be fooled or that errors", () => {
+  test("a file is fingerprinted by its content up to 1 MB; one that can't be read makes the whole reading unknown", () => {
+    const dir = join(scratch, "hash");
+    mkdirSync(join(dir, "node_modules", "p"), { recursive: true });
+    writeFileSync(join(dir, "small.txt"), "x\n");
+    writeFileSync(join(dir, "big.bin"), Buffer.alloc((1 << 20) + 1));
+    writeFileSync(join(dir, "node_modules", "p", "i.js"), "x\n");
+    const fp = quiet.quietFingerprint(dir) as Map<string, string>;
+    assert.match(fp.get("small.txt")!, /:[0-9a-f]{64}$/);
+    assert.doesNotMatch(fp.get("big.bin")!, /:[0-9a-f]{64}$/, "over the bound: metadata only");
+    assert.doesNotMatch(fp.get("node_modules/p/i.js")!, /:[0-9a-f]{64}$/);
+    writeFileSync(join(dir, "locked.txt"), "x\n");
+    chmodSync(join(dir, "locked.txt"), 0o000);
+    try {
+      if (process.getuid?.() !== 0) assert.equal(quiet.quietFingerprint(dir), null, "a file that can't be hashed is unknown, and unknown is the full verifier");
+    } finally {
+      chmodSync(join(dir, "locked.txt"), 0o600);
+    }
+  });
+
   test("a same-size rewrite of an ignored file with its time put back is still seen", () => {
     const dir = repo("same-size", { ".gitignore": "ignored.log\n", "src/a.ts": "x\n" });
     writeFileSync(join(dir, "ignored.log"), "AAAA\n");

@@ -27,9 +27,8 @@ const QUICK_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", 
 
 /**
  * The allowlist, fail closed: why this file can't be a quick edit, or null when it is plain source or docs. Every rule must
- * pass: no hidden path component; an extension on the list; not a file that configures a tool or is read as setup
- * (*.config.*, *rc, *rc.*, *.setup.*, conftest.py, setup.py, __init__.py at the root); not an agent's instructions
- * (CLAUDE*, AGENTS*, GEMINI*, *.mdc, copilot-instructions*); and not a .json at the project root.
+ * pass: no hidden path component; an extension on the list; not __init__.py or a .json at the project root. Which names
+ * run or are obeyed (tool config, setup files, agent instructions) is the shared list (src/shared/runfiles.ts), not this one.
  */
 export function notPlainSource(file: string): string | null {
   const parts = file.split("/");
@@ -38,9 +37,8 @@ export function notPlainSource(file: string): string | null {
   const dot = base.lastIndexOf(".");
   const ext = dot > 0 ? base.slice(dot) : "";
   if (!QUICK_EXTENSIONS.has(ext)) return "not plain source or docs (its kind is not on the quick path's list)";
-  if (/\.config\./.test(base) || /rc$/.test(base) || /rc\./.test(base) || /\.setup\./.test(base)) return "a file that configures or sets up a tool";
-  if (base === "conftest.py" || base === "setup.py" || (base === "__init__.py" && parts.length === 1)) return "a file Python runs as setup";
-  if (/^(claude|agents|gemini)/.test(base) || base.endsWith(".mdc") || base.startsWith("copilot-instructions")) return "instructions an agent reads";
+  // Names of files that run or that agents obey are not listed here: that list is src/shared/runfiles.ts, applied by isProtected.
+  if (base === "__init__.py" && parts.length === 1) return "a package file Python runs at the project root";
   if (ext === ".json" && parts.length === 1) return "a json file at the project root";
   return null;
 }
@@ -78,13 +76,17 @@ export function protectedFiles(store: Store, projectId: string, files: string[],
       if (!out.has(f) && runs.some((p) => low === p || low.startsWith(p + "/"))) out.set(f, "the project's check or the acceptance command runs it");
     }
   }
-  // A link (it can lead anywhere) is never a quick edit.
+  // A link (it can lead anywhere) is never a quick edit; nor is a file with another name for it (a hard link: editing it edits the
+  // other name too), nor one that can't be examined. Only "not there" (a new file) is fine; any other error is not eligible.
   for (const f of files) {
     if (out.has(f)) continue;
     try {
-      if (lstatSync(join(project.path, f), { throwIfNoEntry: false })?.isSymbolicLink()) out.set(f, "a symlink");
-    } catch {
-      // not there: a new file
+      const st = lstatSync(join(project.path, f), { throwIfNoEntry: false });
+      if (st?.isSymbolicLink()) out.set(f, "a symlink");
+      else if (st && !st.isFile()) out.set(f, "not a plain file");
+      else if (st && st.nlink > 1) out.set(f, "a file with more than one name (a hard link)");
+    } catch (e) {
+      out.set(f, `a file that can't be examined (${(e as NodeJS.ErrnoException).code ?? "error"})`);
     }
   }
   return [...out].map(([file, why]) => ({ file, why }));

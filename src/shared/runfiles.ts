@@ -35,6 +35,12 @@ export const ALWAYS_RISKY: [RegExp, string][] = [
   [/(?:^|\/)[^/]*\.code-workspace$/, "editor workspace settings (tasks and launch run)"],
   [/(?:^|\/)node_modules\//, "installed packages (their code runs)"],
   [/(?:^|\/)Plugins\/|(?:^|\/)Sources\/[^/]*(?:Macros|Plugin)\//, "Swift macro and plugin targets (they run at build time)"],
+  // Other agents' instructions and rules (Claude's own are above), and tool config by its name: the quick path takes none of these.
+  [/(?:^|\/)(?:CLAUDE|AGENTS|GEMINI|copilot-instructions)[^/]*$|(?:^|\/)[^/]*\.mdc$/, "instructions an agent reads"],
+  [/(?:^|\/)[^/]*\.config\.[^/]*$/, "tool settings (*.config.*)"],
+  [/(?:^|\/)[^/]*\.setup\.[^/]*$/, "test and tool setup files (they run before the tests)"],
+  [/(?:^|\/)(?!src(?:\.[^/]*)?$)[^/]*rc(?:\.[^/]*)?$/, "run-command settings (*rc, *rc.*; not the folder src)"],
+  [/(?:^|\/)(?:conftest\.py|sitecustomize\.py|usercustomize\.py|noxfile\.py|gulpfile\.[^/]*|Gruntfile\.[^/]*|Dangerfile[^/]*|deno\.jsonc?)$/, "scripts and settings a tool runs by name"],
 ];
 
 /**
