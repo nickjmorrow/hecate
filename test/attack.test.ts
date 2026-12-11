@@ -1089,14 +1089,18 @@ describe("class 1, progress plans: only the hub marks a step done", () => {
 });
 
 describe("class 3, progress plans: step names are plain text", () => {
+  // Blank-looking fillers (Hangul and halfwidth Hangul fillers, the blank Braille cell, the object replacement mark),
+  // alone or inside a name, and runs of spaces: each passes a letters-and-symbols check, and each reads as blank.
+  const BLANKISH = ["ㅤ", "Fixㅤit", "⠀", "Fix⠀it", "ᅟ", "ᅠFix", "ﾠ", "Fixﾠit", "ㅤㅤ", "￼", "Fix  it", "Fix   it"];
   const BAD = ["", " ", "Fix\u0007it", "Fix\nit", "Fix\tit", " Fix it", "Fix it ", "Fix​it", "‮Fix it", "﻿Fix it", "Fix it", "Fix⁦it", "Fix͏it", "Fix it", "Fix\u{E0041}it", "x".repeat(121)];
   test("a name with a control, invisible, bidi or odd space character, or too long, is refused; plain names pass", async () => {
     const { checkStepName } = await plansModule();
     for (const n of BAD) assert.throws(() => checkStepName(n), JSON.stringify(n));
+    for (const n of BLANKISH) assert.throws(() => checkStepName(n), JSON.stringify(n));
     for (const n of ["Fix the login page", "Add dark mode (Mac & iPhone)", "Café menu: 3 new items", "Ship v1.2 — today?"]) assert.equal(checkStepName(n), n);
     const { h, a } = await planHub("plan-names");
     try {
-      for (const n of BAD) assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step(n, { taskVerified: a })] })).status, 400, JSON.stringify(n));
+      for (const n of [...BAD, ...BLANKISH]) assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step(n, { taskVerified: a })] })).status, 400, JSON.stringify(n));
       assert.equal((await planOf(h, "global")).current, null);
     } finally {
       await h.stop();
@@ -1171,6 +1175,65 @@ describe("class 6, progress plans: re-planning keeps history no writer can chang
       const sa = await workerSession(h, "alpha", a);
       assert.equal((await h.runner("PUT", `/v1/tasks/${a}/plan`, { sessionId: sa, steps: [step("Mine", { taskVerified: a })], version: 9 })).status, 400);
       assert.equal((await planOf(h, "global")).history.length, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 1, progress plans: the number never lies", () => {
+  test("a first plan can't name an event that already happened, so it never opens part done", async () => {
+    const { h, a, b } = await planHub("plan-honest-first");
+    try {
+      verified(h, a);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a })] })).status, 400);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a }), step("Fix beta", { taskVerified: b })] })).status, 400);
+      assert.equal((await planOf(h, "global")).current, null);
+      // A project's orchestrator and a worker are held to it too.
+      assert.equal((await h.orchOf("alpha")("POST", "/v1/orchestrator/plan", { projectId: "alpha", steps: [step("Fix alpha", { taskVerified: a })] })).status, 400);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a done step may come back only from the version before; a re-plan that drops unfinished steps says so", async () => {
+    const { h, a, b } = await planHub("plan-honest-replan");
+    try {
+      const q = h.store.addInbox({ projectId: "beta", kind: "question", title: "Which colour?", options: [{ label: "Red", text: "" }, { label: "Blue", text: "" }], defaultLabel: "Red" } as any).id as string;
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a }), step("Fix beta", { taskVerified: b }), step("Pick a colour", { questionAnswered: q })] })).status, 200);
+      verified(h, a);
+      // Dropping the unfinished steps: 1/3 would read 1/1, so the row carries what was dropped.
+      const v2 = await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a })] });
+      assert.equal(v2.status, 200);
+      const now = (await planOf(h, "global")).current;
+      assert.deepEqual([now.done, now.total], [1, 1]);
+      assert.deepEqual(now.dropped, ["Fix beta", "Pick a colour"], "the tap view names the dropped steps");
+      // Fix beta is verified after v2 dropped it: it can't come back done in v3, since v2 didn't have it.
+      verified(h, b);
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Fix alpha", { taskVerified: a }), step("Fix beta", { taskVerified: b })] })).status, 400);
+      // Dropping only finished steps drops nothing unfinished: no mark.
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Pick a colour", { questionAnswered: q })] })).status, 200);
+      assert.deepEqual((await planOf(h, "global")).current.dropped, []);
+      // A first version has dropped nothing.
+      assert.deepEqual((await planOf(h, "global")).history[0].dropped, []);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("an undone landing unticks its step", async () => {
+    const { h, a } = await planHub("plan-undo");
+    try {
+      const chat = h.store.task(a)!.chatId!;
+      assert.equal((await h.orch("POST", "/v1/orchestrator/plan", { steps: [step("Alpha lands", { taskLanded: a }), step("Alpha's worker lands", { workerLanded: chat })] })).status, 200);
+      const land = h.store.db.prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, undoes) VALUES (?, 'alpha', ?, ?, ?, ?, ?, ?, 'main', ?)");
+      land.run("land-1", chat, a, "Fix alpha", "a".repeat(40), "b".repeat(40), "c".repeat(40), null);
+      assert.equal((await planOf(h, "global")).current.done, 2);
+      // He undoes it: the undo is a landing of its own, and the one it undid names it.
+      const undoTask = (await startWorker(h, "alpha", ["docs/x.md"])).body.taskId as string;
+      land.run("land-2", h.store.task(undoTask)!.chatId!, undoTask, "Undo Fix alpha", "d".repeat(40), "a".repeat(40), "e".repeat(40), "land-1");
+      h.store.db.prepare("UPDATE landings SET undone_by = 'land-2' WHERE id = 'land-1'").run();
+      assert.deepEqual((await planOf(h, "global")).current.steps.map((s: { done: boolean }) => s.done), [false, false]);
     } finally {
       await h.stop();
     }
