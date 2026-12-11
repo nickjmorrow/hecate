@@ -176,6 +176,10 @@ public struct ProjectRow: Codable, Equatable, Identifiable, Sendable {
     /// Its kept status (who set it, which rule, why, when), and a status Hecate proposes for him to accept.
     public var status: KeptStatus?
     public var suggestion: StatusSuggestion?
+    /// What it is on (Now), or what it did last, worked out by the hub (src/hub/nownext.ts); nil from an older hub.
+    public var now: NowLine?
+    /// At most three next steps he could start, only while nothing is live or waits on him; nil from an older hub.
+    public var next: [NextCard]?
 
     /// What it is set to, else what a rule would set from its state (a project the rules haven't reached yet).
     public var shownStatus: ProjectStatus { status?.status ?? ProjectStatus.from(state) }
@@ -421,6 +425,8 @@ public struct ChatMessage: Codable, Equatable, Sendable, Identifiable {
 
     public var isOwner: Bool { from == "owner" }
     public var isStep: Bool { from == "step" }
+    /// A Next card he started: the hub's words ("Pick up "…" (its source)"), quoting an agent's. Shown quietly, as plain text.
+    public var isSuggestion: Bool { from == "suggestion" }
 }
 
 /// A file he attached to a message to the orchestrator, as the hub lists it.
@@ -433,7 +439,7 @@ public struct ChatAttachment: Codable, Equatable, Sendable, Identifiable {
 
 public extension [ChatMessage] {
     /// He wrote last and the orchestrator hasn't replied yet (its steps so far aren't a reply).
-    var awaitsReply: Bool { last { !$0.isStep }?.isOwner ?? false }
+    var awaitsReply: Bool { last { !$0.isStep }.map { $0.isOwner || $0.isSuggestion } ?? false }
 }
 
 /// The loop a task goes through and the harness around it, with the hub's live settings.

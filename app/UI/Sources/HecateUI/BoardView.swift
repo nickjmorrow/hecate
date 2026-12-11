@@ -118,6 +118,15 @@ struct ProjectCardA: View {
 
     /// "Now" or "Last", and the words after it.
     private var line: (label: String, text: String)? {
+        // The hub's Now line, not the raw brief: what it is on, or did last and how it ended (src/hub/nownext.ts).
+        // An older hub sends none, and a bare state word says nothing the pill doesn't: then the line reads as before.
+        if let now = project.now, !now.text.isEmpty, now.kind == "now" || now.kind == "last" || now.kind == "none" {
+            switch now.kind {
+            case "now": return ("Now:", now.text)
+            case "last": return ("Last:", ([now.text, now.note] as [String?]).compactMap { $0 }.joined(separator: " · "))
+            default: return ("", now.text)
+            }
+        }
         if project.state.canRetry, let reason = project.endReason { return (project.state == .failed ? "Last:" : "\(project.state.label):", reason) }
         if showsNow, let doing = project.doing { return ("Now:", doing) }
         if let last = project.lastDone {
@@ -219,7 +228,7 @@ struct ProjectCardA: View {
     }
 
     private func bodyLine(_ line: (label: String, text: String), extra: Text? = nil) -> some View {
-        (Text(line.label).foregroundStyle(LookA.muted) + Text(" ") + Text(line.text).foregroundStyle(LookA.row)
+        (Text(line.label.isEmpty ? "" : line.label + " ").foregroundStyle(LookA.muted) + Text(line.text).foregroundStyle(LookA.row)
             + (extra.map { Text(" · ").foregroundStyle(LookA.row) + $0 } ?? Text("")))
             .lookAText(compact ? 12.5 : 13, line: compact ? 18 : 19).lineLimit(3)
             .frame(maxWidth: .infinity, alignment: .leading)

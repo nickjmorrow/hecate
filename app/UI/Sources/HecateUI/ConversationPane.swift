@@ -41,6 +41,8 @@
                 if let p = store.project(projectID) {
                     header(p)
                     if let suggestion = p.suggestion { SuggestionLineA(project: p, suggestion: suggestion) }
+                    // What it is on (or did last), and its next steps only when there are any (src/hub/nownext.ts).
+                    NowNextStripA(project: p)
                     transcript(p)
                     composer(p)
                 }
@@ -179,6 +181,7 @@
                         ForEach(turns) { turn in
                             switch turn {
                             case let .owner(m): UserBubbleA(text: m.text, time: m.at)
+                            case let .suggestion(m): SuggestionMessageA(message: m)
                             case .reply, .live: TurnReplyA(turn: turn)
                             case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: .constant(.project(projectID)), showsInbox: false)
                             }
@@ -198,7 +201,7 @@
                     .frame(maxWidth: .infinity)
                 }
                 // New text takes the view down only while he is at the end; his own message always does.
-                .followBottom(proxy, anchor: Self.end, force: (store.projectChats[projectID] ?? []).last(where: \.isOwner)?.id)
+                .followBottom(proxy, anchor: Self.end, force: (store.projectChats[projectID] ?? []).last { $0.isOwner || $0.isSuggestion }?.id)
                 .watchesLive(.projectOrchestrator(projectID), store: store)
                 .overlay {
                     if items.isEmpty, turns.isEmpty {

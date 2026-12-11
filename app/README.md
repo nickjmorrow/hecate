@@ -4,6 +4,7 @@ SwiftUI app for Mac and iPhone (macOS 15, iOS 18) on [SharedUI](https://github.c
 
 - **Board:** every project with its state (worked out by the hub from events), what it is doing now, its last change and when, its verdict and cost. A "Live" chip shows the hub's stream is open. Tap a project for its activity as it happens.
 - **Inbox:** every question and approval from every project. Each shows its options with the suggested answer selected; approvals show the exact command, with Allow first. The usual answer is the primary button; on a risky item (the hub's `risky`) none is. "Use all suggestions" answers questions only, never approvals.
+- **Now and Next:** under each project, what it is on (or did last); on its page or at the top of its chat, at most three next steps from the hub, each with where it came from, Start and dismiss. Never a count or badge; with none, nothing shows (`NowNextA.swift`).
 - **Costs:** this month's estimated spend against the hard cap, all time, per project and per goal.
 
 The app holds no state of its own: it reads the hub and sends answers. It refreshes whenever the hub's `/v1/stream` says something changed, and retries every few seconds when the stream drops. Replies show as they are written: the stream asks for the conversations on screen (`?live=`), and each `event: live` frame changes only its own row (`LiveReplies.swift`, `LiveViews.swift`).

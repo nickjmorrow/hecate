@@ -62,7 +62,7 @@
         /// opened), nothing: what was already there is history.
         nonisolated static func toRead(_ chat: [ChatMessage], after last: String?) -> [ChatMessage] {
             guard let last, let i = chat.lastIndex(where: { $0.id == last }) else { return [] }
-            return chat[(i + 1)...].filter { !$0.isOwner && !$0.isStep }
+            return chat[(i + 1)...].filter { !$0.isOwner && !$0.isStep && !$0.isSuggestion }
         }
 
         /// A reply as it should sound: markdown's marks, code fences and link targets left out.

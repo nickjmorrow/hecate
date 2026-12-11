@@ -91,8 +91,9 @@ public final class HubStore {
     /// For previews and tests.
     public init(board: Board?, inbox: [InboxItem], answered: [InboxItem] = [], schedules: [Schedule] = [], chat: [ChatMessage] = [],
                 graph: Graph? = nil, updates: [UpdateNote] = [], live: Bool = false, pictures: [String: Data] = [:], statusUndo: StatusUndo? = nil,
-                notices: [InboxItem] = []) {
+                notices: [InboxItem] = [], projectChats: [String: [ChatMessage]] = [:]) {
         self.statusUndo = statusUndo
+        self.projectChats = projectChats
         self.board = board
         // Information handed in with the rest still keeps out of the counts.
         self.inbox = inbox.filter { $0.kind != .information }
@@ -465,6 +466,28 @@ public final class HubStore {
     @discardableResult
     public func retry(task: String, model: String? = nil) async -> Bool {
         await send("retry-\(task)") { try await $0.retry(task: task, model: model) }
+    }
+
+    /// Next cards he tapped Start or × on: hidden at once, before the hub's next board (which no longer offers them).
+    public private(set) var hiddenNext: Set<String> = []
+
+    /// Start on a Next card: the hub puts a message from the suggestion in the project's chat, which its orchestrator
+    /// picks up. False if the hub refused (the card is no longer offered, or five items wait for him).
+    @discardableResult
+    public func startNext(project: String, key: String) async -> Bool {
+        hiddenNext.insert(key)
+        let ok = await send("next-\(key)") { try await $0.startNext(project: project, key: key) }
+        if ok { await loadProjectChat(project) } else { hiddenNext.remove(key) }
+        return ok
+    }
+
+    /// × on a Next card: it goes for good (the hub never offers it again for that event or those words).
+    @discardableResult
+    public func dismissNext(project: String, key: String) async -> Bool {
+        hiddenNext.insert(key)
+        let ok = await send("next-\(key)") { try await $0.dismissNext(project: project, key: key) }
+        if !ok { hiddenNext.remove(key) }
+        return ok
     }
 
     /// The last status change, for the toast and Undo: what it said and what each project was before.

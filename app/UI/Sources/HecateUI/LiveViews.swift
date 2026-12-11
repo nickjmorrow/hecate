@@ -108,7 +108,8 @@ extension ChatTurn {
         case let .live(row): .live(row.box)
         case let .reply(m): .fixed(m.text)
         case let .owner(m): .fixed(m.text)
-        case .work: .fixed("")
+        // Never drawn as a reply (SuggestionMessageA draws it, plain).
+        case .suggestion, .work: .fixed("")
         }
     }
 }

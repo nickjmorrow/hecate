@@ -7,8 +7,11 @@ import SwiftUI
 enum PhoneChatLine {
     /// "Asks: …", "Verdict passed · Ready to ship", "Failed: …", "Queued · …": where a project stands, in one line.
     /// `asking` is the open question or approval of the project, if it has one.
-    static func preview(_ p: ProjectRow, asking: InboxItem?) -> String {
+    static func preview(_ p: ProjectRow, asking: InboxItem?, now date: Date = .now) -> String {
         if let asking { return "Asks: \(asking.title)" }
+        // The hub's Now line ("Now: …", "Last: … · 2h", "No work yet"); an older hub sends none and the line reads as before.
+        // Only the state word (the hub couldn't read more): the line below says more than that.
+        if let now = p.now, now.kind != "state", let line = NowNextText.line(now, at: date) { return line }
         let said = [p.doing, p.lastDone].compactMap { $0 }.first { !$0.isEmpty }
         switch p.state {
         case .failed:
@@ -364,6 +367,7 @@ extension HubStore {
                 ForEach(turns) { turn in
                     switch turn {
                     case let .owner(m): PhoneBubble(text: m.text, time: m.at, files: m.attachments ?? [])
+                    case let .suggestion(m): SuggestionMessageA(message: m, phone: true)
                     // A reply and its live row go through one view, so the stored reply takes the live one's place.
                     case .reply, .live: TurnReplyA(turn: turn, phone: true)
                     case let .work(_, tasks, steps): work(tasks, steps)
@@ -492,9 +496,13 @@ extension HubStore {
             var stop: (() -> Void)?
             if open, let task = p.taskId, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
             let detail: ProjectState? = [.failed, .stuck, .stopped, .capped, .queued].contains(p.state) ? p.state : nil
-            return PhoneChatScroll(trailingKey: (store.projectChats[projectID] ?? []).last(where: \.isOwner)?.id ?? "", empty: items.isEmpty && turns.isEmpty,
+            let nowNext = NowNextText.strip(p) != nil || !NowNextText.cards(p, hidden: store.hiddenNext).isEmpty
+            return PhoneChatScroll(trailingKey: (store.projectChats[projectID] ?? []).last { $0.isOwner || $0.isSuggestion }?.id ?? "",
+                                   empty: items.isEmpty && turns.isEmpty && !nowNext,
                                    emptyTitle: "No conversation yet",
-                                   emptyMessage: "Ask \(p.name)'s orchestrator for a change: a small edit runs in place, a bigger one becomes a task.") {
+                                   emptyMessage: "Ask \(p.name)'s orchestrator for a change: a small edit runs in place, a bigger one becomes a task.",
+                                   // What it is on (or did last), and its next steps only when there are any (src/hub/nownext.ts).
+                                   top: nowNext ? AnyView(PhoneNowNextCard(project: p)) : nil) {
                 if let suggestion = p.suggestion {
                     Text("Suggested status: \(suggestion.status.label). \(suggestion.why)").lookARole(.footnote).foregroundStyle(PhoneLook.secondary)
                 }
@@ -512,6 +520,7 @@ extension HubStore {
                 ForEach(turns) { turn in
                     switch turn {
                     case let .owner(m): PhoneBubble(text: m.text, time: m.at, files: m.attachments ?? [])
+                    case let .suggestion(m): SuggestionMessageA(message: m, phone: true)
                     case .reply, .live: TurnReplyA(turn: turn, phone: true)
                     case let .work(_, _, steps):
                         VStack(alignment: .leading, spacing: 6) {
@@ -631,6 +640,8 @@ extension HubStore {
         let empty: Bool
         let emptyTitle: String
         let emptyMessage: String
+        /// Drawn first, outside the lazy list, so its height is known from the start (a project's Now and Next card).
+        var top: AnyView?
         @ViewBuilder var content: Content
         @ViewBuilder var composer: Composer
         private static var end: String { "end" }
@@ -638,9 +649,12 @@ extension HubStore {
         var body: some View {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        content
-                        Color.clear.frame(height: 0).id(Self.end)
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let top { top }
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            content
+                            Color.clear.frame(height: 0).id(Self.end)
+                        }
                     }
                     .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
                     .tapTargets()
