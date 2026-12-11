@@ -10,7 +10,9 @@ import { Store, HttpError, folderKey } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
 import { authFor, expand, realThrough, type Auth, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
-import { ANY_PROJECT, detectCheck, idFor, orchestratorRoutes, postQuickResult, runningTurns } from "./orchestrator.ts";
+import { ANY_PROJECT, detectCheck, idFor, orchestratorRoutes, postQuickResult, runningTurns, storeStoppedReply } from "./orchestrator.ts";
+import { LiveHub, type LiveOptions } from "./live.ts";
+import { replyText, wireJson } from "../shared/live.ts";
 import { busyReason, chatInfo, claudeDir, listChats, newestChat, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
 import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf, sweep, type Status } from "./status.ts";
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
@@ -62,6 +64,8 @@ export interface HubOptions {
   landing?: Partial<LandingOptions>;
   /** Failures in a row on a claim route before he is told (default 5; tests). */
   claimErrorsTold?: number;
+  /** Live replies' bounds and timing (tests). */
+  live?: Partial<LiveOptions>;
 }
 
 /** `scope`: the project a project orchestrator's token is limited to (null: an unscoped token). */
@@ -72,6 +76,8 @@ type Handler = (req: IncomingMessage, body: any, params: Record<string, string>,
  */
 export interface RouteOpts {
   scopeOf?: (params: Record<string, string>, body: any) => string | typeof ANY_PROJECT | null;
+  /** A route that changes nothing the app reads (live ops): no status rules, no seed, no stream poke after it. */
+  quiet?: boolean;
 }interface Route {
   method: string;
   pattern: RegExp;
@@ -225,7 +231,7 @@ export function checkOptions(options: unknown): (Option & { picture?: unknown })
   });
 }
 
-export function createHub(opts: HubOptions): { server: Server; notify: () => void; routes: { method: string; path: string; roles: Role[] | "public"; scoped: boolean }[]; sweep: () => Promise<number>; tick: (now?: Date) => number; close: () => Promise<void> } {
+export function createHub(opts: HubOptions): { server: Server; notify: () => void; routes: { method: string; path: string; roles: Role[] | "public"; scoped: boolean }[]; sweep: () => Promise<number>; tick: (now?: Date) => number; close: () => Promise<void>; liveHeld: () => ReturnType<LiveHub["held"]> } {
   const { store, config } = opts;
   const authOf = (token: string | undefined): Auth | null => {
     const a = (opts.auth ?? authFor)(token);
@@ -233,6 +239,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   };
   const streams = new Set<ServerResponse>();
   const waiters = new Map<string, Set<() => void>>();
+  // Live replies: in memory only, sent as `event: live` to his devices' clients that ask with ?live=.
+  const live = new LiveHub(store, opts.live, (scope, text, id) => storeStoppedReply(store, scope, text, id));
 
   const notify = () => {
     const line = `data: ${JSON.stringify({ seq: store.lastSeq() })}\n\n`;
@@ -252,7 +260,15 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     lastOnline = now;
     return flipped;
   };
-  const onlineCheck = opts.onlineCheckMs === 0 ? null : setInterval(() => onlineFlipped() && notify(), opts.onlineCheckMs ?? 1_000);
+  const onlineCheck =
+    opts.onlineCheckMs === 0
+      ? null
+      : setInterval(() => {
+          if (!onlineFlipped()) return;
+          // The runner went away: its live streams end where they stand.
+          if (!lastOnline) live.closeAll();
+          notify();
+        }, opts.onlineCheckMs ?? 1_000);
   onlineCheck?.unref();
   const wake = (itemId: string) => {
     for (const fn of waiters.get(itemId) ?? []) fn();
@@ -587,6 +603,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   /** Asks the runner to stop a task; one with no live run (queued, waiting for him, runner gone) is ended here. */
   function stopTask(task: Task): void {
     store.requestStop(task.id);
+    // Its live replies stop where they stand, and what arrived is stored once (the runner's next batch hears "stop").
+    live.stopTask(task.id);
     // Not running (not started yet, or waiting for his answer), or its runner is gone (the board shows it stuck):
     // nothing would stop it, so the hub ends it here. Otherwise the runner stops the session on its next check.
     const reason = !task.claimedAt
@@ -837,7 +855,23 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (ends) store.releaseHold(b.taskId);
     // What a chat's commit changes (its manifest) is kept with the commit's record, not in the event.
     const { chatManifest, ...data } = (b.data ?? {}) as Record<string, unknown>;
+    // A streamed reply or tool call names its stream. Text is cut by the one function every reply passes through, and a
+    // reply his Stop already stored (the late full message of a cut stream) is not stored again.
+    const sid = typeof data.sid === "string" ? data.sid : null;
+    if (sid !== null && (typeof b.taskId !== "string" || !sid.startsWith(`task:${b.taskId}/`))) fail(400, "sid must be one of this task's streams");
+    if (b.kind === "assistant_text" && typeof data.text === "string") {
+      const r = replyText(data.text);
+      data.text = r.text;
+      if (r.cut) data.cut = true;
+      if (sid !== null && live.storedBefore(b.taskId, sid)) {
+        live.stored(sid);
+        return { skipped: true };
+      }
+    }
     const event = store.addEvent({ projectId: b.projectId, taskId: b.taskId, sessionId: b.sessionId, kind: b.kind as EventKind, data });
+    if (sid !== null && (b.kind === "assistant_text" || b.kind === "tool_use")) live.stored(sid);
+    // A task that ended takes its live streams with it.
+    if (ends) live.taskEnded(b.taskId);
     // Messages that never reached the session: the next task, or back to him after a stop. Never dropped.
     if (ends) store.settleMessages(b.taskId);
     // A build chat's turn ended: ready to land, back in the queue after a catch-up, or stopped to ask him.
@@ -851,7 +885,13 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return event;
   });
 
-  route("POST", "/v1/sessions", ["runner"], (_r, b) => ({ id: store.addSession({ projectId: b.projectId, taskId: b.taskId ?? null, role: b.role }) }));
+  // Live replies. The runner's ops for a task it has claimed (or an orchestrator turn that is running); never stored,
+  // never a poke: they become `event: live` frames for his devices' clients that read that chat (src/hub/live.ts).
+  route("POST", "/v1/live", ["runner"], (_r, b) => live.post(b), { quiet: true });
+  // One stream as it stands, for a client that saw a gap. His devices only.
+  route("GET", "/v1/live", ["app"], (_r, _b, _p, url) => live.snapshot(url.searchParams.get("sid") ?? "") ?? fail(404, "no such live reply"));
+
+  route("POST", "/v1/sessions", ["runner"],(_r, b) => ({ id: store.addSession({ projectId: b.projectId, taskId: b.taskId ?? null, role: b.role }) }));
   route("PUT", "/v1/sessions/:id/sdk", ["runner"], (_r, b, p) => (store.setSdkSession(p.id, b.sdkSessionId, b.costTotal), { ok: true }));
   route("GET", "/v1/tasks/:id/resume", ["runner"], (_r, _b, p) => store.lastWorkerSdkSession(p.id));
   route("GET", "/v1/tasks/:id/handoff", ["runner"], (_r, _b, p) => {
@@ -879,6 +919,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return b;
   });
   route("POST", "/v1/runner/started", ["runner"], () => {
+    // The old runner's live streams are over: they end where they stand.
+    live.closeAll();
     store.clearHolds();
     // A turn the old runner was in the middle of is over.
     store.db.prepare("INSERT INTO orchestrator (key, value) VALUES ('running', '0'), ('stop_requested', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
@@ -1010,7 +1052,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   resultRoutes(route, store);
   problemRoutes(route, store);
   planRoutes(route, store);
-  orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask });
+  orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask, live });
   shipRoutes(route, store);
   landingRoutes(route, store, config, {
     retryMs: opts.landing?.retryMs ?? 15_000,
@@ -1045,11 +1087,16 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
       if (req.method === "GET" && url.pathname === "/v1/stream") {
         if (role !== "app" && role !== "runner") return send(res, 401, { error: "unauthorized" });
+        // ?live=: his devices' clients ask for live replies of the conversations they show. Anyone else, and an old
+        // client that doesn't ask, gets exactly the stream it always had.
+        const filter = live.filterFor(url.searchParams.get("live"), role);
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-        res.write(`data: ${JSON.stringify({ seq: store.lastSeq(), epoch: store.setting("hubEpoch") })}\n\n`);
+        // The hello holds every live stream it reads, and the client is added in the same tick: no frame falls between.
+        res.write(`data: ${wireJson({ seq: store.lastSeq(), epoch: store.setting("hubEpoch"), ...(filter ? { live: live.hello(filter) } : {}) })}\n\n`);
         streams.add(res);
+        if (filter) live.add(res, filter);
         const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
-        req.on("close", () => (clearInterval(ping), streams.delete(res)));
+        req.on("close", () => (clearInterval(ping), streams.delete(res), live.remove(res)));
         return;
       }
 
@@ -1070,6 +1117,12 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       // rows aside), and whether the runner counts as online. Only a change reaches the stream.
       const before = req.method === "GET" ? null : { seq: store.lastSeq(), rows: store.changeCount(), online: runnerOnline(store) };
       const out = await r.handler(req, body, params, url, role, scope);
+      if (r.opts.quiet) {
+        send(res, 200, out);
+        // Only a stream his Stop cut and stored (a row) is news for the old poke.
+        if (before && store.lastSeq() !== before.seq) notify();
+        return;
+      }
       if (role === "runner" && ClaimWatch.watches(req.method, url.pathname)) claims.note(url.pathname, 200); // it answered: a streak of failures is over
       if (req.method !== "GET") {
         try {
@@ -1102,6 +1155,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     notify,
     /** Every route (method, path with its :params, roles), so a test can walk them all. */
     routes: routes.map((r) => ({ method: r.method, path: r.path, roles: r.roles, scoped: !!r.opts.scopeOf })),
+    /** What the hub holds in memory for live replies (for tests). */
+    liveHeld: () => live.held(),
     /** Starts the tasks schedules have come due for; returns how many. */
     tick: (now?: Date) => {
       const n = timetable.tick(now);
@@ -1121,6 +1176,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       new Promise((resolve) => {
         if (onlineCheck) clearInterval(onlineCheck);
         harness.close();
+        live.close();
         for (const r of streams) r.end();
         server.close(() => resolve());
         server.closeAllConnections();

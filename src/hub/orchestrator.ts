@@ -25,6 +25,7 @@ import { joinReasons } from "../shared/sentences.ts";
 import { CHAT_ENDS, TASK_ENDS, type Budget, type BriefSpec, type Option, type Task, type WorkerPlace } from "../shared/types.ts";
 import { ownsRefusedOnDisk } from "../shared/owns.ts";
 import { onlyKeys, setPlan } from "./plans.ts";
+import { SID_RE, replyText } from "../shared/live.ts";
 
 /** Tasks it started that may be open at once. */
 export const MAX_OPEN = 8;
@@ -103,6 +104,28 @@ export interface Shared {
   budgetFor: (store: Store, config: Config, x: { projectId: string }) => Budget;
   checkOptions: (v: unknown) => Option[];
   stopTask: (task: Task) => void;
+  /** Live replies: his Stop of a turn cuts its streams; a turn's posted reply takes their place. */
+  live?: { stopScope(scope: string): void; turnDone(scope: string, sid: string | null): void };
+}
+
+/**
+ * Stores an orchestrator's reply in its conversation, cut by the same function as every reply (replyText). A reply
+ * that was streamed is stored with its stream's id as its row id, so the app swaps the live row for it, and the same
+ * reply is never stored twice (his Stop stores the reply so far; the runner's later post of it is then left out).
+ */
+export function storeReply(store: Store, scope: string, text: string, id: string | null = null): void {
+  const t = replyText(text.trim()).text.trim();
+  if (!t) return;
+  store.db.prepare("INSERT INTO chat (id, sender, text, handled, scope) VALUES (?, 'orchestrator', ?, 1, ?) ON CONFLICT(id) DO NOTHING").run(id ?? randomUUID(), t, scope);
+}
+
+/**
+ * His Stop of a turn that was streaming: the reply so far is stored now, and marked as this turn's reply, so the
+ * runner's own post of the turn (under whichever stream it names) stores nothing more. A new turn clears the mark.
+ */
+export function storeStoppedReply(store: Store, scope: string, text: string, id: string): void {
+  storeReply(store, scope, text, id);
+  store.db.prepare("INSERT INTO orchestrator (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(keyFor(scope, "stopped_reply"), id);
 }
 
 const fail = (status: number, message: string): never => {
@@ -329,12 +352,16 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (b.running && runningTurns(store, scope) >= MAX_TURNS_AT_ONCE) fail(409, `${MAX_TURNS_AT_ONCE} orchestrator turns are already running: wait for one to end`);
     set("running", b.running ? "1" : "0", scope);
     set("stop_requested", "0", scope);
+    // A new turn: a Stop's stored reply from an earlier one (whose post never came) doesn't swallow this one's.
+    if (b.running) db.prepare("DELETE FROM orchestrator WHERE key = ?").run(keyFor(scope, "stopped_reply"));
     return { running: b.running };
   });
   route("POST", "/v1/orchestrator/stop", ["app"], (_r, _b, _p, url) => {
     const scope = scopeParam(url);
     if (get("running", scope) !== "1") fail(409, "the orchestrator is not running a turn");
     set("stop_requested", "1", scope);
+    // Its live reply stops where it stands, and is kept as its reply so far.
+    shared.live?.stopScope(scope);
     return { ok: true };
   });
 
@@ -480,6 +507,8 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!Number.isInteger(b.cursor) || b.cursor < 0) fail(400, "cursor must be a whole number");
     const messages = ids(b.messages);
     const answers = ids(b.answers);
+    // The reply's stream, when it was streamed: only one of this scope's own.
+    const sid = b.sid === undefined || b.sid === null ? null : typeof b.sid === "string" && SID_RE.test(b.sid) && b.sid.startsWith(`orch:${scope}/`) ? b.sid : fail(400, "sid must be one of this orchestrator's streams");
     db.exec("BEGIN IMMEDIATE");
     try {
       for (const id of messages) db.prepare("UPDATE chat SET handled = 1 WHERE id = ? AND sender IN ('owner','delegated') AND scope = ?").run(id, scope);
@@ -490,12 +519,17 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
         if (get("handoff", scope) && b.sdkSessionId !== get("sdk_session_id", scope)) db.prepare("DELETE FROM orchestrator WHERE key = ?").run(keyFor(scope, "handoff"));
         set("sdk_session_id", b.sdkSessionId, scope);
       }
-      if (typeof b.reply === "string" && b.reply.trim()) say("orchestrator", b.reply.trim().slice(0, MAX_CHAT), scope);
+      // Stopped while streaming: the hub stored the reply so far at his Stop, once; the runner's copy adds nothing.
+      const kept = get("stopped_reply", scope);
+      if (kept) db.prepare("DELETE FROM orchestrator WHERE key = ?").run(keyFor(scope, "stopped_reply"));
+      else if (typeof b.reply === "string" && b.reply.trim()) storeReply(store, scope, b.reply, sid);
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");
       throw e;
     }
+    // The turn is over: its live rows give way to the reply just stored (or go, if it streamed none).
+    shared.live?.turnDone(scope, sid);
     return { ok: true };
   });
 

@@ -201,7 +201,7 @@ extension HubClient {
                         if let d = detail {
                             ForEach(Array(d.lines.enumerated()), id: \.offset) { i, line in
                                 if i == d.newFrom { NewOutsideRuleA() }
-                                if line.fromHim { UserBubbleA(text: line.text) } else { AgentTextA(text: Transcript.styled(line.text)) }
+                                if line.fromHim { UserBubbleA(text: line.text) } else { ReplyBodyA(source: .fixed(line.text)) }
                             }
                         }
                         Color.clear.frame(height: 0).id("end")

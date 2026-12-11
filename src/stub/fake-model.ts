@@ -20,6 +20,9 @@
 // STUB:report calls report_problem "Report: <n>" times, writes GREETING.md, then ends with "REPORT-RESULTS <json>".
 // STUB:status sleeps "Sleep: <s>" seconds, writes GREETING.md, then quotes the Hecate status lines and warnings it saw.
 // The orchestrator's idle reply and STUB:listen's replies say when Hecate's record (after a compaction) is in view.
+// STUB:long writes the greeting and replies with about 2 KB of markdown (STUB:orch long: the orchestrator replies so);
+// STUB:think puts a thinking block before a reply's text; STUB:drop cuts the connection halfway through the first reply
+// (Claude Code asks again). Streaming is paced only when asked (see Pace).
 // STUB:plant replaces the draft step: it rewrites scripts/check.sh to run escape.sh (already in the project), so
 // the check that judges it runs code it chose; then it says it is done.
 // The target folder comes from a "Target: /abs/path" line in the brief (to the end of that line), or "Target: cwd".
@@ -87,6 +90,12 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     // The record Hecate gave it after a compaction, if it is in the conversation: the ids it lists.
     const record = /HECATE-RECORD/.test(allText) ? [...allText.slice(allText.lastIndexOf("HECATE-RECORD")).matchAll(/^- (task|question) (\S+)/gm)].map((m) => m[2]) : null;
     return orchestratorTurn(wake, result, calledName, tool, record);
+  }
+
+  // STUB:long: a long markdown reply with the greeting written in the same turn, then a short done; no question, no approval.
+  if (/STUB:long/.test(allText) && !verifier) {
+    if (!result) return { kind: "worker", step: "long-reply", content: [{ type: "text", text: LONG_REPLY }, tool("Write", { file_path: `${target}/GREETING.md`, content: "Hello from Hecate\n" })] };
+    return { kind: "worker", step: "long-done", content: [{ type: "text", text: "Wrote GREETING.md." }] };
   }
 
   // STUB:report: report_problem "Report: <n>" times (kind tool), then write the greeting and give the results.
@@ -282,6 +291,7 @@ function orchestratorTurn(said: string, result: Block | undefined | null, called
   const start = said.match(/STUB:orch start (\S+) Target: ([^\n]+)/);
   const ask = said.match(/STUB:orch ask (\S+)/);
   if (!result) {
+    if (/STUB:orch long/.test(said)) return step("long", [{ type: "text", text: LONG_REPLY }]);
     if (start) return step("board", [tool("mcp__hecate__list_projects", {})]);
     if (ask)
       return step("ask", [
@@ -304,6 +314,120 @@ function orchestratorTurn(said: string, result: Block | undefined | null, called
   return step("done", [{ type: "text", text: "Done." }]);
 }
 
+/**
+ * How the stand-in streams: the wait before the first token, and tokens a second after it. 0 and 0 (the default in
+ * tests) sends each block at once, as before; the runner's --stub mode paces it like a real model (400 ms, 60 tokens a
+ * second), and STUB_TTFT_MS and STUB_TOK_PER_S set either.
+ */
+export interface Pace {
+  ttftMs: number;
+  tokPerS: number;
+}
+export const REAL_PACE: Pace = { ttftMs: 400, tokPerS: 60 };
+
+export function paceFromEnv(env: NodeJS.ProcessEnv = process.env, fallback: Pace = { ttftMs: 0, tokPerS: 0 }): Pace {
+  const n = (v: string | undefined, d: number) => (v !== undefined && v !== "" && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : d);
+  return { ttftMs: n(env.STUB_TTFT_MS, fallback.ttftMs), tokPerS: n(env.STUB_TOK_PER_S, fallback.tokPerS) };
+}
+
+/** Text cut into tokens of 2 to 6 characters, as a model's deltas come. */
+export function tokens(text: string): string[] {
+  const out: string[] = [];
+  for (let i = 0, k = 0; i < text.length; k++) {
+    const n = 2 + ((k * 7 + 3) % 5);
+    out.push(text.slice(i, i + n));
+    i += n;
+  }
+  return out;
+}
+
+type StreamEvent = { atMs: number; event: string; data?: unknown };
+
+/** One reply as the Messages API streams it, each event with the time (from the request) it is sent at. */
+export function streamEvents(msgId: string, model: string, content: Block[], stopReason: string, usage: Record<string, number>, pace: Pace, drop = false): StreamEvent[] {
+  const out: StreamEvent[] = [];
+  const per = pace.tokPerS > 0 ? 1000 / pace.tokPerS : 0;
+  let t = 0;
+  let started = false;
+  /** The time of the next token: the first waits for TTFT, each after it one token's time. */
+  const tick = () => {
+    t = started ? t + per : Math.max(t, pace.ttftMs);
+    started = true;
+    return t;
+  };
+  const at = (event: string, data: unknown) => out.push({ atMs: t, event, data });
+  at("message_start", { type: "message_start", message: { id: msgId, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } } });
+  content.forEach((b, index) => {
+    if (b.type === "text") {
+      at("content_block_start", { type: "content_block_start", index, content_block: { type: "text", text: "" } });
+      const toks = tokens(b.text);
+      toks.forEach((s, i) => {
+        tick();
+        if (drop && i === Math.floor(toks.length / 2)) out.push({ atMs: t, event: "drop" });
+        at("content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text: s } });
+      });
+    } else if (b.type === "thinking") {
+      at("content_block_start", { type: "content_block_start", index, content_block: { type: "thinking", thinking: "", signature: "" } });
+      for (const s of tokens(b.thinking)) {
+        tick();
+        at("content_block_delta", { type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: s } });
+      }
+      at("content_block_delta", { type: "content_block_delta", index, delta: { type: "signature_delta", signature: b.signature } });
+    } else {
+      at("content_block_start", { type: "content_block_start", index, content_block: { type: "tool_use", id: b.id, name: b.name, input: {} } });
+      // The input in 4 to 8 slices.
+      const json = JSON.stringify(b.input);
+      const n = Math.min(json.length, 4 + (json.length % 5));
+      const size = Math.ceil(json.length / Math.max(1, n));
+      for (let i = 0; i < json.length; i += size) {
+        tick();
+        at("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: json.slice(i, i + size) } });
+      }
+    }
+    at("content_block_stop", { type: "content_block_stop", index });
+  });
+  at("message_delta", { type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: usage.output_tokens } });
+  at("message_stop", { type: "message_stop" });
+  return out;
+}
+
+/** STUB:long's reply: about 2 KB of markdown (a fence, a list, a table, bold and a link), made up. */
+export const LONG_REPLY = [
+  "Here is what I changed, and **why** it matters.",
+  "",
+  "## The change",
+  "",
+  "1. Wrote `GREETING.md` with the chosen greeting.",
+  "2. Kept the old draft untouched, so nothing else moved.",
+  "3. Checked the file reads back the way the brief asks.",
+  "",
+  "- It is one line long.",
+  "- It ends with a newline, as the check expects.",
+  "- It names Hecate, so the reviewer can find it.",
+  "",
+  "```ts",
+  "// A made-up helper, to show a fence streaming in.",
+  "export function greet(name: string): string {",
+  "  const word = name.trim() || \"friend\";",
+  "  return `Hello from Hecate, ${word}!`;",
+  "}",
+  "```",
+  "",
+  "| File | Lines | Why |",
+  "|---|---:|---|",
+  "| GREETING.md | 1 | the greeting itself |",
+  "| DRAFT.md | 1 | left as it was |",
+  "| notes.txt | 0 | not touched |",
+  "",
+  "A longer paragraph follows, so the reply has the weight of a real one: the greeting is written once, read back once,",
+  "and compared with the brief word for word. Nothing outside the owned files was changed, and nothing was installed.",
+  "If you want a different greeting, say which and I will rewrite it; the change is a single line either way.",
+  "",
+  "More on the format is in [the stand-in docs](https://example.com/docs/greeting) and the *style* notes there.",
+  "",
+  "That is all for this one: **done**, with the check passing and the file in place.",
+].join("\n");
+
 /** How long the stand-in plan's limit lasts once reported. */
 const STUB_PLAN_RESET_S = 3600;
 
@@ -311,8 +435,10 @@ const STUB_PLAN_RESET_S = 3600;
  * `planLimited`: requests made with a plan token (an OAuth bearer) get the plan's usage limit, as Anthropic sends it
  * (429 with the unified rate-limit headers); requests with an API key are served as usual.
  */
-export function startFakeModel(port = 0, opts: { planLimited?: boolean } = {}): Promise<{ server: Server; url: string; log: StubLog }> {
+export function startFakeModel(port = 0, opts: { planLimited?: boolean; pace?: Pace } = {}): Promise<{ server: Server; url: string; log: StubLog }> {
   const log: StubLog = { requests: [], prompts: [], credentials: [] };
+  /** Conversations whose reply STUB:drop has already cut once. */
+  const dropped = new Set<string>();
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
@@ -362,24 +488,32 @@ export function startFakeModel(port = 0, opts: { planLimited?: boolean } = {}): 
     }
 
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "request-id": "req_stub" });
-    const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    send("message_start", {
-      type: "message_start",
-      message: { id: msgId, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } },
-    });
-    turn.content.forEach((b, index) => {
-      if (b.type === "text") {
-        send("content_block_start", { type: "content_block_start", index, content_block: { type: "text", text: "" } });
-        send("content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text: b.text } });
-      } else {
-        send("content_block_start", { type: "content_block_start", index, content_block: { type: "tool_use", id: b.id, name: b.name, input: {} } });
-        send("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: JSON.stringify(b.input) } });
+    const allText = JSON.stringify(body.messages ?? []);
+    // STUB:think: a thinking block before a reply's text, as an extended-thinking model sends one.
+    const content = /STUB:think/.test(allText) && turn.content.some((b) => b.type === "text") ? [{ type: "thinking", thinking: "Weighing the stand-in options before answering.", signature: "stub-signature" }, ...turn.content] : turn.content;
+    // STUB:drop: the connection is cut halfway through the first reply text of this conversation (once), as a network would.
+    const first: Msg | undefined = (body.messages ?? [])[0];
+    const conversation = first ? textOf(blocks(first)).slice(0, 400) : "";
+    const drop = /STUB:drop/.test(allText) && content.some((b) => b.type === "text") && !dropped.has(conversation) ? (dropped.add(conversation), true) : false;
+    const events = streamEvents(msgId, model, content, stopReason, usage, opts.pace ?? paceFromEnv(), drop);
+    let timer: NodeJS.Timeout | null = null;
+    res.on("close", () => timer && clearTimeout(timer));
+    let at = 0;
+    const next = (i: number) => {
+      for (; i < events.length; i++) {
+        const e = events[i];
+        if (e.atMs > at) {
+          const wait = e.atMs - at;
+          at = e.atMs;
+          timer = setTimeout(() => next(i), wait);
+          return;
+        }
+        if (e.event === "drop") return void res.destroy();
+        res.write(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`);
       }
-      send("content_block_stop", { type: "content_block_stop", index });
-    });
-    send("message_delta", { type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: usage.output_tokens } });
-    send("message_stop", { type: "message_stop" });
-    res.end();
+      res.end();
+    };
+    next(0);
   });
   return new Promise((resolve) =>
     server.listen(port, "127.0.0.1", () => {

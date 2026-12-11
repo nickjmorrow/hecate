@@ -151,18 +151,41 @@ public final class HubStore {
         }
         streamTask = Task { [weak self] in
             while !Task.isCancelled {
-                do {
-                    try await client.stream { [weak self] notice in
-                        await self?.setLive(true)
-                        await self?.streamNotice(notice)
-                    }
-                } catch {
-                    // No stream to say when something changes: read now, and again after each wait while it is down.
-                    await self?.refresh()
+                guard let topics = self?.liveQuery else { return }
+                // The connection runs as its own task, so a change in the conversations on screen can end it and connect
+                // again at once with the new `?live=` list (`watchLive`).
+                let connection = Task { [weak self] in
+                    try await client.stream(live: topics) { [weak self] line in await self?.streamLine(line) }
                 }
-                await self?.setLive(false)
-                try? await Task.sleep(for: self?.reconnectDelay ?? .seconds(3))
+                self?.connection = connection
+                let result = await withTaskCancellationHandler { await connection.result } onCancel: { connection.cancel() }
+                guard let self, !Task.isCancelled else { return }
+                self.connection = nil
+                if reconnectNow {
+                    reconnectNow = false
+                    continue
+                }
+                // No stream to say when something changes: read now, and again after each wait while it is down.
+                if case .failure = result { await refresh() }
+                setLive(false)
+                // A stream that was up and dropped connects again at once (a reply being written carries on from its
+                // snapshot); one that keeps failing waits longer each time, up to `reconnectDelay`.
+                failedConnects += 1
+                let wait = Self.reconnectWait(failures: failedConnects, cap: reconnectDelay)
+                if wait > .zero { try? await Task.sleep(for: wait) }
             }
+        }
+    }
+
+    /// Connections that ended since the stream last brought a line.
+    @ObservationIgnored private var failedConnects = 0
+
+    /// The wait before connecting again: none after the first drop, a quarter second after the second, then the cap.
+    static func reconnectWait(failures: Int, cap: Duration) -> Duration {
+        switch failures {
+        case ...1: .zero
+        case 2: min(.milliseconds(250), cap)
+        default: cap
         }
     }
 
@@ -174,12 +197,115 @@ public final class HubStore {
         live = false
     }
 
-    private func setLive(_ value: Bool) { live = value }
+    private func setLive(_ value: Bool) { if live != value { live = value } }
 
     /// A line from the stream; the hello on connect counts too. The refresh it asks for starts after the connection
     /// is up, so nothing that changed before the connection can be missed (a change with no event, such as a row or the
     /// runner going offline, would not show in the seq), and a read that failed meanwhile is made up for.
-    func streamNotice(_: HubClient.StreamNotice) { noticeArrived() }
+    func streamNotice(_ notice: HubClient.StreamNotice) {
+        if let hello = notice.live {
+            liveState.reset(hello.snapshots, epoch: hello.epoch)
+            syncLive()
+        }
+        noticeArrived()
+    }
+
+    /// One message of the stream. A live frame changes only the live rows: it never reads everything again (a `stored`
+    /// op reads the conversations again, so the stored row can take the live row's place).
+    func streamLine(_ line: HubClient.StreamLine) {
+        setLive(true)
+        failedConnects = 0
+        switch line {
+        case let .notice(n): streamNotice(n)
+        case let .live(frame): applyLive(frame)
+        case let .liveCatchUp(c):
+            liveState.reset(c.snapshots, epoch: c.epoch)
+            syncLive()
+        case .ignored: break
+        }
+    }
+
+    // MARK: Live replies
+
+    /// Every live stream the stream has sent (the rules for applying them are `LiveReplies`').
+    @ObservationIgnored private(set) var liveState = LiveReplies()
+    /// Each stream's changing text, observed on its own (`LiveBox`).
+    @ObservationIgnored private var liveBoxes: [String: LiveBox] = [:]
+    /// The live streams as panes list them: changes when one opens, ends, is stored or goes, not with each piece of text.
+    public private(set) var liveRows: [LiveRow] = []
+    /// The conversations on screen that want live replies, a count each (a Mac window and a phone tab can both show one).
+    @ObservationIgnored private var liveWatchers: [LiveTopic: Int] = [:]
+    @ObservationIgnored private var connection: Task<Void, Error>?
+    @ObservationIgnored private var reconnectNow = false
+    @ObservationIgnored private var reconnectSoon: Task<Void, Never>?
+
+    /// The `?live=` list for the conversations on screen.
+    var liveQuery: [String] { liveWatchers.keys.map(\.query).sorted() }
+
+    /// A pane showing a conversation opened (`true`) or closed. When the set of conversations changes, the stream
+    /// connects again (a moment later, so moving between panes connects once) asking for the new set.
+    public func watchLive(_ topic: LiveTopic, _ on: Bool) {
+        let before = liveQuery
+        let n = (liveWatchers[topic] ?? 0) + (on ? 1 : -1)
+        liveWatchers[topic] = n > 0 ? n : nil
+        guard liveQuery != before, streamTask != nil else { return }
+        reconnectSoon?.cancel()
+        reconnectSoon = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, !Task.isCancelled, let connection else { return }
+            reconnectNow = true
+            connection.cancel()
+        }
+    }
+
+    /// The live rows one conversation shows, in the order they began.
+    public func liveRows(_ topic: LiveTopic) -> [LiveRow] { liveRows.filter { topic.reads($0.owner) && $0.shown } }
+
+    func applyLive(_ frame: LiveFrame, now: Date = .now) {
+        let out = liveState.apply(frame, now: now)
+        if out.changed { syncLive() }
+        if out.gap { fillGap(frame.sid) }
+        if out.stored { noticeArrived() }
+    }
+
+    /// Text came past what is held (a frame was missed): the stream is read again from the hub.
+    private func fillGap(_ sid: String) {
+        guard let client else { return }
+        let epoch = liveState.epoch
+        Task { [weak self] in
+            // A snapshot read from a hub that has since started again is from the old one: dropped.
+            guard let snap = try? await client.liveSnapshot(sid: sid), let self, liveState.epoch == epoch else { return }
+            liveState.apply(snap)
+            syncLive()
+        }
+    }
+
+    /// His Stop on a task or an orchestrator: its live rows keep what arrived at once, before the hub answers.
+    func freezeLive(_ which: (LiveStream) -> Bool) {
+        liveState.freeze(which)
+        syncLive()
+    }
+
+    /// For tests and renders: live streams as they stand.
+    func setLiveStreams(_ snapshots: [LiveSnapshot]) {
+        liveState.reset(snapshots)
+        syncLive()
+    }
+
+    /// Puts the held streams into the boxes and the list; the list is assigned only when a row changed other than its text.
+    private func syncLive() {
+        let streams = liveState.ordered { _ in true }
+        var boxes: [String: LiveBox] = [:]
+        var rows: [LiveRow] = []
+        for s in streams {
+            let box = liveBoxes[s.sid] ?? LiveBox(s)
+            box.update(s)
+            boxes[s.sid] = box
+            rows.append(LiveRow(sid: s.sid, owner: s.owner, kind: s.kind, name: s.name, ended: s.ended, stored: s.storedAt != nil, order: s.order, box: box))
+        }
+        liveBoxes = boxes
+        if rows != liveRows { liveRows = rows }
+    }
 
     /// A notice from the stream. It returns at once, so the stream keeps being read: notices that come while a refresh
     /// runs are folded into one more run when it ends (a burst costs one refresh and one trailing one).
@@ -331,6 +457,8 @@ public final class HubStore {
     }
 
     public func stop(task: String) async {
+        // What arrived stays where it is; the hub stores it once and says so.
+        freezeLive { $0.owner.taskId == task }
         await send("stop-\(task)") { try await $0.stop(task: task) }
     }
 
@@ -403,8 +531,10 @@ public final class HubStore {
         await refresh()
     }
 
-    /// Stop on the orchestrator's box: ends its current turn, which then says "Stopped.".
+    /// Stop on the orchestrator's box: ends its current turn. Its reply so far stays, frozen here at once; the hub keeps it
+    /// with "(stopped)" after it.
     public func stopOrchestrator() async {
+        freezeLive { $0.owner.scope == "" }
         await send("stop-orchestrator") { try await $0.stopOrchestrator() }
     }
 

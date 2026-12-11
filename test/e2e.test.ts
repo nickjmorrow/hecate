@@ -9,9 +9,9 @@ import { exec, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { startFakeModel } from "../src/stub/fake-model.ts";
+import { LONG_REPLY, startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
-import { ORCH, RUNNER, startHub, until } from "./helpers.ts";
+import { APP, ORCH, RUNNER, listen, startHub, until } from "./helpers.ts";
 
 let fake: Awaited<ReturnType<typeof startFakeModel>>;
 const scratch = mkdtempSync(join(tmpdir(), "hecate-e2e-"));
@@ -1090,6 +1090,134 @@ test("his Claude Code chats: listed, read, continued here in the same session in
     await t.stop();
     if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = saved;
+  }
+});
+
+/** A stand-in model that streams at a set pace, and the runner settings that point a session at it. */
+async function paced(name: string, pace: { ttftMs: number; tokPerS: number }) {
+  const model = await startFakeModel(0, { pace });
+  const configDir = join(scratch, `claude-paced-${name}`);
+  mkdirSync(configDir, { recursive: true });
+  return { model, env: sessionEnv({ apiKey: "stub-no-key", baseUrl: model.url, configDir }) };
+}
+/** The text a live client holds for one stream: its frames' text applied by offset. */
+const liveText = (frames: any[], sid: string) => frames.filter((f) => f.sid === sid).flatMap((f) => f.ops).filter((o: any) => o.op === "text").reduce((t: string, o: any) => t + o.s.slice(t.length - o.at), "");
+
+test("a worker's reply streams live as it is written: many frames, and their text is the stored reply byte for byte", { timeout: 180_000 }, async () => {
+  const p = await paced("stream", { ttftMs: 50, tokPerS: 400 });
+  const t = await setup("stream", {}, { env: p.env });
+  const watcher = await listen(t.h.url, APP, "?live=stream");
+  try {
+    await t.h.app("POST", "/v1/projects/stream/tasks", { brief: `Write a greeting file. STUB:long STUB:think Target: ${t.dir}` });
+    const row = await answerUntilEnd(t, "stream");
+    assert.equal(row.state, "done", row.endReason ?? "");
+    const stored = (await t.h.app("GET", "/v1/projects/stream/events")).body.find((e: any) => e.kind === "assistant_text" && e.data.text === LONG_REPLY);
+    assert.ok(stored, "the long reply is stored whole (no 2,000-character cut)");
+    const sid = stored.data.sid as string;
+    assert.match(sid, new RegExp(`^task:${stored.taskId}/`));
+    const frames = watcher.live().filter((f) => f.sid === sid);
+    assert.ok(frames.length >= 10, `${frames.length} frames`);
+    assert.equal(liveText(frames, sid), LONG_REPLY);
+    assert.ok(frames.at(-1).ops.some((o: any) => o.op === "stored"), "the stored row took the live row's place");
+    // The thinking block showed as a block, its words never; the Write call showed by its size.
+    const kinds = watcher.live().flatMap((f) => f.ops.filter((o: any) => o.op === "open").map((o: any) => o.kind));
+    assert.ok(kinds.includes("thinking") && kinds.includes("tool"), kinds.join(","));
+    assert.ok(!JSON.stringify(watcher.frames).includes("Weighing the stand-in options"), "thinking text is never sent");
+    // The verifier's own replies are never streamed.
+    const verifierText = (await t.h.app("GET", "/v1/projects/stream/events")).body.filter((e: any) => e.kind === "assistant_text" && e.data.role === "verifier");
+    assert.ok(verifierText.every((e: any) => e.data.sid === undefined));
+  } finally {
+    await watcher.close();
+    await t.stop();
+    p.model.server.close();
+  }
+});
+
+test("his Stop mid-reply: the stream ends at once, what arrived is stored once, and the task stops", { timeout: 180_000 }, async () => {
+  const p = await paced("stopping", { ttftMs: 50, tokPerS: 40 });
+  const t = await setup("stopping", {}, { env: p.env });
+  const watcher = await listen(t.h.url, APP, "?live=stopping");
+  try {
+    await t.h.app("POST", "/v1/projects/stopping/tasks", { brief: `Write a greeting file. STUB:long Target: ${t.dir}` });
+    const first = await until(() => watcher.live().find((f) => f.ops.some((o: any) => o.op === "text")), 60_000);
+    await until(() => liveText(watcher.live(), first.sid).length > 40, 30_000);
+    assert.equal((await t.h.app("POST", `/v1/tasks/${first.taskId}/stop`)).status, 200);
+    const row = await answerUntilEnd(t, "stopping");
+    assert.equal(row.state, "stopped");
+    const texts = (await t.h.app("GET", "/v1/projects/stopping/events")).body.filter((e: any) => e.kind === "assistant_text" && e.data.sid === first.sid);
+    assert.equal(texts.length, 1, "stored once");
+    assert.equal(texts[0].data.stopped, true);
+    assert.ok(LONG_REPLY.startsWith(texts[0].data.text) && texts[0].data.text.length < LONG_REPLY.length, "what had arrived, no more");
+    const ends = watcher.live().filter((f) => f.sid === first.sid).flatMap((f) => f.ops).filter((o: any) => o.op === "end");
+    assert.deepEqual(ends, [{ op: "end", reason: "stopped" }]);
+  } finally {
+    await watcher.close();
+    await t.stop();
+    p.model.server.close();
+  }
+});
+
+test("a reply streaming for longer than the silence limit is still silence: deltas never reset the idle timer", { timeout: 180_000 }, async () => {
+  // One block of about 400 tokens at 80 a second: about 5 s of deltas and no finished message, against a 2 s limit.
+  const p = await paced("deltas", { ttftMs: 0, tokPerS: 80 });
+  const t = await setup("deltas", {}, { env: p.env, idleLimitMs: 2000 });
+  const watcher = await listen(t.h.url, APP, "?live=deltas");
+  try {
+    await t.h.app("POST", "/v1/projects/deltas/tasks", { brief: `Write a greeting file. STUB:long Target: ${t.dir}` });
+    const row = await answerUntilEnd(t, "deltas");
+    assert.equal(row.state, "capped");
+    const events = (await t.h.app("GET", "/v1/projects/deltas/events")).body;
+    assert.equal(events.find((e: any) => e.kind === "task_capped").data.cap, "silence");
+    assert.ok(watcher.live().some((f) => f.ops.some((o: any) => o.op === "text")), "it was streaming all along");
+  } finally {
+    await watcher.close();
+    await t.stop();
+    p.model.server.close();
+  }
+});
+
+test("the orchestrator's reply streams live, and the stored reply takes the live row's place by its id", { timeout: 180_000 }, async () => {
+  const p = await paced("orch-live", { ttftMs: 50, tokPerS: 400 });
+  const t = await setup("orchlive", {}, { env: p.env });
+  const watcher = await listen(t.h.url, APP, "?live=orch");
+  try {
+    await t.h.app("POST", "/v1/chat", { text: "Tell me everything. STUB:orch long" });
+    const reply = await until(async () => (await t.h.app("GET", "/v1/chat")).body.find((m: any) => m.from === "orchestrator"), 60_000);
+    assert.equal(reply.text, LONG_REPLY.trim());
+    assert.match(reply.id, /^orch:\//);
+    const frames = watcher.live().filter((f) => f.sid === reply.id);
+    assert.ok(frames.length >= 10, `${frames.length} frames`);
+    assert.equal(liveText(frames, reply.id), LONG_REPLY);
+    await until(() => watcher.live().some((f) => f.sid === reply.id && f.ops.some((o: any) => o.op === "stored")));
+  } finally {
+    await watcher.close();
+    await t.stop();
+    p.model.server.close();
+  }
+});
+
+test("his Stop of the orchestrator mid-reply keeps its reply so far, once, marked (stopped)", { timeout: 180_000 }, async () => {
+  const p = await paced("orch-stop", { ttftMs: 50, tokPerS: 40 });
+  const t = await setup("orchstop", {}, { env: p.env });
+  const watcher = await listen(t.h.url, APP, "?live=orch");
+  try {
+    await t.h.app("POST", "/v1/chat", { text: "Tell me everything. STUB:orch long" });
+    const first = await until(() => watcher.live().find((f) => f.ops.some((o: any) => o.op === "text")), 60_000);
+    await until(() => liveText(watcher.live(), first.sid).length > 40, 30_000);
+    assert.equal((await t.h.app("POST", "/v1/orchestrator/stop")).status, 200);
+    const rows = async () => (await t.h.app("GET", "/v1/chat")).body.filter((m: any) => m.from === "orchestrator");
+    const reply = await until(async () => (await rows())[0], 30_000);
+    assert.equal(reply.id, first.sid);
+    assert.match(reply.text, /\n\n\(stopped\)$/);
+    assert.ok(LONG_REPLY.startsWith(reply.text.replace(/\n\n\(stopped\)$/, "")), "what it had written, no more");
+    // The runner's own post of the turn comes after: still one row.
+    await until(async () => (await t.h.app("GET", "/v1/orchestrator/run")).body.running === false, 30_000);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal((await rows()).length, 1);
+  } finally {
+    await watcher.close();
+    await t.stop();
+    p.model.server.close();
   }
 });
 

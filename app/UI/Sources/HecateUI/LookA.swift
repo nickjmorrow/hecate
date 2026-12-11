@@ -170,16 +170,6 @@ struct UserBubbleA: View {
     }
 }
 
-/// An agent's words: flat text, no bubble, 15 on 24.
-struct AgentTextA: View {
-    let text: AttributedString
-
-    var body: some View {
-        Text(text).lookAText(15, line: 24).foregroundStyle(LookA.ink).textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 /// A's task list: a dark card of rows (dot, project, dash, what, and meta on the right).
 struct TaskListA: View {
     struct Row: Identifiable {

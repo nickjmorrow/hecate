@@ -20,14 +20,17 @@
             var context: ChatContext?
             /// The project whose questions the chip counts; nil for a one-off chat.
             var projectId: String?
+            /// Its open turn's task, which Stop ends (`POST /v1/tasks/:id/stop`).
+            var taskId: String?
         }
 
         private var chat: Shown? {
             if let f = store.freeChat(chatID) {
-                return Shown(title: f.title, crumb: "Chat", state: f.state, queued: f.queued, context: f.context, projectId: nil)
+                return Shown(title: f.title, crumb: "Chat", state: f.state, queued: f.queued, context: f.context, projectId: nil, taskId: f.task?.id)
             }
             guard let c = store.chat(chatID) else { return nil }
-            return Shown(title: c.title, crumb: store.project(c.projectId).map { "\($0.name) · Agent" } ?? "Chat", state: c.state, queued: c.queued, context: c.context, projectId: c.projectId)
+            return Shown(title: c.title, crumb: store.project(c.projectId).map { "\($0.name) · Agent" } ?? "Chat", state: c.state, queued: c.queued,
+                         context: c.context, projectId: c.projectId, taskId: c.task?.id)
         }
 
         var body: some View {
@@ -35,13 +38,17 @@
                 if let c = chat {
                     ChatHeaderA(title: c.title, crumb: c.crumb, state: c.state, dot: color(c), live: c.state == .working && !c.queued, context: c.context)
                     transcript(c)
+                    let stop = store.stopTurn(state: c.state, task: c.taskId)
                     ComposerA(draft: $draft, placeholder: "Message \(c.title)…", fieldName: "Message to \(c.title)", model: nil,
-                              busy: store.sending.contains("message-\(chatID)"), hints: "Hold right ⌥ to talk", send: send)
+                              stop: stop, busy: store.sending.contains("message-\(chatID)"),
+                              hints: stop == nil ? "Hold right ⌥ to talk" : "Esc to stop this turn · hold right ⌥ to talk",
+                              send: send, onEscape: stop, stopLabel: "Stop this turn")
                 } else {
                     EmptyStateA("This chat is over", systemImage: "bubble.left", message: "It no longer shows on the board.") {}
                 }
             }
             .background(LookA.window)
+            .watchesLive(.chat(chatID), store: store)
             .task(id: "\(chatID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
                 if let client = store.client, let e = try? await client.chatEvents(chat: chatID) { events = e }
             }
@@ -57,12 +64,16 @@
 
         private func transcript(_ c: Shown) -> some View {
             let items = Transcript.items(events)
+            // Its stored rows, then its replies still being written; a stored reply keeps its live row's identity.
+            let lines = TranscriptLine.build(items, events: events, live: store.liveRows(.chat(chatID)))
             // A project's chat counts its project's questions; a one-off chat counts its own, by the chat's id.
             let asked = (store.board?.questions ?? []).filter { q in c.projectId.map { q.projectId == $0 } ?? (q.chatId == chatID) }.count
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(items) { TranscriptRow(item: $0, project: c.title, resultTask: nil, styled: nil) }
+                        ForEach(lines) { line in
+                            TranscriptRow(item: line.item ?? .agent(id: 0, text: ""), project: c.title, resultTask: nil, live: line.live)
+                        }
                         if asked > 0 { SyncedQuestionsChipA(count: asked) }
                         Color.clear.frame(height: 0).id("end")
                     }
@@ -70,12 +81,13 @@
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
                 }
+                // New text takes the view down only while he is at the end; his own message always does.
+                .followBottom(proxy, force: events.last { $0.kind == "user_message" || $0.kind == "task_queued" }?.seq)
                 .overlay {
-                    if items.isEmpty {
+                    if lines.isEmpty {
                         Text("Type below to start this chat.").font(LookA.text(14)).foregroundStyle(LookA.muted)
                     }
                 }
-                .onChange(of: items.count) { proxy.scrollTo("end", anchor: .bottom) }
                 .onAppear { proxy.scrollTo("end", anchor: .bottom) }
             }
         }

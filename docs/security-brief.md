@@ -15,7 +15,7 @@ Read this before writing or changing any check that decides what an agent may do
 
 | # | Class | What it is | Tests |
 |---|---|---|---|
-| 1 | Denylist, then allowlist | Blocking known-bad names and letting the rest through; a new bad name slips by. | `test/attack.test.ts` (class 1); `test/project-orchestrator.test.ts` "an allowlist, fail closed"; `test/risky.test.ts` "every other Bash call is risky" |
+| 1 | Denylist, then allowlist | Blocking known-bad names and letting the rest through; a new bad name slips by. | `test/attack.test.ts` (class 1, and "live replies": `POST /v1/live` takes only the runner's token, only for a task it has claimed and not ended or an orchestrator turn that is running, with every stream id under its own task or turn; a refused batch keeps nothing and sends nothing; live frames reach only his devices' clients that read that chat); `test/project-orchestrator.test.ts` "an allowlist, fail closed"; `test/risky.test.ts` "every other Bash call is risky" |
 | 2 | Unresolved links | A path is judged by its text while a link (or a parent that is one) leads elsewhere. | `test/risky.test.ts` "a link whose target has a dot component", "a link that leaves the project"; `test/guard.test.ts`-area "a folder swapped for a link" |
 | 3 | Case and invisible characters | `.NPMRC`, `Package.JSON`, a name with a zero-width or look-alike character matches no rule. | `test/risky.test.ts` "any path component beginning with a dot ... in any case"; ".hecate in any case" |
 | 4 | Shell rewriting | A command is judged by its text, then the shell rewrites it (quotes, globs, `$@`, global options, chaining). | `test/guard.test.ts` "git's global options before the command", "a command naming the harness scripts" |

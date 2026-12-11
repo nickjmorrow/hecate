@@ -124,16 +124,6 @@ import SwiftUI
         }
     }
 
-    /// Its words: flat text on the window, no bubble.
-    struct PhoneAgentText: View {
-        let text: AttributedString
-
-        var body: some View {
-            Text(text).lookAText(13.5, line: 21).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
     /// A tool call or step: an icon and a line, a chevron when there is more, which opens in mono underneath.
     struct PhoneToolRow: View {
         let symbol: String

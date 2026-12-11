@@ -41,6 +41,8 @@ import { forRisk } from "../shared/risky.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
 import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
+import { LiveSender, intake } from "./live.ts";
+import { replyText } from "../shared/live.ts";
 import { OWN_REPO, assertOwnGit, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { chatBranch, cloneFence, openClone } from "./chatclone.ts";
 import { AUTO, pickForLandingVerifier, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
@@ -607,6 +609,8 @@ async function runSession(
     stopText?: () => string | null;
     /** Hecate's record of the task, given to it as data straight after Claude Code compacts its conversation. */
     record?: () => Promise<string>;
+    /** The hub answered a live reply's ops with "stop" (he pressed Stop): stop now, not at the next poll. */
+    onLiveStop?: () => void;
   },
 ): Promise<SessionResult> {
   const { hub } = s;
@@ -805,6 +809,11 @@ async function runSession(
   const append = (role === "verifier" ? VERIFIER_APPEND : opts.chat ? CHAT_APPEND : WORKER_APPEND) + (limits ? `\n${limitsBrief(role, limits)}` : "");
   // His own chat keeps whatever effort he set in Claude Code.
   const effort = opts.chat ? undefined : ctx.light ? ("low" as const) : (s.effort?.[role] ?? undefined);
+  // The worker's reply as it is written (his own chat's too); never the verifier's. A hub that can't take it changes nothing.
+  const live =
+    role === "worker" && typeof hub.live === "function"
+      ? new LiveSender((b) => hub.live(b), { projectId: project.id, taskId: task.id }, { onStop: () => opts.onLiveStop?.(), log: s.log })
+      : null;
   const q = query({
     prompt: opts.conversation ?? prompt,
     options: {
@@ -827,6 +836,7 @@ async function runSession(
         Stop: [{ hooks: [stop], timeout: 2 * 15 * 60 + 60 }],
       },
       canUseTool: role === "worker" ? canUseTool : undefined,
+      includePartialMessages: live !== null,
       ...confinement(opts.chat ? { ...s, privatePaths: chatPrivatePaths(s.privatePaths, opts.chat.configDir) } : s, setupReadable(setupDir), [...projectHecate(project.path), ...(ctx.fence ?? [])], opts.chat ? undefined : configConfinement(s.home)),
       abortController: opts.abort,
     },
@@ -851,9 +861,9 @@ async function runSession(
   let lastTotal: number | null = null;
   try {
     for await (const m of q as AsyncIterable<SDKMessage>) {
-      opts.onMessage?.();
       const x = m as any;
-      if (cred.paidBy === "plan") s.billing.usage.message(x);
+      // A partial-message event goes to the live reply only: not a sign of life, not billed, never stored.
+      if (!intake(x, { live, onMessage: opts.onMessage, usage: cred.paidBy === "plan" ? s.billing.usage : null })) continue;
       const limit: PlanLimit | null = cred.paidBy === "plan" && !planLimited ? planLimitIn(x) : null;
       if (limit) {
         if (!planSeen) s.billing.planLimited(limit.resetsAt);
@@ -874,12 +884,17 @@ async function runSession(
         // One model call can come as several messages (one per block), all with its id.
         turnIds.add(String(x.message?.id ?? x.uuid ?? turnIds.size));
         context = contextTokens(x.message?.usage) || context;
+        // The live text goes out whole first, then the stored row, which names its stream so it takes the live row's place.
+        if (live) await live.settle();
         for (const b of x.message?.content ?? []) {
           if (b.type === "text" && b.text?.trim()) {
             lastText = b.text;
-            await hub.event({ ...ids, kind: "assistant_text", data: { role, text: b.text.slice(0, 2000) } });
+            const sid = live?.claim(x.message?.id, b) ?? null;
+            const t = replyText(b.text);
+            await hub.event({ ...ids, kind: "assistant_text", data: { role, text: t.text, ...(t.cut ? { cut: true } : {}), ...(sid ? { sid } : {}) } });
           } else if (b.type === "tool_use") {
-            await hub.event({ ...ids, kind: "tool_use", data: { role, name: b.name, summary: describeCall(b.name, b.input ?? {}).title.slice(0, 200) } });
+            const sid = live?.claim(x.message?.id, b) ?? null;
+            await hub.event({ ...ids, kind: "tool_use", data: { role, name: b.name, summary: describeCall(b.name, b.input ?? {}).title.slice(0, 200), ...(sid ? { sid } : {}) } });
           }
         }
       } else if (x.type === "user" && !x.parent_tool_use_id && Array.isArray(x.message?.content)) {
@@ -936,6 +951,7 @@ async function runSession(
     }
   }
   opts.conversation?.close();
+  await live?.close();
   // Its items stay open while it waits for him; otherwise anything still open is withdrawn.
   if (!parked || opts.isStopped?.() || opts.abort.signal.aborted) await hub.cancelOpen(hubSessionId).catch(() => {});
   else result!.parked = parked;
@@ -1069,6 +1085,16 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   let runStarted = 0;
   let workedBefore = 0;
   let lastSign = 0;
+  /** His Stop, seen on a poll or in the hub's answer to a live reply's ops (which comes sooner). */
+  const ownerStop = () => {
+    if (stoppedByOwner) return;
+    stoppedByOwner = true;
+    // A session that can stop cleanly gets STOP_GRACE_MS to do so; anything else (the check) is aborted.
+    if (stopSession) {
+      void stopSession();
+      setTimeout(() => abort.abort(), STOP_GRACE_MS).unref();
+    } else abort.abort();
+  };
   const poll = setInterval(async () => {
     if (conversation && runStarted && !limitHit && !stoppedByOwner) {
       const now = Date.now();
@@ -1090,14 +1116,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     open?.hold();
     try {
       const c = await hub.control(task.id, !!open);
-      if (c.stop && !stoppedByOwner) {
-        stoppedByOwner = true;
-        // A session that can stop cleanly gets STOP_GRACE_MS to do so; anything else (the check) is aborted.
-        if (stopSession) {
-          void stopSession();
-          setTimeout(() => abort.abort(), STOP_GRACE_MS).unref();
-        } else abort.abort();
-      }
+      if (c.stop) ownerStop();
       // Stop wins: messages that came with it go back to the hub (and so to him), never into the session.
       const missed: string[] = [];
       for (const m of c.messages) {
@@ -1251,6 +1270,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         isStopped: () => stoppedByOwner || !!limitHit,
         stopText: () => (limitHit && !stoppedByOwner ? `Hecate stopped this task at a limit: ${limitHit} Do nothing more: end your turn now.` : null),
         onMessage: () => (lastSign = Date.now()),
+        onLiveStop: ownerStop,
         doneCheck: checkedBy && !chat ? doneCheck : undefined,
         chat,
         tools,
