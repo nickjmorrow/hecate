@@ -12,8 +12,16 @@ import { isProtected, isRisky } from "../src/shared/risky.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { notPlainSource } from "../src/hub/quick.ts";
 import * as quietModule from "../src/runner/quiet.ts";
+import { createServer, type Server } from "node:http";
+import { Store } from "../src/hub/db.ts";
+import * as landingModule from "../src/hub/landing.ts";
+import * as runnerMain from "../src/runner/main.ts";
+import { startFakeModel } from "../src/stub/fake-model.ts";
+import { RULES } from "../src/shared/models.ts";
 
 const quiet = quietModule as Record<string, any>; // the exploits below are written against the API the fixes introduce
+const hubLanding = landingModule as Record<string, any>;
+const runner = runnerMain as Record<string, any>;
 
 const scratch = mkdtempSync(join(tmpdir(), "hecate-attack-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -248,6 +256,207 @@ describe("class 6, round 3: the token list has one owner at a time", () => {
     await Promise.all([0, 1, 2, 3].map((n) => run("node", [script, String(n)], { env: { ...process.env, HECATE_HOME: join(dir, "home") } })));
     const names = (JSON.parse(readFileSync(join(dir, "home", "tokens.json"), "utf8")) as { name: string }[]).map((t) => t.name);
     assert.equal(new Set(names).size, 48, "every entry survived");
+  });
+});
+
+// Several workers per project (Lane L): a made-up project in a stand-in folder, its hub's store driven directly.
+let readyAt = Date.parse("2026-01-01T00:00:00Z");
+function landingHub(name: string) {
+  const dir = mkdtempSync(join(scratch, `land-${name}-`));
+  const folder = join(dir, "folder");
+  mkdirSync(folder);
+  const store = new Store(join(dir, "hub.sqlite"));
+  store.upsertProject({ id: name, name: `Project ${name}`, path: folder });
+  /** A build chat in its own clone whose turn passed: ready to land, at the back of the queue. */
+  const ready = (title: string, x: { owns?: string[]; startedBy?: "owner" | "orchestrator" } = {}) => {
+    const chat = store.addChat({ projectId: name, kind: "build", title, inPlace: false, ...x });
+    const task = store.addTask({ projectId: name, brief: `Make ${title}`, chatId: chat.id });
+    store.addEvent({ projectId: name, taskId: task.id, kind: "task_done", data: {} });
+    store.db
+      .prepare("UPDATE chats SET state = 'ready', ready_at = ?, ready_commit = ?, ready_task = ?, work_dir = ?, branch = ?, base_branch = 'main', base_commit = ? WHERE id = ?")
+      .run(new Date((readyAt += 1000)).toISOString(), "c".repeat(40), task.id, join(dir, "clones", chat.id), `hecate/${chat.id}`, "a".repeat(40), chat.id);
+    return store.chat(chat.id)!;
+  };
+  const row = (id: string) => store.db.prepare("SELECT state, land_claim, land_before, land_note FROM chats WHERE id = ?").get(id) as { state: string; land_claim: string | null; land_before: string | null; land_note: string | null };
+  const quietFolder = { retryMs: 0, folderBusy: async () => null };
+  return { store, folder, ready, row, quietFolder };
+}
+
+describe("class 8, several workers: a landing fails closed and never loops in silence", () => {
+  test("the catch-up count can't be reset by a passing catch-up: the fourth asks him; a new turn of his starts it again", async () => {
+    const { store, ready, row } = landingHub("cap");
+    const b = ready("Line B");
+    for (let i = 0; i < 3; i++) {
+      store.db.prepare("UPDATE chats SET state = 'landing', land_claim = ? WHERE id = ?").run(`k${i}`, b.id);
+      const r = landingModule.reportLanding(store, b.id, { outcome: "catch_up", claim: `k${i}` });
+      assert.ok(r.taskId, `catch-up ${i + 1} is queued`);
+      const done = store.addEvent({ projectId: "cap", taskId: r.taskId, kind: "task_done", data: { chatHead: String(i + 1).repeat(40), gitBase: "e".repeat(40) } });
+      landingModule.afterTaskEvent(store, done);
+      assert.equal(row(b.id).state, "ready", "a passing catch-up puts it back in the queue");
+    }
+    store.db.prepare("UPDATE chats SET state = 'landing', land_claim = 'k3' WHERE id = ?").run(b.id);
+    const fourth = landingModule.reportLanding(store, b.id, { outcome: "catch_up", claim: "k3" });
+    assert.equal(fourth.taskId, undefined, "no fourth catch-up: three passing ones never reset the count");
+    assert.equal(row(b.id).state, "open");
+    const ask = store.inbox("open").find((i) => i.group === `land:${b.id}`);
+    assert.ok(ask, "he is asked, in plain words");
+    assert.match(ask!.title, /Line B/);
+    assert.equal(hubLanding.catchupsTotal(store, b.id), 3);
+    store.addTask({ projectId: "cap", brief: "Try it another way", chatId: b.id });
+    assert.equal(hubLanding.catchupsTotal(store, b.id), 0, "a new turn of his starts the count again");
+  });
+
+  test("a failed busy check does not land: it waits, says why, and after three failures tells him", async () => {
+    const { store, ready, row, quietFolder } = landingHub("busycheck");
+    const b = ready("Line B");
+    const broken = { retryMs: 0, folderBusy: async (): Promise<string | null> => { throw new Error("the chat list couldn't be read"); } }; // prettier-ignore
+    for (let i = 0; i < 3; i++) assert.equal(await landingModule.claimLanding(store, broken, null), null, `try ${i + 1}: nothing handed out`);
+    assert.deepEqual([row(b.id).state, row(b.id).land_claim], ["ready", null]);
+    assert.match(row(b.id).land_note ?? "", /couldn't tell/);
+    assert.ok(store.inbox("open").some((i) => i.group === `landbusy:${b.id}`), "after three failures he is told");
+    // An answer that isn't an explicit "not busy" is no pass either.
+    const odd = { retryMs: 0, folderBusy: async () => undefined as unknown as string | null };
+    assert.equal(await landingModule.claimLanding(store, odd, null), null, "undefined is not null");
+    assert.ok(await landingModule.claimLanding(store, quietFolder, null), "an explicit null lands");
+  });
+
+  test("a landing whose touched paths leave its owns is held and he is asked; inside its owns, in any case, it begins", async () => {
+    const { store, ready, row, quietFolder } = landingHub("owns");
+    const b = ready("Worker B", { owns: ["src/a/"], startedBy: "orchestrator" });
+    const job = await landingModule.claimLanding(store, quietFolder, null);
+    assert.equal(job?.chatId, b.id);
+    landingModule.reportLanding(store, b.id, { outcome: "begin", claim: job!.claim, before: "a".repeat(40), merge: "b".repeat(40), touched: ["src/a/x.ts", "README.md"], branch: "main" });
+    assert.equal(row(b.id).land_before, null, "nothing begun");
+    assert.equal(row(b.id).state, "open", "held for him");
+    const ask = store.inbox("open").find((i) => i.group === `land:${b.id}`);
+    assert.ok(ask && /README\.md/.test(`${ask.title}\n${ask.detail}`), "the question names the file outside its owns");
+    assert.ok(!/src\/a\/x\.ts/.test(ask!.detail ?? ""), "and only that file");
+    const c = ready("Worker C", { owns: ["src/c/"], startedBy: "orchestrator" });
+    const job2 = await landingModule.claimLanding(store, quietFolder, null);
+    assert.equal(job2?.chatId, c.id);
+    landingModule.reportLanding(store, c.id, { outcome: "begin", claim: job2!.claim, before: "a".repeat(40), merge: "b".repeat(40), touched: ["SRC/C/y.ts"], branch: "main" });
+    assert.equal(row(c.id).state, "landing");
+    assert.ok(row(c.id).land_before, "inside its owns (his disk ignores case), it begins");
+  });
+});
+
+describe("class 8, several workers: a claim error is never taken for 'the hub isn't up yet'", () => {
+  let fake: Awaited<ReturnType<typeof startFakeModel>>;
+  const servers: Server[] = [];
+  after(() => {
+    fake?.server.close();
+    for (const s of servers) s.close();
+  });
+  async function fakeHub(answer: (path: string) => { status: number; body: unknown }) {
+    const seen: string[] = [];
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        const path = (req.url ?? "").split("?")[0];
+        seen.push(path);
+        const a = answer(path);
+        res.writeHead(a.status, { "content-type": "application/json" });
+        res.end(JSON.stringify(a.body));
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    return { seen, url: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+  }
+  const fine = (path: string) => ({
+    status: 200,
+    body: path === "/v1/runner/started" ? { released: 0 } : path === "/v1/landings/claim" ? { job: null } : path === "/v1/ships/claim" ? { ship: null, run: null } : path === "/v1/clones" ? { chats: [] } : {},
+  });
+  async function runAgainst(hub: { url: string }, ms: number) {
+    fake ??= await startFakeModel();
+    const lines: string[] = [];
+    const configDir = mkdtempSync(join(scratch, "claude-"));
+    const r = runner.startRunner({
+      hubUrl: hub.url,
+      token: "made-up-runner-token",
+      env: runner.sessionEnv({ apiKey: "stub-no-key", baseUrl: fake.url, configDir }),
+      verifierModel: "claude-sonnet-5-5",
+      hubPort: 1,
+      pollMs: 10,
+      classifiers: [RULES],
+      clonesDir: mkdtempSync(join(scratch, "clones-")),
+      log: (l: string) => lines.push(l),
+    });
+    await new Promise((res) => setTimeout(res, ms));
+    await r.stop();
+    return lines;
+  }
+
+  test("a 401 or 500 from claim doesn't idle silently: it backs off and says which it is", async () => {
+    for (const status of [401, 500]) {
+      const hub = await fakeHub((p) => (p === "/v1/tasks/claim" ? { status, body: { error: "made-up failure" } } : fine(p)));
+      const lines = await runAgainst(hub, 2000);
+      const claims = hub.seen.filter((p) => p === "/v1/tasks/claim").length;
+      assert.ok(claims >= 3, `${status}: it kept trying (${claims})`);
+      assert.ok(claims < 25, `${status}: it backed off, not 200 tries in 2 s (${claims})`);
+      assert.ok(lines.some((l) => new RegExp(`\\b${status}\\b`).test(l) && /claim/i.test(l)), `${status}: said in the log: ${lines.join(" | ")}`);
+    }
+    // A refused token on the very first call (the runner's start) is said too, never retried in silence.
+    const locked = await fakeHub(() => ({ status: 401, body: { error: "bad token" } }));
+    const lines = await runAgainst(locked, 1500);
+    assert.ok(lines.some((l) => /\b401\b/.test(l)), lines.join(" | "));
+  });
+
+  test("a refused connection, an auth error and a server error are three different problems", async () => {
+    const refused = await fetch("http://127.0.0.1:1/").catch((e: unknown) => e);
+    assert.equal(runner.hubProblem(refused).kind, "down");
+    assert.equal(runner.hubProblem(new Error("hub POST /v1/tasks/claim: 401 unauthorised")).kind, "auth");
+    assert.equal(runner.hubProblem(new Error("hub POST /v1/tasks/claim: 403 forbidden")).kind, "auth");
+    assert.equal(runner.hubProblem(new Error("hub POST /v1/tasks/claim: 500 boom")).kind, "server");
+    assert.equal(runner.hubProblem(new SyntaxError("Unexpected token < in JSON")).kind, "server");
+    assert.equal(runner.hubProblem(new Error("something else")).kind, "other");
+  });
+});
+
+describe("class 6, several workers: one landing at a time in his folder, never beside a Main edit", () => {
+  test("a Main edit and a landing interleaving: Main claimed while the landing looks at his folder holds the landing; Main claimed after the claim makes begin step back", async () => {
+    const { store, ready, row, quietFolder } = landingHub("interleave");
+    const b = ready("Line B");
+    const main = store.addTask({ projectId: "interleave", brief: "A Main edit" });
+    let started: { id: string } | null = null;
+    const during = { retryMs: 0, folderBusy: async () => ((started = store.claimTask()), null) };
+    assert.equal(await landingModule.claimLanding(store, during, null), null, "Main started during the await: no landing");
+    assert.equal(started!.id, main.id);
+    assert.equal(row(b.id).land_claim, null);
+    store.addEvent({ projectId: "interleave", taskId: main.id, kind: "task_done", data: {} });
+    // Claimed with his folder quiet; then a Main edit starts (a claimTask that doesn't know of landings): begin steps back.
+    const job = await landingModule.claimLanding(store, quietFolder, null);
+    assert.equal(job?.chatId, b.id);
+    assert.equal(hubLanding.landingHeld(store, "interleave"), true, "the landing lock is held from the claim");
+    const second = store.addTask({ projectId: "interleave", brief: "Another Main edit" });
+    assert.equal(store.claimTask()?.id, second.id);
+    const began = landingModule.reportLanding(store, b.id, { outcome: "begin", claim: job!.claim, before: "a".repeat(40), merge: "b".repeat(40), touched: ["B.md"], branch: "main" }) as { wait?: boolean };
+    assert.equal(began.wait, true);
+    assert.deepEqual([row(b.id).state, row(b.id).land_before], ["ready", null], "nothing begun beside a Main edit");
+    assert.equal(hubLanding.landingHeld(store, "interleave"), false, "and the lock is let go");
+  });
+
+  test("Main's claim waits while a landing holds the lock", { todo: "Lane R wires landingHeldSql into claimTask" }, async () => {
+    const { store, ready, quietFolder } = landingHub("mainwaits");
+    ready("Line B");
+    assert.ok(await landingModule.claimLanding(store, quietFolder, null));
+    store.addTask({ projectId: "mainwaits", brief: "A Main edit" });
+    assert.equal(store.claimTask(), null);
+  });
+
+  test("two landings claimed at once: of two ready chats in one project, many claims at once hand out exactly one", async () => {
+    const { store, ready, row } = landingHub("twoclaims");
+    const b = ready("Line B");
+    const c = ready("Line C");
+    const yielding = { retryMs: 0, folderBusy: async () => (await new Promise((r) => setImmediate(r)), null) };
+    const jobs = (await Promise.all(Array.from({ length: 6 }, () => landingModule.claimLanding(store, yielding, null)))).filter(Boolean);
+    assert.equal(jobs.length, 1);
+    // The one not handed out stays ready, and a claim while the first is held hands out nothing.
+    const other = jobs[0]!.chatId === b.id ? c.id : b.id;
+    assert.deepEqual([row(other).state, row(other).land_claim], ["ready", null]);
+    store.db.prepare("UPDATE chats SET ready_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(other); // even first in the queue
+    assert.equal(await landingModule.claimLanding(store, yielding, null), null);
+    assert.equal(hubLanding.landingHeld(store, "twoclaims"), true);
   });
 });
 
