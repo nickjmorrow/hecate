@@ -380,7 +380,7 @@ function tellLongWaits(store: Store): void {
       projectId: String(r.project_id),
       taskId: null,
       group: `landwait:${r.id}`,
-      kind: "question",
+      kind: "information",
       title: `${plain(String(r.title), 80)} has waited more than ${Math.round(LONG_WAIT_MS / 60_000)} minutes to land`,
       detail: `${plain(String(r.land_note ?? "It is waiting for your folder"), 500)}.\n\nNothing to answer: it lands on its own once that clears.`,
       options: [
@@ -845,7 +845,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
             projectId,
             taskId: null,
             group,
-            kind: "question",
+            kind: "information",
             title: `${chat.title}: a landing is held, its folder is shared`,
             detail: `${sharedNote(twin.name)}\n\nThe landing was interrupted part way and is kept as it is; it waits until ${twin.name}'s ship or landing finishes, then finishes.`,
             options: [
@@ -902,7 +902,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
             projectId,
             taskId: null,
             group: `landbusy:${chat.id}`,
-            kind: "question",
+            kind: "information",
             title: `${plain(chat.title, 80)} can't land: Hecate can't tell whether your folder is in use`,
             detail: `Looking for your Claude Code chats in ${plain(path, 300)} failed ${errors} times in a row (${error}). Nothing lands while it can't tell; it keeps trying.\n\nNothing to answer.`,
             options: [

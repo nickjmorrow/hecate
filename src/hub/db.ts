@@ -330,12 +330,13 @@ CREATE INDEX IF NOT EXISTS events_project ON events(project_id, seq);
 
 CREATE TABLE IF NOT EXISTS inbox (
   id TEXT PRIMARY KEY,
-  -- No project for a harness item (the agent-setup review): one row with a count, never card text.
+  -- No project for a harness item (the agent-setup review): one row with a count, never card text. An information item
+  -- (nothing to answer, never counted) may have none either: the hub telling him about itself.
   project_id TEXT REFERENCES projects(id),
   task_id TEXT REFERENCES tasks(id),
   session_id TEXT,
   grp TEXT,
-  kind TEXT NOT NULL CHECK (kind IN ('question','approval','harness')),
+  kind TEXT NOT NULL CHECK (kind IN ('question','approval','harness','information')),
   title TEXT NOT NULL CHECK (length(title) > 0),
   detail TEXT,
   command TEXT,
@@ -363,7 +364,7 @@ CREATE TABLE IF NOT EXISTS inbox (
   risky INTEGER NOT NULL DEFAULT 0 CHECK (risky IN (0,1)),
   CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
   CHECK (kind != 'approval' OR command IS NOT NULL),
-  CHECK (kind = 'harness' OR project_id IS NOT NULL)
+  CHECK (kind IN ('harness','information') OR project_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS inbox_open ON inbox(status, created_at);
 
@@ -1085,7 +1086,7 @@ export class Store {
    */
   private migrateHarnessInbox(): void {
     const inbox = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'inbox'").get() as Row | undefined;
-    if (!inbox || String(inbox.sql).includes("'harness'")) return;
+    if (!inbox || String(inbox.sql).includes("'information'")) return;
     // The rebuild copies rows into a table with foreign keys: a database already breaking them is left as it is, with
     // a plain line in the log, instead of failing every start. (Harness items then can't be stored; nothing else changes.)
     const broken = this.db.prepare("PRAGMA foreign_key_check(inbox)").all(); // this table's rows only: another table's trouble isn't this rebuild's
@@ -1101,7 +1102,7 @@ export class Store {
       task_id: "task_id TEXT REFERENCES tasks(id)",
       session_id: "session_id TEXT",
       grp: "grp TEXT",
-      kind: "kind TEXT NOT NULL CHECK (kind IN ('question','approval','harness'))",
+      kind: "kind TEXT NOT NULL CHECK (kind IN ('question','approval','harness','information'))",
       title: "title TEXT NOT NULL CHECK (length(title) > 0)",
       detail: "detail TEXT",
       command: "command TEXT",
@@ -1131,7 +1132,7 @@ export class Store {
     const checks = [
       names.includes("status") && names.includes("answer") && names.includes("answered_at") ? "CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL))" : null,
       "CHECK (kind != 'approval' OR command IS NOT NULL)",
-      "CHECK (kind = 'harness' OR project_id IS NOT NULL)",
+      "CHECK (kind IN ('harness','information') OR project_id IS NOT NULL)",
     ].filter((c): c is string => c !== null);
     const list = columns.map((c) => `"${c.name}"`).join(", ");
     this.db.exec(`BEGIN IMMEDIATE;
@@ -2173,7 +2174,7 @@ export class Store {
   // Inbox
 
   addInbox(x: {
-    projectId: string | null; // null only for kind "harness"
+    projectId: string | null; // null only for kind "harness" or "information"
     taskId?: string | null;
     sessionId?: string | null;
     group?: string | null;
@@ -2237,9 +2238,12 @@ export class Store {
     return r ? toItem(r) : null;
   }
 
-  /** Items, newest or oldest first. The agent-setup ("harness") row is left out unless `withHarness`: only the app's own list asks for it. */
-  inbox(status: "open" | "answered" | "all" = "open", limit = 200, withHarness = false): InboxItem[] {
-    const skip = withHarness ? "" : "kind != 'harness'";
+  /**
+   * Items, newest or oldest first. The agent-setup ("harness") row is left out unless `withHarness`, and information
+   * items unless `withInformation`: only the app's own list asks for them (older builds can't read those kinds).
+   */
+  inbox(status: "open" | "answered" | "all" = "open", limit = 200, withHarness = false, withInformation = false): InboxItem[] {
+    const skip = [withHarness ? "" : "kind != 'harness'", withInformation ? "" : "kind != 'information'"].filter(Boolean).join(" AND ");
     const sql =
       status === "all"
         ? `SELECT * FROM inbox ${skip ? "WHERE " + skip : ""} ORDER BY created_at DESC LIMIT ?`
@@ -2262,10 +2266,10 @@ export class Store {
     return this.item(id)!;
   }
 
-  /** Open items a project has waiting for him: a snoozed question isn't one until its time. */
+  /** Open items a project has waiting for him: a snoozed question isn't one until its time, and information is never one. */
   openCount(projectId: string, now = new Date().toISOString()): number {
     const r = this.db
-      .prepare("SELECT COUNT(*) AS n FROM inbox WHERE project_id = ? AND status = 'open' AND (snoozed_until IS NULL OR snoozed_until <= ?)")
+      .prepare("SELECT COUNT(*) AS n FROM inbox WHERE project_id = ? AND status = 'open' AND kind != 'information' AND (snoozed_until IS NULL OR snoozed_until <= ?)")
       .get(projectId, now) as Row;
     return Number(r.n);
   }
@@ -2288,10 +2292,30 @@ export class Store {
     return r?.value === "1";
   }
 
-  /** Every open item waiting for him, snoozed questions left out. */
+  /** Every open item waiting for him, snoozed questions and information left out. */
   waitingCount(now = new Date().toISOString()): number {
-    const r = this.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE status = 'open' AND kind != 'harness' AND (snoozed_until IS NULL OR snoozed_until <= ?)").get(now) as Row;
+    const r = this.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE status = 'open' AND kind NOT IN ('harness','information') AND (snoozed_until IS NULL OR snoozed_until <= ?)").get(now) as Row;
     return Number(r.n);
+  }
+
+  /**
+   * He has read an information item: it is closed as answered "Dismissed" (kept, so a cause that is "told once" is not
+   * told again: the hub looks for any item of its group). Only information can be dismissed; a second tap changes nothing.
+   */
+  dismiss(id: string): InboxItem {
+    const item = this.item(id);
+    if (!item) throw new HttpError(404, "no such item");
+    if (item.kind !== "information") throw new HttpError(400, "only an information item can be dismissed; answer this one");
+    if (item.status === "open") {
+      this.db.prepare("UPDATE inbox SET status = 'answered', answer = 'Dismissed', answered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(id);
+    }
+    return this.item(id)!;
+  }
+
+  /** The open information item of a group, if one is open (the hub tells him once per cause until it clears). */
+  openInformation(group: string): InboxItem | null {
+    const r = this.db.prepare("SELECT * FROM inbox WHERE kind = 'information' AND grp = ? AND status = 'open' LIMIT 1").get(group) as Row | undefined;
+    return r ? toItem(r) : null;
   }
 
   /** Records his answer. Only the hub's app-facing route calls this; the runner has no way to. */
@@ -2301,6 +2325,7 @@ export class Store {
       if (!item) throw new HttpError(404, "no such item");
       if (item.status !== "open") throw new HttpError(409, `item is ${item.status}`);
       if (item.kind === "harness") throw new HttpError(400, "agent-setup changes are decided one by one in the review, not answered here");
+      if (item.kind === "information") throw new HttpError(400, "an information item has nothing to answer: dismiss it");
       if (!item.options.some((o) => o.label === answer)) throw new HttpError(400, "answer must be one of the options");
       this.db
         .prepare("UPDATE inbox SET status = 'answered', answer = ?, used_default = ?, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")

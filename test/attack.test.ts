@@ -557,7 +557,10 @@ describe("class 8, several workers: a landing fails closed and never loops in si
     for (let i = 0; i < 3; i++) assert.equal(await landingModule.claimLanding(store, broken, null), null, `try ${i + 1}: nothing handed out`);
     assert.deepEqual([row(b.id).state, row(b.id).land_claim], ["ready", null]);
     assert.match(row(b.id).land_note ?? "", /couldn't tell/);
-    assert.ok(store.inbox("open").some((i) => i.group === `landbusy:${b.id}`), "after three failures he is told");
+    const told = store.inbox("open", 200, false, true).filter((i) => i.group === `landbusy:${b.id}`);
+    assert.equal(told.length, 1, "after three failures he is told");
+    assert.equal(told[0].kind, "information", "as information, not a question: there is nothing to answer");
+    assert.equal(store.waitingCount(), 0);
     // An answer that isn't an explicit "not busy" is no pass either.
     const odd = { retryMs: 0, folderBusy: async () => undefined as unknown as string | null };
     assert.equal(await landingModule.claimLanding(store, odd, null), null, "undefined is not null");

@@ -85,6 +85,8 @@ export function agents(store: Store, projectId: string): ChatAgent[] {
       task: t ? { id: t.id, brief: t.brief } : null,
       lastActiveAt: c.lastActiveAt,
       context: c.context,
+      owns: c.owns,
+      landNote: c.landNote,
     };
   });
 }
@@ -98,7 +100,7 @@ export function counts(list: { state: AgentState }[]): Record<AgentState, number
 
 /** A chat of the private home as the apps see it: no project id, no folder, no in-place flag. */
 export function freeChat(a: ChatAgent): FreeChat {
-  const { projectId: _p, inPlace: _i, ...rest } = a;
+  const { projectId: _p, inPlace: _i, owns: _o, landNote: _n, ...rest } = a;
   return rest;
 }
 
@@ -108,7 +110,7 @@ export function freeChat(a: ChatAgent): FreeChat {
  */
 export function originOf(store: Store, item: { projectId: string; taskId?: string | null }): { projectId: string | null; chatId: string | null } {
   const home = store.homeProject();
-  if (!home || item.projectId !== home.id) return { projectId: item.projectId, chatId: null };
+  if (!home || item.projectId !== home.id) return { projectId: item.projectId || null, chatId: null }; // "": the hub's own notice (information), from no project
   return { projectId: null, chatId: (item.taskId ? store.task(item.taskId)?.chatId : null) ?? null };
 }
 

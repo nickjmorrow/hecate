@@ -34,6 +34,7 @@ import { appIconBytes } from "./appicon.ts";
 import { addAttachments, attachmentBytes, attachmentRoutes, attachments, checkAttachments, copyAttachments } from "./attachments.ts";
 import { ownerSetupView, toolRoutes } from "./tools.ts";
 import { harnessRoutes, type HarnessOptions } from "./harness.ts";
+import { ClaimWatch } from "./claimwatch.ts";
 import { CHAT_ENDS, EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState, type CommitIdentity } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
@@ -58,6 +59,8 @@ export interface HubOptions {
   harness?: HarnessOptions;
   /** Landing's timing and his folder's busy signal (tests). */
   landing?: Partial<LandingOptions>;
+  /** Failures in a row on a claim route before he is told (default 5; tests). */
+  claimErrorsTold?: number;
 }
 
 /** `scope`: the project a project orchestrator's token is limited to (null: an unscoped token). */
@@ -717,10 +720,19 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     // A snoozed question is left out of his list until its time; the runner still sees it.
     const now = new Date().toISOString();
     const hidden = (i: { status: string; snoozedUntil: string | null }) => role === "app" && i.status === "open" && i.snoozedUntil !== null && i.snoozedUntil > now;
+    // An information item goes the same way (?information=1): an app that doesn't say so never meets the kind. Only open
+    // ones are listed (a dismissed one is not an answer he gave), with no options on the wire: there is nothing to
+    // answer, and the app dismisses it (POST /v1/inbox/:id/dismiss).
     return store
-      .inbox(status as "open" | "answered" | "all", limit ?? undefined, role === "app" && url.searchParams.get("harness") === "1")
+      .inbox(status as "open" | "answered" | "all", limit ?? undefined, role === "app" && url.searchParams.get("harness") === "1", role === "app" && url.searchParams.get("information") === "1" && status !== "answered")
       .filter((i) => !hidden(i))
-      .map((i) => ({ ...i, ...(role === "app" ? originOf(store, i) : {}), stale: i.status === "open" && Date.parse(i.createdAt) < before }));
+      .map((i) => ({ ...i, ...(i.kind === "information" ? { options: [] } : {}), ...(role === "app" ? originOf(store, i) : {}), stale: i.status === "open" && Date.parse(i.createdAt) < before }));
+  });
+
+  /** "Got it": an information item goes. Anything else has an answer to give, and is refused. */
+  route("POST", "/v1/inbox/:id/dismiss", ["app"], (_r, _b, p) => {
+    const out = store.dismiss(p.id);
+    return { ...out, options: [], ...originOf(store, out) };
   });
 
   /** A task's own answered questions, newest first, however many other answers there are (the worker's record). */
@@ -1019,6 +1031,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("GET", "/v1/graph", ["app"], () => graphView(store));
   // The agent-setup review (off until harness.reviewUrl is set): app role only, nothing of a card kept.
   const harness = harnessRoutes(route, store, config, opts.harness);
+  const claims = new ClaimWatch(store, opts.claimErrorsTold);
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://hub");
@@ -1055,6 +1068,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       // rows aside), and whether the runner counts as online. Only a change reaches the stream.
       const before = req.method === "GET" ? null : { seq: store.lastSeq(), rows: store.changeCount(), online: runnerOnline(store) };
       const out = await r.handler(req, body, params, url, role, scope);
+      if (role === "runner" && ClaimWatch.watches(req.method, url.pathname)) claims.note(url.pathname, 200); // it answered: a streak of failures is over
       if (req.method !== "GET") {
         try {
           applyRules(store);
@@ -1074,6 +1088,9 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     } catch (e) {
       const status = e instanceof HttpError ? e.status : /constraint|ABORT|default must/i.test(String(e)) ? 400 : 500;
       if (status === 500) console.error(e);
+      // The hub's own failure on a claim route counts (hub-side, in memory): after a few in a row he is told once.
+      // Only a failure counts here; a request that never got to the handler is not the claim route failing.
+      if (status >= 500 && ClaimWatch.watches(req.method, url.pathname)) claims.note(url.pathname, status, e instanceof Error ? e.message : String(e));
       if (!res.headersSent) send(res, status, { error: e instanceof Error ? e.message : String(e) });
     }
   });
