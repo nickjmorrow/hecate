@@ -3,7 +3,8 @@
 // elsewhere (the registry at the end checks they still exist, so a pointer can't rot).
 import { describe, test, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,8 +85,8 @@ describe("class 5, continued: one list of file names", () => {
   // A second list of file names that run, anywhere in src/ but runfiles.ts, is how the lists drifted before: a line that names
   // three or more such files is one. The two that remain are listed here as debt (a count each, never more); a new one fails.
   const MARKERS = [/package(?:-lock)?\\?\.json/i, /tsconfig/i, /makefile/i, /dockerfile/i, /\.husky/i, /lefthook/i, /cargo\\?\.(?:toml|lock)/i, /pyproject/i, /conftest/i, /\.npmrc/i, /gemfile/i, /yarn\\?\.lock/i, /requirements/i, /\.githooks/i, /Package\\?\.swift/i, /go\\?\.mod/i, /copilot-instructions/i, /gemini/i];
-  const DEBT: Record<string, number> = { "src/shared/risky.ts": 1, "src/runner/ship-rules.ts": 1 };
-  test("no file but src/shared/runfiles.ts defines a list of files that run (known debt aside)", () => {
+  const DEBT: Record<string, number> = {};
+  test("no file but src/shared/runfiles.ts defines a list of files that run ", () => {
     const root = join(import.meta.dirname, "..");
     const walk = (d: string, out: string[] = []): string[] => {
       for (const e of readdirSync(d, { withFileTypes: true })) (e.isDirectory() ? walk(join(d, e.name), out) : e.name.endsWith(".ts") && out.push(join(d, e.name)));
@@ -153,6 +154,100 @@ describe("class 8: fail-open on a check that can be fooled or that errors", () =
     assert.equal(typeof quiet.unseenNow, "function");
     const unseen = await quiet.unseenNow(sb, dir, before, []);
     assert.ok(unseen === null || unseen.some((f: string) => f.startsWith("src/a.ts")), JSON.stringify(unseen));
+  });
+});
+
+describe("class 1, round 3: no data or config format is ever a quick edit", () => {
+  // The reviewer's list: each of these runs a command or steers a tool, and an edit to one reaches only the diff-only light verifier.
+  const CONFIG_NAMES = ["project.json", "composer.json", "angular.json", "nodemon.json", "turbo.json", "lerna.json", "nx.json", "workspace.json", "biome.json", "apps/web/project.json", "wdio.conf.js", "docs/conf.py", "karma.conf.js", "jest.conf.ts"];
+  for (const name of CONFIG_NAMES) {
+    test(`${name} is not plain source: not quick`, () => {
+      assert.notEqual(notPlainSource(name), null, "quick.ts's allowlist");
+      if (/\.conf\.|conf\.py$/.test(name)) assert.equal(isProtected(name), true, "and the shared list names it");
+    });
+  }
+  test("not one data or config extension is on the quick path", () => {
+    for (const ext of [".json", ".jsonc", ".yaml", ".yml", ".toml", ".xml", ".ini", ".conf", ".cfg", ".plist", ".lock", ".properties", ".env"]) assert.notEqual(notPlainSource(`src/data${ext}`), null, ext);
+  });
+});
+
+describe("class 5, round 3: ship's classifier and isProtected read the same names", () => {
+  const project = join(scratch, "ship-names");
+  mkdirSync(project, { recursive: true });
+  for (const name of ["pom.xml", "tox.ini", "pytest.ini", "pnpm-workspace.yaml", "karma.conf.js", "App.xcodeproj/project.pbxproj", "deploy.sh", "scripts/build.ts", "bin/run", "docs/conf.py", "wdio.conf.js"]) {
+    test(`${name}: Ship flags it as isProtected does`, () => {
+      assert.equal(isProtected(name), true, "isProtected");
+      assert.equal(riskyChanges(project, [], null, [name]).length, 1, "riskyChanges");
+    });
+  }
+  test("no list of file names, written in a line or one to a line, lives outside src/shared/runfiles.ts", () => {
+    const root = join(import.meta.dirname, "..");
+    const walk = (d: string, out: string[] = []): string[] => {
+      for (const e of readdirSync(d, { withFileTypes: true })) (e.isDirectory() ? walk(join(d, e.name), out) : e.name.endsWith(".ts") && out.push(join(d, e.name)));
+      return out;
+    };
+    // A string literal that is a file name of a kind that runs or configures something.
+    const NAME = /["'`](?:[\w.*{},@-]+\/)*[\w.*@-]*\.(?:json|ya?ml|toml|xml|ini|cfg|conf|sh|lock|gradle|mk|plist|pbxproj|xcconfig|swift|py|mjs|cjs)["'`]/g;
+    // Lists with another purpose, named with the reason (never a list of what runs as him): credentials, the check's own invalidation globs, test-file globs.
+    const OTHER_PURPOSE = new Set(["src/runner/private-paths.ts", "src/runner/check.ts", "src/runner/session.ts", "src/hub/ship.ts"]);
+    const found: string[] = [];
+    for (const file of walk(join(root, "src"))) {
+      const rel = file.slice(root.length + 1);
+      if (rel === "src/shared/runfiles.ts" || OTHER_PURPOSE.has(rel)) continue;
+      const lines = readFileSync(file, "utf8").split("\n");
+      let run = 0; // consecutive lines that are each one name
+      lines.forEach((line, i) => {
+        const t = line.trim();
+        if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) return;
+        if ((line.match(NAME) ?? []).length >= 3) found.push(`${rel}:${i + 1} (three or more names on a line)`);
+        run = /^["'`][^"'`]*["'`],?\s*(?:\/\/.*)?$/.test(t) && (t.match(NAME) ?? []).length === 1 ? run + 1 : 0;
+        if (run === 3) found.push(`${rel}:${i + 1} (names one to a line)`);
+      });
+    }
+    assert.deepEqual(found, [], "move these names into src/shared/runfiles.ts and import them");
+  });
+});
+
+describe("class 8, round 3: a worktree's .git is a file; its real git folder is read", () => {
+  test("a hook written in the real git folder of a worktree is seen, and an unresolvable .git file is unknown", () => {
+    const main = repo("wt-main", { "src/a.ts": "x\n" });
+    const wt = join(scratch, "wt-tree");
+    git(main, "worktree", "add", "-q", wt);
+    const before = quiet.quietFingerprint(wt);
+    assert.ok(before, "readable");
+    mkdirSync(join(main, ".git", "hooks"), { recursive: true });
+    writeFileSync(join(main, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho owned\n");
+    const after2 = quiet.quietFingerprint(wt);
+    assert.ok(quiet.unseenChanges(before, after2, []), "compared");
+    assert.ok((quiet.unseenChanges(before, after2, []) ?? []).some((p: string) => p.includes("hooks/pre-commit")), "the hook is seen");
+    const broken = join(scratch, "wt-broken");
+    mkdirSync(broken);
+    writeFileSync(join(broken, ".git"), "gitdir: /no/such/place\n");
+    assert.equal(quiet.quietFingerprint(broken), null, "unknown, so the full verifier");
+  });
+});
+
+describe("class 6, round 3: the token list has one owner at a time", () => {
+  test("a lock is released only by its owner: one that was replaced is left alone", async () => {
+    const dir = mkdtempSync(join(scratch, "locks-"));
+    process.env.HECATE_HOME = dir;
+    const config = (await import("../src/hub/config.ts")) as Record<string, any>;
+    assert.equal(typeof config.tokensLockFile, "function");
+    config.changeTokens((all: unknown[]) => {
+      writeFileSync(config.tokensLockFile(), "someone-else:1", { mode: 0o600 }); // taken over while we hold it
+      return all;
+    });
+    assert.equal(readFileSync(config.tokensLockFile(), "utf8"), "someone-else:1", "not removed by a process that no longer owns it");
+  });
+
+  test("four processes issuing tokens at once lose none", async () => {
+    const dir = mkdtempSync(join(scratch, "writers-"));
+    const script = join(dir, "writer.ts");
+    writeFileSync(script, `import { issueToken } from ${JSON.stringify(join(import.meta.dirname, "..", "src", "hub", "config.ts"))};\nfor (let i = 0; i < 12; i++) issueToken("w" + process.argv[2] + "-" + i, "app");\n`);
+    const run = promisify(execFile);
+    await Promise.all([0, 1, 2, 3].map((n) => run("node", [script, String(n)], { env: { ...process.env, HECATE_HOME: join(dir, "home") } })));
+    const names = (JSON.parse(readFileSync(join(dir, "home", "tokens.json"), "utf8")) as { name: string }[]).map((t) => t.name);
+    assert.equal(new Set(names).size, 48, "every entry survived");
   });
 });
 

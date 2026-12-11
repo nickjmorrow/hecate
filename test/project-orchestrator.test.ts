@@ -612,6 +612,7 @@ test("a passed quick edit is posted in its project's chat with no second turn; a
     const posted = chat.filter((m: any) => m.from === "orchestrator");
     assert.equal(posted.length, 1);
     assert.match(posted[0].text, /Renamed x to y/);
+    assert.match(posted[0].text, /^Quick edit finished\. The worker reports:/, "labelled as the worker's summary, not the orchestrator speaking");
     assert.match(posted[0].text, /src\/a\.ts/);
     assert.ok(h.store.phases([started]).some((p) => p.name === "posted"));
     // The orchestrator isn't woken for it.
@@ -705,16 +706,22 @@ test("a quick edit started by the global orchestrator is posted in its own conve
 test("a claim that fails in any way is no turn: the runner doesn't start one and waits before asking again", async () => {
   const logs: string[] = [];
   let asked = 0;
+  let released = 0;
   const hub: any = {
     orchestratorPending: async () => ({ messages: [{ id: "1", text: "hi" }], finished: [], answers: [] }),
-    orchestratorRun: async () => {
+    orchestratorRun: async (on: boolean) => {
+      if (!on) {
+        released++;
+        return;
+      }
       asked++;
-      throw new Error("hub unreachable");
+      throw new Error("hub unreachable"); // the response may be lost after the hub took the slot
     },
   };
   const o: any = { hub, project: { id: "backoff-probe" }, log: (s: string) => logs.push(s) };
   assert.equal(await orchestratorTick(o, new AbortController()), false);
   assert.equal(asked, 1);
+  assert.equal(released, 1, "a best-effort release, so a lost response cannot hold the slot for ever");
   assert.equal(await orchestratorTick(o, new AbortController()), false, "backing off");
   assert.equal(asked, 1, "not asked again at once");
 });
