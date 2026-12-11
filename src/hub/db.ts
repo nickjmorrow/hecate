@@ -425,6 +425,8 @@ CREATE TABLE IF NOT EXISTS holds (
 -- The graph reads a task's events and its requests' tasks.
 CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id, seq);
 CREATE INDEX IF NOT EXISTS tasks_by_request ON tasks(request_id);
+-- Now and Next read a project's tasks on every board build. (project_id only: a very old tasks table has no created_at.)
+CREATE INDEX IF NOT EXISTS tasks_by_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS costs_by_task ON costs(task_id);
 
 ${CHAT_TABLE}

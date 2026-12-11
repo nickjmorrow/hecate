@@ -155,9 +155,38 @@ function whatOf(store: Store, t: Row): { text: string | null; from: "request" | 
  * The project's plan steps: its own orchestrator's, then the main orchestrator's whose event is in this project. A step
  * whose kind, id or event is not one of this project's is left out (default deny). Null when neither plan has any.
  */
-function projectSteps(store: Store, projectId: string): { steps: CurrentStep[]; dropped: CurrentStep[]; at: string } | null {
+type Steps = { steps: CurrentStep[]; dropped: CurrentStep[]; at: string } | null;
+type Plan = ReturnType<typeof currentSteps>;
+
+/** A read done once and then reused; a read that throws is not kept, so it throws again for the next caller. */
+const once = <T>(f: () => T): (() => T) => {
+  let has = false;
+  let v: T;
+  return () => {
+    if (!has) {
+      v = f();
+      has = true;
+    }
+    return v;
+  };
+};
+
+/** The main orchestrator's plan, read once for a whole board build (every project reads it). */
+export const globalPlan = (store: Store) => once(() => currentSteps(store, { kind: "global" }));
+
+/** What Now and Next both read for one project, read once per board build. */
+export interface Reads {
+  open: () => Row[];
+  busy: () => boolean;
+  steps: () => Steps;
+}
+
+export function readsFor(store: Store, projectId: string, global: () => Plan = globalPlan(store)): Reads {
+  return { open: once(() => openTasks(store, projectId)), busy: once(() => chatBusy(store, projectId)), steps: once(() => projectSteps(store, projectId, global())) };
+}
+
+function projectSteps(store: Store, projectId: string, global: Plan): Steps {
   const own = currentSteps(store, { kind: "project", projectId });
-  const global = currentSteps(store, { kind: "global" });
   const mine = (s: CurrentStep) => validStep(s) && stepOwner(store, s.kind, s.ref)?.projectId === projectId;
   const seen = new Set<string>();
   const pick = (list: CurrentStep[]) =>
@@ -190,21 +219,21 @@ function endNote(store: Store, taskId: string, kind: string): string | null {
 }
 
 /** What the project is on, for the board. Any read that throws gives the state word ("Working", "Done"). */
-export function nowLine(store: Store, projectId: string, state: string): NowLine {
+export function nowLine(store: Store, projectId: string, state: string, reads?: Reads): NowLine {
   const stateLine: NowLine = { kind: "state", text: word(state), from: "state", at: null, step: null, waitingOn: null, taskId: null, chatId: null, note: null, repeatsOnlyWorker: false };
   try {
-    return computeNow(store, projectId, stateLine);
+    return computeNow(store, projectId, stateLine, reads ?? readsFor(store, projectId));
   } catch {
     return stateLine;
   }
 }
 
-function computeNow(store: Store, projectId: string, stateLine: NowLine): NowLine {
+function computeNow(store: Store, projectId: string, stateLine: NowLine, reads: Reads): NowLine {
   const base = { ...stateLine, waitingOn: waitingOn(store, projectId) };
   const failed = base; // a name that fails the check: the state word, never part of the line
-  const live = openTasks(store, projectId);
+  const live = reads.open();
   if (live.length) {
-    const plan = projectSteps(store, projectId);
+    const plan = reads.steps();
     const undone = plan?.steps.filter((s) => !s.done) ?? [];
     if (plan && undone.length) {
       // The step a live task is on, else the first one still to do.
@@ -221,16 +250,16 @@ function computeNow(store: Store, projectId: string, stateLine: NowLine): NowLin
     if (!w.text) return failed;
     return { ...base, kind: "now", text: w.text, from: w.from, at: String(t.created_at), taskId: String(t.id), chatId: typeof t.chat_id === "string" ? t.chat_id : null };
   }
-  if (chatBusy(store, projectId)) {
+  if (reads.busy()) {
     const m = store.db.prepare("SELECT sender, text, suggestion, at FROM chat WHERE scope = ? AND sender IN ('owner','delegated','suggestion') ORDER BY rowid DESC LIMIT 1").get(projectId) as Row | undefined;
     const text = m ? messageLine(m) : null;
     if (!m || !text) return failed;
     return { ...base, kind: "now", text, from: "chat", at: String(m.at) };
   }
   const last = store.db
-    .prepare(`SELECT t.id, t.request_id, t.brief, t.chat_id, e.kind, e.at FROM events e JOIN tasks t ON t.id = e.task_id WHERE t.project_id = ? AND e.kind IN (${ends}) ORDER BY e.seq DESC LIMIT 1`)
+    .prepare(`SELECT t.id, t.request_id, t.brief, t.chat_id, e.kind, e.at FROM events e JOIN tasks t ON t.id = e.task_id WHERE e.project_id = ? AND t.project_id = e.project_id AND e.kind IN (${ends}) ORDER BY e.seq DESC LIMIT 1`)
     .get(projectId) as Row | undefined;
-  const done = projectSteps(store, projectId)?.steps.filter((s) => s.done) ?? [];
+  const done = reads.steps()?.steps.filter((s) => s.done) ?? [];
   if (done.length) {
     const text = shownName(done[done.length - 1].name);
     if (!text) return failed;
@@ -246,20 +275,20 @@ function computeNow(store: Store, projectId: string, stateLine: NowLine): NowLin
 }
 
 /** At most NEXT_MAX next steps for the project, or none. Any read that throws gives none: never part of a list. */
-export function nextCards(store: Store, projectId: string, now = Date.now()): NextCard[] {
+export function nextCards(store: Store, projectId: string, now = Date.now(), reads?: Reads): NextCard[] {
   try {
-    return computeNext(store, projectId, now);
+    return computeNext(store, projectId, now, reads ?? readsFor(store, projectId));
   } catch {
     return [];
   }
 }
 
-function computeNext(store: Store, projectId: string, now: number): NextCard[] {
+function computeNext(store: Store, projectId: string, now: number, reads: Reads): NextCard[] {
   if (!store.project(projectId)) return [];
   const status = statusOf(store, projectId);
   if (status && RESTING.includes(status.status)) return [];
   // Only when nothing is live and nothing waits on him: while work runs, its plan is the next.
-  if (openTasks(store, projectId).length || chatBusy(store, projectId)) return [];
+  if (reads.open().length || reads.busy()) return [];
   if (store.db.prepare("SELECT 1 FROM inbox WHERE project_id = ? AND status = 'open' AND kind NOT IN ('information','harness') LIMIT 1").get(projectId)) return [];
 
   const found: NextCard[] = [];
@@ -282,15 +311,21 @@ function computeNext(store: Store, projectId: string, now: number): NextCard[] {
   }
 
   // dropped and left: the plan's steps not done, those a re-plan dropped first.
-  const plan = projectSteps(store, projectId);
+  const plan = reads.steps();
   if (plan) {
     for (const s of plan.dropped) add(`dropped:${s.kind}:${s.ref}`, "dropped", shownName(s.name), "Dropped from the plan, not done", null, plan.at);
     for (const s of plan.steps) if (!s.done) add(`left:${s.kind}:${s.ref}`, "left", shownName(s.name), "Still to do in the plan", null, plan.at);
   }
 
-  // followUp: next steps the verifier named in a passing verdict of a task of this project.
+  // followUp: next steps the verifier named in a passing verdict of a task of this project that then ended done (one
+  // whose commit failed, or that was stopped after the verdict, shows only its retry card).
   const ups = store.db
-    .prepare("SELECT f.task_id, f.n, f.text, f.at FROM next_followups f JOIN tasks t ON t.id = f.task_id WHERE f.project_id = ? AND t.project_id = f.project_id ORDER BY f.at DESC, f.rowid DESC LIMIT 30")
+    .prepare(
+      `SELECT f.task_id, f.n, f.text, f.at FROM next_followups f JOIN tasks t ON t.id = f.task_id
+       WHERE f.project_id = ? AND t.project_id = f.project_id
+         AND (SELECT e.kind FROM events e WHERE e.task_id = f.task_id AND e.kind IN (${ends}) ORDER BY e.seq LIMIT 1) = 'task_done'
+       ORDER BY f.at DESC, f.rowid DESC LIMIT 30`,
+    )
     .all(projectId) as Row[];
   for (const f of ups) add(`followUp:${f.task_id}:${f.n}`, "followUp", shownName(f.text), "Named by the verifier", null, String(f.at));
 
