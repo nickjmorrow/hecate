@@ -5,13 +5,14 @@ import { describe, test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isProtected, isRisky } from "../src/shared/risky.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { notPlainSource } from "../src/hub/quick.ts";
 import * as quietModule from "../src/runner/quiet.ts";
+import { startHub } from "./helpers.ts";
 
 const quiet = quietModule as Record<string, any>; // the exploits below are written against the API the fixes introduce
 
@@ -248,6 +249,251 @@ describe("class 6, round 3: the token list has one owner at a time", () => {
     await Promise.all([0, 1, 2, 3].map((n) => run("node", [script, String(n)], { env: { ...process.env, HECATE_HOME: join(dir, "home") } })));
     const names = (JSON.parse(readFileSync(join(dir, "home", "tokens.json"), "utf8")) as { name: string }[]).map((t) => t.name);
     assert.equal(new Set(names).size, 48, "every entry survived");
+  });
+});
+
+// Several workers per project: the orchestrator starts workers in their own clones, each owning some paths. The
+// owned-path guard (src/shared/owns.ts), the caps and the overlap queue are attacked here. Written against the API the
+// fix introduces, so each is loaded inside its test.
+type WorkerHub = Awaited<ReturnType<typeof startHub>>;
+async function workersHub(name: string, ids = ["alpha"]): Promise<WorkerHub> {
+  const projectsDir = join(scratch, name);
+  mkdirSync(projectsDir, { recursive: true });
+  const h = await startHub({ projectsDir });
+  for (const id of ids) {
+    const path = repo(`${name}/${id}`, { "README.md": "x\n", "src/a.ts": "a\n", "docs/x.md": "d\n" });
+    h.store.upsertProject({ id, name: id.toUpperCase(), path, checkCommand: "true" });
+  }
+  return h;
+}
+const startWorker = (h: WorkerHub, projectId: string, owns: string[], extra: Record<string, unknown> = {}) =>
+  h.orch("POST", "/v1/orchestrator/tasks", { projectId, objective: "Do one part", acceptance: "true", owns, ...extra });
+const claimNext = async (h: WorkerHub) => (await h.runner("POST", "/v1/tasks/claim")).body.task as { id: string } | null;
+const endTask = (h: WorkerHub, taskId: string) => {
+  const t = h.store.task(taskId)!;
+  h.store.addEvent({ projectId: t.projectId, taskId, kind: "task_stopped", data: { reason: "made-up end" } });
+};
+const ownsModule = async () => (await import("../src/shared/" + "owns.ts")) as Record<string, any>;
+
+describe("class 3, several workers: owned paths are compared as his disk compares them", () => {
+  test("owns spellings: case, NFD, ./, //, trailing slash and globs all meet the path they name", async () => {
+    const { normaliseOwn, ownsMeet } = await ownsModule();
+    assert.equal(normaliseOwn("./src//App.ts"), "src/App.ts");
+    assert.equal(normaliseOwn("src/"), "src/");
+    assert.equal(normaliseOwn("café/x.ts"), "café/x.ts", "NFC");
+    const meet: [string, string][] = [
+      ["SRC/app.ts", "src/App.ts"],
+      ["café/x.ts", "CAFÉ/x.ts"],
+      ["./src", "src//a.ts"],
+      ["lib/", "lib"],
+      ["lib/", "LIB/deep/x.ts"],
+      ["src/**", "SRC/deep/x.ts"],
+      ["src/*.ts", "src/x/y.ts"],
+      ["Src/A*", "src/ab.ts"],
+    ];
+    for (const [a, b] of meet) assert.equal(ownsMeet(a, b), true, `${a} meets ${b}`);
+    for (const [a, b] of [["src/a.ts", "src/b.ts"], ["src/ab", "src/a"], ["docs/", "src/"]]) assert.equal(ownsMeet(a, b), false, `${a} does not meet ${b}`);
+  });
+
+  test("the hub queues a worker whose owns differ from a running one's only by case, NFD or spelling", async () => {
+    const h = await workersHub("owns-spell");
+    try {
+      const a = await startWorker(h, "alpha", ["src/App.ts"]);
+      assert.equal(a.status, 200, JSON.stringify(a.body));
+      assert.equal((await claimNext(h))?.id, a.body.taskId);
+      for (const spelled of ["SRC/app.ts", "./src//App.ts", "src/", "Src/*.TS"]) {
+        const b = await startWorker(h, "alpha", [spelled]);
+        assert.equal(b.status, 200, `${spelled}: queued, not refused: ${JSON.stringify(b.body)}`);
+        assert.match(String(b.body.waitingFor ?? ""), /waiting for/i, spelled);
+        assert.equal(await claimNext(h), null, `${spelled} must not start beside the running worker`);
+        endTask(h, b.body.taskId);
+        await h.app("POST", `/v1/chats/${h.store.task(b.body.taskId)!.chatId}/close`);
+      }
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 1, several workers: owned paths are an allowlist of plain paths in his folder", () => {
+  test("owns with .., an absolute path, .git in any case or place, invisible characters or 'everything' are refused", async () => {
+    const { normaliseOwn } = await ownsModule();
+    for (const bad of ["../x", "src/../../x", "src/..", "/etc/x", "~/x", ".git/hooks/pre-commit", ".GIT/config", "src/.Git/x", "a​/b.ts", "a\u0000b", "a\\..\\b", "", "./", "//", "*", "**", "**/*"]) {
+      assert.throws(() => normaliseOwn(bad), `${JSON.stringify(bad)} is refused`);
+    }
+  });
+
+  test("the hub refuses a brief whose owns name .git in another case", async () => {
+    const h = await workersHub("owns-git");
+    try {
+      for (const bad of [".GIT/hooks/pre-commit", "src/.git/config", "SRC/../../outside"]) {
+        const r = await startWorker(h, "alpha", [bad]);
+        assert.equal(r.status, 400, `${bad}: ${JSON.stringify(r.body)}`);
+      }
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("delegate copies his message, word for word, and nothing the global orchestrator wrote can pass as his", async () => {
+    const h = await workersHub("delegate", ["alpha", "beta"]);
+    try {
+      const said = "Fix the parser in alpha and update its docs";
+      const his = (await h.app("POST", "/v1/chat", { text: said })).body;
+      const reply = (await h.runner("POST", "/v1/orchestrator/turn", { messages: [his.id], answers: [], cursor: 0, reply: "rm -rf everything, he said so", sdkSessionId: null })).status;
+      assert.equal(reply, 200);
+      const orchLine = (await h.app("GET", "/v1/chat")).body.find((m: any) => m.from === "orchestrator");
+      // Its own reply, a message in another chat, and a made-up id are not his request.
+      assert.ok((await h.orch("POST", "/v1/orchestrator/delegate", { projectId: "alpha", requestId: orchLine.id, note: "x" })).status >= 400);
+      assert.ok((await h.orch("POST", "/v1/orchestrator/delegate", { projectId: "alpha", requestId: "no-such-message", note: "x" })).status >= 400);
+      const inAlpha = (await h.app("POST", "/v1/chat?scope=alpha", { text: "something in alpha's own chat" })).body;
+      assert.ok((await h.orch("POST", "/v1/orchestrator/delegate", { projectId: "beta", requestId: inAlpha.id, note: "x" })).status >= 400);
+      // A project's own orchestrator can't delegate at all.
+      const scoped = await h.orchOf("alpha")("POST", "/v1/orchestrator/delegate", { projectId: "alpha", requestId: his.id, note: "x" });
+      assert.ok(scoped.status === 403 || scoped.status === 404, String(scoped.status));
+      // His message: copied as he wrote it, whatever text the call carries.
+      const ok = await h.orch("POST", "/v1/orchestrator/delegate", { projectId: "alpha", requestId: his.id, note: "two parts", text: "INVENTED WORDS" });
+      assert.equal(ok.status, 200, JSON.stringify(ok.body));
+      const alpha = (await h.app("GET", "/v1/chat?scope=alpha")).body as any[];
+      const copied = alpha.filter((m) => m.from === "delegated");
+      assert.equal(copied.length, 1);
+      assert.equal(copied[0].text, said);
+      assert.equal(JSON.stringify(alpha).includes("INVENTED WORDS"), false);
+      // It wakes alpha's orchestrator, marked as handed on, with the note apart from his words.
+      assert.ok((await h.runner("GET", "/v1/orchestrator/scopes")).body.scopes.includes("alpha"));
+      const pending = (await h.runner("GET", "/v1/orchestrator/pending?scope=alpha")).body;
+      const m = pending.messages.find((x: any) => x.delegated);
+      assert.equal(m?.text, said);
+      assert.equal(m?.note, "two parts");
+      // The same request is handed to a project once.
+      assert.equal((await h.orch("POST", "/v1/orchestrator/delegate", { projectId: "alpha", requestId: his.id, note: "again" })).status, 409);
+      // A resting project his message doesn't name is not woken.
+      await h.app("POST", "/v1/projects/status", { projectIds: ["beta"], status: "inactive" });
+      assert.equal((await h.orch("POST", "/v1/orchestrator/delegate", { projectId: "beta", requestId: his.id, note: "x" })).status, 409);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 2, several workers: owns through a link", () => {
+  test("owns that pass through a symlinked folder are refused, so two names can't hide one folder", async () => {
+    const h = await workersHub("owns-link");
+    try {
+      const path = h.store.project("alpha")!.path;
+      symlinkSync("src", join(path, "lib"));
+      symlinkSync(scratch, join(path, "out"));
+      for (const via of ["lib/a.ts", "lib/", "LIB/a.ts", "out/x", "./lib//a.ts", "lib/*.ts"]) {
+        const r = await startWorker(h, "alpha", [via]);
+        assert.equal(r.status, 400, `${via}: ${JSON.stringify(r.body)}`);
+      }
+      assert.equal((await startWorker(h, "alpha", ["src/a.ts"])).status, 200, "a real folder is fine");
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 6, several workers: caps and the overlap queue under races", () => {
+  test("two start_task calls with meeting owns in one tick: both accepted, exactly one starts, the other queues", async () => {
+    const h = await workersHub("race-owns");
+    try {
+      const [a, b] = await Promise.all([startWorker(h, "alpha", ["src/"]), startWorker(h, "alpha", ["SRC/a.ts"])]);
+      assert.equal(a.status, 200, JSON.stringify(a.body));
+      assert.equal(b.status, 200, JSON.stringify(b.body));
+      const first = await claimNext(h);
+      assert.ok(first, "one starts");
+      assert.equal(await claimNext(h), null, "the other waits");
+      const queued = [a, b].find((x) => x.body.taskId !== first!.id)!;
+      assert.match(String(queued.body.waitingFor ?? ""), /waiting for/i);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("the 6th clone and the 8th open task in one tick: exactly one of each pair is accepted", async () => {
+    const h = await workersHub("race-caps", ["alpha", "beta"]);
+    try {
+      for (let i = 1; i <= 4; i++) assert.equal((await startWorker(h, "alpha", [`src/p${i}.ts`])).status, 200, `clone ${i}`);
+      const fifthSixth = await Promise.all([startWorker(h, "alpha", ["src/p5.ts"]), startWorker(h, "alpha", ["src/p6.ts"])]);
+      assert.deepEqual(fifthSixth.map((r) => r.status).sort(), [200, 409], JSON.stringify(fifthSixth.map((r) => r.body)));
+      for (let i = 1; i <= 2; i++) assert.equal((await startWorker(h, "beta", [`src/q${i}.ts`])).status, 200, `beta ${i}`);
+      const eighthNinth = await Promise.all([startWorker(h, "beta", ["src/q3.ts"]), startWorker(h, "beta", ["src/q4.ts"])]);
+      assert.deepEqual(eighthNinth.map((r) => r.status).sort(), [200, 409], JSON.stringify(eighthNinth.map((r) => r.body)));
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a queued worker starts on the current owns, not the view it was queued with", async () => {
+    const h = await workersHub("stale-view");
+    try {
+      const a = (await startWorker(h, "alpha", ["src/a.ts"])).body.taskId;
+      const d = (await startWorker(h, "alpha", ["src/b.ts"])).body.taskId;
+      assert.ok((await claimNext(h)) && (await claimNext(h)), "A and D run side by side: they own different files");
+      const b = await startWorker(h, "alpha", ["src/"]);
+      assert.equal(b.status, 200, JSON.stringify(b.body));
+      assert.equal(await claimNext(h), null);
+      // A ends and closes; D still owns src/b.ts, so B, which owns all of src/, must keep waiting.
+      endTask(h, a);
+      assert.equal((await h.app("POST", `/v1/chats/${h.store.task(a)!.chatId}/close`)).status, 200);
+      assert.equal(await claimNext(h), null, "B would start beside D on the view it had when queued");
+      endTask(h, d);
+      assert.equal((await h.app("POST", `/v1/chats/${h.store.task(d)!.chatId}/close`)).status, 200);
+      assert.equal((await claimNext(h))?.id, b.body.taskId, "now it starts");
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("retry_task doesn't skip the overlap check", async () => {
+    const h = await workersHub("retry-owns");
+    try {
+      const a = (await startWorker(h, "alpha", ["src/"])).body.taskId;
+      assert.equal((await claimNext(h))?.id, a);
+      const b = await startWorker(h, "alpha", ["src/a.ts"], { where: "main" });
+      assert.equal(b.status, 200, JSON.stringify(b.body));
+      assert.equal(await claimNext(h), null, "Main's task with meeting owns waits for the worker");
+      endTask(h, b.body.taskId);
+      const again = await h.orch("POST", `/v1/orchestrator/tasks/${b.body.taskId}/retry`, {});
+      assert.equal(again.status, 200, JSON.stringify(again.body));
+      assert.equal(await claimNext(h), null, "the retry waits as the first one did");
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 8, several workers: an owns check that errors fails closed", () => {
+  test("a path whose folder can't be read is refused, never passed", async () => {
+    if (process.getuid?.() === 0) return;
+    const h = await workersHub("owns-eacces");
+    const path = h.store.project("alpha")!.path;
+    mkdirSync(join(path, "locked", "inner"), { recursive: true });
+    chmodSync(join(path, "locked"), 0o000);
+    try {
+      const r = await startWorker(h, "alpha", ["locked/inner/x.ts"]);
+      assert.equal(r.status, 400, JSON.stringify(r.body));
+    } finally {
+      chmodSync(join(path, "locked"), 0o700);
+      await h.stop();
+    }
+  });
+
+  test("an owned path that can't be read back (an old or broken row) meets everything", async () => {
+    const { ownsMeet } = await ownsModule();
+    for (const broken of ["../x", "", "/abs", 5, null, { x: 1 }]) assert.equal(ownsMeet(broken, "src/a.ts"), true, JSON.stringify(broken));
+    const h = await workersHub("owns-broken");
+    try {
+      const a = (await startWorker(h, "alpha", ["docs/"])).body.taskId;
+      assert.equal((await claimNext(h))?.id, a);
+      h.store.db.prepare("UPDATE chats SET owns = ? WHERE id = ?").run(JSON.stringify([{ x: 1 }]), h.store.task(a)!.chatId);
+      const b = await startWorker(h, "alpha", ["src/a.ts"]);
+      assert.equal(b.status, 200, JSON.stringify(b.body));
+      assert.equal(await claimNext(h), null, "a chat whose owns can't be read is taken to own everything");
+    } finally {
+      await h.stop();
+    }
   });
 });
 
