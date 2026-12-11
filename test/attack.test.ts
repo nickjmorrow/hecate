@@ -403,7 +403,12 @@ describe("class 8, several workers: a claim error is never taken for 'the hub is
   });
 
   test("a refused connection, an auth error and a server error are three different problems", async () => {
-    const refused = await fetch("http://127.0.0.1:1/").catch((e: unknown) => e);
+    // A port nothing listens on (one just let go; fetch refuses low ports like 1 by itself, which is not a refusal).
+    const gone = createServer();
+    await new Promise<void>((r) => gone.listen(0, "127.0.0.1", r));
+    const port = (gone.address() as { port: number }).port;
+    await new Promise((r) => gone.close(r));
+    const refused = await fetch(`http://127.0.0.1:${port}/`).catch((e: unknown) => e);
     assert.equal(runner.hubProblem(refused).kind, "down");
     assert.equal(runner.hubProblem(new Error("hub POST /v1/tasks/claim: 401 unauthorised")).kind, "auth");
     assert.equal(runner.hubProblem(new Error("hub POST /v1/tasks/claim: 403 forbidden")).kind, "auth");
