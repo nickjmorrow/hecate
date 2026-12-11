@@ -7,7 +7,7 @@ import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { DEFAULTS, EFFORT_DEFAULTS, expand, home, loadConfig, orchestratorToken, runnerToken, scopedOrchestratorToken, type Config, type EffortConfig } from "../hub/config.ts";
 import type { MemorySettings } from "./memory.ts";
-import { startFakeModel } from "../stub/fake-model.ts";
+import { REAL_PACE, paceFromEnv, startFakeModel } from "../stub/fake-model.ts";
 import { HubClient } from "./hub-client.ts";
 import { runTask, type RunnerSettings } from "./session.ts";
 import { orchestratorHome, orchestratorTick, runProjectTurns } from "./orchestrator.ts";
@@ -425,7 +425,8 @@ if (import.meta.main) {
   if (stub) {
     // HECATE_STUB_PLAN=limited: a stand-in plan token too, which the stand-in model answers with the plan's limit.
     const plan = process.env.HECATE_STUB_PLAN;
-    const fake = await startFakeModel(0, { planLimited: plan === "limited" });
+    // Paced like a real model (STUB_TTFT_MS, STUB_TOK_PER_S change it), so live replies stream as they would.
+    const fake = await startFakeModel(0, { planLimited: plan === "limited", pace: paceFromEnv(process.env, REAL_PACE) });
     console.log(`stand-in model on ${fake.url}${plan ? ` (plan: ${plan})` : ""}`);
     env = sessionEnv({ apiKey: "stub-no-key", baseUrl: fake.url, configDir });
     planTokenFile = plan ? join(home(), "stub-plan-token") : null;

@@ -12,6 +12,7 @@ import { createSdkMcpServer, query, tool, type SDKMessage } from "@anthropic-ai/
 import { z } from "zod";
 import { PLAN_STEPS, PLAN_TOOL_LINE, planSteps } from "./plan-tool.ts";
 import type { HubClient } from "./hub-client.ts";
+import { LiveSender, intake } from "./live.ts";
 import { planLimitIn, type Billing, type Credential, type PlanLimit } from "./billing.ts";
 import { contextTokens, droppedFrom, handoffNote, nextStep, recordNote, type MemorySettings } from "./memory.ts";
 import { BACKLOG_LIMIT, MAX_OPEN, MAX_QUESTIONS } from "../hub/orchestrator.ts";
@@ -478,6 +479,19 @@ async function wake(o: OrchestratorSettings, abort: AbortController, p: Awaited<
   abort.signal.addEventListener("abort", onRunnerStop);
   // Its memory: whether Claude Code compacted it mid-turn, what the summary kept, and its model calls this turn.
   const ts = turnState();
+  // Its reply as it is written. His Stop, heard in the hub's answer to its ops, ends the turn at once.
+  let liveStopped = false;
+  const hubLive = o.hub as Partial<Pick<HubClient, "live">>;
+  const live =
+    typeof hubLive.live === "function"
+      ? new LiveSender((b) => hubLive.live!.call(o.hub, b), { scope: o.project?.id ?? "" }, {
+          onStop: () => {
+            liveStopped = true;
+            turnAbort.abort();
+          },
+          log: o.log,
+        })
+      : null;
   const q = query({
     prompt: wakePrompt(p),
     options: {
@@ -498,6 +512,7 @@ async function wake(o: OrchestratorSettings, abort: AbortController, p: Awaited<
       maxBudgetUsd: cred.paidBy === "api" ? budget.remainingUsd : undefined,
       systemPrompt: orchestratorPrompt(o.limits, o.project, p.quickEdit === true, { clones: p.clones === true, perProject: p.workersPerProject ?? DEFAULTS.chatsPerProject }),
       abortController: turnAbort,
+      includePartialMessages: live !== null,
     },
   });
   let sdkSessionId = p.sdkSessionId;
@@ -513,6 +528,8 @@ async function wake(o: OrchestratorSettings, abort: AbortController, p: Awaited<
   try {
     for await (const m of q as AsyncIterable<SDKMessage>) {
       const x = m as any;
+      // A partial-message event goes to the live reply only: not billed, never stored.
+      if (!intake(x, { live })) continue;
       const limit: PlanLimit | null = cred.paidBy === "plan" && !planLimited ? planLimitIn(x) : null;
       if (limit) {
         if (!planSeen) o.billing.planLimited(limit.resetsAt);
@@ -542,6 +559,7 @@ async function wake(o: OrchestratorSettings, abort: AbortController, p: Awaited<
     failed = turnAbort.signal.aborted ? null : `Something went wrong on my side: ${e instanceof Error ? e.message.slice(0, 200) : e}`;
     o.log(`orchestrator turn failed: ${e instanceof Error ? e.stack : e}`);
   }
+  await live?.close();
   watch.end();
   abort.signal.removeEventListener("abort", onRunnerStop);
   await o.hub.orchestratorRun(false).catch(() => {});
@@ -551,7 +569,8 @@ async function wake(o: OrchestratorSettings, abort: AbortController, p: Awaited<
     .catch((e) => o.log(`orchestrator cost not recorded: ${e}`));
   // The plan ran out mid-turn: the session is kept (it remembers what it did) and the same messages wake it again at
   // once, on the API key.
-  if (planLimited && !abort.signal.aborted && !watch.stoppedByOwner() && o.billing.hasApiKey()) {
+  const stopped = watch.stoppedByOwner() || liveStopped;
+  if (planLimited && !abort.signal.aborted && !stopped && o.billing.hasApiKey()) {
     o.log("orchestrator: the Claude plan reached its limit; the turn carries on with the API key");
     await o.hub.orchestratorTurn({ messages: [], answers: [], cursor: 0, reply: "", sdkSessionId }).catch(() => {});
     return true;
@@ -561,9 +580,14 @@ async function wake(o: OrchestratorSettings, abort: AbortController, p: Awaited<
     await o.hub.orchestratorTurn({ messages: [], answers: [], cursor: 0, reply: "", sdkSessionId }).catch(() => {});
     return true;
   }
-  const text = watch.stoppedByOwner() ? "Stopped." : failed ? [reply, failed].filter(Boolean).join("\n\n") : reply || "Nothing to report.";
-  await o.hub.orchestratorTurn({ ...handled, reply: text, sdkSessionId });
-  if (!failed && !watch.stoppedByOwner() && sdkSessionId) {
+  // His Stop keeps the reply so far (what had streamed, else its last finished text), marked; with nothing written, "Stopped.".
+  const sofar = live?.lastText() ?? null;
+  const partial = (sofar?.text ?? reply).trim();
+  const text = stopped ? (partial ? `${partial}\n\n(stopped)` : "Stopped.") : failed ? [reply, failed].filter(Boolean).join("\n\n") : reply || "Nothing to report.";
+  // The stored reply takes the place of the live row it was streamed as.
+  const sid = sofar && text.startsWith(sofar.text.trim()) ? sofar.sid : null;
+  await o.hub.orchestratorTurn({ ...handled, reply: text, sdkSessionId, ...(sid ? { sid } : {}) });
+  if (!failed && !stopped && sdkSessionId) {
     await keepMemory(o, { sdkSessionId, model: usedModel ?? pick.model, context, boundary, summary: ts.summary, reply: text, inARow: p.compactions ?? 0 }, abort).catch((e) =>
       o.log(`orchestrator memory step failed: ${e instanceof Error ? e.message : e}`),
     );

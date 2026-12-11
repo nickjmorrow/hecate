@@ -1,6 +1,7 @@
 // The runner's side of the hub API. It holds the runner token, which can post events and inbox
 // items and wait for answers, but cannot answer anything.
 import type { ModelEntry } from "../shared/models.ts";
+import type { LiveBatch } from "../shared/live.ts";
 import type { Budget, EventKind, InboxItem, Option, PlanStepInput, Project, Task, TaskState, WorkerPlace } from "../shared/types.ts";
 import type { Pending } from "./orchestrator.ts";
 import type { OrchestratorRecord } from "./memory.ts";
@@ -38,6 +39,11 @@ export class HubClient {
 
   event(e: { projectId: string; taskId?: string | null; sessionId?: string | null; kind: EventKind; data?: Record<string, unknown> }) {
     return this.call("POST", "/v1/events", e);
+  }
+  /** Live reply ops (src/runner/live.ts): the status as well as the body, so a refusal is told apart from a hub that didn't answer. */
+  async live(b: LiveBatch): Promise<{ status: number; body: unknown }> {
+    const res = await fetch(this.url + "/v1/live", { method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" }, body: JSON.stringify(b) });
+    return { status: res.status, body: await res.json().catch(() => null) };
   }
   heartbeat() {
     return this.call("POST", "/v1/runner/heartbeat");
@@ -184,7 +190,8 @@ export class HubClient {
   orchestratorPending(): Promise<Pending> {
     return this.call("GET", "/v1/orchestrator/pending");
   }
-  orchestratorTurn(t: { messages: string[]; answers: string[]; cursor: number; reply: string; sdkSessionId: string | null }) {
+  /** `sid`: the live stream the reply was streamed as, so the stored row takes its place. */
+  orchestratorTurn(t: { messages: string[]; answers: string[]; cursor: number; reply: string; sdkSessionId: string | null; sid?: string | null }) {
     return this.call("POST", "/v1/orchestrator/turn", t);
   }
   /** Tells the hub a turn has started or ended; the answer to the next look says whether he asked to stop it. */

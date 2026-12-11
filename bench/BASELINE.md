@@ -157,3 +157,15 @@ Same dataset, machine and command (`bench/run`, port 8816). Before is the baseli
 Still as before: with an agent busy in another project the board does change, so the app refreshes once per event (39 in 10 s, 425 KB/s, down from 1071); each conversation read in that case is an empty `?after` (a per-project `lastSeq` on the board would drop those).
 
 New since the baseline, from the Ship gate, not the speed pass: `GET /v1/tasks/:id/ships` reads the project's `.git` settings and hooks to show the Ship warning, 14 ms at p50 (0.27 before), synchronously on the hub, every 2 s while a result page is open. Caching that read was tried and dropped: he could then confirm a list that no longer matches and get a 409. The fix left for later is reading `.git` off the hub's thread.
+
+## Time to first text (live replies)
+
+`node --import ./test/preload.ts bench/ttft-bench.ts --runs 10` (before: `--src` a checkout of a6ee2a5, same stand-in). A real hub and runner in one process on throwaway folders; the stand-in streams like a real model, 400 ms to the first token then 60 tokens a second, a 304-token reply (`STUB:long`). Timed from the hub taking the task to what a client can show; it includes the runner's claim poll (200 ms here) and the SDK's start. No real-model turn was measured: that needs his key, which lives under `~/.hecate`, off limits to this work.
+
+| From the task to | before p50 / p95 ms | after p50 / p95 ms |
+|---|---:|---:|
+| first text, old client (stored `assistant_text`) | 6029 / 6075 | 6048 / 6081 |
+| first text, live client (`?live=`) | n/a | 1097 / 1133 |
+| whole reply, live client (last frame) | n/a | 6043 / 6076 |
+
+The first text now shows about 4.9 s sooner on this reply; an old client is unchanged (within noise). The live text finishes about when the stored row lands, which then takes its place.
