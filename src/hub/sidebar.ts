@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { HttpError, type Store } from "./db.ts";
 import { expand, type Config, type Role } from "./config.ts";
 import { checkChoice } from "../shared/models.ts";
+import { chatPlan } from "./plans.ts";
 import { CHAT_ENDS, ICON_MAX, ICON_SHAPE, type AgentState, type ChatAgent, type ChatKind, type FreeChat, type ProjectChat } from "../shared/types.ts";
 
 type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any, body: any, params: Record<string, string>, url: URL) => unknown) => void;
@@ -87,6 +88,7 @@ export function agents(store: Store, projectId: string): ChatAgent[] {
       context: c.context,
       owns: c.owns,
       landNote: c.landNote,
+      plan: chatPlan(store, c.id),
     };
   });
 }

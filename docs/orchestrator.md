@@ -28,6 +28,7 @@ Each tool is a hub call. The hub checks every one; the agent cannot reach anythi
 | `retry_task` | Queues the same brief again: in the worker's clone while that is open, else a new clone; Main's in Main | that chat already has an open task |
 | `delegate` | The global orchestrator only: hands one of your messages to a project's own orchestrator (see "Several workers per project") | a project orchestrator calls it; the id isn't one of your messages in the main chat; it was handed to that project already; the project is resting and your words don't name it |
 | `ask_owner` | Puts a question in your inbox, with options and a default | |
+| `set_plan` | Its plan for the work you gave it: 1 to 20 steps, each your words and one event the hub sees (`taskVerified`, `taskLanded`, `questionAnswered`, `landingSeen`, `workerLanded`). Your rows show done/total; the hub ticks steps itself | a step's event is unknown or outside its scope (a project's orchestrator: its own project only; the main one: never a project's plan); a name with a control or invisible character; any key beyond `steps` (no version, time or `done`) |
 
 It has no tool to answer an inbox item, change a cap or a project's budget, register a project or touch git.
 Approvals stay yours: only an `app` token can answer them, as today.

@@ -160,15 +160,19 @@ extension HubStore {
         @State private var archivedOpen = false
         /// Projects whose workers he opened (or folded) against the default.
         @State private var chosen: [String: Bool] = [:]
+        /// The plan whose steps he tapped open.
+        @State private var shownPlan: PhonePlanShown?
 
         var body: some View {
             let busy = store.chat.awaitsReply || store.openTaskCount > 0
+            let orchestrator = store.board?.orchestrator
             return NavigationStack(path: $path) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         row(.orchestrator, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy,
                             name: "Orchestrator", time: store.chat.last.map { PhoneChatLine.short($0.at) },
-                            preview: PhoneChatLine.orchestratorPreview(store.chat), pinned: true)
+                            preview: PhoneChatLine.orchestratorPreview(store.chat), pinned: true,
+                            plan: orchestrator?.plan.map { PhonePlanShown(title: "Orchestrator", plan: $0, strain: orchestrator?.strain) })
                         Text("Projects").lookARole(.footnote).foregroundStyle(PhoneLook.label)
                             .padding(.horizontal, 2).padding(.top, 4)
                             .accessibilityAddTraits(.isHeader)
@@ -204,6 +208,7 @@ extension HubStore {
                     await store.loadGraph()
                 }
                 .watchesGraph()
+                .sheet(item: $shownPlan) { shown in PhonePlanSheet(shown: shown) }
                 .navigationDestination(for: PhoneChatRoute.self) { route in
                     switch route {
                     case .orchestrator: PhoneOrchestratorChat()
@@ -244,16 +249,17 @@ extension HubStore {
             return VStack(alignment: .leading, spacing: 4) {
                 row(.project(p.id), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking,
                     name: p.name, time: PhoneChatLine.time(p).map { PhoneChatLine.short($0) },
-                    preview: PhoneChatLine.preview(p, asking: asking), pinned: false, project: p)
+                    preview: PhoneChatLine.preview(p, asking: asking), pinned: false, project: p,
+                    plan: p.plan.map { PhonePlanShown(title: p.name, plan: $0, strain: p.strain) })
                 // Its other chats: one quiet count with a disclosure, open when one waits.
                 if !agents.isEmpty {
-                    PhoneWorkers(agents: agents, chosen: chosen[p.id]) { chosen[p.id] = $0 }
+                    PhoneWorkers(agents: agents, chosen: chosen[p.id], choose: { chosen[p.id] = $0 }, showPlan: { shownPlan = $0 })
                 }
             }
             .opacity(dimmed ? 0.6 : 1)
         }
 
-        private func row(_ route: PhoneChatRoute, dot: ThemeExtra, live: Bool, name: String, time: String?, preview: String, pinned: Bool, project: ProjectRow? = nil) -> some View {
+        private func row(_ route: PhoneChatRoute, dot: ThemeExtra, live: Bool, name: String, time: String?, preview: String, pinned: Bool, project: ProjectRow? = nil, plan: PhonePlanShown? = nil) -> some View {
             NavigationLink(value: route) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
@@ -263,6 +269,8 @@ extension HubStore {
                             Text(name).lookARole(.secondary, .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
                         }
                         Spacer(minLength: 8)
+                        // Its plan's done/total, only when it has one: a tap shows the steps.
+                        if let plan { PhonePlanCount(shown: plan) { shownPlan = plan } }
                         if let time { Text(time).lookARole(.fine).foregroundStyle(PhoneLook.time) }
                     }
                     Text(preview).lookAText(12.5, line: 17).foregroundStyle(PhoneLook.secondary).lineLimit(1).truncationMode(.tail)

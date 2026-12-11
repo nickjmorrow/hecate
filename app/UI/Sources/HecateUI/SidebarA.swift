@@ -37,7 +37,7 @@
 
     /// The Mac sidebar, a dense tree with status marks (Juice direction B, design/juice/gen2.html): the
     /// orchestrator, Board (with its open questions), Inbox (with its count and a hover Clear), then PROJECTS (each with its
-    /// icon, context used and status, its other chats indented under it as agents), the Archived fold, CHATS (with a small
+    /// icon, its plan's done/total and status, its other chats indented under it as agents), the Archived fold, CHATS (with a small
     /// + for a one-off chat), and the foot:
     /// Schedules, Work and How it works, and the month's usage.
     struct SidebarA: View {
@@ -101,6 +101,9 @@
                 // The design's broadcast mark, in its purple.
                 Image(systemName: "wifi").font(LookA.icon(11)).foregroundStyle(StatusLook.color(.checking)).frame(width: 16)
             } meta: {
+                // How far its plan for his work has got ("3/8"), only when it has one.
+                StrainMarkA(strain: store.board?.orchestrator?.strain)
+                PlanCountA(plan: store.board?.orchestrator?.plan, title: "Orchestrator", strain: store.board?.orchestrator?.strain)
                 if thinking || open { DotA(color: LookA.working, live: true).frame(width: 6, height: 6).accessibilityLabel("working") }
             }
         }

@@ -66,6 +66,17 @@ export const PROBLEM_KINDS = ["environment", "tool", "permissions", "brief", "ot
 export type ProblemKind = (typeof PROBLEM_KINDS)[number];
 /** Problems one task's agents may report in all; the hub refuses the rest. */
 export const MAX_PROBLEMS_PER_TASK = 5;
+
+/** A progress plan's events (src/hub/plans.ts): what marks a step done, each one the hub records itself. */
+export const PLAN_DONE_KINDS = ["taskVerified", "taskLanded", "questionAnswered", "landingSeen", "workerLanded"] as const;
+export type PlanDoneKind = (typeof PLAN_DONE_KINDS)[number];
+/** The most steps a plan may have. */
+export const PLAN_MAX_STEPS = 20;
+/** A step as set_plan sends it: a name he'd recognise and exactly one event, `{ taskVerified: "<task id>" }`. */
+export interface PlanStepInput {
+  name: string;
+  doneWhen: Partial<Record<PlanDoneKind, string>>;
+}
 /** The longest a reported problem's text may be (longer is cut). */
 export const PROBLEM_TEXT_MAX = 600;
 
@@ -391,6 +402,19 @@ export interface ChatAgent {
   owns: string[];
   /** Why it waits or what it is doing about its landing ("Waiting for B · both change a.ts", "Merging with A: both changed a.ts"), else null. */
   landNote: string | null;
+  /** Its worker's plan for its newest planned turn (done/total and the steps), or null: the row then shows no number. */
+  plan?: PlanProgress | null;
+}
+
+/** A plan as the apps show it (src/hub/plans.ts): done/total, the steps with ticks, and when it last changed. */
+export interface PlanProgress {
+  version: number;
+  done: number;
+  total: number;
+  steps: { name: string; done: boolean }[];
+  at: string;
+  /** When a re-plan made this version; null for a first plan. */
+  changedAt: string | null;
 }
 
 /**

@@ -24,6 +24,7 @@ import { AUTO, checkChoice } from "../shared/models.ts";
 import { joinReasons } from "../shared/sentences.ts";
 import { CHAT_ENDS, TASK_ENDS, type Budget, type BriefSpec, type Option, type Task, type WorkerPlace } from "../shared/types.ts";
 import { ownsRefusedOnDisk } from "../shared/owns.ts";
+import { onlyKeys, setPlan } from "./plans.ts";
 
 /** Tasks it started that may be open at once. */
 export const MAX_OPEN = 8;
@@ -767,6 +768,20 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     step(`Started ${nameOf(task.projectId)}'s task again`, `${task.brief.split("\n")[0]}${waiting ? `\n${waiting}` : ""}`, scope);
     return { taskId: again.id, chatId: again.chatId, waitingFor: waiting };
   }, ofTask);
+  /**
+   * Its plan (set_plan): the main orchestrator writes the global plan, a project's orchestrator its own project's (its
+   * token names it, and the dispatcher refuses any other). Steps only: the hub numbers the version and marks steps done.
+   */
+  route("POST", "/v1/orchestrator/plan", ["orchestrator"], (_r, b, _p, _u, _role, token) => {
+    const scope = token ?? "";
+    if (typeof b !== "object" || b === null || Array.isArray(b)) fail(400, "the body is {steps}");
+    onlyKeys(b, ["steps", "projectId"], "set_plan");
+    if (!scope && b.projectId !== undefined) fail(403, "the main orchestrator writes its own plan only: a project's plan is its own orchestrator's");
+    if (scope && b.projectId !== scope) fail(404, "not found");
+    const view = setPlan(store, scope ? { kind: "project", projectId: scope } : { kind: "global" }, b.steps, scope ? `orchestrator:${scope}` : "orchestrator");
+    step(view.version === 1 ? "Set its plan" : "Changed its plan", `${view.done} of ${view.total} done: ${(b.steps as { name: string }[]).map((s) => s.name).join(" · ")}`, scope);
+    return view;
+  }, { scopeOf: (_p, b) => (typeof b?.projectId === "string" ? b.projectId : null) });
   route("POST", "/v1/orchestrator/ask", ["orchestrator"], (_r, b, _p, _u, _role, token) => {
     const scope = token ?? "";
     if (!known(String(b.projectId))) fail(404, "no such project");

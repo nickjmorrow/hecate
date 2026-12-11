@@ -8,6 +8,7 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { contextTokens, RECORD_MARK } from "./memory.ts";
 import { z } from "zod";
+import { PLAN_STEPS, PLAN_TOOL_LINE, planSteps } from "./plan-tool.ts";
 import { dueWarnings, limitsBrief, statusLine, VERIFIER_MAX_TURNS, WORKER_MAX_TURNS, type Cap, type Limits } from "./limits.ts";
 
 /** Turns the light verifier of a quick edit gets (the full one gets VERIFIER_MAX_TURNS). */
@@ -57,6 +58,8 @@ const STOPPED = "This task was stopped (by the owner, or at its time limit). Do 
 /** The report tool's server and tool name, as a session sees them. */
 export const REPORT_SERVER = "hecate";
 export const REPORT_TOOL = `mcp__${REPORT_SERVER}__report_problem`;
+/** A worker's set_plan, on the same in-process server. */
+export const PLAN_TOOL = `mcp__${REPORT_SERVER}__set_plan`;
 const PARKED =
   "Hecate has put this to the owner. This session ends now and resumes with the answer: end your turn now, without calling any more tools.";
 /** What a session that the plan's limit cut short is told when it carries on, on the API key. */
@@ -275,12 +278,29 @@ export function sessionScope(role: "worker" | "verifier", x: { settingSources: S
  * hub POST for this task and session (the hub caps how many a task files). It changes nothing the agent could not
  * already: it can't write a file, answer anything or reach any other route.
  */
-export function reportServer(hub: Pick<HubClient, "reportProblem">, taskId: string, sessionId: string) {
+export function reportServer(hub: Pick<HubClient, "reportProblem"> & Partial<Pick<HubClient, "setTaskPlan">>, taskId: string, sessionId: string, plan = false) {
+  // A worker's plan, for its own task: the task and session are this server's, never the agent's to name.
+  const setPlan = tool(
+    "set_plan",
+    `Optional: a plan for this task when it has parts the owner would recognise, so his screen shows how far you are. ${PLAN_TOOL_LINE} Only your own task's events count: this task verified (taskVerified: ${taskId}), its work landed (taskLanded: ${taskId}).`,
+    { steps: PLAN_STEPS },
+    async (a) => {
+      try {
+        if (!hub.setTaskPlan) throw new Error("plans are not available");
+        const r = await hub.setTaskPlan(taskId, { sessionId, steps: planSteps(a.steps) });
+        return { content: [{ type: "text" as const, text: `Plan kept (version ${r.version}): ${r.done} of ${r.total} done.` }] };
+      } catch (e) {
+        const why = String(e instanceof Error ? e.message : e).replace(/^hub \S+ \S+: \d+ /, "");
+        return { content: [{ type: "text" as const, text: `Plan not kept: ${why}` }], isError: true };
+      }
+    },
+  );
   return createSdkMcpServer({
     name: REPORT_SERVER,
     version: "1.0.0",
     alwaysLoad: true,
     tools: [
+      ...(plan ? [setPlan] : []),
       tool(
         "report_problem",
         `Tell the owner about a problem outside the work itself (the environment, a tool, a permission, the brief). It is shown to him as information, not a question: nothing waits for his answer, so carry on or stop as you judge best. At most ${MAX_PROBLEMS_PER_TASK} per task.`,
@@ -638,6 +658,8 @@ async function runSession(
     const toolInput = (i.tool_input ?? {}) as Record<string, unknown>;
     // Hecate's own report tool: it runs here in the runner and reaches only the hub's problem route for this task.
     if (i.tool_name === REPORT_TOOL && reporting) return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "Hecate's report tool." } };
+    // A worker's set_plan: it runs here too, and reaches only the hub's plan route for this task and session.
+    if (i.tool_name === PLAN_TOOL && reporting && role === "worker") return { hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "allow" as const, permissionDecisionReason: "Hecate's plan tool." } };
 
     if (i.tool_name === "AskUserQuestion") {
       if (role !== "worker" || i.agent_id) return deny("Only the main session may ask the owner a question.");
@@ -772,7 +794,7 @@ async function runSession(
   // A worker's call is allowed by the PreToolUse hook (a bare allow rule would hide canUseTool); the reviewer, which has
   // no canUseTool, gets it as an allow rule.
   const scoped = reporting
-    ? { ...scope, mcpServers: { ...(scope.mcpServers ?? {}), [REPORT_SERVER]: reportServer(hub, task.id, hubSessionId) }, allowedTools: role === "verifier" ? [...scope.allowedTools, REPORT_TOOL] : scope.allowedTools }
+    ? { ...scope, mcpServers: { ...(scope.mcpServers ?? {}), [REPORT_SERVER]: reportServer(hub, task.id, hubSessionId, role === "worker") }, allowedTools: role === "verifier" ? [...scope.allowedTools, REPORT_TOOL] : scope.allowedTools }
     : scope;
   // His skills' extra files (and imports) are read in place from the copy: those folders only, read-only.
   const setupDir = ownerSetup ? (cred.env.CLAUDE_CONFIG_DIR ?? join(s.hecateHome, "claude")) : null;

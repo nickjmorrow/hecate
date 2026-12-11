@@ -75,6 +75,54 @@ public struct ChatContext: Codable, Equatable, Sendable {
     }
 }
 
+/// How far an orchestrator or a worker has got with the work it took on (src/hub/plans.ts): the steps it set with
+/// set_plan, each ticked by the hub when it saw that step's event. Nobody types a tick: the hub reads them from its records.
+public struct PlanProgress: Codable, Equatable, Sendable {
+    public struct Step: Codable, Equatable, Sendable {
+        public var name: String
+        public var done: Bool
+
+        public init(name: String, done: Bool) {
+            self.name = name
+            self.done = done
+        }
+    }
+
+    public var version: Int
+    public var done: Int
+    public var total: Int
+    public var steps: [Step]
+    public var at: Date
+    /// When a re-plan made this version; nil for a first plan.
+    public var changedAt: Date?
+
+    public init(version: Int = 1, steps: [Step], at: Date = .now, changedAt: Date? = nil) {
+        self.version = version
+        self.steps = steps
+        done = steps.filter(\.done).count
+        total = steps.count
+        self.at = at
+        self.changedAt = changedAt
+    }
+
+    /// "3/8": the row's number.
+    public var short: String { "\(done)/\(total)" }
+    /// "3 of 8": the hover list's and the tap view's heading.
+    public var long: String { "\(done) of \(total)" }
+    /// Every step done.
+    public var finished: Bool { total > 0 && done >= total }
+    /// "3 of 8 steps done", for VoiceOver.
+    public var spoken: String { "\(done) of \(total) step\(total == 1 ? "" : "s") done" }
+
+    /// "Plan changed 10:42" (or with the day when it wasn't today); nil for a first plan.
+    public func changedLine(now: Date = .now, calendar: Calendar = .current) -> String? {
+        guard let changedAt else { return nil }
+        let time = changedAt.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(changedAt, inSameDayAs: now) { return "Plan changed \(time)" }
+        return "Plan changed \(changedAt.formatted(.dateTime.month(.abbreviated).day())), \(time)"
+    }
+}
+
 /// What one chat (an agent) is doing now: working (a turn is queued or running), waiting on him, or done.
 public enum AgentState: String, Codable, Sendable, CaseIterable {
     case working, waiting, done
@@ -113,6 +161,8 @@ public struct ChatAgent: Codable, Equatable, Identifiable, Sendable {
     /// Why it waits or what it is doing about its landing, in words: "Waiting for B · both change a.ts", "Merging with A: both
     /// changed a.ts" (missing from an older hub, and nil when nothing holds it).
     public var landNote: String?
+    /// Its worker's plan (missing from an older hub, nil when it set none): the row shows done/total only then.
+    public var plan: PlanProgress?
 
     public var id: String { chatId }
 }
