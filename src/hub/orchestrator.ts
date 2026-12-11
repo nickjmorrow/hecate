@@ -348,6 +348,8 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       model,
       handoff,
       compactions: Number(get("compactions", scope) ?? 0),
+      // The quick-edit switch, read by the hub: the runner offers quick_edit to the model only while this is true.
+      quickEdit: config.quickEdit === true,
     };
   });
   /**
@@ -565,10 +567,11 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
    * the files the diff touched (POST /v1/tasks/:id/quick-path), never from this request.
    */
   route("POST", "/v1/orchestrator/quick", ["orchestrator"], (_r, b, _p, _u, _role, token) => {
+    if (config.quickEdit !== true) fail(403, "quick edit is switched off: start a task with a full brief");
     const scope = token ?? "";
     const projectId = typeof b.projectId === "string" && b.projectId ? b.projectId : fail(400, "projectId is required");
     const project = known(projectId) ?? fail(404, "no such project");
-    const change = typeof b.change === "string" && b.change.trim() ? b.change.trim() : fail(400, "change is required: what to change, in a sentence or two");
+    const change =typeof b.change === "string" && b.change.trim() ? b.change.trim() : fail(400, "change is required: what to change, in a sentence or two");
     if (change.length > 2000) fail(400, "change is longer than 2000 characters");
     const files: string[] = Array.isArray(b.files) && b.files.length >= 1 && b.files.length <= QUICK_MAX_FILES && b.files.every((f: unknown) => typeof f === "string")
       ? [...new Set<string>(b.files.map((f: string) => f.trim()))]
@@ -704,7 +707,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const lines = Number.isInteger(b.changedLines) && b.changedLines >= 0 ? (b.changedLines as number) : null;
     // Unknown (missing or not a list of paths) is the full verifier, never the light one.
     const unseen = Array.isArray(b.unseen) && b.unseen.every((f: unknown) => typeof f === "string") ? (b.unseen as string[]) : null;
-    const answer = quickCheckFor(store, task, files, lines, unseen);
+    const answer = quickCheckFor(store, task, files, lines, unseen, config.quickEdit === true);
     store.phase(task.id, answer.light ? "quick_light" : "quick_full");
     return answer;
   });

@@ -24,6 +24,10 @@ Read this before writing or changing any check that decides what an agent may do
 | 7 | Secrets by name, then by content | Only file names are checked, so a secret in an ordinary file goes out; or only content, so a key file is copied. | `test/ship-hardening.test.ts`/`test/hardening.test.ts` "secrets are found by content", "secret-looking names are never copied" |
 | 8 | Fail-open on a check error | The check errors, times out or can't read, and the code carries on as if it passed; or the check can be fooled into reading "no change" (same size, time put back, hidden from git status). | `test/attack.test.ts` (class 8: a same-size rewrite with its time put back, assume-unchanged, skip-worktree, a claim that errors); `test/ship-hardening.test.ts` "a warning that can't be made fails closed" |
 
+## The quick-edit switch
+
+`quickEdit` in the hub config is off by default: while it is off, no orchestrator is offered `quick_edit`, the hub refuses the request, `POST /v1/tasks/:id/quick-path` answers "not eligible" and every task gets the full verifier (tests: `test/project-orchestrator.test.ts` "the quick-edit switch is off by default").
+
 ## How to add an attack
 
 Add the exploit to `test/attack.test.ts` first, in its class's `describe`, and watch it fail. Commit it red. Then fix, and commit it green. The registry at the end of that file fails if a test named here is renamed or removed.

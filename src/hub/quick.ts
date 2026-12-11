@@ -97,7 +97,9 @@ export function protectedFiles(store: Store, projectId: string, files: string[],
  * was given (exactly those literal paths), in at most QUICK_MAX_DIFF_LINES lines, and none of them protected. Anything
  * else is judged by the full verifier, as any task is. Pure apart from reading the project's recipe.
  */
-export function quickCheckFor(store: Store, task: Task, files: string[], changedLines: number | null, unseen: string[] | null): { light: boolean; reason: string } {
+export function quickCheckFor(store: Store, task: Task, files: string[], changedLines: number | null, unseen: string[] | null, enabled: boolean): { light: boolean; reason: string } {
+  // The hub's quickEdit switch: off, nothing is ever eligible, whatever the task says it is.
+  if (enabled !== true) return { light: false, reason: "quick edit is switched off" };
   try {
     return quickCheck(store, task, files, changedLines, unseen);
   } catch (e) {

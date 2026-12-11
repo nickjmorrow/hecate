@@ -119,6 +119,7 @@ Hub data lives in `~/.hecate/` (database, token hashes). Settings go in `~/.heca
 | `projectsDir` | Folder whose subfolders are listed as projects, with their Claude Code sessions | `~/Projects` |
 | `orchestratorModel` | The orchestrator's model until you pick one in the app: `auto` or a model ID | `auto` |
 | `orchestratorTurnCapUsd` | Most one request to the orchestrator may spend | `0.5` |
+| `quickEdit` | The quick-edit switch, off by default: off, no orchestrator is offered `quick_edit`, the hub refuses the request and the light verifier cannot be reached (every task gets the full verifier); on, the quick path is as described above | `false` |
 | `ownerSetup` | Workers and the reviewer load your Claude Code `CLAUDE.md`, rules and skills, readable by every worker (`PUT /v1/setup` overrides it) | `false` |
 | `worker.configAllow` | Folder names under `~/.config` that workers, checks and git may read besides git's settings (everything else there is closed; credential-named entries are refused) | `[]` |
 | `push.enabled` | Phone push: send an alert to the iPhone when a question or approval opens (see below) | `false` |

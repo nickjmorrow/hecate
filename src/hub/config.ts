@@ -100,6 +100,11 @@ export interface Config {
   agentCommitIdentity: { name: string; email: string } | null;
   /** Workers and the reviewer load his Claude Code CLAUDE.md, rules and skills (copied into their own config folder). The app can override it. */
   ownerSetup: boolean;
+  /**
+   * The quick-edit switch (off by default). Off: the orchestrators are not offered quick_edit, the hub refuses the request, the
+   * quick-path route always answers "not eligible", and any task flagged quick gets the full verifier. On: the quick path as documented.
+   */
+  quickEdit: boolean;
   /** Phone push (off by default): see README. */
   push: PushConfig;
   /** What workers get beyond the default. */
@@ -187,6 +192,7 @@ export const DEFAULTS: Config = {
   agentCommitIdentity: null,
   // Off until he turns it on: what is copied is readable by every worker.
   ownerSetup: false,
+  quickEdit: false,
   push: PUSH_DEFAULTS,
   worker: WORKER_DEFAULTS,
   effort: EFFORT_DEFAULTS,
@@ -287,6 +293,7 @@ export function loadConfig(): Config {
     throw new Error(`${file}: agentCommitIdentity must be null or { "name": "…", "email": "…@…" }`);
   }
   if (typeof config.ownerSetup !== "boolean") throw new Error(`${file}: ownerSetup must be true or false`);
+  if (typeof config.quickEdit !== "boolean") throw new Error(`${file}: quickEdit must be true or false`);
   // By real path: a link can't bring the clones folder (whose subfolders the runner removes, and which workers write)
   // into his home folder's top, a private folder, a project or Hecate's home. Neither may hold the other.
   const clones = typeof config.clonesDir === "string" && expand(config.clonesDir).startsWith("/") ? realThrough(expand(config.clonesDir)) : "";
