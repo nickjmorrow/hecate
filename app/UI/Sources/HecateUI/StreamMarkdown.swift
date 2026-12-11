@@ -188,6 +188,25 @@ public enum StreamMarkdown {
 
     // MARK: Parse
 
+    /// A paragraph's lines as CommonMark joins them: a single newline is a soft break (a space); a line ending in two
+    /// spaces or a backslash is a hard break (a newline). List items keep their own lines as they are.
+    static func joinLines(_ lines: [Substring]) -> String {
+        var out = ""
+        for (i, line) in lines.enumerated() {
+            var text = String(line)
+            guard i < lines.count - 1 else { out += text; break }
+            if text.hasSuffix("\\") {
+                text.removeLast()
+                out += text + "\n"
+            } else {
+                let hard = text.hasSuffix("  ")
+                while text.hasSuffix(" ") { text.removeLast() }
+                out += text + (hard ? "\n" : " ")
+            }
+        }
+        return out
+    }
+
     /// The blocks of one piece (no blank line in it outside a fence). A fence left open at its end is a code block.
     static func parse(_ piece: Substring) -> [MarkdownBlock] {
         var out: [MarkdownBlock] = []
@@ -198,7 +217,7 @@ public enum StreamMarkdown {
         var fence: (marker: String, language: String?, indent: Int, lines: [Substring])?
 
         func flush() {
-            if !para.isEmpty { out.append(.paragraph(closeInline(para.joined(separator: "\n")))) }
+            if !para.isEmpty { out.append(.paragraph(closeInline(joinLines(para)))) }
             if !items.isEmpty { out.append(.list(items)) }
             if !rows.isEmpty { out.append(table(rows) ?? .paragraph(closeInline(rows.joined(separator: "\n")))) }
             if !quote.isEmpty { out.append(.quote(closeInline(quote.joined(separator: "\n")))) }

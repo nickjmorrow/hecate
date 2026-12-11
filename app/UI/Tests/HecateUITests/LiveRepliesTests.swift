@@ -218,6 +218,13 @@ private func message(_ id: String, _ from: String, _ text: String) -> ChatMessag
     #expect(store.liveRows(.chat("c1")).map(\.kind) == [.text])
 }
 
+@MainActor @Test func aDroppedStreamConnectsAgainAtOnceThenBacksOff() {
+    #expect(HubStore.reconnectWait(failures: 1, cap: .seconds(3)) == .zero, "a stream that was up connects again at once")
+    #expect(HubStore.reconnectWait(failures: 2, cap: .seconds(3)) == .milliseconds(250))
+    #expect(HubStore.reconnectWait(failures: 3, cap: .seconds(3)) == .seconds(3))
+    #expect(HubStore.reconnectWait(failures: 2, cap: .milliseconds(20)) == .milliseconds(20), "never past the cap")
+}
+
 // MARK: Following the end
 
 @Test func theViewFollowsTheEndOnlyWhileHeIsAtIt() {
@@ -225,14 +232,22 @@ private func message(_ id: String, _ from: String, _ text: String) -> ChatMessag
     let atEnd = Geo(contentHeight: 1000, visibleBottom: 1000, offset: 400)
     let grown = Geo(contentHeight: 1080, visibleBottom: 1000, offset: 400)
     #expect(ScrollFollow.atBottom(atEnd))
-    #expect(ScrollFollow.next(was: true, old: atEnd, new: grown), "text coming in doesn't move him off the end")
-    #expect(ScrollFollow.follows(was: true, old: atEnd, new: grown))
-    // He scrolled up: new text leaves him where he is.
+    #expect(ScrollFollow.next(was: true, old: atEnd, new: grown, scrolling: false), "text coming in doesn't move him off the end")
+    #expect(ScrollFollow.follows(following: true, scrolling: false, new: grown))
+    // A lazy list re-measured rows above: offset and height both moved, far from the end. Not his scroll.
+    let remeasured = Geo(contentHeight: 2337, visibleBottom: 1000, offset: 400)
+    #expect(ScrollFollow.next(was: true, old: grown, new: remeasured, scrolling: false))
+    #expect(ScrollFollow.next(was: true, old: grown, new: Geo(contentHeight: 1400, visibleBottom: 870, offset: 270), scrolling: false))
+    // He scrolled up (a drag, or a wheel notch with nothing else changing): new text leaves him where he is.
     let up = Geo(contentHeight: 1000, visibleBottom: 700, offset: 100)
-    #expect(!ScrollFollow.next(was: true, old: atEnd, new: up))
+    #expect(!ScrollFollow.next(was: true, old: atEnd, new: up, scrolling: true))
+    #expect(!ScrollFollow.next(was: true, old: atEnd, new: up, scrolling: false), "a wheel notch")
     let upGrown = Geo(contentHeight: 1080, visibleBottom: 700, offset: 100)
-    #expect(!ScrollFollow.next(was: false, old: up, new: upGrown))
-    #expect(!ScrollFollow.follows(was: false, old: up, new: upGrown))
+    #expect(!ScrollFollow.next(was: false, old: up, new: upGrown, scrolling: false))
+    #expect(!ScrollFollow.follows(following: false, scrolling: false, new: upGrown))
+    #expect(!ScrollFollow.follows(following: true, scrolling: true, new: upGrown), "never pulled away under his finger")
+    // He scrolled back down to the end: following again.
+    #expect(ScrollFollow.next(was: false, old: up, new: atEnd, scrolling: true))
     // Within the slack of the end still counts as the end.
     #expect(ScrollFollow.atBottom(Geo(contentHeight: 1000, visibleBottom: 980, offset: 380)))
 }

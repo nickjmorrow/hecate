@@ -139,6 +139,14 @@ See the [test report](https://example.com/kiln/report) for the run.
     #expect(cache.blocks("Other reply.") == [.paragraph("Other reply.")])
 }
 
+@Test func aSingleNewlineInAParagraphIsASpaceAndAHardBreakStays() {
+    #expect(StreamMarkdown.blocks("The parser is green\nand the lexer too.") == [.paragraph("The parser is green and the lexer too.")])
+    #expect(StreamMarkdown.blocks("Line one  \nline two\\\nline three") == [.paragraph("Line one\nline two\nline three")])
+    // A list item's own lines are left as they are.
+    guard case let .list(items) = StreamMarkdown.blocks("1. First\n2. Second").first else { Issue.record("a list"); return }
+    #expect(items.map(\.text) == ["First", "Second"])
+}
+
 @Test func aStoppedReplyEndsWithItsMark() {
     let blocks = StreamMarkdown.blocks("Half of the plan: **Kiln** fir\n\n(stopped)")
     #expect(blocks == [.paragraph("Half of the plan: **Kiln** fir"), .paragraph("(stopped)")])

@@ -143,7 +143,8 @@ struct TranscriptLine: Identifiable {
 }
 
 /// Whether he is at the bottom of a conversation, and whether new text should take the view down with it: only while
-/// he is there. Text coming in doesn't move him off the bottom; his own scrolling does.
+/// he is there. Only his own scrolling takes him off the end: a lazy list re-measuring its rows moves the offset and
+/// the content's height without him, and that never counts.
 enum ScrollFollow {
     struct Geometry: Equatable {
         /// The content's height with its bottom inset (the box riding over it).
@@ -158,16 +159,32 @@ enum ScrollFollow {
 
     static func atBottom(_ g: Geometry) -> Bool { g.contentHeight - g.visibleBottom <= slack }
 
-    /// At the bottom after a change: if only the content or the view's size changed (he didn't scroll), he stays where he was.
-    static func next(was: Bool, old: Geometry, new: Geometry) -> Bool {
-        if new.offset == old.offset, new.contentHeight != old.contentHeight || new.visibleBottom != old.visibleBottom { return was }
-        return atBottom(new)
+    /// At the bottom after a change. While his finger or the trackpad is on it (`scrolling`, or its momentum), where
+    /// it is decides. Otherwise the view only moved by itself (text came, a lazy list re-measured, the window
+    /// changed), which never takes him off the end; the one exception is a plain upward step with the content's height
+    /// unchanged, a mouse wheel's notch that reports no scroll phase.
+    static func next(was: Bool, old: Geometry, new: Geometry, scrolling: Bool) -> Bool {
+        if scrolling || atBottom(new) { return atBottom(new) }
+        guard was else { return false }
+        let wheelUp = new.contentHeight == old.contentHeight && new.offset < old.offset - 1
+        return !wheelUp
     }
 
-    /// Whether to scroll to the end: he was at it, and the content grew past the view.
-    static func follows(was: Bool, old: Geometry, new: Geometry) -> Bool {
-        was && new.contentHeight > old.contentHeight && !atBottom(new)
+    /// Whether to take the view to the end: he is following it, isn't scrolling himself, and the end is below the view
+    /// at all (the slack only decides whether he is at the end; while he is, the end is pinned exactly).
+    static func follows(following: Bool, scrolling: Bool, new: Geometry) -> Bool {
+        following && !scrolling && new.contentHeight - new.visibleBottom > 0.5
     }
+}
+
+/// What `FollowBottom` keeps between geometry changes. A class, so a change redraws nothing (a state per change made
+/// SwiftUI warn of several updates in one frame).
+@MainActor final class ScrollFollower {
+    var following = true
+    var scrolling = false
+    var last: ScrollFollow.Geometry?
+    /// A move to the end is queued for the next turn of the run loop: at most one a frame.
+    var queued = false
 }
 
 /// Follows a conversation's end as it grows, only while he is at the end (Mac and iPhone). `force` changing (his own
@@ -176,21 +193,52 @@ struct FollowBottom<Key: Equatable>: ViewModifier {
     let proxy: ScrollViewProxy
     let anchor: String
     let force: Key
-    @State private var atBottom = true
+    @State private var follower = ScrollFollower()
+    @State private var position = ScrollPosition(edge: .bottom)
 
     func body(content: Content) -> some View {
         content
+            .scrollPosition($position)
+            .onScrollPhaseChange { _, phase in
+                let f = follower
+                f.scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+                // Where his scroll came to rest decides whether he follows from now on.
+                if !f.scrolling, let g = f.last { f.following = ScrollFollow.atBottom(g) }
+            }
             .onScrollGeometryChange(for: ScrollFollow.Geometry.self) { g in
-                ScrollFollow.Geometry(contentHeight: g.contentSize.height + g.contentInsets.bottom, visibleBottom: g.visibleRect.maxY, offset: g.contentOffset.y)
+                // Whole points: a change of a fraction of a point (a layout settling) is not a change worth an update.
+                ScrollFollow.Geometry(contentHeight: (g.contentSize.height + g.contentInsets.bottom).rounded(), visibleBottom: g.visibleRect.maxY.rounded(),
+                                      offset: g.contentOffset.y.rounded())
             } action: { old, new in
-                let follow = ScrollFollow.follows(was: atBottom, old: old, new: new)
-                atBottom = ScrollFollow.next(was: atBottom, old: old, new: new)
-                if follow { proxy.scrollTo(anchor, anchor: .bottom) }
+                let f = follower
+                f.last = new
+                f.following = ScrollFollow.next(was: f.following, old: old, new: new, scrolling: f.scrolling)
+                if ScrollFollow.follows(following: f.following, scrolling: f.scrolling, new: new) { toEnd() }
             }
             .onChange(of: force) {
-                atBottom = true
-                proxy.scrollTo(anchor, anchor: .bottom)
+                follower.following = true
+                toEnd()
             }
+    }
+
+    /// The end's bottom pinned to the view's bottom, once a turn of the run loop (a frame) however many changes came
+    /// in it. On the run loop itself rather than a task: it runs before the frame is drawn.
+    private func toEnd() {
+        let f = follower
+        guard !f.queued else { return }
+        f.queued = true
+        let position = $position
+        RunLoop.main.perform(inModes: [.common]) {
+            MainActor.assumeIsolated {
+                f.queued = false
+                guard f.following, !f.scrolling else { return }
+                // The content's bottom edge, not a row's id: a lazy list finds an id from estimated heights and
+                // creeps towards it; the edge is exact. No animation, so nothing is left half way.
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { position.wrappedValue.scrollTo(edge: .bottom) }
+            }
+        }
     }
 }
 

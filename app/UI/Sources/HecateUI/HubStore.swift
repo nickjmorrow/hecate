@@ -168,8 +168,24 @@ public final class HubStore {
                 // No stream to say when something changes: read now, and again after each wait while it is down.
                 if case .failure = result { await refresh() }
                 setLive(false)
-                try? await Task.sleep(for: reconnectDelay)
+                // A stream that was up and dropped connects again at once (a reply being written carries on from its
+                // snapshot); one that keeps failing waits longer each time, up to `reconnectDelay`.
+                failedConnects += 1
+                let wait = Self.reconnectWait(failures: failedConnects, cap: reconnectDelay)
+                if wait > .zero { try? await Task.sleep(for: wait) }
             }
+        }
+    }
+
+    /// Connections that ended since the stream last brought a line.
+    @ObservationIgnored private var failedConnects = 0
+
+    /// The wait before connecting again: none after the first drop, a quarter second after the second, then the cap.
+    static func reconnectWait(failures: Int, cap: Duration) -> Duration {
+        switch failures {
+        case ...1: .zero
+        case 2: min(.milliseconds(250), cap)
+        default: cap
         }
     }
 
@@ -198,6 +214,7 @@ public final class HubStore {
     /// op reads the conversations again, so the stored row can take the live row's place).
     func streamLine(_ line: HubClient.StreamLine) {
         setLive(true)
+        failedConnects = 0
         switch line {
         case let .notice(n): streamNotice(n)
         case let .live(frame): applyLive(frame)
