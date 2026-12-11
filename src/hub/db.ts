@@ -110,7 +110,7 @@ const PROJECT_COLUMNS: [string, string][] = [
 ];
 
 /**
- * Whether two owned paths (a folder ending in "/", a file or folder named bare, or a glob) can name the same file:
+ * Whether two owned paths (a plain file, or a folder ending in "/"; an old row may name a folder bare) can name the same file:
  * compared as his disk compares them (src/shared/owns.ts), and a path that can't be read back meets everything.
  */
 export { ownsMeet };

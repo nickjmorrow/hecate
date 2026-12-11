@@ -24,6 +24,12 @@ const PATTERN = /[*?[\]{}!]/;
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}͏ᅟᅠ឴឵᠋-᠏⠀ㅤ︀-️ﾠ]|[\u{E0100}-\u{E01EF}]/u;
 /** Any space but the plain one (tabs, no-break and wide spaces ...). */
 const ODD_SPACE = /[^\S ]/u;
+/**
+ * Characters drawn like "/" or "\": division slash, fraction slash, fullwidth solidus, big solidus, box-drawing
+ * diagonals, set minus, the reverse solidus lookalikes and a few more. A name with one reads as a path to a person and
+ * is one name to the disk (Finder shows a "/" in a name this way), so it is never taken for a folder boundary.
+ */
+const LOOK_ALIKE_SLASH = /[⁄∕∖⧵⧸⧹╱╲⟋⟍᜵﹨／＼]/u;
 
 /**
  * Why a path as written (an owned path, or one a landing touches) can't be judged, or null. Never loosened to fit: a
@@ -34,6 +40,7 @@ export function pathTextRefusal(s: string): string | null {
   if (s !== s.trim() || s.split("/").some((p) => p !== p.trim())) return "has a space at the start or end of a part";
   if (INVISIBLE.test(s)) return "has an invisible or control character";
   if (ODD_SPACE.test(s)) return "has a space that isn't a plain space";
+  if (LOOK_ALIKE_SLASH.test(s)) return "has a look-alike of a slash (write / for a folder)";
   return null;
 }
 

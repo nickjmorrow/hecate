@@ -758,6 +758,21 @@ describe("class 3, several workers, round 4: a path is never trimmed or loosened
     }
   });
 
+  test("a look-alike of a slash (division slash, fullwidth solidus, fraction slash and the rest) refuses an owned path and is covered by nothing", async () => {
+    const { normaliseOwn, ownsCover, ownsMeet } = await ownsModule();
+    const lookAlikes = ["∕", "／", "⁄", "⧸", "╱", "╲", "∖", "⧵", "⧹", "＼", "﹨", "⟋", "⟍", "᜵"];
+    for (const s of lookAlikes) {
+      for (const p of [`src${s}a.ts`, `src${s}`, `${s}etc${s}passwd`]) {
+        assert.throws(() => normaliseOwn(p), /look-alike/, `owned ${JSON.stringify(p)}`);
+        assert.equal(ownsCover(p, ["src/"]), false, `touched ${JSON.stringify(p)} is in no folder`);
+        assert.equal(ownsCover("src/a.ts", [p]), false, `owned ${JSON.stringify(p)} covers nothing`);
+        assert.equal(ownsMeet(p, "docs/b.ts"), true, `${JSON.stringify(p)} can't be read: it meets everything`);
+      }
+    }
+    // Ordinary names that merely contain other CJK or symbols are still fine.
+    assert.equal(normaliseOwn("docs/日本語.md"), "docs/日本語.md");
+  });
+
   test("the hub refuses such an owned path in a brief", async () => {
     const h = await workersHub("owns-odd");
     try {

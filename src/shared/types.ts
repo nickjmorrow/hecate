@@ -190,7 +190,7 @@ export interface ProjectChat {
   startedBy: "owner" | "orchestrator";
   createdAt: string;
   lastActiveAt: string;
-  /** Path globs it owns, compared with other chats' before it starts. */
+  /** Files and folders ("src/") it owns, compared with other chats' before it starts. */
   owns: string[];
   /** The branch of his folder its clone was taken from: it lands only there. */
   baseBranch: string | null;

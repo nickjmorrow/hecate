@@ -420,9 +420,9 @@ export function landingHeld(store: Store, projectId: string): boolean {
 }
 
 /**
- * Whether a path the landing touches lies inside what the chat owns: the path itself, a folder above it, or a glob
- * (`*`, `?`, `**`) that matches it or a folder above it. Anything not understood covers nothing (fail closed). One
- * normaliser for owned paths: src/shared/owns.ts.
+ * Whether a path the landing touches lies inside what the chat owns: that file, or a folder entry ("src/") above it.
+ * There are no patterns. Anything not understood covers nothing (fail closed). One normaliser for owned paths:
+ * src/shared/owns.ts.
  */
 export function withinOwns(path: string, owns: string[]): boolean {
   return ownsCover(path, owns);

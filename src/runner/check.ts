@@ -748,7 +748,7 @@ export async function changedFiles(s: { privatePaths: string[]; hubPort: number 
 
 /**
  * Changed files no entry of `owns` covers. The one matcher for owned paths (src/shared/owns.ts, as the landing reads
- * them): his disk's case, nothing trimmed, a folder covers what is under it, `*`, `?` and `**` globs.
+ * them): his disk's case, nothing trimmed; a folder entry ("src/") covers what is under it, a file entry only itself.
  */
 export function outsideOwned(changed: string[], owns: string[]): string[] {
   return changed.filter((f) => !ownsCover(f, owns));
