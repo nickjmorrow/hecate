@@ -2214,7 +2214,8 @@ export class Store {
           x.image ?? null,
           x.risky || x.kind === "harness" || isLandingConflict(x) ? 1 : 0,
         );
-      if (x.projectId) this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
+      // Information asks nothing, so it is no "inbox_opened" (the apps would word that as "Asked you").
+      if (x.projectId && x.kind !== "information") this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
       const item = this.item(id)!;
       for (const fn of this.inboxListeners) Promise.resolve().then(() => fn(item)).catch(() => {});
       return item;

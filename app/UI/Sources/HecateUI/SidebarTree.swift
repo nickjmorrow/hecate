@@ -162,7 +162,10 @@
         let open: () -> Void
         @State private var hovering = false
 
+        @Environment(HubStore.self) private var store
         private var worker: WorkerState { agent.workerState }
+        /// The question its project has open, which a worker waiting on him names.
+        private var asking: String? { store.inbox.first { $0.projectId == agent.projectId }?.title }
 
         var body: some View {
             HStack(alignment: .top, spacing: 6) {
@@ -171,18 +174,17 @@
                     .frame(width: 6, height: 6).padding(.top, 4)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
+                        // The title has the room it needs; the state word goes on the line below with the reason.
                         Text(agent.title).font(LookA.text(11, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
-                            .foregroundStyle(picked || hovering ? LookA.ink : LookA.secondary)
+                            .foregroundStyle(picked || hovering ? LookA.ink : LookA.secondary).layoutPriority(1)
                         Spacer(minLength: 6)
-                        // Working is the usual and says nothing; every other state is named.
-                        if worker != .working {
-                            Text(worker.word).font(LookA.text(10, .medium)).foregroundStyle(worker == .needsYou ? LookA.waiting : LookA.time).lineLimit(1)
-                        }
                         ContextPercentA(context: agent.context)
                     }
-                    // Why, in the hub's words: "Waiting for B · both change a.ts", "Merging with A: both changed a.ts".
-                    if let note = agent.workerNote {
-                        Text(note).font(LookA.text(10)).foregroundStyle(LookA.time).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    // Working is the usual and says nothing; every other state is named, then why, in the hub's words:
+                    // "Waiting for B · both change a.ts", "Merging with A: both changed a.ts".
+                    let note = agent.workerNote(asking: asking)
+                    if worker != .working || note != nil {
+                        stateLine(note)
                     }
                 }
             }
@@ -194,10 +196,18 @@
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(agent.title), \(worker.word)\(agent.workerNote.map { ". \($0)" } ?? "")")
+            .accessibilityLabel("\(agent.title), \(worker.word)\(agent.workerNote(asking: asking).map { ". \($0)" } ?? "")")
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(picked ? .isSelected : [])
             .accessibilityAction(.default, open)
+        }
+
+        /// The state word (not for working, the usual) then the reason, on the line under the title.
+        private func stateLine(_ note: String?) -> some View {
+            let tint: ThemeExtra = worker == .needsYou ? LookA.waiting : LookA.time
+            let word = Text(worker != .working ? worker.word : "").foregroundStyle(tint)
+            let rest = Text((worker != .working && note != nil ? " · " : "") + (note ?? "")).foregroundStyle(LookA.time)
+            return Text("\(word)\(rest)").font(LookA.text(10)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
 
         /// The vertical line at the project's icon, down to the row's middle for the last agent, and the elbow into the row.

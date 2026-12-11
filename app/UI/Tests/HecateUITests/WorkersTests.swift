@@ -42,12 +42,16 @@ private func item(_ id: String, _ kind: String, project: String? = "kiln") throw
 }
 
 @Test func aWorkersNoteIsTheHubsWordsAndAWaitingOneNamesTheTask() throws {
-    #expect(try fxWorker("a", "A").workerNote == nil)
-    #expect(try fxWorker("c", "C", queued: true, note: "Waiting for A · both change a.ts").workerNote == "Waiting for A · both change a.ts")
-    #expect(try fxWorker("f", "F", chat: "catching_up", note: "Merging with A: both changed a.ts").workerNote == "Merging with A: both changed a.ts")
-    #expect(try fxWorker("g", "Rename the glaze", state: "waiting").workerNote == "waiting for your answer on Rename the glaze")
-    #expect(try fxWorker("g", "Rename the glaze", state: "waiting", note: "Ready to land, waiting for your OK").workerNote == "Ready to land, waiting for your OK")
-    #expect(try fxWorker("x", "X", note: "   ").workerNote == nil, "a blank note says nothing")
+    #expect(try fxWorker("a", "A").workerNote() == nil)
+    #expect(try fxWorker("c", "C", queued: true, note: "Waiting for A · both change a.ts").workerNote() == "Waiting for A · both change a.ts")
+    #expect(try fxWorker("f", "F", chat: "catching_up", note: "Merging with A: both changed a.ts").workerNote() == "Merging with A: both changed a.ts")
+    // A worker waiting on him names the question, never its own title (the row already shows that).
+    let asking = try fxWorker("g", "Rename the glaze", state: "waiting")
+    #expect(asking.workerNote(asking: "Keep the old glaze name?") == "waiting for your answer on \"Keep the old glaze name?\"")
+    #expect(asking.workerNote() == "waiting for your answer", "no question known: no repeated title")
+    #expect(asking.workerNote(asking: "  ") == "waiting for your answer")
+    #expect(try fxWorker("g", "Rename the glaze", state: "waiting", note: "Ready to land, waiting for your OK").workerNote(asking: "Q?") == "Ready to land, waiting for your OK")
+    #expect(try fxWorker("x", "X", note: "   ").workerNote() == nil, "a blank note says nothing")
 }
 
 @Test func anOlderHubSendsNoOwnsOrNoteAndStillDecodes() throws {
@@ -75,17 +79,20 @@ private func item(_ id: String, _ kind: String, project: String? = "kiln") throw
     #expect(try WorkerSummary([fxWorker("f", "F", chat: "catching_up")]).text == "1 working")
 }
 
-@Test func theWorkersStayFoldedUntilSomethingWaitsAndHisTapFlipsTheDefault() throws {
+@Test func theWorkersStayFoldedUntilSomethingWaitsAndHisChoiceStands() throws {
     let quiet = try WorkerSummary([fxWorker("a", "A"), fxWorker("b", "B", chat: "landing")])
     #expect(quiet.openByDefault == false)
-    #expect(quiet.isOpen(flipped: false, holdingPick: false) == false, "collapsed when nothing is waiting")
-    #expect(quiet.isOpen(flipped: true, holdingPick: false) == true, "his tap opens it")
+    #expect(quiet.isOpen(chosen: nil, holdingPick: false) == false, "folded when nothing is waiting")
+    #expect(quiet.isOpen(chosen: true, holdingPick: false) == true, "his tap opens it")
     let busy = try WorkerSummary([fxWorker("a", "A"), fxWorker("g", "G", state: "waiting")])
-    #expect(busy.isOpen(flipped: false, holdingPick: false) == true, "open when one waits")
-    #expect(busy.isOpen(flipped: true, holdingPick: false) == false, "and his tap folds it")
+    #expect(busy.isOpen(chosen: nil, holdingPick: false) == true, "open when one waits")
+    #expect(busy.isOpen(chosen: false, holdingPick: false) == false, "and his tap folds it")
+    // A fold he made stays whatever waiting does later: a worker starting to wait does not reopen it.
+    #expect(quiet.isOpen(chosen: false, holdingPick: false) == false)
+    #expect(busy.isOpen(chosen: false, holdingPick: false) == false, "folded by him, one now waits: still folded")
     // The chat he has open on screen never hides under a fold.
-    #expect(quiet.isOpen(flipped: false, holdingPick: true) == true)
-    #expect(quiet.isOpen(flipped: true, holdingPick: true) == true)
+    #expect(quiet.isOpen(chosen: nil, holdingPick: true) == true)
+    #expect(quiet.isOpen(chosen: false, holdingPick: true) == true)
 }
 
 @Test func theBoardsProjectRowCarriesItsWorkers() throws {

@@ -17,6 +17,8 @@ export const CLAIM_ROUTES: Readonly<Record<string, string>> = {
 
 export class ClaimWatch {
   private streak = new Map<string, number>();
+  /** Routes he has been told about in the outage now under way; cleared only when a claim on that route succeeds. */
+  private toldRoutes = new Set<string>();
 
   private store: Store;
   private told: number;
@@ -38,7 +40,10 @@ export class ClaimWatch {
       const group = `claimtrouble:${path}`;
       if (status < 500) {
         // Anything the runner can read (a task, nothing to hand out, even a refusal) is the route working.
-        if (this.streak.delete(path)) {
+        // The outage is over: the next one is told afresh (the only place the "told" mark is cleared).
+        const had = this.streak.delete(path);
+        this.toldRoutes.delete(path);
+        if (had) {
           const open = this.store.openInformation(group);
           if (open) this.store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE id = ?").run(open.id);
         }
@@ -46,7 +51,8 @@ export class ClaimWatch {
       }
       const n = (this.streak.get(path) ?? 0) + 1;
       this.streak.set(path, n);
-      if (n < this.told || this.store.openInformation(group)) return;
+      // Once per outage, whatever he does with the item: a dismissed one does not come back while claims keep failing.
+      if (n < this.told || this.toldRoutes.has(path)) return;
       const why = message.replace(/\s+/g, " ").trim().slice(0, 200);
       this.store.addInbox({
         projectId: null,
@@ -63,6 +69,7 @@ export class ClaimWatch {
         ],
         defaultLabel: "OK",
       });
+      this.toldRoutes.add(path); // only once it is kept: a failed insert is tried again by the next failure
     } catch (e) {
       console.error("claim watch:", e);
     }

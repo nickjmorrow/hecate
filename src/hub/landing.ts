@@ -362,6 +362,20 @@ function askConflict(store: Store, chatId: string, c: Omit<Conflict, "mark">, wh
   });
 }
 
+/**
+ * Puts an information item in his inbox. It is never on the critical path: a failed insert is logged and the landing goes
+ * on (it must not break a landing, a claim or the loop that tells him of long waits). True when it was kept.
+ */
+function tellInformation(store: Store, item: Parameters<Store["addInbox"]>[0]): boolean {
+  try {
+    store.addInbox({ ...item, kind: "information" });
+    return true;
+  } catch (e) {
+    console.error("landing: could not post an information item:", e instanceof Error ? e.message : e);
+    return false;
+  }
+}
+
 /** He has waited this long: once per wait, one item that names why (nothing to answer), on every chat that has. */
 function tellLongWaits(store: Store): void {
   landingTable(store);
@@ -376,7 +390,7 @@ function tellLongWaits(store: Store): void {
     .all(since) as Row[];
   for (const r of rows) {
     setExtra(store, String(r.id), "waiting_told", 1);
-    store.addInbox({
+    tellInformation(store, {
       projectId: String(r.project_id),
       taskId: null,
       group: `landwait:${r.id}`,
@@ -841,7 +855,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
         // the answer path of a landing question.
         const group = `landheld:${chat.id}:${twin.id}`;
         if (!store.db.prepare("SELECT 1 FROM inbox WHERE grp = ? AND status != 'cancelled'").get(group)) {
-          store.addInbox({
+          tellInformation(store, {
             projectId,
             taskId: null,
             group,
@@ -898,7 +912,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
         setExtra(store, chat.id, "busy_errors", errors);
         wait(`Ready to land · waiting: Hecate couldn't tell whether one of your Claude Code chats is working in your folder (${error}); it is tried again`);
         if (errors === BUSY_ERRORS_TOLD) {
-          store.addInbox({
+          tellInformation(store, {
             projectId,
             taskId: null,
             group: `landbusy:${chat.id}`,

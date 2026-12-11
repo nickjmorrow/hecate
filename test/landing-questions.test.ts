@@ -178,6 +178,28 @@ test("a wait of more than 30 minutes: one item that names why, once per wait; it
   assert.equal(items().length, 0, "landed: the item goes");
 });
 
+test("an information item that can't be stored never breaks landing: the claim goes on and the chat lands", async () => {
+  const h = hub("infofail");
+  const { chat: b } = h.ready("Line B");
+  const busy = { retryMs: 0, folderBusy: async () => "your Claude Code chat \"made up\" is active there" };
+  assert.equal(await claimLanding(h.store, busy, null), null);
+  h.store.db.prepare("UPDATE chat_landing SET waiting_since = ? WHERE chat_id = ?").run(new Date(Date.now() - 31 * 60_000).toISOString(), b.id);
+  const real = h.store.addInbox.bind(h.store);
+  h.store.addInbox = (x: Parameters<Store["addInbox"]>[0]) => {
+    if (x.kind === "information") throw new Error("the inbox is full of made-up trouble");
+    return real(x);
+  };
+  const log = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(await claimLanding(h.store, busy, null), null, "the wait tells nobody, and nothing throws");
+    const job = await claimLanding(h.store, { retryMs: 0, folderBusy: async () => null }, null);
+    assert.ok(job, "and the chat is still handed out to land");
+  } finally {
+    console.error = log;
+  }
+});
+
 test("files outside its owns: his OK lands exactly that commit; a new commit is asked again; his own chats are never held for it", async () => {
   const h = hub("ownsok");
   const quiet = { retryMs: 0, folderBusy: async () => null };

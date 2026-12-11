@@ -52,8 +52,8 @@
         @AppStorage("hecate.archivedOpen") private var archivedOpen = false
         /// The row a ⇧-click range starts from.
         @State private var anchor: String?
-        /// Projects whose chats he opened (or closed) against the default: they show when one waits, else stay folded.
-        @State private var flipped: Set<String> = []
+        /// What he chose for a project's chats (shown or folded); it stands. With no choice: shown when one waits, else folded.
+        @State private var chosen: [String: Bool] = [:]
         @State private var hoverInbox = false
         @State private var confirmingInbox = false
 
@@ -176,7 +176,7 @@
             let agents = (p.agents ?? []).filter { SidebarOrder.keeps($0, filter: filter) }
             // A quiet count and a disclosure; the chats show when one waits (or he opened them), and always while one is open.
             let summary = agents.isEmpty ? nil : WorkerSummary(agents)
-            let open = summary?.isOpen(flipped: flipped.contains(p.id), holdingPick: agents.contains { pick == .chat($0.chatId) }) ?? false
+            let open = summary?.isOpen(chosen: chosen[p.id], holdingPick: agents.contains { pick == .chat($0.chatId) }) ?? false
             row(p, order: order, workers: summary, expanded: open)
             if open {
                 ForEach(Array(agents.enumerated()), id: \.element.chatId) { i, a in
@@ -209,7 +209,7 @@
                                    anchor = p.id
                                },
                                workers: workers, expanded: expanded,
-                               toggle: { if !flipped.insert(p.id).inserted { flipped.remove(p.id) } })
+                               toggle: { chosen[p.id] = !expanded })
         }
 
         // MARK: Chats

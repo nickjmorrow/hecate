@@ -110,6 +110,44 @@ test("the board's agents carry what each worker owns and why it waits; a one-off
   }
 });
 
+test("a dismissed claim-trouble item does not come back while claims keep failing: once per outage, again after a claim works", async () => {
+  const h = await startHub({}, { claimErrorsTold: 3 });
+  try {
+    const real = h.store.claimTask.bind(h.store);
+    let broken = true;
+    h.store.claimTask = (...a: Parameters<Store["claimTask"]>) => {
+      if (broken) throw new Error("disk I/O error while claiming");
+      return real(...a);
+    };
+    const rows = () => (h.store.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE grp = 'claimtrouble:/v1/tasks/claim'").get() as { n: number }).n;
+    for (let i = 0; i < 10; i++) {
+      await h.runner("POST", "/v1/tasks/claim");
+      for (const item of h.store.inbox("open", 200, false, true)) if (item.kind === "information") h.store.dismiss(item.id); // he dismisses each time
+    }
+    assert.equal(rows(), 1, "10 failures, each followed by a dismiss: one item, not eleven");
+    broken = false;
+    assert.equal((await h.runner("POST", "/v1/tasks/claim")).status, 200);
+    broken = true;
+    for (let i = 0; i < 4; i++) await h.runner("POST", "/v1/tasks/claim");
+    assert.equal(rows(), 2, "a new outage is told once more");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("an information item opens no 'inbox_opened' event (the apps would say 'Asked you'); a question still does", async () => {
+  const h = await hubWithProject();
+  try {
+    const opened = () => h.store.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'inbox_opened'").get() as { n: number };
+    tell(h.store, "alpha");
+    assert.equal(opened().n, 0);
+    h.store.addInbox({ projectId: "alpha", kind: "question", title: "Which?", options: OK, defaultLabel: "OK" });
+    assert.equal(opened().n, 1);
+  } finally {
+    await h.stop();
+  }
+});
+
 test("an information item sends no phone alert", () => {
   // payloadFor is for questions and approvals; the sender returns before it for information (src/hub/push.ts).
   const h = new Store(join(scratch, "push.sqlite"));

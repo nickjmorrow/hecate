@@ -131,6 +131,9 @@ struct ProjectCardA: View {
     /// Its other chats that are not over: the workers beside Main.
     private var workers: [ChatAgent] { project.agents ?? [] }
 
+    /// The question the project has open, which a worker waiting on him names.
+    private var asking: String? { store.inbox.first { $0.projectId == project.id }?.title }
+
     /// Each worker under the project: its mark, title and state (working, waiting, ready, landing, catching up, needs you),
     /// and below it the hub's note ("Waiting for B · both change a.ts", "Merging with A: both changed a.ts").
     private var workersList: some View {
@@ -144,7 +147,7 @@ struct ProjectCardA: View {
                         Spacer(minLength: 6)
                         Text(state.word).font(LookA.text(11, .medium)).foregroundStyle(WorkerLook.wordColor(state)).lineLimit(1)
                     }
-                    if let note = w.workerNote {
+                    if let note = w.workerNote(asking: asking) {
                         Text(note).font(LookA.text(11)).foregroundStyle(LookA.time).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                             .padding(.leading, 13)
                     }
@@ -168,7 +171,7 @@ struct ProjectCardA: View {
         var parts = [project.name, stateWord]
         if let line { parts.append("\(line.label.replacingOccurrences(of: ":", with: "")) \(line.text)") }
         if project.needsYou { parts.append(project.openItems == 1 ? "1 item for you" : "\(project.openItems) items for you") }
-        for w in workers { parts.append("\(w.title) \(w.workerState.word)\(w.workerNote.map { ", \($0)" } ?? "")") }
+        for w in workers { parts.append("\(w.title) \(w.workerState.word)\(w.workerNote(asking: asking).map { ", \($0)" } ?? "")") }
         parts.append("Cost \(Money.usd(project.costUsd))")
         return parts.joined(separator: ", ")
     }

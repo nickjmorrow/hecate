@@ -2,20 +2,22 @@ import SharedUI
 import SwiftUI
 
 #if !os(macOS)
-    /// A project's other chats on the phone: "3 working · 1 waiting" with a disclosure (open when one waits), and under it
-    /// each worker's mark, name, state and the hub's note ("Waiting for B · both change a.ts", "Merging with A: both changed a.ts").
+    /// A project's other chats on the phone: "3 working · 1 waiting" with a disclosure (open when one waits, unless he chose),
+    /// and under it each worker's mark, name, state and the hub's note. A worker's row opens its chat.
     struct PhoneWorkers: View {
+        @Environment(HubStore.self) private var store
         let agents: [ChatAgent]
-        /// His tap, against the default.
-        var flipped = false
-        var toggle: () -> Void = {}
+        /// What he chose for this project (nil: never), which stands whatever waits later.
+        var chosen: Bool?
+        /// His tap: the new choice.
+        var choose: (Bool) -> Void = { _ in }
 
         var body: some View {
             let summary = WorkerSummary(agents)
-            let open = summary.isOpen(flipped: flipped, holdingPick: false)
+            let open = summary.isOpen(chosen: chosen, holdingPick: false)
             VStack(alignment: .leading, spacing: 4) {
                 if let text = summary.text {
-                    Button(action: toggle) {
+                    Button { choose(!open) } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.right").font(LookA.icon(10, .semibold)).rotationEffect(.degrees(open ? 90 : 0))
                             Text(text).lookARole(.fine)
@@ -26,11 +28,16 @@ import SwiftUI
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .tapTarget(action: toggle)
+                    .tapTarget { choose(!open) }
                     .accessibilityLabel("\(text). \(open ? "Hide" : "Show") workers")
                 }
                 if open {
-                    ForEach(agents) { PhoneWorkerRow(agent: $0) }
+                    ForEach(agents) { agent in
+                        NavigationLink(value: PhoneChatRoute.chat(agent.chatId)) {
+                            PhoneWorkerRow(agent: agent, asking: store.inbox.first { $0.projectId == agent.projectId }?.title)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
@@ -39,9 +46,12 @@ import SwiftUI
     /// One worker under its project: the state's mark, its name, the state in a word and, below, the reason.
     struct PhoneWorkerRow: View {
         let agent: ChatAgent
+        /// The question the project has open, for a worker that waits on him.
+        var asking: String?
 
         var body: some View {
             let worker = agent.workerState
+            let note = agent.workerNote(asking: asking)
             HStack(alignment: .top, spacing: 8) {
                 PhoneDot(color: WorkerLook.color(agent), live: agent.state == .working && !agent.queued).padding(.top, 5)
                 VStack(alignment: .leading, spacing: 2) {
@@ -52,15 +62,67 @@ import SwiftUI
                             Text(worker.word).lookARole(.fine, .medium).foregroundStyle(WorkerLook.wordColor(worker))
                         }
                     }
-                    if let note = agent.workerNote {
+                    if let note {
                         Text(note).lookAText(12, line: 16).foregroundStyle(PhoneLook.time).lineLimit(3)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
-            .padding(.leading, 26).padding(.trailing, 12).padding(.vertical, 4)
+            .padding(.leading, 26).padding(.trailing, 12).padding(.vertical, 8)
+            .frame(minHeight: TapTargets.minimum)
+            .contentShape(.rect)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(agent.title), \(worker.word)\(agent.workerNote.map { ". \($0)" } ?? "")")
+            .accessibilityLabel("\(agent.title), \(worker.word)\(note.map { ". \($0)" } ?? "")")
+            .accessibilityAddTraits(.isButton)
+        }
+    }
+
+    /// One of a project's other chats (a worker) on the phone: its own conversation, and a box to message it, as the Mac's
+    /// chat page has. Reached from the worker's row under its project.
+    struct PhoneAgentChat: View {
+        @Environment(HubStore.self) private var store
+        let chatID: String
+        @State private var events: [HubEvent] = []
+        @State private var draft = ""
+
+        var body: some View {
+            if let agent = store.chat(chatID) {
+                let items = Transcript.items(events)
+                let note = agent.workerNote(asking: store.inbox.first { $0.projectId == agent.projectId }?.title)
+                PhoneChatScroll(trailingKey: "\(items.count)-\(agent.state.rawValue)", empty: items.isEmpty && note == nil,
+                                emptyTitle: "No conversation yet", emptyMessage: "Type below to message this chat.") {
+                    ForEach(items) { item in row(item) }
+                    if let note { Text(note).lookARole(.caption).foregroundStyle(PhoneLook.muted) }
+                } composer: {
+                    PhoneComposer(draft: $draft, placeholder: "Message \(agent.title)…", fieldName: "Message to \(agent.title)",
+                                  busy: store.sending.contains("message-\(chatID)"), stop: nil, send: send)
+                }
+                .phoneChatTitle(title: agent.title, subtitle: agent.workerState.word, dot: WorkerLook.color(agent),
+                                live: agent.state == .working && !agent.queued) { EmptyView() }
+                .task(id: "\(chatID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
+                    if let client = store.client, let e = try? await client.chatEvents(chat: chatID) { events = e }
+                }
+            } else {
+                EmptyStateA("This chat is over", systemImage: "bubble.left", message: "It no longer shows on the board.") {}
+            }
+        }
+
+        @ViewBuilder private func row(_ item: TranscriptItem) -> some View {
+            switch item {
+            case let .owner(_, text): PhoneBubble(text: text, time: nil)
+            case let .agent(_, text): PhoneAgentText(text: Transcript.styled(text))
+            case let .tool(_, title, result, _): PhoneToolRow(symbol: PhoneToolRow.symbol(forStep: title), title: title, detail: result)
+            case let .asked(_, _, _, title, answer): Text(answer.map { "Asked: \(title) · \($0)" } ?? "Asked: \(title)").lookARole(.caption).foregroundStyle(PhoneLook.muted)
+            case let .verdict(_, passed, text, _): Text("Check \(passed ? "passed" : "failed"): \(text)").lookARole(.caption).foregroundStyle(PhoneLook.muted)
+            case let .note(_, title, detail, _): Text([title, detail].compactMap { $0 }.joined(separator: ": ")).lookARole(.caption).foregroundStyle(PhoneLook.muted)
+            }
+        }
+
+        private func send() {
+            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            draft = ""
+            Task { if await !store.message(chat: chatID, text: text) { draft = text } }
         }
     }
 #endif

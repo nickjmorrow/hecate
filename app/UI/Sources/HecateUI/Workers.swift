@@ -58,12 +58,14 @@ public extension ChatAgent {
     }
 
     /// Why, in a line, or nil when nothing needs saying: the hub's note ("Waiting for B · both change a.ts", "Merging with
-    /// A: both changed a.ts"), and for a worker that asked him something, which task it waits on.
-    var workerNote: String? {
+    /// A: both changed a.ts"), and for a worker that asked him something, the question it waits on (`asking`: the title of
+    /// the project's open question; without it, just "waiting for your answer": the row's own title is never repeated).
+    func workerNote(asking: String? = nil) -> String? {
         let note = landNote?.trimmingCharacters(in: .whitespacesAndNewlines)
         if workerState == .needsYou {
             if let note, !note.isEmpty { return note }
-            return "waiting for your answer on \(title)"
+            let question = asking?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return question.map { $0.isEmpty ? "waiting for your answer" : "waiting for your answer on \"\($0)\"" } ?? "waiting for your answer"
         }
         guard let note, !note.isEmpty else { return nil }
         return note
@@ -92,8 +94,10 @@ public struct WorkerSummary: Equatable, Sendable {
     /// him). With nothing waiting the row stays one quiet line.
     public var openByDefault: Bool { waiting > 0 }
 
-    /// Whether the workers show: the default, flipped by his tap; and always when he has one of them open on screen.
-    public func isOpen(flipped: Bool, holdingPick: Bool) -> Bool {
-        holdingPick || (openByDefault != flipped)
+    /// Whether the workers show. `chosen` is his own last choice for this project (nil: he never chose), which stands
+    /// whatever waits later: folded stays folded until he opens it. Without one, the default. The chat he has open on screen
+    /// is never hidden.
+    public func isOpen(chosen: Bool?, holdingPick: Bool) -> Bool {
+        holdingPick || (chosen ?? openByDefault)
     }
 }
