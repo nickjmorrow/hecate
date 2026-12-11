@@ -231,7 +231,7 @@ export function checkOptions(options: unknown): (Option & { picture?: unknown })
   });
 }
 
-export function createHub(opts: HubOptions): { server: Server; notify: () => void; routes: { method: string; path: string; roles: Role[] | "public"; scoped: boolean }[]; sweep: () => Promise<number>; tick: (now?: Date) => number; close: () => Promise<void> } {
+export function createHub(opts: HubOptions): { server: Server; notify: () => void; routes: { method: string; path: string; roles: Role[] | "public"; scoped: boolean }[]; sweep: () => Promise<number>; tick: (now?: Date) => number; close: () => Promise<void>; liveHeld: () => ReturnType<LiveHub["held"]> } {
   const { store, config } = opts;
   const authOf = (token: string | undefined): Auth | null => {
     const a = (opts.auth ?? authFor)(token);
@@ -1155,6 +1155,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     notify,
     /** Every route (method, path with its :params, roles), so a test can walk them all. */
     routes: routes.map((r) => ({ method: r.method, path: r.path, roles: r.roles, scoped: !!r.opts.scopeOf })),
+    /** What the hub holds in memory for live replies (for tests). */
+    liveHeld: () => live.held(),
     /** Starts the tasks schedules have come due for; returns how many. */
     tick: (now?: Date) => {
       const n = timetable.tick(now);

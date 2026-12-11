@@ -383,6 +383,13 @@ export class LiveHub {
   size(): number {
     return this.streams.size;
   }
+
+  /** For tests: what it holds in memory: streams, open ones, text held by ended ones, and ids remembered as gone. */
+  held(): { streams: number; open: number; endedChars: number; gone: number } {
+    let endedChars = 0;
+    for (const s of this.streams.values()) if (s.ended) endedChars += s.text.length;
+    return { streams: this.streams.size, open: this.openCount(), endedChars, gone: this.gone.size };
+  }
 }
 
 function reads(f: LiveFilter, s: Stream): boolean {
