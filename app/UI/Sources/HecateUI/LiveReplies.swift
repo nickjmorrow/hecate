@@ -139,8 +139,16 @@ public struct LiveReplies: Equatable, Sendable {
         public var stored = false
     }
 
-    /// The hello or a catch-up: everything as it stands now (streams not in it are over).
-    public mutating func reset(_ snapshots: [LiveSnapshot]) {
+    /// The hub's id when the streams were read: a hub that started again has a new one, and its seq starts over.
+    public private(set) var epoch: String?
+
+    /// The hello or a catch-up: everything as it stands now (streams not in it are over). A hello from a hub with a
+    /// different epoch (it started again, its seq from 0) keeps nothing of what was held: no seq, no frozen text.
+    public mutating func reset(_ snapshots: [LiveSnapshot], epoch: String? = nil) {
+        if let epoch, epoch != self.epoch {
+            if self.epoch != nil { streams = [:] }
+            self.epoch = epoch
+        }
         let before = streams
         streams = [:]
         for s in snapshots.sorted(by: { $0.seq < $1.seq }) {

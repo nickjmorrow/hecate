@@ -281,7 +281,7 @@ public struct HubClient: Sendable {
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.http((response as? HTTPURLResponse)?.statusCode ?? 0, "stream") }
         var first = true
         var event: String?
-        for try await line in bytes.lines {
+        for try await line in Self.sseLines(bytes) {
             if line.hasPrefix("event:") {
                 event = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
                 continue
@@ -295,6 +295,32 @@ public struct HubClient: Sendable {
             event = nil
             if case .notice = parsed { first = false }
             await onLine(parsed)
+        }
+    }
+
+    /// The stream's lines, split on "\n" only (a "\r" before it dropped). `bytes.lines` would also split on U+2028,
+    /// U+2029 and U+0085, which a reply's text can hold inside a frame's JSON, and so cut the frame in two.
+    static func sseLines<S: AsyncSequence & Sendable>(_ bytes: S) -> AsyncThrowingStream<String, Error> where S.Element == UInt8 {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    var line: [UInt8] = []
+                    for try await b in bytes {
+                        if b == 0x0A {
+                            if line.last == 0x0D { line.removeLast() }
+                            continuation.yield(String(decoding: line, as: UTF8.self))
+                            line.removeAll(keepingCapacity: true)
+                        } else {
+                            line.append(b)
+                        }
+                    }
+                    if !line.isEmpty { continuation.yield(String(decoding: line, as: UTF8.self)) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 

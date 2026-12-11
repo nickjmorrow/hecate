@@ -126,6 +126,39 @@ private func snapshot(_ text: String, seq: Int, sid: String = sid, ended: String
     #expect(live.streams[sid]?.ended == .stopped)
 }
 
+@Test func aHubThatStartedAgainLeavesNothingOfTheOldOne() {
+    var live = LiveReplies()
+    live.reset([snapshot("Old hub's text", seq: 900)], epoch: "e1")
+    live.freeze { _ in true }
+    // The same hub again (a reconnect): what was held carries on.
+    live.reset([snapshot("Old hub's text, more", seq: 950)], epoch: "e1")
+    #expect(live.streams[sid]?.frozen == true)
+    // A new hub: its seq starts over at 0, and nothing of the old hub's is kept.
+    live.reset([snapshot("New", seq: 2)], epoch: "e2")
+    #expect(live.streams[sid]?.text == "New" && live.streams[sid]?.frozen == false && live.streams[sid]?.seq == 2)
+    #expect(live.apply(frame(3, [text(3, " hub")])).changed, "a low seq from the new hub is not taken for an old frame")
+    #expect(live.streams[sid]?.text == "New hub")
+}
+
+@Test func streamLinesSplitOnNewlinesOnly() async throws {
+    // A reply's text can hold U+2028, U+2029 and U+0085; the frame must stay one line.
+    let raw = "event: live\r\ndata: {\"s\":\"a\u{2028}b\u{2029}c\u{0085}d\"}\n\ndata: {\"seq\":2}"
+    var lines: [String] = []
+    for try await line in HubClient.sseLines(ByteStream(bytes: Array(raw.utf8))) { lines.append(line) }
+    #expect(lines == ["event: live", "data: {\"s\":\"a\u{2028}b\u{2029}c\u{0085}d\"}", "", "data: {\"seq\":2}"])
+}
+
+private struct ByteStream: AsyncSequence, Sendable {
+    typealias Element = UInt8
+    let bytes: [UInt8]
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var rest: ArraySlice<UInt8>
+        mutating func next() async -> UInt8? { rest.popFirst() }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator { AsyncIterator(rest: bytes[...]) }
+}
+
 // MARK: The stored row takes the live row's place
 
 private func message(_ id: String, _ from: String, _ text: String) -> ChatMessage {

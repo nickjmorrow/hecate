@@ -188,7 +188,7 @@ public final class HubStore {
     /// runner going offline, would not show in the seq), and a read that failed meanwhile is made up for.
     func streamNotice(_ notice: HubClient.StreamNotice) {
         if let hello = notice.live {
-            liveState.reset(hello.snapshots)
+            liveState.reset(hello.snapshots, epoch: notice.epoch)
             syncLive()
         }
         noticeArrived()
@@ -254,8 +254,10 @@ public final class HubStore {
     /// Text came past what is held (a frame was missed): the stream is read again from the hub.
     private func fillGap(_ sid: String) {
         guard let client else { return }
+        let epoch = liveState.epoch
         Task { [weak self] in
-            guard let snap = try? await client.liveSnapshot(sid: sid), let self else { return }
+            // A snapshot read from a hub that has since started again is from the old one: dropped.
+            guard let snap = try? await client.liveSnapshot(sid: sid), let self, liveState.epoch == epoch else { return }
             liveState.apply(snap)
             syncLive()
         }
