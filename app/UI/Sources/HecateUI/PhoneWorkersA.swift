@@ -105,7 +105,7 @@ import SwiftUI
                     if let note { Text(note).lookARole(.caption).foregroundStyle(PhoneLook.muted) }
                 } composer: {
                     PhoneComposer(draft: $draft, placeholder: "Message \(agent.title)…", fieldName: "Message to \(agent.title)",
-                                  busy: store.sending.contains("message-\(chatID)"), stop: nil, send: send)
+                                  busy: store.sending.contains("message-\(chatID)"), stop: store.stopTurn(state: agent.state, task: agent.task?.id), send: send)
                 }
                 .phoneChatTitle(title: agent.title, subtitle: agent.workerState.word, dot: WorkerLook.color(agent),
                                 live: agent.state == .working && !agent.queued) { EmptyView() }

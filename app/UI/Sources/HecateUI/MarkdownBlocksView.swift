@@ -72,7 +72,7 @@ struct MarkdownBlocksView: View {
     /// A fenced block: mono on the tool rows' colour, its language small in the corner; long lines scroll sideways.
     private func code(_ language: String?, _ text: String) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            Text(text.isEmpty ? " " : text).lookAMono(mono, line: monoLine).foregroundStyle(LookA.ink)
+            Text(text.isEmpty ? " " : text).lookACode(mono, line: monoLine).foregroundStyle(LookA.ink)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 12).padding(.vertical, 10)
         }

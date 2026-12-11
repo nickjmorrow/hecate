@@ -125,4 +125,30 @@ struct LookATypeTests {
     @Test func noScaleOnTheMacAndAtTheDefaultSize() {
         #expect(LookA.scale(size: 13, dynamicType: .large) == 1)
     }
+
+    /// The glyphs a line of text draws in a font, in order.
+    private func glyphs(_ text: String, _ font: CTFont) -> [CGGlyph] {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [kCTFontAttributeName as NSAttributedString.Key: font]))
+        var out: [CGGlyph] = []
+        for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
+            var g = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
+            CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &g)
+            out += g
+        }
+        return out
+    }
+
+    /// Code draws `!=`, `->`, `<=` and `===` as the characters typed: each glyph is the one its character draws alone.
+    /// Plain JetBrains Mono joins them (`!=` as `≠`), which is what the check shows it is testing.
+    @Test func codeDrawsNoLigatures() {
+        LookAFonts.register()
+        let plain = CTFontCreateWithName(LookAFonts.mono.postScriptName as CFString, 13, nil)
+        let code = LookA.codeFont(LookAFonts.mono, size: 13)
+        #expect(CTFontCopyPostScriptName(code) as String == LookAFonts.mono.postScriptName)
+        for pair in ["!=", "->", "<=", "==="] {
+            let alone = pair.flatMap { glyphs(String($0), code) }
+            #expect(glyphs(pair, code) == alone, "\(pair) drew joined")
+        }
+        #expect(glyphs("!=", plain) != "!=".flatMap { glyphs(String($0), plain) }, "the plain face joins !=")
+    }
 }

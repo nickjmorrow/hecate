@@ -188,7 +188,7 @@ public final class HubStore {
     /// runner going offline, would not show in the seq), and a read that failed meanwhile is made up for.
     func streamNotice(_ notice: HubClient.StreamNotice) {
         if let hello = notice.live {
-            liveState.reset(hello.snapshots, epoch: notice.epoch)
+            liveState.reset(hello.snapshots, epoch: hello.epoch)
             syncLive()
         }
         noticeArrived()
@@ -202,7 +202,7 @@ public final class HubStore {
         case let .notice(n): streamNotice(n)
         case let .live(frame): applyLive(frame)
         case let .liveCatchUp(c):
-            liveState.reset(c.snapshots)
+            liveState.reset(c.snapshots, epoch: c.epoch)
             syncLive()
         case .ignored: break
         }

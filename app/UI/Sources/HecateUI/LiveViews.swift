@@ -28,11 +28,12 @@ struct ReplyBodyA: View {
         MarkdownBlocksView(blocks: cache.blocks(source.text), phone: phone)
     }
 
-    /// Inline code as A draws it: monospaced, a size down, on the tool row's colour.
+    /// Inline code as A draws it: monospaced with no ligatures, a size down, on the tool row's colour.
     static func codeSpans(_ text: AttributedString, in environment: EnvironmentValues, phone: Bool) -> AttributedString {
         var out = text
+        let font = LookA.code(phone ? 12 : 13, dynamicType: environment.dynamicTypeSize)
         for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            out[run.range].font = LookA.mono(phone ? 12 : 13)
+            out[run.range].font = font
             out[run.range].backgroundColor = LookA.tool.resolve(in: environment)
         }
         return out

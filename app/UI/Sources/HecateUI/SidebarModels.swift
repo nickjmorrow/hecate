@@ -301,6 +301,13 @@ public extension HubStore {
         await send("icon-\(project)") { try await $0.setIcon(project: project, icon: icon) }
     }
 
+    /// A chat's Stop (Mac and iPhone): there while its turn is open (working, queued or running) and no stop is on its
+    /// way. It stops the turn's task (`POST /v1/tasks/:id/stop`); what arrived of its reply stays.
+    func stopTurn(state: AgentState, task: String?) -> (() -> Void)? {
+        guard state == .working, let task, !sending.contains("stop-\(task)") else { return nil }
+        return { Task { await self.stop(task: task) } }
+    }
+
     /// A project's other chat the board lists, by id.
     func chat(_ id: String) -> ChatAgent? {
         (board?.projects.flatMap { $0.agents ?? [] } ?? []).first { $0.chatId == id }

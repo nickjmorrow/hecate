@@ -247,8 +247,10 @@ private func message(_ id: String, _ from: String, _ text: String) -> ChatMessag
     #expect(caught == .liveCatchUp(LiveCatchUp(seq: 40, snapshots: [])))
     #expect(HubClient.streamLine(event: "live", data: "not json"[...], first: false) == .ignored, "a live line never becomes a refresh")
     #expect(HubClient.streamLine(event: nil, data: #"{"seq":22}"#[...], first: false) == .notice(.init(seq: 22, epoch: nil, hello: false)))
-    let hello = HubClient.streamLine(event: nil, data: #"{"seq":21,"epoch":"e","live":{"seq":7,"snapshots":[]}}"#[...], first: true)
-    #expect(hello == .notice(.init(seq: 21, epoch: "e", hello: true, live: LiveCatchUp(seq: 7, snapshots: []))))
+    let hello = HubClient.streamLine(event: nil, data: #"{"seq":21,"epoch":"e","live":{"epoch":"L","seq":7,"snapshots":[]}}"#[...], first: true)
+    #expect(hello == .notice(.init(seq: 21, epoch: "e", hello: true, live: LiveCatchUp(epoch: "L", seq: 7, snapshots: []))))
+    let restarted = HubClient.streamLine(event: "live", data: #"{"epoch":"L2","seq":0,"snapshots":[]}"#[...], first: false)
+    #expect(restarted == .liveCatchUp(LiveCatchUp(epoch: "L2", seq: 0, snapshots: [])))
 }
 
 // MARK: Against a stand-in hub
@@ -262,7 +264,7 @@ private final class LiveStandIn: URLProtocol, @unchecked Sendable {
         var snapshotReads = 0
     }
     static let state = Mutex(State())
-    static let hello = #"data: {"seq":21,"epoch":"e1","live":{"seq":4,"snapshots":[{"sid":"orch:/msg_1/0","seq":4,"projectId":null,"taskId":null,"chatId":null,"scope":"","kind":"text","name":null,"text":"Hel","bytes":0,"ended":null}]}}"# + "\n\n"
+    static let hello = #"data: {"seq":21,"epoch":"e1","live":{"epoch":"L1","seq":4,"snapshots":[{"sid":"orch:/msg_1/0","seq":4,"projectId":null,"taskId":null,"chatId":null,"scope":"","kind":"text","name":null,"text":"Hel","bytes":0,"ended":null}]}}"# + "\n\n"
 
     static func send(_ text: String) {
         for p in state.withLock({ $0.open }) { p.client?.urlProtocol(p, didLoad: Data(text.utf8)) }
@@ -345,8 +347,55 @@ private func waitFor(_ what: String, _ ok: @MainActor () -> Bool) async throws {
     LiveStandIn.send(#"data: {"seq":22}"# + "\n\n")
     try await waitFor("the refresh") { LiveStandIn.state.withLock { $0.boardReads } == 2 }
 
+    // His Stop froze the reply. A catch-up from the same hub start (`live.epoch` L1) keeps it frozen; one from a hub
+    // that started again (L2, the hello's own database `epoch` unchanged) drops it for the new snapshot.
+    store.freezeLive { _ in true }
+    let snap = #"{"sid":"orch:/msg_1/0","seq":1,"projectId":null,"taskId":null,"chatId":null,"scope":"","kind":"text","name":null,"text":"New","bytes":0,"ended":null}"#
+    LiveStandIn.send("event: live\n" + #"data: {"epoch":"L1","seq":1,"snapshots":["# + snap + "]}\n\n")
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(store.liveRows(.orchestrator).first?.box.text == "Hello, the whole reply so far", "the same hub start keeps what he stopped")
+    LiveStandIn.send("event: live\n" + #"data: {"epoch":"L2","seq":1,"snapshots":["# + snap + "]}\n\n")
+    try await waitFor("the new hub's snapshot") { store.liveRows(.orchestrator).first?.box.text == "New" }
+    #expect(store.liveState.epoch == "L2")
+
     // A pane for a project's chat opens: the stream connects again asking for both.
     store.watchLive(.projectOrchestrator("kiln"), true)
     try await waitFor("the second connect") { LiveStandIn.state.withLock { $0.streamQueries.count } == 2 }
     #expect(LiveStandIn.state.withLock { $0.streamQueries.last } == "live=orch,orch:kiln")
+}
+
+/// A hub that only records Stops (every other call fails, which a Stop's refresh shrugs off).
+private final class StopStandIn: URLProtocol, @unchecked Sendable {
+    static let stops = Mutex<[String]>([])
+
+    override class func canInit(with _: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for r: URLRequest) -> URLRequest { r }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let stop = request.httpMethod == "POST" && url.path.hasPrefix("/v1/tasks/") && url.path.hasSuffix("/stop")
+        if stop { Self.stops.withLock { $0.append(url.path) } }
+        let head = HTTPURLResponse(url: url, statusCode: stop ? 200 : 404, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: head, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data((stop ? #"{"ok":true}"# : #"{"error":"not found"}"#).utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor @Test func aWorkerChatsStopEndsItsTurnAndKeepsWhatArrived() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StopStandIn.self]
+    let client = HubClient(baseURL: URL(string: "http://hub.test")!, token: "t", session: URLSession(configuration: config))
+    let store = HubStore(client: client)
+    // Only an open turn with a task has Stop.
+    #expect(store.stopTurn(state: .done, task: "t1") == nil)
+    #expect(store.stopTurn(state: .waiting, task: "t1") == nil)
+    #expect(store.stopTurn(state: .working, task: nil) == nil)
+    let stop = try #require(store.stopTurn(state: .working, task: "t1"))
+    store.setLiveStreams([snapshot("Half a re", seq: 2)])
+    stop()
+    #expect(store.liveRows(.chat("c1")).first?.box.text == "Half a re")
+    try await waitFor("the stop") { StopStandIn.stops.withLock { $0 } == ["/v1/tasks/t1/stop"] }
+    #expect(store.liveState.streams[sid]?.ended == .stopped, "what arrived is frozen at once")
 }

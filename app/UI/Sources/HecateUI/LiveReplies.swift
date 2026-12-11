@@ -93,8 +93,17 @@ public struct LiveSnapshot: Decodable, Equatable, Sendable {
 
 /// The hello's `live`, and the frame a slow client gets once it catches up: every stream it reads, as it stands.
 public struct LiveCatchUp: Decodable, Equatable, Sendable {
+    /// New each time the hub starts (its frame seqs start over with it). Not the hello's own `epoch`, which is the
+    /// database's and stays the same across starts.
+    public var epoch: String?
     public var seq: Int
     public var snapshots: [LiveSnapshot]
+
+    public init(epoch: String? = nil, seq: Int, snapshots: [LiveSnapshot]) {
+        self.epoch = epoch
+        self.seq = seq
+        self.snapshots = snapshots
+    }
 }
 
 /// One live stream as the app holds it.
@@ -139,11 +148,12 @@ public struct LiveReplies: Equatable, Sendable {
         public var stored = false
     }
 
-    /// The hub's id when the streams were read: a hub that started again has a new one, and its seq starts over.
+    /// The hub start's id (`live.epoch`) when the streams were read: a hub that started again has a new one, and its
+    /// seq starts over.
     public private(set) var epoch: String?
 
-    /// The hello or a catch-up: everything as it stands now (streams not in it are over). A hello from a hub with a
-    /// different epoch (it started again, its seq from 0) keeps nothing of what was held: no seq, no frozen text.
+    /// The hello or a catch-up: everything as it stands now (streams not in it are over). One from a hub with a
+    /// different `live.epoch` (it started again, its seq from 0) keeps nothing of what was held: no seq, no frozen text.
     public mutating func reset(_ snapshots: [LiveSnapshot], epoch: String? = nil) {
         if let epoch, epoch != self.epoch {
             if self.epoch != nil { streams = [:] }

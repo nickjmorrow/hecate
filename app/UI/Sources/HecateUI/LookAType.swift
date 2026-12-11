@@ -45,6 +45,21 @@ extension LookA {
         return custom(face, size)
     }
 
+    /// JetBrains Mono with its programming ligatures off, for code: `!=`, `->` and `<=` stay the characters typed
+    /// instead of drawing as `≠` or an arrow. Sized as `mono` is; on iPhone grown by the Dynamic Type setting given.
+    static func code(_ size: CGFloat, _ weight: Font.Weight = .regular, dynamicType: DynamicTypeSize = .large) -> Font {
+        let face = monoFace(weight)
+        guard LookAFonts.resolves(face) else { return fallback(size, weight, .monospaced) }
+        return Font(codeFont(face, size: size * scale(size: size, dynamicType: dynamicType)))
+    }
+
+    /// The face with its ligature features (`calt`, where JetBrains Mono keeps them, `liga` and `dlig`) turned off.
+    static func codeFont(_ face: LookAFonts.Face, size: CGFloat) -> CTFont {
+        let off: [[CFString: Any]] = ["calt", "liga", "dlig"].map { [kCTFontOpenTypeFeatureTag: $0, kCTFontOpenTypeFeatureValue: 0] }
+        let attributes: [CFString: Any] = [kCTFontNameAttribute: face.postScriptName, kCTFontFeatureSettingsAttribute: off]
+        return CTFontCreateWithFontDescriptor(CTFontDescriptorCreateWithAttributes(attributes as CFDictionary), size, nil)
+    }
+
     /// A large symbol (an empty state's picture), SF at a fixed size.
     static func glyph(_ size: CGFloat) -> Font { .system(size: size, weight: .light) }
 
@@ -214,11 +229,15 @@ private struct LookALine: ViewModifier {
     var size: CGFloat
     var lineHeight: CGFloat
     var font: Font?
+    /// Code's weight: the font is then `LookA.code`, made here so a Dynamic Type change redraws it.
+    var codeWeight: Font.Weight?
     @Environment(\.dynamicTypeSize) private var dynamicType
 
     func body(content: Content) -> some View {
         let gap = LookA.lineSpacing(face: face, size: size, lineHeight: lineHeight, scale: LookA.scale(size: size, dynamicType: dynamicType))
-        if let font {
+        if let codeWeight {
+            content.font(LookA.code(size, codeWeight, dynamicType: dynamicType)).lineSpacing(gap).padding(.vertical, gap / 2)
+        } else if let font {
             content.font(font).lineSpacing(gap).padding(.vertical, gap / 2)
         } else {
             content.lineSpacing(gap).padding(.vertical, gap / 2)
@@ -235,6 +254,11 @@ extension View {
     /// JetBrains Mono at a drawn size on the design's line height.
     func lookAMono(_ size: CGFloat, _ weight: Font.Weight = .regular, line: CGFloat) -> some View {
         modifier(LookALine(face: LookA.monoFace(weight), size: size, lineHeight: line, font: LookA.mono(size, weight)))
+    }
+
+    /// Code (a reply's fenced block): JetBrains Mono with its ligatures off, on the design's line height.
+    func lookACode(_ size: CGFloat, _ weight: Font.Weight = .regular, line: CGFloat) -> some View {
+        modifier(LookALine(face: LookA.monoFace(weight), size: size, lineHeight: line, codeWeight: weight))
     }
 
     /// Inter at the size and line height look A draws a text role in (see `LookA.role`), at the role's own weight
