@@ -82,7 +82,8 @@ export function postQuickResult(store: Store, taskId: string, data: Record<strin
   const files = store.latestResult(taskId)?.filesChanged ?? [];
   const cost = store.spent({ taskId });
   const said = String(data.summary ?? "Done.").replace(/\s+/g, " ").trim().slice(0, 300);
-  const text = `Done: ${said} ${files.length ? `(${files.slice(0, 3).join(", ")}${files.length > 3 ? ", …" : ""}; ` : "("}$${cost.toFixed(2)}${data.commit ? `, commit ${String(data.commit)}` : ""})`;
+  // The worker's own words, in quotes and labelled as its report: the orchestrator did not say this and has not checked it.
+  const text = `Quick edit finished. The worker reports: "${said}" ${files.length ? `(${files.slice(0, 3).join(", ")}${files.length > 3 ? ", …" : ""}; ` : "("}$${cost.toFixed(2)}${data.commit ? `, commit ${String(data.commit)}` : ""})`;
   store.db.prepare("INSERT INTO chat (id, sender, text, handled, scope) VALUES (?, 'orchestrator', ?, 1, ?)").run(randomUUID(), text, scope);
   store.phase(taskId, "posted");
 }

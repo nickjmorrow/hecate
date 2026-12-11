@@ -23,11 +23,11 @@ export const QUICK_MAX_FILES = 2;
 export const QUICK_MAX_DIFF_LINES = 20;
 
 /** The only kinds of file a quick edit may change: plain source and docs. Anything else is the full verifier (unknown is full). */
-const QUICK_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".swift", ".py", ".go", ".rs", ".rb", ".java", ".kt", ".md", ".txt", ".css", ".scss", ".html", ".json"]);
+const QUICK_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".swift", ".py", ".go", ".rs", ".rb", ".java", ".kt", ".md", ".txt", ".css", ".scss", ".html"]);
 
 /**
  * The allowlist, fail closed: why this file can't be a quick edit, or null when it is plain source or docs. Every rule must
- * pass: no hidden path component; an extension on the list; not __init__.py or a .json at the project root. Which names
+ * pass: no hidden path component; an extension on the list; not __init__.py at the project root; no data or config format at all (no .json, .yaml, .toml, .xml, .ini, .plist ...). Which names
  * run or are obeyed (tool config, setup files, agent instructions) is the shared list (src/shared/runfiles.ts), not this one.
  */
 export function notPlainSource(file: string): string | null {
@@ -38,8 +38,8 @@ export function notPlainSource(file: string): string | null {
   const ext = dot > 0 ? base.slice(dot) : "";
   if (!QUICK_EXTENSIONS.has(ext)) return "not plain source or docs (its kind is not on the quick path's list)";
   // Names of files that run or that agents obey are not listed here: that list is src/shared/runfiles.ts, applied by isProtected.
+  if (isProtected(file)) return "a file that runs or steers a tool (the shared list)";
   if (base === "__init__.py" && parts.length === 1) return "a package file Python runs at the project root";
-  if (ext === ".json" && parts.length === 1) return "a json file at the project root";
   return null;
 }
 

@@ -12,6 +12,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "
 import { isAbsolute, join } from "node:path";
 import { SAFE_GIT, isSwiftMarker } from "./check.ts";
 import { entryOf } from "./landing.ts";
+import { NODE_LOCKFILE_NAMES } from "../shared/runfiles.ts";
 
 /** Hecate's own git in a repository it made: no system or global config, no replace refs. */
 function ownGit(dir: string, args: string[]): string {
@@ -141,7 +142,7 @@ export function copyCheckFiles(from: string, to: string, paths: string[]): { cop
   return { copied, skipped };
 }
 
-const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
+const LOCKFILES = NODE_LOCKFILE_NAMES;
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "bundleDependencies", "bundledDependencies", "overrides", "resolutions", "workspaces", "packageManager", "pnpm"];
 
 const canon = (v: unknown): string =>

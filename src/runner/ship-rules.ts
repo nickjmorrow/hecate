@@ -5,6 +5,7 @@
 // identifies or unlocks anything) and when a match isn't a hit (examples, documentation values, addresses he allowed).
 
 import { createHash } from "node:crypto";
+import { LOCKFILE_FILES } from "../shared/runfiles.ts";
 
 export interface ScanContext {
   /** Addresses (or `@domain`) he allowed in this project's recipe; GitHub's noreply addresses are always fine. */
@@ -126,7 +127,7 @@ export function entropy(s: string): number {
 }
 
 /** Lockfiles list content hashes by the thousand; their long strings are never a secret anyone typed. */
-const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|Pipfile\.lock|uv\.lock|Gemfile\.lock|composer\.lock|Package\.resolved|Podfile\.lock|flake\.lock)$/;
+const LOCKFILE = LOCKFILE_FILES;
 
 const COMMITISH = /(?:\b(?:commits?|sha1?|rev|revision|refs?|head|merge[ds]?|cherry-pick(?:ed)?|revert(?:ed)?|tree|blob|parents?|hash|checkout|reset|since|until|git|object|oid|pinned?|tag)\b[^\n]{0,25}|[#@]|\/(?:commit|commits|tree|blob|compare|pull)\/|\.\.\.?)["':= ]*$/i;
 const DIGESTISH = /(?:\b(?:sha-?256|sha256sum|sha2|digest|checksum|hash|integrity|sum|image|blob)\b[^\n]{0,25})["':= ]*$/i;

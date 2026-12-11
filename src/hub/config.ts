@@ -1,5 +1,5 @@
 // Hub and runner settings, kept in ~/.hecate (outside any repo). Tests point HECATE_HOME elsewhere.
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, linkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -331,38 +331,73 @@ function tokensFile(): string {
   return join(home(), "tokens.json");
 }
 
+/** The lock file of the token list (exported for the attack tests). */
+export function tokensLockFile(): string {
+  return `${tokensFile()}.lock`;
+}
+
+/** Writes a file whole: to a temp file beside it (the given mode), then renamed over it, so a reader never sees half of it. */
+export function writeFileAtomic(file: string, text: string, mode = 0o600): void {
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, text, { mode });
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
 /**
- * Changes the token list as one step: one writer at a time (a lock folder, taken by mkdir, which is atomic; the hub and the runner
- * are two processes), the new list written to a temp file in the same folder (mode 600) and renamed over the old one, so a reader
- * sees the whole old list or the whole new one, never half of either. A lock that can't be taken is an error, never a write without it.
+ * Changes the token list as one step, by one writer at a time (the hub and the runner are two processes):
+ * - the lock is a file made with O_EXCL (flag "wx": only one process can create it) that holds its owner's name;
+ * - a lock older than 10 s is taken over only by an atomic rename (the owner read before is checked again on what was renamed,
+ *   and a lock that turns out to be someone's fresh one is put back);
+ * - the lock is released only if it still holds our name, so a lock another process now owns is never removed;
+ * - the new list goes to a temp file renamed over the old one, so a reader sees all of the old list or all of the new one.
+ * A lock that can't be taken is an error, never a write without it.
  */
 export function changeTokens(change: (all: TokenEntry[]) => TokenEntry[]): void {
-  const file = tokensFile();
-  const lock = `${file}.lock`;
+  const lock = tokensLockFile();
+  const owner = `${process.pid}:${randomBytes(8).toString("hex")}`;
   let taken = false;
-  for (let i = 0; i < 200 && !taken; i++) {
+  for (let i = 0; i < 300 && !taken; i++) {
     try {
-      mkdirSync(lock, { mode: 0o700 });
+      writeFileSync(lock, owner, { flag: "wx", mode: 0o600 });
       taken = true;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      // A lock left by a process that died (older than 10 s) is cleared; anything younger is waited for.
       try {
-        if (Date.now() - statSync(lock).mtimeMs > 10_000) rmSync(lock, { recursive: true, force: true });
+        const seen = readFileSync(lock, "utf8");
+        if (Date.now() - statSync(lock).mtimeMs > 10_000) {
+          const stale = `${lock}.stale.${randomBytes(6).toString("hex")}`;
+          renameSync(lock, stale);
+          if (readFileSync(stale, "utf8") === seen) rmSync(stale, { force: true });
+          else {
+            // What was renamed is not what was checked (a new owner took it meanwhile): give it back if the name is free.
+            try {
+              linkSync(stale, lock);
+            } catch {
+              // another lock exists now; the renamed one's owner will find its lock gone and its release does nothing
+            }
+            rmSync(stale, { force: true });
+          }
+        }
       } catch {
-        // gone meanwhile
+        // gone meanwhile: try again
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }
   if (!taken) throw new Error("the token list is locked by another process");
   try {
-    const next = JSON.stringify(change(readTokens()), null, 2);
-    const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-    writeFileSync(tmp, next, { mode: 0o600 });
-    renameSync(tmp, file);
+    writeFileAtomic(tokensFile(), JSON.stringify(change(readTokens()), null, 2));
   } finally {
-    rmSync(lock, { recursive: true, force: true });
+    try {
+      if (readFileSync(lock, "utf8") === owner) rmSync(lock, { force: true });
+    } catch {
+      // already gone
+    }
   }
 }
 
@@ -420,7 +455,7 @@ export function scopedOrchestratorToken(projectId: string, archived = false): st
     if (a?.role === "orchestrator" && a.scope === projectId) return readFileSync(f, "utf8").trim();
   }
   const t = issueToken(`orchestrator:${projectId}`, "orchestrator", projectId);
-  writeFileSync(f, t, { mode: 0o600 });
+  writeFileAtomic(f, t);
   return t;
 }
 
@@ -440,6 +475,6 @@ function ownToken(role: "runner" | "orchestrator", file: string): string {
     if (a?.role === role && a.scope === null) return t; // still known to the hub; a reset token list gets a new one below
   }
   const t = issueToken(role, role);
-  writeFileSync(f, t, { mode: 0o600 });
+  writeFileAtomic(f, t);
   return t;
 }

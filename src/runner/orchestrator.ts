@@ -344,6 +344,9 @@ export async function orchestratorTick(o: OrchestratorSettings, abort: AbortCont
     claimed = true;
   } catch (e) {
     CLAIM_BACKOFF.set(claimKey(o), Date.now() + CLAIM_BACKOFF_MS);
+    // The hub may have taken the slot and the answer been lost: give it back, best effort, so it can't be held for ever.
+    // (Not after a 409: that is the hub saying the slot is not ours to take, and nothing was taken.)
+    if (!/ 409 /.test(String(e))) await o.hub.orchestratorRun(false).catch(() => {});
     if (!/ 409 /.test(String(e))) o.log?.(`orchestrator: could not claim a turn slot (${e instanceof Error ? e.message : e}); trying again shortly`);
   }
   if (!claimed) return false;

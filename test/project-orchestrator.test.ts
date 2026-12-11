@@ -436,14 +436,14 @@ test("an allowlist, fail closed: every file the review named takes the full veri
       assert.equal(r.status, 400, file);
     }
     // Plain source and docs stay on the quick path.
-    for (const file of ["src/a.ts", "docs/x.md", "lib/util.py", "web/app.css", "src/View.swift", "data/sample.json", "pkg/mod/__init__.py"]) {
+    for (const file of ["src/a.ts", "docs/x.md", "lib/util.py", "web/app.css", "src/View.swift", "pkg/mod/__init__.py"]) {
       const task = quickTask(h, `ok${n++}`, file);
       assert.deepEqual(quickCheckFor(h.store, task, [file], 2, []), { light: true, reason: "a small diff in the files it was given" }, file);
     }
     // __init__.py is only refused at the project root; a root .json is refused, a nested one is not.
     assert.notEqual(notPlainSource("__init__.py"), null);
     assert.notEqual(notPlainSource("data.json"), null);
-    assert.equal(notPlainSource("data/x.json"), null);
+    assert.notEqual(notPlainSource("data/x.json"), null, "no data format is quick, at any depth");
   } finally {
     await h.stop();
   }

@@ -4,8 +4,8 @@
 // has ended. Any path that differs and that git did not report as a changed file is "unseen", and a quick edit with an
 // unseen change gets the full verifier. A folder too big to read within the cap is unknown, which is also the full one.
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { gitIn } from "./check.ts";
 
 /** Entries read at most (a node_modules folder is some tens of thousands); more than this is "unknown". */
@@ -22,42 +22,67 @@ const gitMoves = (name: string) => GIT_MOVES.has(name.toLowerCase()) || name.toL
 
 export type Quiet = Map<string, string>;
 
-/** The folder as path -> "mtime:size:kind"; null when it can't be read in full or is too big. */
+/** The folder as path -> a stamp of its metadata and (for files up to 1 MB) its content; null when it can't be read in full or is too big. */
 export function quietFingerprint(root: string): Quiet | null {
   const out: Quiet = new Map();
   let hashed = 0;
-  const walk = (rel: string): boolean => {
+  // `abs` is the folder on disk, `rel` its name in the result, `gitTop` whether it is a git folder's top (where a commit's own moves are skipped).
+  const walk = (abs: string, rel: string, gitTop: boolean): boolean => {
     let entries;
     try {
-      entries = readdirSync(rel ? join(root, rel) : root, { withFileTypes: true });
+      entries = readdirSync(abs, { withFileTypes: true });
     } catch {
       return false;
     }
     for (const e of entries) {
+      if (gitTop && gitMoves(e.name)) continue;
       const path = rel ? `${rel}/${e.name}` : e.name;
-      if (rel === ".git" && gitMoves(e.name)) continue;
+      const onDisk = join(abs, e.name);
       if (out.size >= QUIET_MAX_ENTRIES) return false;
       try {
         // Everything that can change without the content's time or size: ctime (which `touch -r` can't put back), the inode (a
         // file swapped in), the mode and the link count, as the billing and ship code stamp a file. Nanoseconds, not milliseconds.
-        const st = lstatSync(join(root, path), { bigint: true });
+        const st = lstatSync(onDisk, { bigint: true });
         let content = "";
         // By content too: the stamp says "untouched" only as far as the times and the inode can be trusted. A file that can't
         // be read or hashed makes the whole reading unknown, which is the full verifier.
         if (st.isFile() && st.size <= BigInt(QUIET_HASH_MAX_BYTES) && !/(?:^|\/)node_modules\//.test(path)) {
           hashed += Number(st.size);
           if (hashed > QUIET_HASH_BUDGET_BYTES) return false;
-          content = `:${createHash("sha256").update(readFileSync(join(root, path))).digest("hex")}`;
+          content = `:${createHash("sha256").update(readFileSync(onDisk)).digest("hex")}`;
         }
         out.set(path, `${st.dev}:${st.ino}:${st.mode}:${st.nlink}:${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.isDirectory() ? "d" : st.isSymbolicLink() ? "l" : "f"}${content}`);
       } catch {
         return false;
       }
-      if (e.isDirectory() && !walk(path)) return false;
+      if (e.isDirectory() && !walk(onDisk, path, path === ".git")) return false;
     }
     return true;
   };
-  return walk("") ? out : null;
+  if (!walk(root, "", false)) return null;
+  // `.git` the folder was read above. `.git` the FILE (a worktree or a submodule) points at the real git folder, which is read the
+  // same way (and the common folder it names, where config and hooks live), or the result is unknown.
+  let st;
+  try {
+    st = lstatSync(join(root, ".git"));
+  } catch {
+    return out; // no .git at all
+  }
+  if (st.isDirectory()) return out;
+  if (!st.isFile()) return null;
+  const dirs: [string, string][] = [];
+  try {
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(join(root, ".git"), "utf8"));
+    if (!m) return null;
+    const real = realpathSync(resolve(root, m[1]));
+    dirs.push(["gitdir", real]);
+    const common = join(real, "commondir");
+    if (existsSync(common)) dirs.push(["common", realpathSync(resolve(real, readFileSync(common, "utf8").trim()))]);
+  } catch {
+    return null;
+  }
+  for (const [name, abs] of dirs) if (!walk(abs, `.git-real/${name}`, true)) return null;
+  return out;
 }
 
 /**

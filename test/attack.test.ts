@@ -187,9 +187,9 @@ describe("class 5, round 3: ship's classifier and isProtected read the same name
       return out;
     };
     // A string literal that is a file name of a kind that runs or configures something.
-    const NAME = /["'`](?:[\w.*{},@-]+\/)*[\w.*@-]*\.(?:json|ya?ml|toml|xml|ini|cfg|conf|sh|lock|gradle|mk|plist|pbxproj|xcconfig|swift|py|mjs|cjs)["'`]/g;
-    // Lists with another purpose, named with the reason (never a list of what runs as him): credentials, the check's own invalidation globs, test-file globs.
-    const OTHER_PURPOSE = new Set(["src/runner/private-paths.ts", "src/runner/check.ts", "src/runner/session.ts", "src/hub/ship.ts"]);
+    const NAME = /["'`](?:[\w.*{},@-]+\/)*[\w*@-][\w.*@-]*\.(?:json|ya?ml|toml|xml|ini|cfg|conf|sh|lock|gradle|mk|plist|pbxproj|xcconfig|swift|py|mjs|cjs)["'`]/g;
+    // Lists with another purpose, named with the reason (never a list of what runs as him): credentials, the check's own invalidation globs, test-file globs, his harness's own scripts (guard.ts).
+    const OTHER_PURPOSE = new Set(["src/runner/private-paths.ts", "src/runner/check.ts", "src/runner/session.ts", "src/hub/ship.ts", "src/runner/guard.ts"]);
     const found: string[] = [];
     for (const file of walk(join(root, "src"))) {
       const rel = file.slice(root.length + 1);

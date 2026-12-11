@@ -106,13 +106,14 @@ and before the light verifier, `POST /v1/tasks/:id/quick-path` looks at the diff
 back to the full verifier when the diff is over 20 changed lines, leaves the named files, or its size is unknown, and
 for any file that runs or that agents and git obey. It fails closed: a changed file is quick-eligible only if it is on
 an allowlist (`notPlainSource` in `src/hub/quick.ts`: no hidden path component, an extension that is plain source or docs,
-not a tool's config or setup file, not an agent's instructions, not a root `.json`) and also not protected by the lists
-below; anything else, and anything unknown, is the full verifier. The runner also reads the whole folder (ignored and
+no data or config format at all: no `.json`, `.yaml`, `.toml`, `.xml`, `.ini`, `.plist` and the like; not a tool's
+config or setup file, not an agent's instructions) and also not protected by the lists below; anything else, and anything unknown, is the full verifier. The runner also reads the whole folder (ignored and
 untracked files, and `.git/` apart from what a commit moves) before the worker and after the check, and any change git
 did not list means the full verifier. There is one list of files that run as him: `src/shared/runfiles.ts`, used
 through Ship's classifier (`riskyChanges` and `recipeFiles` in `src/runner/ship.ts`, fed the ship recipe and the
 project's check and acceptance commands) and the risky classifier's `isProtected` (`src/shared/risky.ts`: any dot
-component, protected folders, key and run names). `src/hub/quick.ts` adds no list of its own beyond the allowlist, only
+component, protected folders, key names; run names and folders such as `scripts/` and `bin/` come from the same list).
+`src/hub/quick.ts` adds no list of its own beyond the allowlist, only
 symlinks and test files (the check runs them as him).
 
 ### Timing
