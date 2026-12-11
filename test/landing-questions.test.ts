@@ -193,6 +193,11 @@ test("an information item that can't be stored never breaks landing: the claim g
   console.error = () => {};
   try {
     assert.equal(await claimLanding(h.store, busy, null), null, "the wait tells nobody, and nothing throws");
+    const told = () => (h.store.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE grp = ?").get(`landwait:${b.id}`) as { n: number }).n;
+    assert.equal(told(), 0);
+    h.store.addInbox = real; // the inbox works again: the wait was not marked told, so the next pass tells him
+    assert.equal(await claimLanding(h.store, busy, null), null);
+    assert.equal(told(), 1, "a failed insert is retried, not marked told");
     const job = await claimLanding(h.store, { retryMs: 0, folderBusy: async () => null }, null);
     assert.ok(job, "and the chat is still handed out to land");
   } finally {

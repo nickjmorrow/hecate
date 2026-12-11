@@ -165,7 +165,7 @@
         @Environment(HubStore.self) private var store
         private var worker: WorkerState { agent.workerState }
         /// The question its project has open, which a worker waiting on him names.
-        private var asking: String? { store.inbox.first { $0.projectId == agent.projectId }?.title }
+        private var asking: String? { agent.question(in: store.inbox) }
 
         var body: some View {
             HStack(alignment: .top, spacing: 6) {

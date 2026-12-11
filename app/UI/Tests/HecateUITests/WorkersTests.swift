@@ -54,6 +54,36 @@ private func item(_ id: String, _ kind: String, project: String? = "kiln") throw
     #expect(try fxWorker("x", "X", note: "   ").workerNote() == nil, "a blank note says nothing")
 }
 
+@Test func twoWaitingWorkersEachNameTheirOwnQuestion() throws {
+    func ask(_ id: String, task: String?, title: String) throws -> InboxItem {
+        try fxDecode(InboxItem.self, """
+        {"id":"\(id)","projectId":"kiln","kind":"question","title":"\(title)","options":[],"defaultLabel":"none","status":"open",
+         "usedDefault":false,"createdAt":"2026-12-07T11:00:00.000Z"\(task.map { #","taskId":"\#($0)""# } ?? "")}
+        """)
+    }
+    let a = try fxWorker("a", "Glaze", state: "waiting")
+    let b = try fxWorker("b", "Door", state: "waiting")
+    let inbox = try [ask("q1", task: "t-b", title: "Keep the old hinge?"), ask("q2", task: "t-a", title: "Rename the glaze?")]
+    #expect(a.question(in: inbox) == "Rename the glaze?")
+    #expect(b.question(in: inbox) == "Keep the old hinge?")
+    #expect(a.workerNote(asking: a.question(in: inbox)) == "waiting for your answer on \"Rename the glaze?\"")
+    #expect(b.workerNote(asking: b.question(in: inbox)) == "waiting for your answer on \"Keep the old hinge?\"")
+    // A question of no known task (an older hub) is no worker's: nothing is guessed.
+    #expect(try a.question(in: [ask("q3", task: nil, title: "Whose?")]) == nil)
+    // An answered one is not waited on.
+    var done = inbox[1]
+    done.status = .answered
+    #expect(a.question(in: [done]) == nil)
+}
+
+@Test func aReadyWorkersNoteDoesNotRepeatTheWordReady() throws {
+    let w = try fxWorker("r", "Readme", chat: "ready", note: "Ready to land · waiting for your folder (your Claude Code chat is active there)")
+    #expect(w.workerNote() == "waiting for your folder (your Claude Code chat is active there)")
+    #expect(try fxWorker("r", "Readme", chat: "ready", note: "Ready to land").workerNote() == nil)
+    // Another state keeps its note whole.
+    #expect(try fxWorker("r", "Readme", queued: true, note: "Ready to land · queued").workerNote() == "Ready to land · queued")
+}
+
 @Test func anOlderHubSendsNoOwnsOrNoteAndStillDecodes() throws {
     let a = try fxDecode(ChatAgent.self, """
     {"chatId":"c1","projectId":"kiln","title":"Fix","kind":"build","state":"working","queued":false,"chatState":"open","inPlace":false,

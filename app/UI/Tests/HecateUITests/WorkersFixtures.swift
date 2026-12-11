@@ -62,7 +62,7 @@ func fxInformationItems() throws -> (hub: InboxItem, wait: InboxItem, conflict: 
     {"id":"q1","projectId":"kiln","kind":"question","title":"Rename the shelf labels and Add the cone chart both changed labels.ts",
      "detail":"Redo it on top, or try the merge again.",
      "options":[{"label":"Redo Rename the shelf labels on top of Add the cone chart","text":"A new turn"},{"label":"Let an agent try the merge again","text":"One more try"},{"label":"Close Rename the shelf labels","text":"Close it"}],
-     "defaultLabel":"none","risky":true,"status":"open","usedDefault":false,"createdAt":"\(fxAgo(2))"}
+     "defaultLabel":"none","risky":true,"taskId":"t-w5","status":"open","usedDefault":false,"createdAt":"\(fxAgo(2))"}
     """)
     return (hub, wait, conflict)
 }

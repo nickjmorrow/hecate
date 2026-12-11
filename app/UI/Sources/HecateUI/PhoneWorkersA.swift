@@ -34,7 +34,7 @@ import SwiftUI
                 if open {
                     ForEach(agents) { agent in
                         NavigationLink(value: PhoneChatRoute.chat(agent.chatId)) {
-                            PhoneWorkerRow(agent: agent, asking: store.inbox.first { $0.projectId == agent.projectId }?.title)
+                            PhoneWorkerRow(agent: agent, asking: agent.question(in: store.inbox))
                         }
                         .buttonStyle(.plain)
                     }
@@ -88,7 +88,7 @@ import SwiftUI
         var body: some View {
             if let agent = store.chat(chatID) {
                 let items = Transcript.items(events)
-                let note = agent.workerNote(asking: store.inbox.first { $0.projectId == agent.projectId }?.title)
+                let note = agent.workerNote(asking: agent.question(in: store.inbox))
                 PhoneChatScroll(trailingKey: "\(items.count)-\(agent.state.rawValue)", empty: items.isEmpty && note == nil,
                                 emptyTitle: "No conversation yet", emptyMessage: "Type below to message this chat.") {
                     ForEach(items) { item in row(item) }

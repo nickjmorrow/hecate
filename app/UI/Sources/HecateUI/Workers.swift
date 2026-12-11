@@ -67,8 +67,20 @@ public extension ChatAgent {
             let question = asking?.trimmingCharacters(in: .whitespacesAndNewlines)
             return question.map { $0.isEmpty ? "waiting for your answer" : "waiting for your answer on \"\($0)\"" } ?? "waiting for your answer"
         }
-        guard let note, !note.isEmpty else { return nil }
+        guard var note, !note.isEmpty else { return nil }
+        // The row already says "ready": the hub's "Ready to land · waiting for your folder" keeps only its reason.
+        if workerState == .ready, note.lowercased().hasPrefix("ready to land") {
+            note = String(note.dropFirst("ready to land".count)).trimmingCharacters(in: CharacterSet(charactersIn: " ·.,:;-"))
+            if note.isEmpty { return nil }
+        }
         return note
+    }
+
+    /// The title of the question this worker asked (an open question or approval of its own task), nil when it has none or
+    /// the hub does not say which task asked. Two workers waiting in one project each name their own.
+    func question(in inbox: [InboxItem]) -> String? {
+        guard let taskId = task?.id else { return nil }
+        return inbox.first { $0.taskId == taskId && $0.status == .open && $0.kind != .information }?.title
     }
 }
 

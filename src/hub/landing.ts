@@ -389,8 +389,8 @@ function tellLongWaits(store: Store): void {
     )
     .all(since) as Row[];
   for (const r of rows) {
-    setExtra(store, String(r.id), "waiting_told", 1);
-    tellInformation(store, {
+    // Told only once the item is kept: a failed insert is tried again on the next pass.
+    const kept = tellInformation(store, {
       projectId: String(r.project_id),
       taskId: null,
       group: `landwait:${r.id}`,
@@ -403,6 +403,7 @@ function tellLongWaits(store: Store): void {
       ],
       defaultLabel: "OK",
     });
+    if (kept) setExtra(store, String(r.id), "waiting_told", 1);
   }
 }
 
