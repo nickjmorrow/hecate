@@ -141,7 +141,9 @@ test("the chats migration keeps every row, makes each project's Main, links its 
       const now =
         table === "tasks" ? unscoped(after.tasks, "orch_scope").map(({ chat_id, git_step, ...rest }) => rest)
         : table === "projects" ? after.projects.map(({ icon, kind, ...rest }) => (assert.equal(icon, null), assert.equal(kind, "project"), rest))
-        : table === "chat" || table === "steps" ? unscoped(after[table], "scope")
+        : table === "chat" ? unscoped(after.chat, "scope").map(({ from_request, note, ...rest }) => (assert.equal(from_request, null), assert.equal(note, null), rest))
+        : table === "steps" ? unscoped(after[table], "scope")
+        : table === "messages" ? after.messages.map(({ from_scope, ...rest }) => (assert.equal(from_scope, null, "an old message is his"), rest))
         : table === "inbox" ? unscoped(after.inbox, "asked_scope").map(({ risky, ...rest }) => (assert.equal(risky, rest.status === "open" && ["approval", "harness"].includes(String(rest.kind)) ? 1 : 0), rest))
         : after[table];
       assert.deepEqual(now, rows, table);
@@ -370,7 +372,7 @@ function fresh() {
   return { store, project, clone, task, wait, end, claimAll, close: () => (store.close(), rmSync(dir, { recursive: true, force: true })) };
 }
 
-test("a task with no chat goes to its project's Main, made when missing; a chat in his folder is alone in its project, as before", () => {
+test("a task with no chat goes to its project's Main, made when missing; Main takes one task at a time and runs beside a chat whose clone exists", () => {
   const f = fresh();
   try {
     f.project("kiln");
@@ -381,21 +383,25 @@ test("a task with no chat goes to its project's Main, made when missing; a chat 
     const t2 = f.task("kiln");
     const side = f.clone("kiln");
     const t3 = f.task("kiln", side);
-    // Main's task runs; nothing else in Kiln starts beside it, not even a chat with its own folder.
-    assert.deepEqual(f.claimAll(), [t1]);
-    // Waiting for him, it still holds the project.
+    // Main's task runs, and so does a chat whose own folder already exists (Main waits only for landings, a clone being
+    // made, a catch-up or an Undo); Main's next task waits for its first.
+    assert.deepEqual(f.claimAll(), [t1, t3]);
+    // Waiting for him, it still holds Main.
     f.wait(t1);
     assert.deepEqual(f.claimAll(), []);
     f.end(t1);
-    // Main's next task first (oldest); then the side chat waits for it.
     assert.deepEqual(f.claimAll(), [t2]);
     f.end(t2);
-    assert.deepEqual(f.claimAll(), [t3]);
-    // And while the side chat runs, Main's new task waits.
+    // While the side chat runs, Main's new task runs too; a chat whose clone is still to be made waits for Main.
     const t4 = f.task("kiln");
-    assert.deepEqual(f.claimAll(), []);
-    f.end(t3);
+    const fresh2 = f.clone("kiln");
+    f.store.db.prepare("UPDATE chats SET work_dir = NULL WHERE id = ?").run(fresh2);
+    const t5 = f.task("kiln", fresh2);
     assert.deepEqual(f.claimAll(), [t4]);
+    f.end(t4);
+    assert.deepEqual(f.claimAll(), [t5]);
+    f.end(t3);
+    f.end(t5);
     // A chat of another project, or one that has ended, takes no task.
     f.project("atlas");
     assert.throws(() => f.task("atlas", side), /no such chat in this project/);

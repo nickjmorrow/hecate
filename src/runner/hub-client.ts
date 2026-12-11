@@ -1,7 +1,7 @@
 // The runner's side of the hub API. It holds the runner token, which can post events and inbox
 // items and wait for answers, but cannot answer anything.
 import type { ModelEntry } from "../shared/models.ts";
-import type { Budget, EventKind, InboxItem, Option, Project, Task, TaskState } from "../shared/types.ts";
+import type { Budget, EventKind, InboxItem, Option, Project, Task, TaskState, WorkerPlace } from "../shared/types.ts";
 import type { Pending } from "./orchestrator.ts";
 import type { OrchestratorRecord } from "./memory.ts";
 
@@ -210,8 +210,13 @@ export class HubClient {
   orchestratorProject(projectId: string) {
     return this.call("GET", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}`);
   }
-  orchestratorStart(brief: { projectId: string; objective: string; acceptance: string; owns: string[]; outOfScope?: string[]; budgetUsd?: number; attachments?: string[]; model?: string; requestId?: string | null }) {
+  /** `where`: "clone" (the default: a worker in a clone of its own) or "main" (a turn of Main, in his folder). */
+  orchestratorStart(brief: { projectId: string; objective: string; acceptance: string; owns: string[]; outOfScope?: string[]; budgetUsd?: number; attachments?: string[]; model?: string; where?: WorkerPlace; requestId?: string | null }) {
     return this.call("POST", "/v1/orchestrator/tasks", brief);
+  }
+  /** The global orchestrator hands his message (by id) to a project's orchestrator, with a one-line note of its own. */
+  orchestratorDelegate(d: { projectId: string; requestId: string; note?: string }) {
+    return this.call("POST", "/v1/orchestrator/delegate", d);
   }
   orchestratorQuick(q: { projectId: string; change: string; files: string[]; acceptance?: string; requestId?: string | null }) {
     return this.call("POST", "/v1/orchestrator/quick", q);
@@ -219,8 +224,8 @@ export class HubClient {
   orchestratorRecord(projectId: string) {
     return this.call("GET", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}/record`);
   }
-  orchestratorMessage(projectId: string, text: string) {
-    return this.call("POST", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}/messages`, { text });
+  orchestratorMessage(projectId: string, taskId: string, text: string) {
+    return this.call("POST", `/v1/orchestrator/projects/${encodeURIComponent(projectId)}/messages`, { taskId, text });
   }
   orchestratorStop(taskId: string) {
     return this.call("POST", `/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/stop`, {});

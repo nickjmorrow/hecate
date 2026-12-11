@@ -10,6 +10,7 @@
 //     write a test that passes trivially, which is what the reviewer is for.
 import { execFileSync, spawn } from "node:child_process";
 import type { CommitIdentity } from "../shared/types.ts";
+import { ownsCover } from "../shared/owns.ts";
 import { createHash } from "node:crypto";
 import { existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -715,10 +716,11 @@ async function differing(s: { privatePaths: string[]; hubPort: number }, path: s
   const git = gitIn(s, path);
   // Comparing contents runs the repo's clean filters, which a worker could have planted in .git/config.
   const blank = await blankFilters(git);
-  const tracked = await git([...blank, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", since]);
-  const untracked = await git(["ls-files", "--others", "--exclude-standard"]);
+  // NUL-separated and never trimmed: a name is read exactly as git has it ("a.ts " stays "a.ts ", a newline stays in it).
+  const tracked = await git([...blank, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", since]);
+  const untracked = await git(["ls-files", "-z", "--others", "--exclude-standard"]);
   if (!tracked.ok || !untracked.ok) return null;
-  return [...new Set([...tracked.stdout.split("\n"), ...untracked.stdout.split("\n")].map((l) => l.trim()).filter(Boolean))].sort();
+  return [...new Set([...tracked.stdout.split("\0"), ...untracked.stdout.split("\0")].filter((l) => l !== ""))].sort();
 }
 
 export async function startPoint(s: { privatePaths: string[]; hubPort: number }, path: string): Promise<StartPoint> {
@@ -744,8 +746,10 @@ export async function changedFiles(s: { privatePaths: string[]; hubPort: number 
   return now.filter((f) => start.dirty.get(f) !== hashFile(join(path, f)));
 }
 
-/** Changed files no entry of `owns` covers: a folder ("src/") covers everything under it, anything else is a glob. */
+/**
+ * Changed files no entry of `owns` covers. The one matcher for owned paths (src/shared/owns.ts, as the landing reads
+ * them): his disk's case, nothing trimmed, a folder covers what is under it, `*`, `?` and `**` globs.
+ */
 export function outsideOwned(changed: string[], owns: string[]): string[] {
-  const covers = (o: string, f: string) => (o.endsWith("/") ? f.startsWith(o) : f === o || matchesGlob(f, o) || f.startsWith(o + "/"));
-  return changed.filter((f) => !owns.some((o) => covers(o, f)));
+  return changed.filter((f) => !ownsCover(f, owns));
 }

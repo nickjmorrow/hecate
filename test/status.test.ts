@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { startHub } from "./helpers.ts";
 import { ruleFor, sweep } from "../src/hub/status.ts";
 
@@ -159,7 +162,8 @@ test("after the first run: quiet projects are suggested inactive once, and a set
 test("the orchestrator: resting projects are left out of its board, refused new work unless he names them, and its status changes are its own", async () => {
   const h = await startHub();
   try {
-    for (const id of ["atlas", "kiln"]) await h.app("PUT", `/v1/projects/${id}`, { name: id === "kiln" ? "Kiln" : "Atlas", path: `/tmp/${id}`, checkCommand: "true" });
+    // Real folders: owned paths are checked on disk, and a project folder that isn't there refuses them.
+    for (const id of ["atlas", "kiln"]) await h.app("PUT", `/v1/projects/${id}`, { name: id === "kiln" ? "Kiln" : "Atlas", path: mkdtempSync(join(tmpdir(), `hecate-${id}-`)), checkCommand: "true" });
     await h.app("POST", "/v1/projects/status", { projectIds: ["kiln"], status: "archived" });
     let b = (await h.orch("GET", "/v1/orchestrator/board")).body;
     assert.deepEqual(b.projects.map((p: any) => p.id), ["atlas"]);

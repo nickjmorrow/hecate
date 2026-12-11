@@ -150,9 +150,13 @@ export interface Task {
   gitStep: GitStep | null;
 }
 
-/** catch_up: merge his branch's tip into the chat's branch. undo: revert a landing's merge commit (`git revert -m 1`). */
+/**
+ * catch_up: merge his branch's tip into the chat's branch. undo: revert a landing's merge commit (`git revert -m 1`).
+ * `redo` on a catch-up: his answer "Redo it on top" to a conflict, a turn of his (it starts the catch-up count again);
+ * the git step is the same merge into the chat's own branch, so every runner path for catch_up serves it unchanged.
+ */
 export type GitStep =
-  | { op: "catch_up"; builder: string | null }
+  | { op: "catch_up"; builder: string | null; redo?: true }
   | { op: "undo"; commit: string; landingId: string; builder: string | null };
 
 /** build: changes and lands work; ask: questions only; artifact: makes a file to publish; folder: one of his Claude Code chats. */
@@ -163,6 +167,13 @@ export type ChatState = "open" | "ready" | "landing" | "catching_up" | "landed" 
 export const CHAT_STATES: readonly ChatState[] = ["open", "ready", "landing", "catching_up", "landed", "closed"];
 /** A chat that no longer counts toward the limits. */
 export const CHAT_ENDS: readonly ChatState[] = ["landed", "closed"];
+
+/**
+ * Where an orchestrator's task runs: "clone", a worker in a clone of its own (a new build chat that lands when checked),
+ * beside Main and other workers; "main", a turn of Main in his own folder. Each project takes one open task in Main and
+ * workers up to chatsPerProject.
+ */
+export type WorkerPlace = "clone" | "main";
 
 /** One of a project's chats: each task is a turn of one. */
 export interface ProjectChat {
@@ -191,7 +202,10 @@ export interface ProjectChat {
   readyCommit: string | null;
   /** Why it is waiting to land, or why it stopped, in words; null when nothing holds it. */
   landNote: string | null;
-  /** A live chat that owns some of the same paths: this one's turns wait until that one lands or closes. */
+  /**
+   * A live chat that owned some of the same paths when this one was made (shown in landNote). Whether a turn may start is
+   * decided when it would start, from the owned paths of every open task then (Store.ownsBlocker), not from this.
+   */
   waitingOn: string | null;
   /** For an Undo chat: the landing it undoes. */
   undoOf: string | null;

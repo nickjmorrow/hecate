@@ -602,6 +602,17 @@ const KINDS: Record<"passed" | "failed" | "refused", "ship_done" | "ship_failed"
 export const LAND_LEASE_MS = 30 * 60_000;
 
 /**
+ * The landing lock, the one rule every claim reads (a ship's here, a landing's and a Main edit's in src/hub/landing.ts),
+ * as SQL for the claim's own statement: a landing of the project is under way (journaled) or claimed within its lease.
+ * `project` is an SQL expression naming the project's id; `except` one naming a chat that doesn't count (the claimant).
+ */
+export function landingHeldSql(project: string, except?: string): string {
+  const lease = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${Math.round(LAND_LEASE_MS / 1000)} seconds')`;
+  return `EXISTS (SELECT 1 FROM chats lk WHERE lk.project_id = ${project} AND lk.state = 'landing'${except ? ` AND lk.id != ${except}` : ""}
+    AND (lk.land_before IS NOT NULL OR (lk.land_claim IS NOT NULL AND (lk.land_claim_at IS NULL OR lk.land_claim_at > ${lease}))))`;
+}
+
+/**
  * Hands the oldest queued ship to the runner, with what it needs to run it; one at a time per project. A project with a
  * landing claimed (its chat is "landing" and the claim is live: handed out less than LAND_LEASE_MS ago, not yet reported)
  * is passed over: the ship stays queued and is taken once the landing is recorded, when the unseen check below looks at
@@ -622,10 +633,10 @@ export function claimShip(store: Store): { ship: Ship; run: ShipRun } | null {
       .prepare(
         `SELECT * FROM ships s WHERE state = 'queued'
            AND NOT EXISTS (SELECT 1 FROM ships o WHERE o.project_id = s.project_id AND o.state = 'running')
-           AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.project_id = s.project_id AND c.state = 'landing' AND (c.land_before IS NOT NULL OR (c.land_claim IS NOT NULL AND (c.land_claim_at IS NULL OR c.land_claim_at > ?))))
+           AND NOT ${landingHeldSql("s.project_id")}
          ORDER BY created_at, rowid LIMIT 1`,
       )
-      .get(new Date(Date.now() - LAND_LEASE_MS).toISOString()) as Row | undefined;
+      .get() as Row | undefined;
     if (!r) return null;
     const s = toShip(r);
     const twin = store.sharedFolder(s.projectId);

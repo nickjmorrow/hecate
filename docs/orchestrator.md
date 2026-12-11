@@ -22,10 +22,11 @@ Each tool is a hub call. The hub checks every one; the agent cannot reach anythi
 |---|---|---|
 | `list_projects` | The board: every project, its state, cost, open items, and the folders from `/v1/workspace` | |
 | `read_project` | One project's recent events, last result and verdict, and its state file | |
-| `start_task` | Queues a task from a brief (see below) | the brief has no acceptance command; the project has an open task; the budget asked for is over what is left |
-| `message_task` | Types into a running task, as you can | the task is not running |
+| `start_task` | Queues a task from a brief (see below): a worker in a clone of its own by default (`where: "clone"`), or a turn of Main (`where: "main"`) | the brief has no acceptance command; its owned paths aren't plain paths in the project or pass through a link; Main already has an open task (`main`); the project has its most workers open (`clone`); the budget asked for is over what is left |
+| `message_task` | Types into one open task, named by `taskId`, as you can | no task named; the task has ended or is another project's |
 | `stop_task` | Stops a task | |
-| `retry_task` | Queues the same brief again | another task is open for the project |
+| `retry_task` | Queues the same brief again: in the worker's clone while that is open, else a new clone; Main's in Main | that chat already has an open task |
+| `delegate` | The global orchestrator only: hands one of your messages to a project's own orchestrator (see "Several workers per project") | a project orchestrator calls it; the id isn't one of your messages in the main chat; it was handed to that project already; the project is resting and your words don't name it |
 | `ask_owner` | Puts a question in your inbox, with options and a default | |
 
 It has no tool to answer an inbox item, change a cap or a project's budget, register a project or touch git.
@@ -70,12 +71,57 @@ independent check's verdict as JSON.
 
 - Spend: the monthly, per-task, project and goal caps apply to every task it starts, and to its own session, which
   counts against the monthly cap.
-- One open task per project and at most 8 tasks it started open at once (the hub refuses more); nothing new while 5
-  or more items wait for you, and at most 3 of its questions waiting at once. No agent starts another agent.
+- Per project, one open task in Main plus workers in clones up to `chatsPerProject` (5); at most 8 tasks it started
+  open at once (the hub refuses more); nothing new while 5 or more items wait for you, and at most 3 of its questions
+  waiting at once. The caps are checked in the same transaction that makes the task. No agent starts another agent.
 - Its own turns are capped per request; it can ask you for more, not take it.
 - Those caps are global across the main orchestrator and every project orchestrator (the hub counts tasks with
   `origin = orchestrator` and questions asked by it, whoever started them). At most 2 orchestrator turns run at once
   (`PUT /v1/orchestrator/run` answers 409 to a third); each turn's budget has the other running turn's cap taken off.
+
+## Several workers per project
+
+A project can have several workers at once, each a build chat with a clone of its own (`src/hub/orchestrator.ts`,
+`src/hub/db.ts`, `src/shared/owns.ts`). The `orchestratorClones` setting in `config.json` turns it on (the default, and
+what a missing setting means) or off (every orchestrator task is a turn of Main, as before); anything else stops the
+hub from starting.
+
+- **Where.** `start_task` takes `where`: `clone` (the default) makes a build chat started by the orchestrator, owning
+  the brief's paths, and its task, in one `BEGIN IMMEDIATE` transaction with the caps checked inside it, so two calls
+  at once can't both pass a cap. `main` is a turn of Main in your folder. A folder that isn't a git repository with
+  its own `.git` folder takes Main (asking for a clone there is refused). `quick_edit` is always Main.
+- **Caps.** Global caps unchanged (8 open, 5 waiting). Per project: one open task in Main, plus workers up to
+  `chatsPerProject`. "The project's task" (your messages to the project, your retry, your Claude Code chats,
+  `read_project`'s `openTask`) means Main's (`Store.mainOpenTask`); `read_project` lists each worker apart.
+  `message_task` names its task.
+- **Owned paths.** Files and folders only, never a pattern: a file as `src/a.ts` (itself only), a folder as `src/`
+  (everything under it, nothing above). Cleaned once (`normaliseOwn`): NFC, `./` and `//` collapsed. Refused: any of
+  `* ? [ ] { } !`, the whole project (`/`, `./`, empty: that is a turn of Main), `..`, absolute paths, `.git` in any
+  case or place, a space at either end of the path or of a part, invisible, control or odd-space characters. Nothing
+  is trimmed: `src/a.ts ` is never read as `src/a.ts`, and a landing that touches such a path is held and you are
+  asked. Compared case-folded; prefixes meet; a path that can't be read back meets everything. One matcher
+  (`ownsCover`) says whether a changed file is inside a chat's owns, for the runner's check and the landing alike; a
+  folder written without its `/` covers nothing. On disk every part is looked at with `lstat` in your folder: a link
+  anywhere, a part that leads out, a part that can't be read (anything but "not there yet"), a folder written without
+  `/`, a file written with one or a missing project folder refuses the brief.
+- **Overlap queues, never refuses.** A task whose paths meet another open task's (a worker's, or Main's brief) waits,
+  and says "Waiting for <task> · both change <paths>". Whether it may start is decided when it would start
+  (`Store.ownsBlocker`, called by `claimTask`), from the state then: a worker that ended meanwhile no longer holds it,
+  one that started meanwhile does, and a later turn that widened a chat's paths counts. Queued work is ordered by age,
+  so two never wait for each other. A retry goes through the same check.
+- **Main beside workers.** Main is serialised against landings, not against work in clones: a turn of a worker whose
+  clone exists runs while Main runs. A clone being made, a catch-up and an Undo (they read your folder or branch) still
+  wait for Main, and Main waits for them and for a landing under way in the project (`landingHeldSql`, one rule for
+  every claim); a new landing waits for Main's open task, running or parked for your answer (its edits are uncommitted
+  in your folder; the note then names the task waiting for your answer), while a journaled landing that stopped
+  part-way is handed out again first, so the two never wait for each other; it also waits for uncommitted changes of yours in the files it would write (`landing.ts`). A chat lands only
+  its owns: always for the orchestrator's, and for yours when you gave it some. Retrying a worker's task whose chat has
+  closed, from the app or by the orchestrator, starts a new clone with the same owns, never a turn of Main. A new turn that reads your folder doesn't start while a task in Main is queued and free
+  to start.
+- **Delegate.** The global orchestrator hands a request with several parts in one project to that project's
+  orchestrator: `delegate {projectId, requestId, note}`. The hub copies your message, by id, word for word into the
+  project's chat (sender `delegated`, your files with it) and wakes it; the global one's note is kept apart from your
+  words and shown as its own. The project's orchestrator starts one worker per part.
 
 ## One orchestrator per project
 

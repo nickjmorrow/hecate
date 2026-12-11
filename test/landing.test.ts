@@ -371,21 +371,26 @@ test("a three-way conflict the agent can't resolve stops those chats and asks hi
     await t.waitState(a.id, ["landed"]);
     const landedHead = t.git("rev-parse", "HEAD");
     for (const x of [b, c]) {
+      // The one automatic catch-up for a conflict said whose landing it merges with; it left markers, so he is asked.
       const stopped = await t.waitChat(x.id, (now) => now.state === "open" && now.landNote?.startsWith("Stopped:"), 200_000);
-      assert.match(stopped.landNote, /couldn't resolve the conflicts/);
+      assert.equal(stopped.landNote, `Stopped: ${x === b ? "Line B" : "Line C"} and Line A both changed GREETING.md`);
     }
+    const ev = await t.events();
+    assert.ok(ev.some((e) => e.kind === "land_waiting" && e.data.reason === "Merging with Line A: both changed GREETING.md"), "the row read whose work it was merging with");
+    assert.equal(ev.filter((e) => e.kind === "task_queued" && /This is a catch-up turn/.test(e.data.brief)).length, 2, "one catch-up each, never a second on its own");
     assert.equal(t.git("rev-parse", "HEAD"), landedHead, "nothing of theirs landed");
     assert.equal(readFileSync(join(t.dir, "GREETING.md"), "utf8"), "Hello from Hecate\nA\n");
     const asks = (await t.h.app("GET", "/v1/inbox")).body.filter((i: any) => i.group?.startsWith("land:"));
-    assert.deepEqual(asks.map((i: any) => i.title).sort(), ["Line B can't land on its own", "Line C can't land on its own"]);
-    assert.deepEqual(asks[0].options.map((o: any) => o.label), ["Try again", "Close the chat", "Leave it for now"]);
-    assert.equal(asks[0].defaultLabel, "Leave it for now");
-    assert.ok((await t.events()).some((e) => e.kind === "land_stopped"));
+    assert.deepEqual(asks.map((i: any) => i.title).sort(), ["Line B and Line A both changed GREETING.md", "Line C and Line A both changed GREETING.md"]);
+    const askB = asks.find((i: any) => i.title.startsWith("Line B"));
+    assert.deepEqual(askB.options.map((o: any) => o.label), ["Redo Line B on top of Line A", "Let an agent try the merge again", "Close Line B"]);
+    assert.equal(askB.defaultLabel, "Redo Line B on top of Line A");
+    assert.ok(ev.some((e) => e.kind === "land_stopped" && e.data.conflictWith === "Line A" && e.data.paths === "GREETING.md"), "the orchestrator reads it as data");
     // Each keeps its branch in its clone.
     for (const x of [b, c]) assert.ok(existsSync((await t.chatNow(x.id)).workDir));
-    // "Close the chat": it closes, its work stays on its branch.
-    const ask = asks.find((i: any) => i.title.startsWith("Line B"));
-    assert.equal((await t.h.app("POST", `/v1/inbox/${ask.id}/answer`, { answer: "Close the chat" })).status, 200);
+    // "Close Line B": it closes, its work stays on its branch.
+    const ask = askB;
+    assert.equal((await t.h.app("POST", `/v1/inbox/${ask.id}/answer`, { answer: "Close Line B" })).status, 200);
     assert.equal((await t.chatNow(b.id)).state, "closed");
     t.assertNothingPushed();
     t.assertNoHecateRefs();
@@ -619,7 +624,7 @@ test("the overlap check: a build chat owning paths a live chat owns queues behin
     assert.deepEqual(b.overlap, { chatId: a.id, title: "Atlas", paths: ["src/hub/db.ts"] });
     assert.equal(b.waitingOn, a.id);
     assert.equal(b.landNote, "Waiting on Atlas · both change src/hub/db.ts");
-    const joined = (await h.app("POST", "/v1/projects/overlap/chats", { kind: "build", title: "Comet", owns: ["src/hub/*"], onOverlap: "add" })).body;
+    const joined = (await h.app("POST", "/v1/projects/overlap/chats", { kind: "build", title: "Comet", owns: ["src/hub/main.ts"], onOverlap: "add" })).body;
     assert.equal(joined.id, a.id);
     assert.equal(joined.addedTo, true);
     const free = (await h.app("POST", "/v1/projects/overlap/chats", { kind: "build", title: "Delta", owns: ["app/"] })).body;
@@ -2806,11 +2811,9 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
     assert.deepEqual([...unknown.landings].sort(), [L1, "L2"].sort());
     // Queueing is refused in its transaction when a landing is not covered by what he confirmed (L2 was not sent).
     assert.throws(() => requestShip(t.h.store, task, "button", everyFile, {}, [L1]), /Something new landed/);
-    const queued = requestShip(t.h.store, task, "button", everyFile, {}, [L1, "L2"]);
-    assert.deepEqual(await autoLandedUnseen(t.h.store, "riskyrecipe"), [], "the ids he sent are seen");
     // Seen is checked again when the ship runs: a landing arrives while it waits in the queue, so it does not run.
-    // (a landing needs a chat of its own)
-    // (closed at once, so they don't count against the open-chat limit)
+    // (a landing needs a chat of its own; closed at once, so they don't count against the open-chat limit). Made before
+    // the ship is queued: from the queue to the late landing nothing awaits, so the live runner can't claim the ship first.
     const pool: string[] = [];
     for (const n of [3, 4, 5, 6, 7]) {
       const c = await t.chat(`Late ${n}`);
@@ -2821,6 +2824,8 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
       t.h.store.db
         .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES (?, 'riskyrecipe', ?, ?, 'late', ?, ?, ?, 'main', '[]', ?, 1)")
         .run(id, pool.shift()!, task, row.mergeCommit, "f".repeat(40), "a".repeat(40), JSON.stringify([{ file, why: "runs when the project ships" }]));
+    const queued = requestShip(t.h.store, task, "button", everyFile, {}, [L1, "L2"]);
+    assert.deepEqual(unseenLandings(t.h.store, "riskyrecipe"), [], "the ids he sent are seen");
     late("L3", "Makefile");
     assert.equal(claimShip(t.h.store), null, "a ship queued before a landing does not run after it");
     const after = t.h.store.db.prepare("SELECT state, note FROM ships WHERE id = ?").get(queued.id) as { state: string; note: string };

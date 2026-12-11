@@ -380,7 +380,7 @@ test("once a clone is made nothing outside the sandbox writes under its .git: a 
     symlinkSync(join(t.dir, ".git", "info"), join(clone, ".git", "info"));
     renameSync(join(clone, ".git"), join(clone, "kept-git"));
     writeFileSync(join(clone, ".git"), `gitdir: ${join(t.dir, ".git")}\n`);
-    const sent = await t.h.app("POST", "/v1/projects/cinder/messages", { text: "MSG here are the notes", attachments: [{ name: "notes.txt", type: "text/plain", data: Buffer.from("cinders\n").toString("base64") }] });
+    const sent = await t.h.app("POST", "/v1/projects/cinder/messages", { chatId: a.id, text: "MSG here are the notes", attachments: [{ name: "notes.txt", type: "text/plain", data: Buffer.from("cinders\n").toString("base64") }] });
     assert.equal(sent.status, 200, JSON.stringify(sent.body));
     assert.equal(sent.body.taskId, id, "the running chat turn takes the message");
     await until(async () => (await t.events()).some((e) => e.taskId === id && e.kind === "assistant_text" && /Got your message: here are the notes/.test(e.data.text)), 60_000);

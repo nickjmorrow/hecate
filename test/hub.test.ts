@@ -681,7 +681,8 @@ test("workspace: every project folder with its Claude Code sessions, read-only",
 test("a fixed-form brief: checked, written out for the agent, kept on retry, and its budget is a cap", async () => {
   const h = await startHub({ perTaskCapUsd: 2, monthlyCapUsd: 25 });
   try {
-    await h.app("PUT", "/v1/projects/p", { name: "P", path: "/tmp/p" });
+    // A real folder: owned paths are checked on disk, and a project folder that isn't there refuses them.
+    await h.app("PUT", "/v1/projects/p", { name: "P", path: mkdtempSync(join(tmpdir(), "hecate-p-")) });
     const spec = { objective: "Fix the parser tests.", acceptance: "npm test", owns: ["src/parser/", "test/parser.test.ts"], outOfScope: ["the CLI"], budgetUsd: 0.5 };
     const bad = async (s: object, why: RegExp) => {
       const r = await h.app("POST", "/v1/projects/p/tasks", { spec: s });
@@ -736,7 +737,7 @@ test("the orchestrator's token: reads its board and starts tasks through its own
   symlinkSync(join(base, "outside"), join(root, "link"));
   const h = await startHub({ projectsDir: root, monthlyCapUsd: 10, orchestratorTurnCapUsd: 0.5 });
   try {
-    for (const id of ["a", "b", "c"]) await h.app("PUT", `/v1/projects/${id}`, { name: `Demo ${id}`, path: `/tmp/${id}` });
+    for (const id of ["a", "b", "c"]) await h.app("PUT", `/v1/projects/${id}`, { name: `Demo ${id}`, path: mkdtempSync(join(base, `${id}-`)) });
     const brief = (projectId: string, extra: object = {}) => ({ projectId, objective: "Add a footer.", acceptance: "npm test", owns: ["src/"], ...extra });
 
     // What it may not do.
@@ -782,7 +783,7 @@ test("the orchestrator's token: reads its board and starts tasks through its own
     for (const bad of ["../outside", "nope", ".", ".hidden", "link"]) assert.equal((await h.orch("POST", "/v1/orchestrator/tasks", brief(bad))).status, 404, bad);
     // His own task is his: it can't stop, retry or message it.
     assert.equal((await h.orch("POST", `/v1/orchestrator/tasks/${q.id}/stop`, {})).status, 403);
-    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/a/messages", { text: "hi" })).status, 403);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/a/messages", { taskId: q.id, text: "hi" })).status, 403);
     assert.match((await h.orch("POST", "/v1/orchestrator/tasks", brief("c", { budgetUsd: 50 }))).body.error, /tasks you started|asks for \$50/);
 
     // Stopping one of its tasks, and retrying it.
@@ -791,9 +792,11 @@ test("the orchestrator's token: reads its board and starts tasks through its own
     const again = (await h.orch("POST", `/v1/orchestrator/tasks/${tb.taskId}/retry`, {})).body;
     assert.equal(h.store.task(again.taskId)?.brief, h.store.task(tb.taskId)?.brief);
 
-    // A message to a task: the project's open one.
-    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/c/messages", { text: "hi" })).status, 409);
-    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/b/messages", { text: "Use the blue footer." })).body.taskId, again.taskId);
+    // A message to a task, named by its id: none named, one that ended, or one in another project is refused.
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/c/messages", { text: "hi" })).status, 400);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/b/messages", { taskId: tb.taskId, text: "hi" })).status, 409);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/c/messages", { taskId: again.taskId, text: "hi" })).status, 404);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/b/messages", { taskId: again.taskId, text: "Use the blue footer." })).body.taskId, again.taskId);
 
     // Its questions: three at a time. Too much waiting for him: nothing new starts, and no folder is made a project.
     for (const t of [again.taskId, tp.taskId]) await h.orch("POST", `/v1/orchestrator/tasks/${t}/stop`, {});
@@ -815,7 +818,7 @@ test("the orchestrator's token: reads its board and starts tasks through its own
 test("the orchestrator is woken by his messages, by the end of a task it started and by his answer to its question, each once", async () => {
   const h = await startHub({ monthlyCapUsd: 10, orchestratorTurnCapUsd: 0.5 });
   try {
-    await h.app("PUT", "/v1/projects/a", { name: "Demo a", path: "/tmp/a" });
+    await h.app("PUT", "/v1/projects/a", { name: "Demo a", path: mkdtempSync(join(tmpdir(), "hecate-a-")) });
     const empty = (await h.runner("GET", "/v1/orchestrator/pending")).body;
     assert.deepEqual([empty.messages, empty.finished, empty.answers, empty.sdkSessionId], [[], [], [], null]);
 
@@ -840,7 +843,7 @@ test("the orchestrator is woken by his messages, by the end of a task it started
     assert.deepEqual([p.messages.length, p.finished.length, p.sdkSessionId], [0, 0, "sdk-1"]);
 
     // His own tasks don't wake it; its own do, once.
-    await h.app("PUT", "/v1/projects/b", { name: "Demo b", path: "/tmp/b" });
+    await h.app("PUT", "/v1/projects/b", { name: "Demo b", path: mkdtempSync(join(tmpdir(), "hecate-b-")) });
     const his = (await h.app("POST", "/v1/projects/b/tasks", { brief: "his" })).body;
     await h.runner("POST", "/v1/events", { projectId: "b", taskId: his.id, kind: "task_done", data: { summary: "his" } });
     await h.runner("POST", "/v1/events", { projectId: "a", taskId: t.taskId, kind: "task_done", data: { summary: "Added the footer.", commit: "abc1234" } });
@@ -919,7 +922,7 @@ test("graph stages: a task's place in the loop, rounds and how it ended, from it
 test("the graph: his requests with the tasks the orchestrator started for each, its own, and his", async () => {
   const h = await startHub({ monthlyCapUsd: 10, orchestratorTurnCapUsd: 0.5 });
   try {
-    for (const id of ["a", "b"]) await h.app("PUT", `/v1/projects/${id}`, { name: `Demo ${id}`, path: `/tmp/${id}` });
+    for (const id of ["a", "b"]) await h.app("PUT", `/v1/projects/${id}`, { name: `Demo ${id}`, path: mkdtempSync(join(tmpdir(), `hecate-${id}-`)) });
     assert.equal((await h.runner("GET", "/v1/graph")).status, 403);
     assert.equal((await h.orch("GET", "/v1/graph")).status, 403);
     const m = (await h.app("POST", "/v1/chat", { text: "Add footers to a and b." })).body;
