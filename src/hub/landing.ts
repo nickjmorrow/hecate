@@ -13,7 +13,9 @@ import { HttpError, folderKey, type Store } from "./db.ts";
 import type { Config, Role } from "./config.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
 import { isRisky } from "../shared/risky.ts";
-import { LAND_LEASE_MS, recipe, sharedNote } from "./ship.ts";
+import { LAND_LEASE_MS, landingHeldSql, recipe, sharedNote } from "./ship.ts";
+
+export { landingHeldSql };
 import { alwaysWaitsText, fileAlwaysWaits, plain } from "../runner/landwaits.ts";
 
 type Row = Record<string, unknown>;
@@ -399,15 +401,9 @@ const folderTaskSql = (project: string) => {
 };
 
 /**
- * The landing lock, as SQL for a claim to read in its own statement: a landing of the project is claimed or under way
- * (from the claim until it lands, steps back or stops). Main edits and landings take turns on it; work in a clone doesn't.
- * `project` is an SQL expression naming the project's id (e.g. "t.project_id").
- */
-export function landingHeldSql(project: string): string {
-  return `EXISTS (SELECT 1 FROM chats lk WHERE lk.project_id = ${project} AND lk.in_place = 0 AND lk.state = 'landing' AND (lk.land_claim IS NOT NULL OR lk.land_before IS NOT NULL))`;
-}
-
-/** Whether the project's landing lock is held now. */
+ * The landing lock is landingHeldSql (one rule, kept in ship.ts beside the lease it reads, re-exported here): a landing
+ * of the project is under way or claimed within its lease. Main edits, ships and landings take turns on it; work in a
+ * clone doesn't. Whether it is held now: */
 export function landingHeld(store: Store, projectId: string): boolean {
   return Number((store.db.prepare(`SELECT ${landingHeldSql("?")} AS held`).get(projectId) as Row).held) === 1;
 }
@@ -947,7 +943,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     const took = store.db
       .prepare(
         `UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ?, land_claim_at = ?, land_auto = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')
-           AND NOT EXISTS (SELECT 1 FROM chats lk WHERE lk.project_id = chats.project_id AND lk.id != chats.id AND lk.in_place = 0 AND lk.state = 'landing' AND (lk.land_claim IS NOT NULL OR lk.land_before IS NOT NULL))
+           AND NOT ${landingHeldSql("chats.project_id", "chats.id")}
            AND NOT ${folderTaskSql("chats.project_id")}`,
       )
       .run(now(), claim, now(), auto ? 1 : 0, chat.id);
@@ -1006,6 +1002,23 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
 }
 
 const files = (v: unknown): string[] => (Array.isArray(v) ? v.filter((f): f is string => typeof f === "string" && f.length <= 4096).slice(0, 5000) : fail(400, "touched must be a list of paths"));
+
+/** The most paths, and the longest path, a landing's list is judged with. */
+const MAX_TOUCHED = 5000;
+const MAX_PATH = 4096;
+
+/**
+ * A landing's whole list of paths, or why it can't be judged whole (over MAX_TOUCHED, a path over MAX_PATH, or an entry
+ * that isn't text). Never cut short: a check that reads part of the list would pass what it never saw.
+ */
+function wholeList(v: unknown): { list: string[] } | { why: string } {
+  if (!Array.isArray(v)) return { why: "the runner's list of the files it changes isn't a list" };
+  if (v.length > MAX_TOUCHED) return { why: `it changes ${v.length} files, more than the ${MAX_TOUCHED} Hecate checks at once` };
+  if (v.some((f) => typeof f !== "string" || !f)) return { why: "the runner's list of the files it changes has an entry that isn't a path" };
+  const long = (v as string[]).find((f) => f.length > MAX_PATH);
+  if (long) return { why: `it changes a file whose path is longer than ${MAX_PATH} characters (${plain(long, 120)})` };
+  return { list: v as string[] };
+}
 
 /** The brief of a chat's turn that made it ready: what a catch-up keeps and the verifier judges. */
 const readyBrief = (store: Store, chatId: string) => {
@@ -1083,7 +1096,15 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
       case "begin": {
         if (typeof b.before !== "string" || !SHA.test(b.before) || typeof b.merge !== "string" || !SHA.test(b.merge)) fail(400, "before and merge must be commits");
         if (typeof b.branch !== "string" || !b.branch) fail(400, "branch must be named");
-        const touched = files(b.touched);
+        // The whole list or nothing begun: the owns check, the risky files and the journal (what a put-back restores) all
+        // read it. One that can't be judged whole holds the landing and he is asked (never a 400, which the runner retries).
+        const whole = wholeList(b.touched);
+        if ("why" in whole) {
+          store.db.prepare("UPDATE chats SET land_claim = NULL WHERE id = ?").run(chatId);
+          stopLanding(store, chatId, `Hecate can't check this landing whole: ${whole.why}. Nothing of it is in your folder.`);
+          return { ok: true, held: true } as any;
+        }
+        const touched = whole.list;
         // A ship of the project claimed since this landing was (a ship runs its steps from the folder): nothing is begun, the
         // chat goes back in the queue and is claimed again once the ship has ended. (claimShip leaves a project with a live
         // claim alone, so this is only the window between the two hub calls.)
@@ -1134,8 +1155,15 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
           stopLanding(store, chatId, info.reason, { files: [], digests: [], unrun: info.digest });
           return { ok: true };
         }
-        const held = files(b.files);
-        const digests = files(b.digests);
+        // A hold names every file, or he is asked plainly: an OK for a list cut short would read as an OK for all of it.
+        const wholeHeld = wholeList(b.files);
+        const wholeDigests = wholeList(b.digests);
+        if ("why" in wholeHeld || "why" in wholeDigests) {
+          stopLanding(store, chatId, `Hecate can't list everything it would need your OK for: ${"why" in wholeHeld ? wholeHeld.why : (wholeDigests as { why: string }).why}. Nothing of it is in your folder.`);
+          return { ok: true };
+        }
+        const held = wholeHeld.list;
+        const digests = wholeDigests.list;
         if (!held.length || !digests.length) fail(400, "a hold names its files");
         stopLanding(store, chatId, plain(note || held.slice(0, 6).join(", "), 1000), { files: held, digests });
         return { ok: true };
@@ -1146,7 +1174,17 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         const branch = typeof b.branch === "string" ? b.branch.slice(0, 200) : (chat.baseBranch ?? "");
         // Files that landed on his setting, not his OK: as the runner says now, else as the journal of this landing says.
         // Only files this landing touched, and none at all when the claim wasn't handed out on "auto".
-        const touchedNow = files(b.touched);
+        // It has landed: the record is kept whatever the list. The whole list when it is whole; else the journal's (whole
+        // by begin); never one cut short silently as if it were all of it.
+        const sent = wholeList(b.touched);
+        let journaled: string[] | null = null;
+        try {
+          const j = row.land_before == null ? null : JSON.parse(String(row.land_before));
+          journaled = Array.isArray(j?.touched) ? j.touched.filter((f: unknown): f is string => typeof f === "string") : null;
+        } catch {
+          journaled = null;
+        }
+        const touchedNow = "list" in sent ? sent.list : (journaled ?? files(b.touched));
         // The hub's own journal from begin (validated there) is the record; the runner's list only when there is no journal
         // (a landing that never journaled), and then only on a claim handed out on auto.
         let auto: { file: string; why: string }[] = [];
@@ -1171,7 +1209,7 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         }
         store.db
           .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, undoes, auto_landed, auto_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-          .run(id, chat.projectId, chatId, taskId, chat.title, b.mergeCommit, b.before, String(row.ready_commit), branch, JSON.stringify(files(b.touched)), chat.undoOf, auto.length ? JSON.stringify(auto) : null, auto.length ? (checkRan(store, chatId, row.ready_commit) ? 1 : 0) : null);
+          .run(id, chat.projectId, chatId, taskId, chat.title, b.mergeCommit, b.before, String(row.ready_commit), branch, JSON.stringify(touchedNow), chat.undoOf, auto.length ? JSON.stringify(auto) : null, auto.length ? (checkRan(store, chatId, row.ready_commit) ? 1 : 0) : null);
         store.db.prepare("UPDATE landings SET folder = ? WHERE id = ?").run(folderKey(String(store.project(chat.projectId)?.path ?? "")), id);
         if (chat.undoOf) store.db.prepare("UPDATE landings SET undone_by = ? WHERE id = ? AND undone_by IS NULL").run(id, chat.undoOf);
         // The landing is recorded now (with its own auto_landed list): what an earlier stop of it kept is replaced by it.
