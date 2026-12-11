@@ -31,6 +31,11 @@ import Testing
     let kiln = try #require(board.projects.first { $0.id == "kiln" })
     #expect(kiln.plan?.short == "1/4")
     #expect(kiln.plan?.version == 2 && kiln.plan?.changedAt != nil)
+    // The re-plan dropped a step it hadn't done: the row's quiet mark, and the words say so.
+    #expect(kiln.plan?.dropped == ["Re-glaze the old mugs"] && kiln.plan?.droppedWork == true)
+    #expect(kiln.plan?.spoken == "1 of 4 steps done; plan changed, 1 unfinished step dropped")
+    // A hub that sends no `dropped` (or a first plan) has dropped nothing.
+    #expect(board.orchestrator?.plan?.dropped == [] && board.orchestrator?.plan?.droppedWork == false)
     #expect(kiln.strain?.hasPrefix("Started afresh 3 times") == true)
     #expect(kiln.agents?.first { $0.chatId == "w1" }?.plan?.short == "1/2")
     #expect(kiln.agents?.first { $0.chatId == "w2" }?.plan == nil, "a worker that set no plan shows no number")

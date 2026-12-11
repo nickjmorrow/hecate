@@ -4,10 +4,12 @@ import Foundation
 @testable import HecateUI
 
 /// A plan's JSON as the hub sends it: steps named, the first `done` of them ticked.
-func fxPlanJSON(_ names: [String], done: Int, version: Int = 1, changedMinutesAgo: Double? = nil) -> String {
+func fxPlanJSON(_ names: [String], done: Int, version: Int = 1, changedMinutesAgo: Double? = nil, dropped: [String]? = nil) -> String {
     let steps = names.enumerated().map { i, n in #"{"name":"\#(n)","done":\#(i < done)}"# }.joined(separator: ",")
     let changed = changedMinutesAgo.map { "\"\(fxAgo($0))\"" } ?? "null"
-    return #"{"version":\#(version),"done":\#(done),"total":\#(names.count),"steps":[\#(steps)],"at":"\#(fxAgo(changedMinutesAgo ?? 90))","changedAt":\#(changed)}"#
+    // nil: an older hub that sends no `dropped` at all.
+    let droppedField = dropped.map { #","dropped":[\#($0.map { "\"\($0)\"" }.joined(separator: ","))]"# } ?? ""
+    return #"{"version":\#(version),"done":\#(done),"total":\#(names.count),"steps":[\#(steps)],"at":"\#(fxAgo(changedMinutesAgo ?? 90))","changedAt":\#(changed)\#(droppedField)}"#
 }
 
 private func fxPlanWorker(_ id: String, _ project: String, _ title: String, state: String = "working", chat: String = "open", note: String? = nil, plan: String? = nil) -> String {
@@ -28,12 +30,13 @@ private func fxPlanProject(_ id: String, _ name: String, _ state: String, doing:
     """
 }
 
-/// The orchestrator's plan 3 of 8 (his eight requests); Kiln's orchestrator re-planned 12 minutes ago and keeps starting
-/// afresh; one Kiln worker has a plan of its own; Orchard's plan is finished; Demo has no plan (only the fresh-start hint).
+/// The orchestrator's plan 3 of 8 (his eight requests); Kiln's orchestrator re-planned 12 minutes ago, dropping a step
+/// it hadn't done (the row's quiet "changed" mark), and keeps starting afresh; one Kiln worker has a plan of its own; Orchard's plan is finished; Demo has no plan (only the fresh-start hint).
 func fxPlansBoard() throws -> Board {
     let orchestrator = fxPlanJSON(["Fix the login page", "Add dark mode to Settings", "Speed up the board", "Rename the Inbox tab",
                                    "Ship the iPhone build", "Tidy the README", "Add a progress number", "Check the spend cap"], done: 3)
-    let kilnPlan = fxPlanJSON(["Fix the glaze recipe", "Mend the kiln door", "Add the cone chart", "Polish the readme"], done: 1, version: 2, changedMinutesAgo: 12)
+    let kilnPlan = fxPlanJSON(["Fix the glaze recipe", "Mend the kiln door", "Add the cone chart", "Polish the readme"], done: 1, version: 2, changedMinutesAgo: 12,
+                              dropped: ["Re-glaze the old mugs"])
     let workerPlan = fxPlanJSON(["Glaze recipe verified", "Glaze recipe landed"], done: 1)
     let kiln = [
         fxPlanWorker("w1", "kiln", "Fix the glaze recipe", plan: workerPlan),

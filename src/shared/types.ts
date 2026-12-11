@@ -415,6 +415,8 @@ export interface PlanProgress {
   at: string;
   /** When a re-plan made this version; null for a first plan. */
   changedAt: string | null;
+  /** Steps of the version before that this one left out unfinished: the row shows a quiet "changed" mark. */
+  dropped: string[];
 }
 
 /**

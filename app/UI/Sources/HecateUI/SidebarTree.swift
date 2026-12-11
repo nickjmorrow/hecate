@@ -70,7 +70,8 @@
                     .layoutPriority(1)
                 Spacer(minLength: 6)
                 if let text = workers?.text {
-                    Text(text).font(LookA.text(10)).foregroundStyle(LookA.time).lineLimit(1).fixedSize()
+                    // The name keeps its room first: the worker count gives way (the open tree names each worker).
+                    Text(text).font(LookA.text(10)).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
                         .accessibilityHidden(true)
                     Button(action: toggle) {
                         Image(systemName: "chevron.right").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)

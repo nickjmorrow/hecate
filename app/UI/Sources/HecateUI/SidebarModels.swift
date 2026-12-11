@@ -95,15 +95,36 @@ public struct PlanProgress: Codable, Equatable, Sendable {
     public var at: Date
     /// When a re-plan made this version; nil for a first plan.
     public var changedAt: Date?
+    /// Steps of the version before that this re-plan left out unfinished. Not empty: the row shows a quiet "changed"
+    /// mark, so a re-plan that drops work never reads as more done.
+    public var dropped: [String]
 
-    public init(version: Int = 1, steps: [Step], at: Date = .now, changedAt: Date? = nil) {
+    public init(version: Int = 1, steps: [Step], at: Date = .now, changedAt: Date? = nil, dropped: [String] = []) {
         self.version = version
         self.steps = steps
         done = steps.filter(\.done).count
         total = steps.count
         self.at = at
         self.changedAt = changedAt
+        self.dropped = dropped
     }
+
+    private enum CodingKeys: String, CodingKey { case version, done, total, steps, at, changedAt, dropped }
+
+    /// An older hub sends no `dropped`: nothing was dropped.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(Int.self, forKey: .version)
+        done = try c.decode(Int.self, forKey: .done)
+        total = try c.decode(Int.self, forKey: .total)
+        steps = try c.decode([Step].self, forKey: .steps)
+        at = try c.decode(Date.self, forKey: .at)
+        changedAt = try c.decodeIfPresent(Date.self, forKey: .changedAt)
+        dropped = try c.decodeIfPresent([String].self, forKey: .dropped) ?? []
+    }
+
+    /// A re-plan dropped steps that weren't done.
+    public var droppedWork: Bool { !dropped.isEmpty }
 
     /// "3/8": the row's number.
     public var short: String { "\(done)/\(total)" }
@@ -112,7 +133,10 @@ public struct PlanProgress: Codable, Equatable, Sendable {
     /// Every step done.
     public var finished: Bool { total > 0 && done >= total }
     /// "3 of 8 steps done", for VoiceOver.
-    public var spoken: String { "\(done) of \(total) step\(total == 1 ? "" : "s") done" }
+    public var spoken: String {
+        let base = "\(done) of \(total) step\(total == 1 ? "" : "s") done"
+        return droppedWork ? "\(base); plan changed, \(dropped.count) unfinished step\(dropped.count == 1 ? "" : "s") dropped" : base
+    }
 
     /// "Plan changed 10:42" (or with the day when it wasn't today); nil for a first plan.
     public func changedLine(now: Date = .now, calendar: Calendar = .current) -> String? {

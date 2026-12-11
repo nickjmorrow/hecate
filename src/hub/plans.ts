@@ -5,7 +5,9 @@
 // worker's landing). It is written only through set_plan, each writer its own plan: the main orchestrator the global
 // one, a project's orchestrator its project's (by its scoped token), a worker its own task's (the runner's tool names
 // the task, never the agent). No route marks a step done: the hub reads it from its records on every read, so a step
-// whose event reappears in a new version stays done. A re-plan is a new version; old versions are kept as written.
+// whose event reappears in a new version stays done, and a landing he undoes unticks. A re-plan is a new version; old
+// versions are kept as written. The number never lies: a plan can't list as work an event that has already happened
+// (unless the version before had it), and a re-plan that drops unfinished steps names them.
 //
 // The rules of docs/security-brief.md hold: an exact list of event kinds and keys (anything else is a 400), names
 // checked against an allowlist of characters, and any check that errors refuses the plan.
@@ -41,6 +43,12 @@ export const scopeKey = (s: PlanScope): string => (s.kind === "global" ? "global
 
 /** Letters, digits, punctuation, symbols and the plain space: nothing else (no control, format, bidi, odd space or mark). */
 const NAME_CHARS = /^[\p{L}\p{N}\p{P}\p{S} ]+$/u;
+/**
+ * Characters that pass as letters or symbols yet print as nothing: the Hangul fillers (choseong, jungseong, compatibility,
+ * halfwidth), the blank Braille cell, the object replacement mark, and the Default_Ignorable letters (Hangul fillers are
+ * among them; the property catches the rest of the kind).
+ */
+const BLANK_LOOKING = /[ᅟᅠㅤﾠ⠀￼�\p{Default_Ignorable_Code_Point}]/u;
 /** An id as the hub makes them (UUIDs and short names): nothing that could be read two ways. */
 const REF = /^[A-Za-z0-9_-]{1,100}$/;
 
@@ -49,7 +57,9 @@ export function checkStepName(v: unknown): string {
   if (typeof v !== "string" || !v) return fail(400, "each step needs a name");
   if ([...v].length > STEP_NAME_MAX) fail(400, `a step's name is at most ${STEP_NAME_MAX} characters`);
   if (!NAME_CHARS.test(v) || v.normalize("NFC") !== v) fail(400, "a step's name is plain text: letters, digits, punctuation and single spaces, nothing invisible");
+  if (BLANK_LOOKING.test(v)) fail(400, "a step's name has no blank-looking filler characters");
   if (v.startsWith(" ") || v.endsWith(" ")) fail(400, "a step's name has no space at either end");
+  if (v.includes("  ")) fail(400, "a step's name uses single spaces");
   return v;
 }
 
@@ -138,33 +148,40 @@ function verified(store: Store, taskId: string): boolean {
   return !!last("task_done") && !!verdict && JSON.parse(String(verdict.data)).result === "pass";
 }
 
+/** A landing of this chat that is still in: not an undo itself, and not undone since. */
+const LANDED = "SELECT 1 FROM landings WHERE chat_id = ? AND undoes IS NULL AND undone_by IS NULL";
+
 /**
- * Whether the hub has recorded a step's event. Every one of these only ever goes from not done to done (events,
- * landings and his answers are never taken back), so a step stays done whichever version names it. A read that
- * errors counts as not done.
+ * Whether the hub has recorded a step's event, read fresh each time, so a step is done whichever version names it.
+ * A landing he undoes unticks its step. A read that errors counts as not done.
  */
 export function stepDone(store: Store, kind: DoneKind, ref: string): boolean {
   try {
-    switch (kind) {
-      case "taskVerified":
-        return verified(store, ref);
-      case "taskLanded": {
-        const t = store.task(ref);
-        if (!t) return false;
-        const chat = t.chatId ? store.chat(t.chatId) : null;
-        // A worker's turn lands with its chat; a turn of Main is in his folder once it is verified.
-        if (chat && !chat.inPlace) return store.db.prepare("SELECT 1 FROM landings WHERE chat_id = ? AND undoes IS NULL").get(chat.id) !== undefined;
-        return verified(store, ref);
-      }
-      case "questionAnswered":
-        return store.db.prepare("SELECT 1 FROM inbox WHERE id = ? AND status = 'answered'").get(ref) !== undefined;
-      case "landingSeen":
-        return seenLanding(store, ref);
-      case "workerLanded":
-        return store.db.prepare("SELECT 1 FROM landings WHERE chat_id = ? AND undoes IS NULL").get(ref) !== undefined;
-    }
+    return happened(store, kind, ref);
   } catch {
     return false;
+  }
+}
+
+/** The same read, letting an error through: where an error must refuse (set_plan), not read as "not yet". */
+function happened(store: Store, kind: DoneKind, ref: string): boolean {
+  switch (kind) {
+    case "taskVerified":
+      return verified(store, ref);
+    case "taskLanded": {
+      const t = store.task(ref);
+      if (!t) return false;
+      const chat = t.chatId ? store.chat(t.chatId) : null;
+      // A worker's turn lands with its chat; a turn of Main is in his folder once it is verified.
+      if (chat && !chat.inPlace) return store.db.prepare(LANDED).get(chat.id) !== undefined;
+      return verified(store, ref);
+    }
+    case "questionAnswered":
+      return store.db.prepare("SELECT 1 FROM inbox WHERE id = ? AND status = 'answered'").get(ref) !== undefined;
+    case "landingSeen":
+      return seenLanding(store, ref);
+    case "workerLanded":
+      return store.db.prepare(LANDED).get(ref) !== undefined;
   }
 }
 
@@ -175,16 +192,26 @@ function parseSteps(text: string): PlanStep[] {
   });
 }
 
-function viewOf(store: Store, r: Row, first: boolean): PlanView {
-  const steps = parseSteps(String(r.steps)).map((s) => ({ name: s.name, done: stepDone(store, s.doneWhen.kind, s.doneWhen.ref) }));
-  return { version: Number(r.version), done: steps.filter((s) => s.done).length, total: steps.length, steps, at: String(r.created_at), changedAt: first ? null : String(r.created_at) };
+const eventKey = (s: PlanStep) => `${s.doneWhen.kind}:${s.doneWhen.ref}`;
+
+/**
+ * One version as the apps show it. `dropped` names the steps of the version before that this one left out while they
+ * were still not done: a re-plan that only drops unfinished work would otherwise read as more done (1/2 to 1/1), so
+ * the row carries a quiet "changed" mark and the tap view names them.
+ */
+function viewOf(store: Store, r: Row, prev: Row | undefined): PlanView {
+  const mine = parseSteps(String(r.steps));
+  const steps = mine.map((s) => ({ name: s.name, done: stepDone(store, s.doneWhen.kind, s.doneWhen.ref) }));
+  const kept = new Set(mine.map(eventKey));
+  const dropped = prev ? parseSteps(String(prev.steps)).filter((s) => !kept.has(eventKey(s)) && !stepDone(store, s.doneWhen.kind, s.doneWhen.ref)).map((s) => s.name) : [];
+  return { version: Number(r.version), done: steps.filter((s) => s.done).length, total: steps.length, steps, at: String(r.created_at), changedAt: prev ? String(r.created_at) : null, dropped };
 }
 
 /** The current plan of a scope, as the apps show it, or null when there is none (the row then shows nothing). */
 export function planView(store: Store, scope: PlanScope): PlanView | null {
   try {
-    const r = store.db.prepare("SELECT * FROM plans WHERE scope = ? ORDER BY version DESC LIMIT 1").get(scopeKey(scope)) as Row | undefined;
-    return r ? viewOf(store, r, Number(r.version) === 1) : null;
+    const [r, prev] = store.db.prepare("SELECT * FROM plans WHERE scope = ? ORDER BY version DESC LIMIT 2").all(scopeKey(scope)) as Row[];
+    return r ? viewOf(store, r, prev) : null;
   } catch {
     return null;
   }
@@ -193,7 +220,7 @@ export function planView(store: Store, scope: PlanScope): PlanView | null {
 /** Every version of a scope's plan, oldest first, each with its steps as they read now. */
 export function planHistory(store: Store, scope: PlanScope): PlanView[] {
   const rows = store.db.prepare("SELECT * FROM plans WHERE scope = ? ORDER BY version").all(scopeKey(scope)) as Row[];
-  return rows.map((r) => viewOf(store, r, Number(r.version) === 1));
+  return rows.map((r, i) => viewOf(store, r, rows[i - 1]));
 }
 
 /** A worker row's plan: the newest plan of any turn of that chat. */
@@ -223,6 +250,19 @@ export function setPlan(store: Store, scope: PlanScope, raw: unknown, writtenBy:
   }
   const key = scopeKey(scope);
   store.tx(() => {
+    // The number never lies: a step whose event has already happened would open the plan part done, so it is refused,
+    // unless the version before had that same event (a step already done stays done when a re-plan keeps it).
+    const prev = store.db.prepare("SELECT steps FROM plans WHERE scope = ? ORDER BY version DESC LIMIT 1").get(key) as Row | undefined;
+    const before = new Set(prev ? parseSteps(String(prev.steps)).map(eventKey) : []);
+    for (const s of steps) {
+      let done: boolean;
+      try {
+        done = happened(store, s.doneWhen.kind, s.doneWhen.ref);
+      } catch {
+        return fail(400, `"${s.name}": its event couldn't be checked, so the plan was not kept`); // fail closed
+      }
+      if (done && !before.has(eventKey(s))) fail(400, `"${s.name}": ${s.doneWhen.kind} ${s.doneWhen.ref} has already happened, so it isn't work still to do`);
+    }
     const next = Number((store.db.prepare("SELECT COALESCE(MAX(version), 0) + 1 AS n FROM plans WHERE scope = ?").get(key) as Row).n);
     const stored = steps.map((s) => ({ name: s.name, doneWhen: { [s.doneWhen.kind]: s.doneWhen.ref } }));
     store.db.prepare("INSERT INTO plans (scope, version, steps, written_by) VALUES (?, ?, ?, ?)").run(key, next, JSON.stringify(stored), writtenBy);

@@ -34,6 +34,21 @@ struct PlanStepsA: View {
                     .accessibilityLabel("\(step.name), \(step.done ? "done" : "not done yet")")
                 }
             }
+            if plan.droppedWork {
+                // What the re-plan left out unfinished, so the number reads honestly.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Dropped, not done").font(LookA.text(size - 1)).foregroundStyle(LookA.time)
+                    ForEach(Array(plan.dropped.enumerated()), id: \.offset) { _, name in
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Image(systemName: "minus.circle").font(LookA.icon(size - 1)).foregroundStyle(LookA.muted)
+                            Text(name).font(LookA.text(size)).foregroundStyle(LookA.secondary).strikethrough()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(name), dropped, not done")
+                    }
+                }
+            }
             if let strain {
                 Text(strain).font(LookA.text(size - 1)).foregroundStyle(LookA.time).fixedSize(horizontal: false, vertical: true)
             }
@@ -59,11 +74,15 @@ struct PlanStepsA: View {
 
         var body: some View {
             Button(action: open) {
-                Text(shown.plan.short).lookARole(.fine, .semibold).monospacedDigit()
-                    .foregroundStyle(shown.plan.finished ? PhoneLook.done : PhoneLook.secondary)
-                    .lineLimit(1).fixedSize()
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(PhoneLook.input, in: Capsule())
+                HStack(spacing: 4) {
+                    // The quiet mark: a re-plan dropped unfinished steps (grey, never an alarm).
+                    if shown.plan.droppedWork { Text("changed").lookARole(.fine).foregroundStyle(PhoneLook.secondary) }
+                    Text(shown.plan.short).lookARole(.fine, .semibold).monospacedDigit()
+                        .foregroundStyle(shown.plan.finished ? PhoneLook.done : PhoneLook.secondary)
+                }
+                .lineLimit(1).fixedSize()
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(PhoneLook.input, in: Capsule())
             }
             .buttonStyle(.plain)
             .tapTarget(grow: .vertical(top: 8, bottom: 8), action: open)
@@ -115,9 +134,17 @@ struct PlanStepsA: View {
 
         var body: some View {
             if let plan {
-                Text(plan.short).font(LookA.text(10, .medium)).monospacedDigit()
-                    .foregroundStyle(plan.finished ? LookA.done : LookA.time)
-                    .lineLimit(1).fixedSize()
+                HStack(spacing: 3) {
+                    // The quiet mark: a re-plan dropped unfinished steps (grey, never an alarm); hover names them.
+                    // A small pencil keeps the row's name in view where a word wouldn't fit.
+                    if plan.droppedWork {
+                        Image(systemName: "pencil.line").font(LookA.icon(9)).foregroundStyle(LookA.muted)
+                            .help("Plan changed: \(plan.dropped.count) unfinished step\(plan.dropped.count == 1 ? "" : "s") dropped")
+                    }
+                    Text(plan.short).font(LookA.text(10, .medium)).monospacedDigit()
+                        .foregroundStyle(plan.finished ? LookA.done : LookA.time)
+                }
+                .lineLimit(1).fixedSize()
                     .padding(.horizontal, 2)
                     .contentShape(.rect)
                     .onHover { hovering = $0 }
