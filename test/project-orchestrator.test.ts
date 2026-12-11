@@ -233,10 +233,10 @@ test("who steers: the orchestrator that started a task; the global one may stop 
     assert.deepEqual({ ...tag(mine) }, { origin: "orchestrator", s: "alpha" });
     assert.deepEqual({ ...tag(global) }, { origin: "orchestrator", s: "" });
     // The global one can't message a project orchestrator's task.
-    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/alpha/messages", { text: "hi" })).status, 403);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/alpha/messages", { taskId: mine, text: "hi" })).status, 403);
     // A project orchestrator can't steer the global one's task, even in its own project.
     assert.equal((await h.orchOf("beta")("POST", `/v1/orchestrator/tasks/${global}/stop`, {})).status, 403);
-    assert.equal((await h.orchOf("beta")("POST", "/v1/orchestrator/projects/beta/messages", { text: "hi" })).status, 403);
+    assert.equal((await h.orchOf("beta")("POST", "/v1/orchestrator/projects/beta/messages", { taskId: global, text: "hi" })).status, 403);
     // Nor an owner's task; the global one can't either (only he can).
     assert.equal((await h.orch("POST", `/v1/orchestrator/tasks/${owner.id}/stop`, {})).status, 403);
     assert.equal((await h.orchOf("gamma")("POST", `/v1/orchestrator/tasks/${owner.id}/stop`, {})).status, 403);
@@ -273,7 +273,7 @@ test("the scope columns migrate once and old rows read as the global orchestrato
   const file = join(dir, "hub.sqlite");
   const s1 = new Store(file);
   // The database as it was before this change: no scope columns anywhere, one old message.
-  s1.db.exec("DROP INDEX chat_scope; DROP INDEX steps_scope; ALTER TABLE chat DROP COLUMN scope; ALTER TABLE steps DROP COLUMN scope; ALTER TABLE tasks DROP COLUMN orch_scope; ALTER TABLE inbox DROP COLUMN asked_scope");
+  s1.db.exec("DROP INDEX chat_scope; DROP INDEX chat_delegated_once; DROP INDEX steps_scope; ALTER TABLE chat DROP COLUMN scope; ALTER TABLE steps DROP COLUMN scope; ALTER TABLE tasks DROP COLUMN orch_scope; ALTER TABLE inbox DROP COLUMN asked_scope");
   s1.db.prepare("INSERT INTO chat (id, sender, text, handled) VALUES ('m1', 'owner', 'old message', 0)").run();
   s1.close();
   const s2 = new Store(file); // opened again: the migration runs over its own work

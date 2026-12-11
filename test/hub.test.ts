@@ -782,7 +782,7 @@ test("the orchestrator's token: reads its board and starts tasks through its own
     for (const bad of ["../outside", "nope", ".", ".hidden", "link"]) assert.equal((await h.orch("POST", "/v1/orchestrator/tasks", brief(bad))).status, 404, bad);
     // His own task is his: it can't stop, retry or message it.
     assert.equal((await h.orch("POST", `/v1/orchestrator/tasks/${q.id}/stop`, {})).status, 403);
-    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/a/messages", { text: "hi" })).status, 403);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/a/messages", { taskId: q.id, text: "hi" })).status, 403);
     assert.match((await h.orch("POST", "/v1/orchestrator/tasks", brief("c", { budgetUsd: 50 }))).body.error, /tasks you started|asks for \$50/);
 
     // Stopping one of its tasks, and retrying it.
@@ -791,9 +791,11 @@ test("the orchestrator's token: reads its board and starts tasks through its own
     const again = (await h.orch("POST", `/v1/orchestrator/tasks/${tb.taskId}/retry`, {})).body;
     assert.equal(h.store.task(again.taskId)?.brief, h.store.task(tb.taskId)?.brief);
 
-    // A message to a task: the project's open one.
-    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/c/messages", { text: "hi" })).status, 409);
-    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/b/messages", { text: "Use the blue footer." })).body.taskId, again.taskId);
+    // A message to a task, named by its id: none named, one that ended, or one in another project is refused.
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/c/messages", { text: "hi" })).status, 400);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/b/messages", { taskId: tb.taskId, text: "hi" })).status, 409);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/c/messages", { taskId: again.taskId, text: "hi" })).status, 404);
+    assert.equal((await h.orch("POST", "/v1/orchestrator/projects/b/messages", { taskId: again.taskId, text: "Use the blue footer." })).body.taskId, again.taskId);
 
     // Its questions: three at a time. Too much waiting for him: nothing new starts, and no folder is made a project.
     for (const t of [again.taskId, tp.taskId]) await h.orch("POST", `/v1/orchestrator/tasks/${t}/stop`, {});

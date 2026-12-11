@@ -23,6 +23,7 @@ import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes, trackAutoShip } from "./ship.ts";
 import { afterTaskEvent, ensureRiskyLanding, landingAnswered, landingRoutes, type LandingOptions } from "./landing.ts";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { normaliseOwns, ownsRefusedOnDisk } from "../shared/owns.ts";
 import { basename, join, resolve } from "node:path";
 import { setupView } from "./setup.ts";
 import { graphView } from "./graph.ts";
@@ -33,7 +34,7 @@ import { appIconBytes } from "./appicon.ts";
 import { addAttachments, attachmentBytes, attachmentRoutes, attachments, checkAttachments, copyAttachments } from "./attachments.ts";
 import { ownerSetupView, toolRoutes } from "./tools.ts";
 import { harnessRoutes, type HarnessOptions } from "./harness.ts";
-import { EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState, type CommitIdentity } from "../shared/types.ts";
+import { CHAT_ENDS, EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState, type CommitIdentity } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
 const MAX_MESSAGE = 20_000;
@@ -111,11 +112,23 @@ export function budgetFor(store: Store, config: Config, x: { projectId: string; 
 const MAX_BRIEF = 20_000;
 const MAX_LIST = 50;
 
-/** A relative path inside the project: no way up and out of it, not git's own folder, and not "everything". */
-const insideProject = (p: string) => {
-  const parts = p.split("/");
-  return !p.startsWith("/") && !p.startsWith("~") && !parts.includes("..") && parts[0] !== ".git" && !/^[*/]+$/.test(p);
-};
+/**
+ * Owned paths, cleaned (src/shared/owns.ts): relative paths inside the project, no way up and out of it, never git's own
+ * folder in any case, no invisible characters and not "everything". Anything else is a 400 naming why.
+ */
+export function cleanOwns(v: unknown, name: string): string[] {
+  try {
+    return normaliseOwns(v);
+  } catch (e) {
+    throw new HttpError(400, `${name} must be paths inside the project (not .git, not everything): ${(e as Error).message}`);
+  }
+}
+
+/** Refuses (400) owned paths that pass through a link in his folder, or whose folders can't be read: fail closed. */
+export function checkOwnsOnDisk(projectPath: string, owns: readonly string[]): void {
+  const why = ownsRefusedOnDisk(projectPath, owns);
+  if (why) throw new HttpError(400, `owns refused: ${why}`);
+}
 
 /** A fixed-form brief from the body, checked; the hub refuses one the runner could not hold the agent to. */
 export function checkSpec(b: any): BriefSpec {
@@ -130,9 +143,8 @@ export function checkSpec(b: any): BriefSpec {
     if (!Array.isArray(v) || v.length > MAX_LIST || v.some((x) => typeof x !== "string" || !x.trim())) throw new HttpError(400, `spec.${name} must be a list of up to ${MAX_LIST} strings`);
     return v.map((x: string) => x.trim());
   };
-  const owns = list(b.owns, "owns").map((o) => o.replace(/^(\.\/)+/, ""));
+  const owns = cleanOwns(list(b.owns, "owns"), "spec.owns");
   if (!owns.length) throw new HttpError(400, "spec.owns must name what the agent may change");
-  if (!owns.every((o) => o && insideProject(o))) throw new HttpError(400, "spec.owns must be paths inside the project (not .git, not everything)");
   const budget = b.budgetUsd ?? null;
   if (budget !== null && (typeof budget !== "number" || !(budget > 0))) throw new HttpError(400, "spec.budgetUsd must be a positive number");
   return { objective: text(b.objective, "objective", MAX_BRIEF), acceptance: text(b.acceptance, "acceptance", 2_000), owns, outOfScope: list(b.outOfScope, "outOfScope"), budgetUsd: budget };
@@ -312,10 +324,10 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     return (await chatInfo(path, sid)) ?? fail(404, "no such chat in this project");
   };
   /** Hecate is the writer: a turn of this chat is queued or running here. */
-  const hecateHas = (projectId: string, sid: string) => store.openTask(projectId)?.chat === sid;
+  const hecateHas = (projectId: string, sid: string) => store.mainOpenTask(projectId)?.chat === sid;
   route("GET", "/v1/projects/:id/chats", ["app"], async (_r, _b, p) => {
     const project = projectOr404(p.id);
-    const open = store.openTask(project.id);
+    const open = store.mainOpenTask(project.id);
     const chats = await listChats(project.path, (sid) => store.chatSeen(sid));
     // chats: his Claude Code chats in the folder, as the app has always read them. projectChats: the project's own
     // chats in Hecate (Main and, later, the ones in their own folders), each with its open task.
@@ -341,10 +353,9 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     // onOverlap "add", is not made at all: the answer is that chat, for the request to join.
     let owns: string[] = [];
     if (b.owns !== undefined) {
-      if (!Array.isArray(b.owns) || b.owns.length > MAX_LIST || !b.owns.every((o: unknown) => typeof o === "string" && o.trim() && insideProject(o.trim().replace(/^(\.\/)+/, "")))) {
-        fail(400, "owns must be a list of paths inside the project");
-      }
-      owns = b.owns.map((o: string) => o.trim().replace(/^(\.\/)+/, ""));
+      if (!Array.isArray(b.owns) || b.owns.length > MAX_LIST) fail(400, "owns must be a list of paths inside the project");
+      owns = cleanOwns(b.owns, "owns");
+      checkOwnsOnDisk(project.path, owns);
     }
     if (b.onOverlap !== undefined && b.onOverlap !== "queue" && b.onOverlap !== "add") fail(400, "onOverlap must be queue or add");
     return store.tx(() => {
@@ -401,7 +412,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     if (text.length > MAX_MESSAGE) fail(400, `text is longer than ${MAX_MESSAGE} characters`);
     if (isOwnRepo(project.path, OWN_REPO)) fail(409, "Chats in Hecate's own repo are continued in Claude Code, never here: Hecate runs from that checkout");
     const info = await chatOr404(project.path, p.sid);
-    const open = store.openTask(project.id);
+    const open = store.mainOpenTask(project.id);
     if (open?.chat === p.sid) {
       store.addMessage(open, text);
       return { taskId: open.id, started: false };
@@ -520,6 +531,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const chatId: string | null = b.chatId ?? null;
     if (b.spec !== undefined) {
       const spec = checkSpec(b.spec);
+      checkOwnsOnDisk(store.project(p.id)!.path, spec.owns);
       checkBrief(spec, p.id, b.goalId ?? null);
       return store.tx(() => withFiles(store.addTask({ projectId: p.id, goalId: b.goalId ?? null, brief: briefText(spec), spec, model: given(b.model), chatId })));
     }
@@ -530,13 +542,19 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   /**
    * He types to a project's agent. A task that is queued or running gets the message (the runner hands it to the
    * session); with none open, the text starts a new task. Approvals are untouched: a message is only text to the agent.
+   * The project's agent is Main's: a worker in a clone of its own gets his message only when he names its chat (chatId).
    */
   route("POST", "/v1/projects/:id/messages", ["app"], (_r, b, p) => {
     if (!store.project(p.id)) fail(404, "no such project");
     const text = typeof b.text === "string" ? b.text.trim() : "";
     if (!text) fail(400, "text is required");
     if (text.length > MAX_MESSAGE) fail(400, `text is longer than ${MAX_MESSAGE} characters`);
-    const open = store.openTask(p.id);
+    if (b.chatId != null && typeof b.chatId !== "string") fail(400, "chatId must be a chat's id");
+    const chat = b.chatId ? (store.chat(b.chatId) ?? fail(404, "no such chat")) : null;
+    if (chat && chat.projectId !== p.id) fail(404, "no such chat in this project");
+    if (chat && CHAT_ENDS.includes(chat.state)) fail(409, `the chat is ${chat.state}`);
+    const worker = chat && !chat.inPlace ? chat : null;
+    const open = worker ? store.chatOpenTask(worker.id) : store.mainOpenTask(p.id);
     if (open) {
       // Names unique within the task, beside the files it already has.
       const files = checkAttachments(b.attachments, attachments(store, open.id).map((a) => a.name));
@@ -546,7 +564,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     // A new task runs on the model he picked in the box, else the project's default.
     const files = checkAttachments(b.attachments);
     const task = store.tx(() => {
-      const t = store.addTask({ projectId: p.id, goalId: null, brief: text, model: given(b.model) });
+      const t = store.addTask({ projectId: p.id, goalId: null, brief: text, model: given(b.model), chatId: worker?.id ?? null });
       addAttachments(store, t.id, null, files);
       return t;
     });
@@ -585,9 +603,13 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("POST", "/v1/tasks/:id/retry", ["app"], (_r, b, p) => {
     const task = store.task(p.id) ?? fail(404, "no such task");
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
-    if (store.openTask(task.projectId)) fail(409, "another task is open for this project: stop it first");
+    // Per chat: the retry is a turn of the same chat while it is open (Main's, or a worker's clone), else of Main. Its
+    // owned paths are checked when it starts, from the state then (claimTask), like any task's.
+    const chatId = store.chatStillOpen(task.chatId);
+    const busy = chatId && !store.chat(chatId)!.inPlace ? store.chatOpenTask(chatId) : store.mainOpenTask(task.projectId);
+    if (busy) fail(409, "another task is open in that chat: stop it first");
     // A retry keeps the task's model unless he picks another.
-    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: given(b.model) ?? task.model, chatId: store.chatStillOpen(task.chatId) });
+    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: given(b.model) ?? task.model, chatId });
     // A retry of the orchestrator's task stays its own (it is told when it ends) and stays with the same request.
     store.db.prepare("UPDATE tasks SET origin = (SELECT origin FROM tasks WHERE id = ?), request_id = (SELECT request_id FROM tasks WHERE id = ?) WHERE id = ?").run(task.id, task.id, again.id);
     copyAttachments(store, task.id, again.id);

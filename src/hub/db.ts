@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, linkSync, lstatSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { ownsMeet, ownsOverlap } from "../shared/owns.ts";
 import {
   CHAT_ENDS,
   CHAT_KINDS,
@@ -37,6 +38,15 @@ export const MAX_INTERRUPTS = 3;
 
 const kinds = EVENT_KINDS.map((k) => `'${k}'`).join(",");
 const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
+
+/**
+ * STUB until the landing lane merges: the landing lock as an SQL fragment, with landing.ts's `landingHeldSql`
+ * signature (a clone chat of the project in state 'landing' with a claim or a journal). On merge, delete this and
+ * import `landingHeldSql` from "./landing.ts".
+ */
+function landingHeldSql(project: string): string {
+  return `EXISTS (SELECT 1 FROM chats lk WHERE lk.project_id = ${project} AND lk.in_place = 0 AND lk.state = 'landing' AND (lk.land_claim IS NOT NULL OR lk.land_before IS NOT NULL))`;
+}
 const chatKinds = CHAT_KINDS.map((k) => `'${k}'`).join(",");
 const chatStates = CHAT_STATES.map((k) => `'${k}'`).join(",");
 const chatEnds = CHAT_ENDS.map((k) => `'${k}'`).join(",");
@@ -98,23 +108,50 @@ const PROJECT_COLUMNS: [string, string][] = [
 ];
 
 /**
- * Whether two owned paths (a folder ending in "/", a file or folder named bare, or a glob) can name the same file.
- * Conservative: a glob is taken as everything under its literal start, so two that might meet are said to.
+ * Whether two owned paths (a folder ending in "/", a file or folder named bare, or a glob) can name the same file:
+ * compared as his disk compares them (src/shared/owns.ts), and a path that can't be read back meets everything.
  */
-export function ownsMeet(a: string, b: string): boolean {
-  const glob = (p: string) => /[*?[{]/.test(p);
-  const stem = (p: string) => p.replace(/[*?[{].*$/, "").replace(/\/+$/, "");
-  const [pa, pb] = [stem(a), stem(b)];
-  if (pa === "" || pb === "" || pa === pb) return true;
-  if (pa.startsWith(pb + "/") || pb.startsWith(pa + "/")) return true;
-  return (glob(a) && pb.startsWith(pa)) || (glob(b) && pa.startsWith(pb));
-}
+export { ownsMeet };
+
+const shownPaths = (paths: string[]) => paths.slice(0, 3).join(", ") + (paths.length > 3 ? ` and ${paths.length - 3} more` : "");
 
 /** What a chat queued behind another shows: "Waiting on <title> · both change <paths>". */
 export function waitingWords(title: string, paths: string[]): string {
-  const shown = paths.slice(0, 3).join(", ") + (paths.length > 3 ? ` and ${paths.length - 3} more` : "");
-  return `Waiting on ${title} · both change ${shown}`;
+  return `Waiting on ${title} · both change ${shownPaths(paths)}`;
 }
+
+/** What a task held back at its start shows, read from the current state: "Waiting for <task> · both change <paths>". */
+export function waitingForWords(title: string, paths: string[]): string {
+  return `Waiting for ${title} · both change ${shownPaths(paths)}`;
+}
+
+/** What stops a task starting because another open one owns some of the same paths. */
+export interface OwnsBlocker {
+  title: string;
+  taskId: string | null;
+  chatId: string | null;
+  paths: string[];
+}
+
+/**
+ * His conversation with the orchestrator agent. An owner message is handled once a turn has read it. 'delegated' is
+ * one of his messages from the global chat, copied word for word into a project's chat by the hub (from_request names
+ * his original; note is the global orchestrator's line beside it, never his words).
+ */
+const CHAT_TABLE = `CREATE TABLE IF NOT EXISTS chat (
+  id TEXT PRIMARY KEY,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  sender TEXT NOT NULL CHECK (sender IN ('owner','orchestrator','delegated')),
+  text TEXT NOT NULL CHECK (length(text) > 0),
+  handled INTEGER NOT NULL DEFAULT 0 CHECK (handled IN (0,1)),
+  -- Whose conversation: '' is the global orchestrator's, a project id is that project's chat.
+  scope TEXT NOT NULL DEFAULT '',
+  from_request TEXT,
+  note TEXT,
+  CHECK ((sender = 'delegated') = (from_request IS NOT NULL))
+);`;
+const CHAT_INDEXES = `CREATE INDEX IF NOT EXISTS chat_scope ON chat(scope);
+CREATE UNIQUE INDEX IF NOT EXISTS chat_delegated_once ON chat(scope, from_request) WHERE from_request IS NOT NULL;`;
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -381,16 +418,7 @@ CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id, seq);
 CREATE INDEX IF NOT EXISTS tasks_by_request ON tasks(request_id);
 CREATE INDEX IF NOT EXISTS costs_by_task ON costs(task_id);
 
--- His conversation with the orchestrator agent. An owner message is handled once a turn has read it.
-CREATE TABLE IF NOT EXISTS chat (
-  id TEXT PRIMARY KEY,
-  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  sender TEXT NOT NULL CHECK (sender IN ('owner','orchestrator')),
-  text TEXT NOT NULL CHECK (length(text) > 0),
-  handled INTEGER NOT NULL DEFAULT 0 CHECK (handled IN (0,1)),
-  -- Whose conversation: '' is the global orchestrator's, a project id is that project's chat.
-  scope TEXT NOT NULL DEFAULT ''
-);
+${CHAT_TABLE}
 CREATE INDEX IF NOT EXISTS chat_scope ON chat(scope);
 
 -- What the orchestrator did with its tools, shown folded in his conversation after the message it came after.
@@ -739,6 +767,7 @@ export class Store {
     this.copyBeforeChats(file);
     this.migrate();
     this.db.exec(SCHEMA);
+    this.migrateChatSenders();
     this.migrateChats();
     // Nothing is changed or deleted: two projects on one folder (made before this was refused) are only reported.
     for (const g of this.duplicateFolders()) console.error(`db: projects ${g.join(", ")} share one folder; a landing and a ship of one would not wait for the other's`);
@@ -825,6 +854,32 @@ export class Store {
         )
         .run();
     });
+  }
+
+  /**
+   * His conversation table from before delegation only accepts 'owner' and 'orchestrator' senders: it is rebuilt once
+   * with the wider CHECK and the two new columns, keeping every row and its rowid (steps are placed by it). Foreign
+   * keys are off for the swap (his files reference chat(id)), and on again after, whatever happened.
+   */
+  private migrateChatSenders(): void {
+    const row = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'chat'").get() as Row | undefined;
+    if (row && !String(row.sql).includes("'delegated'")) {
+      this.db.exec("PRAGMA foreign_keys = OFF");
+      try {
+        this.db.exec(`BEGIN IMMEDIATE;
+          ${CHAT_TABLE.replace("CREATE TABLE IF NOT EXISTS chat (", "CREATE TABLE chat_new (")}
+          INSERT INTO chat_new (rowid, id, at, sender, text, handled, scope) SELECT rowid, id, at, sender, text, handled, scope FROM chat;
+          DROP TABLE chat;
+          ALTER TABLE chat_new RENAME TO chat;
+          COMMIT;`);
+      } catch (e) {
+        if (this.db.isTransaction) this.db.exec("ROLLBACK");
+        throw e;
+      } finally {
+        this.db.exec("PRAGMA foreign_keys = ON");
+      }
+    }
+    this.db.exec(CHAT_INDEXES);
   }
 
   /** Main, dated from the project's first and last events (its history), else now. */
@@ -1445,12 +1500,22 @@ export class Store {
   }
 
   /**
-   * Hands the oldest unclaimed task to the runner. A task waiting for his answer is not handed out until every item it
-   * asked is settled; until then it keeps its chat's place but not a runner's (limits.maxConcurrent counts running
-   * tasks only). A task in his own folder (an in-place chat, or no chat yet) runs alone in its project, so two never
-   * work on the same files. Chats with a folder of their own may run beside each other, one task per chat, at most
-   * limits.chatsPerProject build and artifact chats per project and limits.askChats ask chats in all. A task queued in
-   * his folder stops new turns of those chats from starting in its project, so it never waits behind a stream of them.
+   * Hands the oldest unclaimed task that may start now to the runner. A task waiting for his answer is not handed out
+   * until every item it asked is settled; until then it keeps its chat's place but not a runner's (limits.maxConcurrent
+   * counts running tasks only). Chats with a folder of their own may run beside each other, one task per chat, at most
+   * limits.chatsPerProject build and artifact chats per project and limits.askChats ask chats in all.
+   *
+   * His folder (Main, or one of his Claude Code chats) takes one task at a time, and is serialised against LANDINGS,
+   * not against work in clones: a task there waits for another in his folder, for a clone being made from it (its chat
+   * has no folder yet), for a catch-up or Undo (a git step reading his branch), and for a landing under way in the
+   * project. The landing side waits for his folder's running task (landing.ts, folderTask). A clone being made, a
+   * catch-up and an Undo wait for his folder's task in turn; a turn of a clone that already exists does not.
+   *
+   * Owned paths are checked here, from the state as it is now, never from what was true when the task was queued
+   * (ownsBlocker): a task whose paths meet an open task ahead of it waits, and its chat says what for.
+   *
+   * Fairness: a clone being made (which waits for his folder) doesn't start while an older task in his folder is
+   * queued and free to go, so his folder's task never waits behind a stream of new workers.
    */
   claimTask(limits: ChatLimits = DEFAULTS): Task | null {
     return this.tx(() => {
@@ -1458,9 +1523,12 @@ export class Store {
       const holding = (o: string) =>
         `(${o}.claimed_at IS NOT NULL OR ${o}.state IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = ${o}.id AND e.kind IN (${ends}))`;
       const inPlace = (o: string) => `NOT EXISTS (SELECT 1 FROM chats k WHERE k.id = ${o}.chat_id AND k.in_place = 0)`;
+      // o reads his folder as it runs: a task in it, a clone being made from it, or a git step (catch-up, Undo).
+      const readsHisFolder = (o: string) =>
+        `(${inPlace(o)} OR ${o}.git_step IS NOT NULL OR EXISTS (SELECT 1 FROM chats k WHERE k.id = ${o}.chat_id AND k.in_place = 0 AND k.work_dir IS NULL))`;
       const chatsHeld = (where: string) =>
         `(SELECT COUNT(DISTINCT o.chat_id) FROM tasks o JOIN chats k ON k.id = o.chat_id WHERE ${where} AND ${holding("o")})`;
-      const r = this.db
+      const rows = this.db
         .prepare(
           `SELECT t.* FROM tasks t LEFT JOIN chats c ON c.id = t.chat_id WHERE t.claimed_at IS NULL AND t.stop_requested = 0
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))
@@ -1469,30 +1537,142 @@ export class Store {
                AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN (${ends}))) < :running
              AND (c.kind IS NOT 'ask' OR ${chatsHeld("k.kind = 'ask' AND o.chat_id != t.chat_id")} < :asks)
              AND CASE WHEN COALESCE(c.in_place, 1) = 1
-               THEN NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND o.id != t.id AND ${holding("o")})
-               ELSE NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND ${inPlace("o")} AND ${holding("o")})
-                 AND NOT EXISTS (SELECT 1 FROM tasks o WHERE o.chat_id = t.chat_id AND o.id != t.id AND ${holding("o")})
-                 -- Queued behind a live chat that owns some of the same paths, until that one lands or closes; and
-                 -- never while its own work is being landed (the landing reads its clone).
-                 AND (c.waiting_on IS NULL OR NOT EXISTS (SELECT 1 FROM chats w WHERE w.id = c.waiting_on AND w.state NOT IN (${chatEnds})))
+               THEN NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND o.id != t.id AND ${holding("o")} AND ${readsHisFolder("o")})
+                 -- The landing lock, from his folder's side: nothing lands while it runs, and it doesn't start mid-landing.
+                 AND NOT ${landingHeldSql("t.project_id")}
+               ELSE NOT EXISTS (SELECT 1 FROM tasks o WHERE o.chat_id = t.chat_id AND o.id != t.id AND ${holding("o")})
+                 -- A clone being made, a catch-up and an Undo read his folder: they wait for his folder's task.
+                 AND ((c.work_dir IS NOT NULL AND t.git_step IS NULL)
+                   OR NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND ${inPlace("o")} AND ${holding("o")}))
+                 -- Never while its own work is being landed (the landing reads its clone). Owned paths are checked
+                 -- below (ownsBlocker), from the state now: not waiting_on, a view from when it was made, which could
+                 -- also make two chats wait for each other.
                  AND c.state != 'landing'
-                 -- Fairness: once a task in his folder is queued, no new turn of a chat in its own folder starts in the
-                 -- project, so the ones running drain and his folder's task goes next. A turn already under way (back
-                 -- from his answer, or handed back by a restart) still runs: his folder's task waits for it anyway.
-                 AND (t.state IS NOT NULL OR NOT EXISTS (SELECT 1 FROM tasks o WHERE o.project_id = t.project_id AND ${inPlace("o")}
-                   AND o.claimed_at IS NULL AND o.state IS NULL AND o.stop_requested = 0
-                   AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN (${ends}))))
                  AND (c.kind NOT IN ('build','artifact')
                    OR ${chatsHeld("o.project_id = t.project_id AND k.in_place = 0 AND k.kind IN ('build','artifact') AND o.chat_id != t.chat_id")} < :perProject)
              END
-           ORDER BY t.created_at, t.rowid LIMIT 1`,
+           ORDER BY t.created_at, t.rowid`,
         )
-        .get({ running: limits.maxConcurrent, asks: limits.askChats, perProject: limits.chatsPerProject }) as Row | undefined;
-      if (!r) return null;
-      this.db.prepare("UPDATE tasks SET claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(String(r.id));
-      this.addEvent({ projectId: String(r.project_id), taskId: String(r.id), kind: "task_claimed" });
-      return this.task(String(r.id));
+        .all({ running: limits.maxConcurrent, asks: limits.askChats, perProject: limits.chatsPerProject }) as Row[];
+      for (const r of rows) {
+        const id = String(r.id);
+        const blocker = this.ownsBlocker(id);
+        if (blocker) {
+          this.noteWaiting(id, blocker);
+          continue;
+        }
+        if (this.heldForHisFolder(r)) continue;
+        this.db.prepare("UPDATE tasks SET claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(id);
+        // A note that it was waiting is cleared once it starts.
+        if (r.chat_id != null) this.db.prepare("UPDATE chats SET land_note = NULL WHERE id = ? AND in_place = 0 AND state = 'open' AND land_note LIKE 'Waiting for %'").run(String(r.chat_id));
+        this.addEvent({ projectId: String(r.project_id), taskId: id, kind: "task_claimed" });
+        return this.task(id);
+      }
+      return null;
     });
+  }
+
+  /**
+   * Fairness: a new turn that reads his folder (a clone being made, a catch-up, an Undo) doesn't start while a task in
+   * his folder is queued and free to start, so the ones running drain and his folder's task goes next. A turn already
+   * under way (back from his answer, or handed back by a restart) still runs: his folder's task waits for it anyway.
+   */
+  private heldForHisFolder(r: Row): boolean {
+    if (r.state != null || r.chat_id == null) return false;
+    const c = this.chat(String(r.chat_id));
+    if (!c || c.inPlace || (c.workDir !== null && r.git_step == null)) return false;
+    const queued = this.db
+      .prepare(
+        `SELECT o.id FROM tasks o WHERE o.project_id = ? AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.id = o.chat_id AND k.in_place = 0)
+           AND o.claimed_at IS NULL AND o.state IS NULL AND o.stop_requested = 0
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = o.id AND e.kind IN (${ends}))`,
+      )
+      .all(String(r.project_id)) as Row[];
+    // One held back by owned paths is not free to start: nothing waits on it (it may be waiting for this very chat).
+    return queued.some((o) => this.ownsBlocker(String(o.id)) === null);
+  }
+
+  /** Shows on a clone's chat why its turn is held back by owned paths (only while it is plainly open). */
+  private noteWaiting(taskId: string, b: OwnsBlocker): void {
+    const t = this.db.prepare("SELECT chat_id FROM tasks WHERE id = ?").get(taskId) as Row | undefined;
+    if (t?.chat_id == null) return;
+    const words = waitingForWords(b.title, b.paths);
+    this.db.prepare("UPDATE chats SET land_note = ? WHERE id = ? AND in_place = 0 AND state = 'open' AND land_note IS NOT ?").run(words, String(t.chat_id), words);
+  }
+
+  /**
+   * What stops a task starting because some of its owned paths meet those of an open task ahead of it, read from the
+   * state as it is NOW (never from when it was queued); null when nothing does. Its paths: its clone chat's owns (all
+   * of them, so a later turn that widened them counts), or for a task in his folder its brief's owns (his own Main turns
+   * have no brief: his folder, and landing settles it). A catch-up or Undo is part of a landing already under way and
+   * is never held here.
+   *
+   * Ahead of it, among the other open work of the project:
+   *   - a live clone chat whose task is running (or waiting for him), or whose work waits to land (ready, landing,
+   *     catching up), or that has a queued turn older than this one, or that has no turn queued and has run (its work
+   *     isn't landed) or was made before this task;
+   *   - a task in his folder with a brief that is running, or queued before this one.
+   * Queued work is ordered by age, so two never wait for each other. Owned paths that can't be read meet everything.
+   */
+  ownsBlocker(taskId: string): OwnsBlocker | null {
+    const me = this.db.prepare("SELECT rowid AS n, * FROM tasks WHERE id = ?").get(taskId) as Row | undefined;
+    if (!me || me.git_step != null) return null;
+    const chat = me.chat_id != null ? this.chat(String(me.chat_id)) : null;
+    const clone = !!chat && !chat.inPlace;
+    const specOwns = (spec: unknown): unknown[] => {
+      if (spec == null) return [];
+      try {
+        const s = JSON.parse(String(spec));
+        return Array.isArray(s?.owns) ? s.owns : [null]; // a brief whose owns can't be read owns everything
+      } catch {
+        return [null];
+      }
+    };
+    const mine: unknown[] = clone ? (Array.isArray(chat!.owns) ? chat!.owns : [null]) : specOwns(me.spec);
+    if (!mine.length) return null;
+    const meAt = String(me.created_at);
+    const meN = Number(me.n);
+    const before = (at: string, n: number) => at < meAt || (at === meAt && n < meN);
+    const openTurn = this.db.prepare(
+      `SELECT rowid AS n, * FROM tasks t WHERE chat_id = ? AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends})) ORDER BY created_at, rowid LIMIT 1`,
+    );
+    const chats = this.db
+      .prepare(`SELECT * FROM chats WHERE project_id = ? AND in_place = 0 AND kind IN ('build','artifact') AND state NOT IN (${chatEnds}) AND id IS NOT ? ORDER BY created_at, rowid`)
+      .all(String(me.project_id), chat?.id ?? null) as Row[];
+    for (const x of chats) {
+      let theirs: unknown;
+      try {
+        theirs = JSON.parse(String(x.owns));
+      } catch {
+        theirs = [null];
+      }
+      const paths = ownsOverlap(mine, theirs);
+      if (!paths.length) continue;
+      const open = openTurn.get(String(x.id)) as Row | undefined;
+      const running = !!open && (open.claimed_at != null || open.state != null);
+      const ran = () => !!this.db.prepare("SELECT 1 FROM tasks WHERE chat_id = ? AND (claimed_at IS NOT NULL OR state IS NOT NULL) LIMIT 1").get(String(x.id));
+      const ahead =
+        running ||
+        ["ready", "landing", "catching_up"].includes(String(x.state)) ||
+        (open ? before(String(open.created_at), Number(open.n)) : ran() || String(x.created_at) <= meAt);
+      if (ahead) return { title: String(x.title), taskId: open ? String(open.id) : null, chatId: String(x.id), paths };
+    }
+    const mains = this.db
+      .prepare(
+        `SELECT t.rowid AS n, t.* FROM tasks t WHERE t.project_id = ? AND t.id != ? AND t.spec IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.id = t.chat_id AND k.in_place = 0)
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))
+         ORDER BY t.created_at, t.rowid`,
+      )
+      .all(String(me.project_id), taskId) as Row[];
+    for (const m of mains) {
+      const paths = ownsOverlap(mine, specOwns(m.spec));
+      if (!paths.length) continue;
+      if (m.claimed_at != null || m.state != null || before(String(m.created_at), Number(m.n))) {
+        return { title: String(m.brief).split("\n")[0].slice(0, 120), taskId: String(m.id), chatId: m.chat_id == null ? null : String(m.chat_id), paths };
+      }
+    }
+    return null;
   }
 
   // Chats
@@ -1703,6 +1883,29 @@ export class Store {
       )
       .get(projectId) as Row | undefined;
     return r ? toTask(r) : null;
+  }
+
+  /**
+   * The newest open task of the project's Main (his own folder): what "the project's task" means for his messages, his
+   * retry, his Claude Code chats and the orchestrator's one task in Main. Workers in their own clones are not it.
+   */
+  mainOpenTask(projectId: string): Task | null {
+    const r = this.db
+      .prepare(
+        `SELECT t.* FROM tasks t WHERE t.project_id = ?
+           AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.id = t.chat_id AND k.in_place = 0)
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))
+         ORDER BY t.created_at DESC, t.rowid DESC LIMIT 1`,
+      )
+      .get(projectId) as Row | undefined;
+    return r ? toTask(r) : null;
+  }
+
+  /** The project's live build chats in clones (not landed, not closed): what counts toward limits.chatsPerProject. */
+  openCloneChats(projectId: string): number {
+    return Number(
+      (this.db.prepare(`SELECT COUNT(*) AS n FROM chats WHERE project_id = ? AND in_place = 0 AND kind IN ('build','artifact') AND state NOT IN (${chatEnds})`).get(projectId) as Row).n,
+    );
   }
 
   /** The runner's result for the task's latest round, if it has one. */

@@ -1,14 +1,17 @@
 // The hub's side of the orchestrator agent: its conversation with him, what wakes it, and the tools its token may
 // call. Every tool is checked here, so the limits hold whatever the model asks for:
-//   - a task needs a brief with an acceptance command;
-//   - one open task per project, and at most MAX_OPEN tasks it started open at once;
-//   - no new task while BACKLOG_LIMIT or more items wait for him;
+//   - a task needs a brief with an acceptance command and owned paths (plain paths in his folder, through no link);
+//   - per project: one open task in Main (his folder), plus workers in clones of their own up to chatsPerProject; a
+//     worker whose owned paths meet another open task's waits for it (checked when it starts, from the state then);
+//   - at most MAX_OPEN tasks it started open at once; no new task while BACKLOG_LIMIT or more items wait for him;
+//   - the caps are checked inside the one transaction that makes the task, so two calls at once can't both pass;
 //   - the caps apply to every task it starts and to its own turns (they count against the monthly cap);
+//   - only the global orchestrator hands a request on (delegate), and only his own words, copied by the hub;
 //   - it cannot answer an inbox item, change a cap or a budget, or edit a project: no route lets its token.
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { HttpError, folderKey, type Store } from "./db.ts";
+import { HttpError, folderKey, waitingForWords, type Store } from "./db.ts";
 import { board } from "./board.ts";
 import { RESTING, STATUSES, isStatus, setStatuses, statusOf } from "./status.ts";
 import { expand, type Config, type Role } from "./config.ts";
@@ -19,7 +22,8 @@ import { addChatAttachments, checkAttachments, chooseChatFiles, chatAttachments,
 import { roomForPictures, storePicture, withPictures } from "./pictures.ts";
 import { AUTO, checkChoice } from "../shared/models.ts";
 import { joinReasons } from "../shared/sentences.ts";
-import { TASK_ENDS, type Budget, type BriefSpec, type Option, type Task } from "../shared/types.ts";
+import { CHAT_ENDS, TASK_ENDS, type Budget, type BriefSpec, type Option, type Task, type WorkerPlace } from "../shared/types.ts";
+import { ownsRefusedOnDisk } from "../shared/owns.ts";
 
 /** Tasks it started that may be open at once. */
 export const MAX_OPEN = 8;
@@ -33,8 +37,11 @@ const MAX_CHAT = 20_000;
 export interface ChatMessage {
   id: string;
   at: string;
-  /** "step": something the orchestrator did with a tool (started an agent, read a project), with its detail. */
-  from: "owner" | "orchestrator" | "step";
+  /**
+   * "step": something the orchestrator did with a tool (started an agent, read a project), with its detail.
+   * "delegated": one of his messages from the main chat, copied word for word into a project's chat by the hub.
+   */
+  from: "owner" | "orchestrator" | "step" | "delegated";
   text: string;
   detail?: string | null;
   /** Files he attached to this message (his messages only). */
@@ -149,10 +156,11 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   };
   /** A message of his with its files, when it has any. */
   const withFiles = (m: ChatMessage, files: Map<string, ChatAttachmentInfo[]>): ChatMessage => (files.has(m.id) ? { ...m, attachments: files.get(m.id) } : m);
+  const fromOf = (sender: unknown): ChatMessage["from"] => (sender === "owner" ? "owner" : sender === "delegated" ? "delegated" : "orchestrator");
   const chat = (limit: number, scope = ""): ChatMessage[] => {
     const rows = db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat WHERE scope = ? ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(scope, limit) as Row[];
     const files = chatAttachments(store, rows.map((r) => String(r.id)));
-    return rows.map((r) => withFiles({ id: String(r.id), at: String(r.at), from: r.sender === "owner" ? "owner" : "orchestrator", text: String(r.text) }, files));
+    return rows.map((r) => withFiles({ id: String(r.id), at: String(r.at), from: fromOf(r.sender), text: String(r.text) }, files));
   };
   /** The conversation with the orchestrator's steps, each placed after the message it came after. */
   const chatWithSteps = (limit: number, scope = ""): ChatMessage[] => {
@@ -167,7 +175,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     };
     if (!rows.length) stepsAfter(0);
     for (const r of rows) {
-      out.push(withFiles({ id: String(r.id), at: String(r.at), from: r.sender === "owner" ? "owner" : "orchestrator", text: String(r.text) }, files));
+      out.push(withFiles({ id: String(r.id), at: String(r.at), from: fromOf(r.sender), text: String(r.text) }, files));
       stepsAfter(Number(r.n));
     }
     return out;
@@ -197,9 +205,12 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   /** Marks a task as the orchestrator's (the scope that started it steers it), tied to the request it came from (for the graph). */
   const markStarted = (taskId: string, requestId: string | null, scope = "") =>
     db.prepare("UPDATE tasks SET origin = 'orchestrator', request_id = ?, orch_scope = ? WHERE id = ?").run(requestId, scope, taskId);
-  /** The message of his (in this conversation) a turn says it is answering: what a task it starts is for. */
+  /**
+   * The message of his (in this conversation) a turn says it is answering: what a task it starts is for. In a project's
+   * chat that includes one of his messages the main orchestrator handed on (copied by the hub, so still his words).
+   */
   const requestFrom = (v: unknown, scope = "") =>
-    typeof v === "string" && db.prepare("SELECT 1 FROM chat WHERE id = ? AND sender = 'owner' AND scope = ?").get(v, scope) ? v : null;
+    typeof v === "string" && db.prepare("SELECT 1 FROM chat WHERE id = ? AND sender IN ('owner','delegated') AND scope = ?").get(v, scope) ? v : null;
   const openStarted = () =>
     Number(
       (db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE origin = 'orchestrator' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))`).get() as Row).n,
@@ -223,10 +234,11 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   };
   /** Whether his message the turn answers names the project. */
   const named = (projectId: string, requestId: string | null, scope = "") => {
-    // Writing in a project's own chat names it.
-    if (scope && requestId) return true;
+    const row = requestId ? (db.prepare("SELECT sender, text FROM chat WHERE id = ? AND sender IN ('owner','delegated')").get(requestId) as Row | undefined) : undefined;
+    // Writing in a project's own chat names it. A message handed on from the main chat names it only if his words do.
+    if (scope && row?.sender === "owner") return true;
     const name = nameOf(projectId).toLowerCase();
-    const text = requestId ? String((db.prepare("SELECT text FROM chat WHERE id = ? AND sender = 'owner'").get(requestId) as Row | undefined)?.text ?? "") : "";
+    const text = String(row?.text ?? "");
     const word = (w: string) => new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9])`, "i").test(text);
     return word(name) || word(projectId);
   };
@@ -236,12 +248,51 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!s || !RESTING.includes(s.status)) return;
     if (!named(projectId, requestId, scope)) fail(409, `${nameOf(projectId)} is ${s.status}: start nothing there unless he asks for it by name (ask_owner if it seems needed)`);
   };
-  const canStart = (projectId: string) => {
-    if (store.openTask(projectId)) fail(409, "the project already has an open task: wait for it, message it, or stop it");
+  /**
+   * The caps, checked INSIDE the transaction that makes the task (BEGIN IMMEDIATE, and handlers are synchronous), so two
+   * calls at once can't both pass. Global: MAX_OPEN tasks started, BACKLOG_LIMIT items waiting. Per project: one open
+   * task in Main; a new worker while fewer than chatsPerProject are open; a turn of an existing worker while it has none.
+   * Overlapping owned paths are not refused here: the task waits (claimTask checks them when it would start).
+   */
+  const canStart = (projectId: string, where: WorkerPlace | { chatId: string }) => {
     if (openStarted() >= MAX_OPEN) fail(409, `${MAX_OPEN} tasks you started are still open: wait for one to end`);
     const waiting = store.waitingCount();
     if (waiting >= BACKLOG_LIMIT) fail(409, `${waiting} items are waiting for the owner: start nothing new until he has caught up`);
+    if (where === "main") {
+      if (store.mainOpenTask(projectId)) fail(409, "the project's Main already has an open task: wait for it, message it, stop it, or start a worker in a clone (where: clone)");
+    } else if (where === "clone") {
+      if (store.openCloneChats(projectId) >= config.chatsPerProject) fail(409, `${config.chatsPerProject} workers are open in this project: wait for one to land or close`);
+    } else if (store.chatOpenTask(where.chatId)) fail(409, "that worker already has an open task: wait for it, message it, or stop it");
   };
+  /**
+   * Where a task of the orchestrator runs: in a clone of its own (the default), or as a turn of Main. Main when the
+   * switch is off, when it is asked for, or (asked for nothing) when the folder isn't a git repository with a real .git
+   * folder (a clone needs one); asked for a clone there, it is refused.
+   */
+  const placeFor = (v: unknown, path: string): WorkerPlace => {
+    if (v !== undefined && v !== null && v !== "clone" && v !== "main") fail(400, "where must be clone or main");
+    if (v === "main" || config.orchestratorClones === false) return "main";
+    let git = false;
+    try {
+      git = lstatSync(join(path, ".git"), { throwIfNoEntry: false })?.isDirectory() === true;
+    } catch {
+      git = false;
+    }
+    if (git) return "clone";
+    if (v === "clone") fail(409, `${basename(path)} isn't a git repository with its own .git folder, so a worker can't have a clone of it: use where "main"`);
+    return "main";
+  };
+  /** Refuses owned paths that pass through a link in his folder, or that can't be checked: fail closed. */
+  const ownsOnDisk = (path: string, owns: readonly string[]) => {
+    const why = ownsRefusedOnDisk(path, owns);
+    if (why) fail(400, `owns refused: ${why}`);
+  };
+  /** What a task held back by owned paths shows, read from the state now; null when it may start. */
+  const waitingFor = (taskId: string) => {
+    const b = store.ownsBlocker(taskId);
+    return b ? waitingForWords(b.title, b.paths) : null;
+  };
+  const chatTitle = (objective: string) => objective.split("\n")[0].trim().slice(0, 120) || "Worker";
 
   // His side: the conversation.
   // `?scope=<project id>` reads or writes that project's chat (its own orchestrator); none is the global one.
@@ -289,13 +340,15 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   /** What wakes one orchestrator: his unread messages, tasks it started that ended, and answers to its questions. */
   const pendingFor = (scope: string) => {
     const cursor = Number(get("cursor", scope) ?? 0);
-    const unread = db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' AND handled = 0 AND scope = ? ORDER BY rowid").all(scope) as Row[];
+    const unread = db.prepare("SELECT id, text, at, sender, note FROM chat WHERE sender IN ('owner','delegated') AND handled = 0 AND scope = ? ORDER BY rowid").all(scope) as Row[];
     const files = chatAttachments(store, unread.map((r) => String(r.id)));
     const messages = unread.map((r) => ({
       id: String(r.id),
       text: String(r.text),
       at: String(r.at),
       attachments: files.get(String(r.id)) ?? [],
+      // His words handed on from the main chat, with the main orchestrator's note kept apart from them.
+      ...(r.sender === "delegated" ? { delegated: true, note: r.note == null ? null : String(r.note) } : {}),
     }));
     // A quick edit that passed has already been shown in the project's chat (postQuickResult): it wakes nothing.
     const rows = db
@@ -350,6 +403,9 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       compactions: Number(get("compactions", scope) ?? 0),
       // The quick-edit switch, read by the hub: the runner offers quick_edit to the model only while this is true.
       quickEdit: config.quickEdit === true,
+      // Several workers per project: whether start_task runs in clones, and how many per project. Its prompt says so.
+      clones: config.orchestratorClones !== false,
+      workersPerProject: config.chatsPerProject,
     };
   });
   /**
@@ -357,7 +413,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
    * message first), so it only starts a project's turn when there is one to run. Ids only.
    */
   route("GET", "/v1/orchestrator/scopes", ["runner"], () => {
-    const candidates = (db.prepare("SELECT scope AS s, MIN(rowid) AS n FROM chat WHERE scope != '' AND sender = 'owner' AND handled = 0 GROUP BY scope ORDER BY n").all() as Row[]).map((r) => String(r.s));
+    const candidates = (db.prepare("SELECT scope AS s, MIN(rowid) AS n FROM chat WHERE scope != '' AND sender IN ('owner','delegated') AND handled = 0 GROUP BY scope ORDER BY n").all() as Row[]).map((r) => String(r.s));
     const others = (
       db.prepare("SELECT orch_scope AS s FROM tasks WHERE orch_scope != '' AND origin = 'orchestrator' UNION SELECT asked_scope AS s FROM inbox WHERE asked_scope != '' AND asked_by = 'orchestrator'").all() as Row[]
     ).map((r) => String(r.s));
@@ -392,7 +448,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
         question: String(r.title).slice(0, 200),
         answer: String(r.answer).slice(0, 200),
       })),
-      requests: (db.prepare("SELECT id, text, at FROM chat WHERE sender = 'owner' AND scope = ? ORDER BY rowid DESC LIMIT 5").all(scope) as Row[]).map((r) => ({ id: String(r.id), text: String(r.text).slice(0, 300), at: String(r.at) })),
+      requests: (db.prepare("SELECT id, text, at FROM chat WHERE sender IN ('owner','delegated') AND scope = ? ORDER BY rowid DESC LIMIT 5").all(scope) as Row[]).map((r) => ({ id: String(r.id), text: String(r.text).slice(0, 300), at: String(r.at) })),
       compactions: Number(get("compactions", scope) ?? 0),
     };
   });
@@ -425,7 +481,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const answers = ids(b.answers);
     db.exec("BEGIN IMMEDIATE");
     try {
-      for (const id of messages) db.prepare("UPDATE chat SET handled = 1 WHERE id = ? AND sender = 'owner' AND scope = ?").run(id, scope);
+      for (const id of messages) db.prepare("UPDATE chat SET handled = 1 WHERE id = ? AND sender IN ('owner','delegated') AND scope = ?").run(id, scope);
       for (const id of answers) db.prepare("UPDATE inbox SET seen = 1 WHERE id = ? AND asked_by = 'orchestrator' AND asked_scope = ?").run(id, scope);
       if (b.cursor > Number(get("cursor", scope) ?? 0)) set("cursor", String(b.cursor), scope);
       if (typeof b.sdkSessionId === "string" && b.sdkSessionId) {
@@ -484,7 +540,12 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   route("GET", "/v1/orchestrator/projects/:id", ["orchestrator"], (_r, _b, p, _u, _role, token) => {
     const scope = token ?? "";
     const project = known(p.id) ?? fail(404, "no such project");
-    const open = store.openTask(project.id);
+    // Main's open task (his folder); each worker in its own clone is listed apart, with its own.
+    const open = store.mainOpenTask(project.id);
+    const workers = store
+      .projectChats(project.id)
+      .filter((c) => !c.inPlace && c.kind === "build" && !CHAT_ENDS.includes(c.state))
+      .map((c) => ({ chatId: c.id, title: c.title, state: c.state, owns: c.owns, note: c.landNote, startedBy: c.startedBy, task: c.openTask ? { id: c.openTask.id, brief: c.openTask.brief, running: c.openTask.running, waitingForOwner: c.openTask.waitingForOwner, waitingFor: c.openTask.running ? null : waitingFor(c.openTask.id) } : null }));
     const last = db.prepare("SELECT id FROM tasks WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(project.id) as Row | undefined;
     const lastId = open?.id ?? (last ? String(last.id) : null);
     const ended = lastId ? store.taskEnded(lastId) : false;
@@ -496,8 +557,9 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       name: project.name,
       checkCommand: project.checkCommand,
       openTask: open
-        ? { id: open.id, brief: open.brief, running: !!open.claimedAt, state: open.state ? { round: open.state.round, waitingForOwner: !!open.state.park, interrupts: open.state.interrupts } : null }
+        ? { id: open.id, brief: open.brief, running: !!open.claimedAt, state: open.state ? { round: open.state.round, waitingForOwner: !!open.state.park, interrupts: open.state.interrupts } : null, waitingFor: open.claimedAt ? null : waitingFor(open.id) }
         : null,
+      workers,
       lastTask: lastId ? { id: lastId, ended: store.taskEnded(lastId), result: store.latestResult(lastId) } : null,
       // Kinds and short facts only: never a transcript.
       recent: store.latestEvents(project.id, 30).map((e) => ({ at: e.at, kind: e.kind, taskId: e.taskId, ...short(e.data) })),
@@ -537,29 +599,39 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (scope && !known(given)) fail(404, "no such project");
     const folder = known(given) ? null : checkFolder(given);
     const projectId = folder ? folder.id : given;
-    if (!folder) wakeOnlyIfAsked(projectId, requestFrom(b.requestId, scope), scope);
-    canStart(projectId);
+    const path = folder ? folder.path : known(projectId)!.path;
+    const request = requestFrom(b.requestId, scope);
+    if (!folder) wakeOnlyIfAsked(projectId, request, scope);
+    const where = placeFor(b.where, path);
+    ownsOnDisk(path, spec.owns);
     checkBudget(projectId, spec.budgetUsd);
     // His files from the message this is for go with the task (all of them, or the names given).
-    const request = requestFrom(b.requestId, scope);
     const files = chooseChatFiles(store, request, b.attachments);
-    if (folder) store.upsertProject({ id: folder.id, name: given, path: folder.path, checkCommand: detectCheck(folder.path) });
     let model: string = AUTO;
     try {
       model = checkChoice(b.model, store.modelCatalog());
     } catch (e) {
       fail(400, (e as Error).message);
     }
-    // One transaction: a failure while copying the files leaves no task without its Started step.
+    // One transaction: the caps, the folder made a project, a worker's chat, the task and its Started step stand or fall
+    // together, and no other start can come between the check and the insert.
     const task = store.tx(() => {
-      const t = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec, model: model === AUTO ? undefined : model });
+      if (folder) store.upsertProject({ id: folder.id, name: given, path: folder.path, checkCommand: detectCheck(folder.path) });
+      canStart(projectId, where);
+      const chatId = where === "clone" ? store.addChat({ projectId, kind: "build", title: chatTitle(spec.objective), inPlace: false, startedBy: "orchestrator", owns: spec.owns }, config).id : null;
+      const t = store.addTask({ projectId, goalId: null, brief: briefText(spec), spec, model: model === AUTO ? undefined : model, chatId });
       markStarted(t.id, request, scope);
       copyChatAttachments(store, request, t.id, files);
       store.phase(t.id, "task_created");
       return t;
     });
-    step(`Started agent in ${nameOf(projectId)}`, `${spec.objective}\ndone when: ${spec.acceptance}${files.length ? `\nfiles: ${files.join(", ")}` : ""}`, scope);
-    return { taskId: task.id, projectId };
+    const waiting = waitingFor(task.id);
+    step(
+      `Started agent in ${nameOf(projectId)}`,
+      `${spec.objective}\ndone when: ${spec.acceptance}${files.length ? `\nfiles: ${files.join(", ")}` : ""}${where === "clone" ? "\nin a clone of its own" : ""}${waiting ? `\n${waiting}` : ""}`,
+      scope,
+    );
+    return { taskId: task.id, projectId, where, chatId: task.chatId, waitingFor: waiting };
   }, ofBody);
   /**
    * The quick path for a small edit: one or two named files, a small budget, a Haiku worker with no model-picking call
@@ -582,12 +654,14 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const acceptance =
       typeof b.acceptance === "string" && b.acceptance.trim() ? b.acceptance.trim() : project.checkCommand ?? detectCheck(project.path) ?? fail(400, "no acceptance command: the project has no check command, so give one");
     wakeOnlyIfAsked(project.id, requestFrom(b.requestId, scope), scope);
-    canStart(project.id);
     checkBudget(project.id, QUICK_BUDGET_USD);
     const spec: BriefSpec = { ...checkSpec({ objective: change, acceptance, owns: files, outOfScope: [], budgetUsd: QUICK_BUDGET_USD }), quick: true };
+    ownsOnDisk(project.path, spec.owns);
     const request = requestFrom(b.requestId, scope);
     const task = store.tx(() => {
-      // Haiku named outright: the model-picking call is skipped. The task runs in place, as a turn of Main.
+      // A quick edit is always a turn of Main, in place. The caps are checked in this transaction.
+      canStart(project.id, "main");
+      // Haiku named outright: the model-picking call is skipped.
       const t = store.addTask({ projectId: project.id, goalId: null, brief: briefText(spec), spec, model: "haiku" });
       markStarted(t.id, request, scope);
       store.phase(t.id, "task_created");
@@ -609,17 +683,45 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     step(`Marked ${nameOf(p.id)} ${b.status}`, why, scope);
     return { ok: true };
   }, ofId);
+  // A message to one task, named by its id: with several workers in a project, "the project's task" names none.
   route("POST", "/v1/orchestrator/projects/:id/messages", ["orchestrator"], (_r, b, p, _u, _role, token) => {
     const scope = token ?? "";
     if (!known(p.id)) fail(404, "no such project");
-    const open = store.openTask(p.id) ?? fail(409, "the project has no open task");
-    ownTask(open.id, scope, "steer");
+    const taskId = typeof b.taskId === "string" && b.taskId ? b.taskId : fail(400, "taskId is required: name the task to write to (read_project lists Main's task and each worker's)");
+    const open = ownTask(taskId, scope, "steer");
+    if (open.projectId !== p.id) fail(404, "no such task in this project");
+    if (store.taskEnded(open.id)) fail(409, "that task has ended");
     const text = typeof b.text === "string" ? b.text.trim() : "";
     if (!text || text.length > MAX_CHAT) fail(400, `text is required, up to ${MAX_CHAT} characters`);
     store.addMessage(open, `(From the orchestrator) ${text}`);
     step(`Wrote to the agent in ${nameOf(p.id)}`, text, scope);
     return { taskId: open.id };
   }, ofId);
+  /**
+   * The global orchestrator hands one of his requests to a project's own orchestrator: the hub copies HIS message, by
+   * id, word for word into that project's chat (sender 'delegated', his files with it) and so wakes it. The global one
+   * adds at most a one-line note, kept apart from his words; it can't write the request. Only his messages in the main
+   * chat can be handed on, each to a project once, and a resting project only when his words name it.
+   */
+  route("POST", "/v1/orchestrator/delegate", ["orchestrator"], (_r, b, _p, _u, _role, token) => {
+    if (token) fail(403, "only the main orchestrator hands a request on: start the workers yourself");
+    const projectId = typeof b.projectId === "string" && b.projectId ? b.projectId : fail(400, "projectId is required");
+    const project = known(projectId) ?? fail(404, "no such project");
+    const requestId = typeof b.requestId === "string" && b.requestId ? b.requestId : fail(400, "requestId is required: the id of his message you are handing on");
+    const his = (db.prepare("SELECT id, text FROM chat WHERE id = ? AND sender = 'owner' AND scope = ''").get(requestId) as Row | undefined) ??
+      fail(404, "requestId is not one of his messages in the main chat: only his own words can be handed on");
+    wakeOnlyIfAsked(project.id, requestId, "");
+    const note = b.note == null ? null : typeof b.note === "string" ? b.note.replace(/\s+/g, " ").trim().slice(0, 300) || null : fail(400, "note must be one line of text");
+    return store.tx(() => {
+      if (db.prepare("SELECT 1 FROM chat WHERE scope = ? AND from_request = ?").get(project.id, requestId)) fail(409, `that request was already handed to ${project.name}`);
+      const id = randomUUID();
+      db.prepare("INSERT INTO chat (id, sender, text, handled, scope, from_request, note) VALUES (?, 'delegated', ?, 0, ?, ?, ?)").run(id, String(his.text), project.id, requestId, note);
+      db.prepare("INSERT INTO chat_attachments (id, message_id, name, type, size, data) SELECT lower(hex(randomblob(16))), ?, name, type, size, data FROM chat_attachments WHERE message_id = ? ORDER BY created_at, rowid").run(id, requestId);
+      store.phase(id, "message");
+      step(`Handed your request to ${project.name}'s orchestrator`, note, "");
+      return { messageId: id, projectId: project.id };
+    });
+  }, ofBody);
   route("POST", "/v1/orchestrator/tasks/:id/stop", ["orchestrator"], (_r, _b, p, _u, _role, token) => {
     const scope = token ?? "";
     const task = ownTask(p.id, scope, "stop");
@@ -637,18 +739,33 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
     const asked = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
     wakeOnlyIfAsked(task.projectId, typeof asked === "string" ? asked : null, scope);
+    const path = known(task.projectId)?.path ?? fail(404, "no such project");
+    // Its owned paths are checked again: a link may have appeared since. Whether they meet another task's is checked
+    // when it would start (claimTask), from the state then, as for any task.
+    if (task.spec) ownsOnDisk(path, task.spec.owns);
+    const was = task.chatId ? store.chat(task.chatId) : null;
     // One transaction: the check and the insert can't be interleaved with another start.
     const again = store.tx(() => {
-      canStart(task.projectId);
+      // Per chat: a worker's task again in its clone while that is open, else in a new clone (if it may have one); Main's in Main.
+      const open = store.chatStillOpen(task.chatId);
+      let chatId: string | null = null;
+      if (was && !was.inPlace && open) {
+        canStart(task.projectId, { chatId: open });
+        chatId = open;
+      } else {
+        const where = was && !was.inPlace ? placeFor(undefined, path) : "main";
+        canStart(task.projectId, where);
+        if (where === "clone") chatId = store.addChat({ projectId: task.projectId, kind: "build", title: chatTitle(task.spec?.objective ?? task.brief), inPlace: false, startedBy: "orchestrator", owns: task.spec?.owns ?? [] }, config).id;
+      }
       checkBudget(task.projectId, task.spec?.budgetUsd ?? null);
-      const t = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: task.model, chatId: store.chatStillOpen(task.chatId) });
+      const t = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: task.model, chatId });
       // A retry belongs to the same request as the task it repeats.
-      const was = (db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(task.id) as Row).request_id;
-      markStarted(t.id, typeof was === "string" ? was : null, scope);
+      markStarted(t.id, typeof asked === "string" ? asked : null, scope);
       return t;
     });
-    step(`Started ${nameOf(task.projectId)}'s task again`, task.brief.split("\n")[0], scope);
-    return { taskId: again.id };
+    const waiting = waitingFor(again.id);
+    step(`Started ${nameOf(task.projectId)}'s task again`, `${task.brief.split("\n")[0]}${waiting ? `\n${waiting}` : ""}`, scope);
+    return { taskId: again.id, chatId: again.chatId, waitingFor: waiting };
   }, ofTask);
   route("POST", "/v1/orchestrator/ask", ["orchestrator"], (_r, b, _p, _u, _role, token) => {
     const scope = token ?? "";
