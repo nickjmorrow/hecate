@@ -13,7 +13,7 @@ public struct BoardView: View {
     public var body: some View {
         ScrollView {
             if let board = store.board {
-                BoardSections(board: board, selection: open.map { open in Binding(get: { nil }, set: { if let id = $0 { open(id) } }) }, compact: true)
+                PhoneBoardSections(board: board, open: open)
                     .tapTargets()
             }
         }
