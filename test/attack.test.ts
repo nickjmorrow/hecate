@@ -861,6 +861,94 @@ describe("class 6, several workers, round 4: his retry of a worker stays a worke
   });
 });
 
+// Round 5: an owned path is a plain file or a plain folder ending in "/", never a pattern; a journaled landing finishes
+// even beside a parked Main; the wait note says whose answer it waits for.
+describe("class 1, several workers, round 5: owned paths are plain files and folders, never patterns", () => {
+  test("every glob character is refused at the door, and /, ./ and the empty path are the whole project", async () => {
+    const { normaliseOwn } = await ownsModule();
+    for (const p of ["?*", "*?", "?**", "[a-z]*", "{a,b}/**", "!x", "*", "**", "src/*.ts", "src/**", "src/a?.ts", "src/[ab].ts", "src/{a,b}.ts", "src/!a.ts", "src/a]", "src/a}"]) {
+      assert.throws(() => normaliseOwn(p), /files and folders only/, p);
+    }
+    for (const p of ["/", "./", "", ".//"]) assert.throws(() => normaliseOwn(p), /whole project/, JSON.stringify(p));
+  });
+
+  test("the hub refuses a pattern in a brief, with a plain message", async () => {
+    const h = await workersHub("owns-pattern");
+    try {
+      for (const p of ["src/*.ts", "?*", "{a,b}/**", "!x"]) {
+        const r = await startWorker(h, "alpha", [p]);
+        assert.equal(r.status, 400, p);
+        assert.match(r.body.error, /files and folders only/, p);
+      }
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a folder owns its subtree and nothing beside or above it; a file owns only itself", async () => {
+    const { ownsCover } = await ownsModule();
+    const cases: [string, string, boolean][] = [
+      ["src/a/x.ts", "src/a/", true],
+      ["SRC/A/deep/x.ts", "src/a/", true],
+      ["src/ab.ts", "src/a/", false],
+      ["src/a", "src/a/", false],
+      ["src/x.ts", "src/a/", false],
+      ["src/a.ts", "src/a.ts", true],
+      ["SRC/A.TS", "src/a.ts", true],
+      ["src/a.ts/x", "src/a.ts", false],
+      ["src/a.tsx", "src/a.ts", false],
+      ["src/a.ts", "src", false],
+      ["app/[id]/page.tsx", "app/", true],
+    ];
+    for (const [path, own, want] of cases) assert.equal(ownsCover(path, [own]), want, `${path} in ${own}`);
+  });
+
+  test("an owned entry naming a folder on disk ends in /, and one naming a file doesn't", async () => {
+    const h = await workersHub("owns-kind");
+    try {
+      const folder = await startWorker(h, "alpha", ["src"]);
+      assert.equal(folder.status, 400);
+      assert.match(folder.body.error, /src\//);
+      assert.equal((await startWorker(h, "alpha", ["src/a.ts/"])).status, 400);
+      assert.equal((await startWorker(h, "alpha", ["src/", "docs/x.md"])).status, 200);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe("class 6, several workers, round 5: a journaled landing finishes beside a parked Main", () => {
+  const parkMain = (store: Store, projectId: string, brief: string) => {
+    const main = store.addTask({ projectId, brief });
+    assert.equal(store.claimTask()?.id, main.id);
+    const q = store.addInbox({ projectId, taskId: main.id, kind: "question", title: "Which?", options: [{ label: "A", text: "" }, { label: "B", text: "" }], defaultLabel: "A" });
+    const state = { start: { commit: null, dirty: [] }, checkFiles: null, round: 0, park: { kind: "question" as const, itemIds: [q.id], tool: null, command: null, title: "Which?", inputHash: null }, interrupted: false, interrupts: 0 };
+    assert.equal(store.releaseTask(main.id, "waiting", state as any, "Waiting for you."), "released");
+    return { main, q };
+  };
+
+  test("a journal left by a restarted runner beside a parked Main is handed out again (it already began), so neither waits for the other for ever", async () => {
+    const { store, ready } = landingHub("journal-parked");
+    const b = ready("Line B");
+    const { q } = parkMain(store, "journal-parked", "A Main edit");
+    store.db.prepare("UPDATE chats SET state = 'landing', land_claim = NULL, land_before = ? WHERE id = ?").run(JSON.stringify({ before: "a".repeat(40), merge: "b".repeat(40), branch: "main", touched: ["src/a.ts"] }), b.id);
+    store.answer(q.id, "A", false);
+    const job = await landingModule.claimLanding(store, { retryMs: 0, folderBusy: async () => null }, null);
+    assert.equal(job?.chatId, b.id, "the journaled landing is finished first");
+    assert.ok(job?.journal, "from its journal");
+    assert.equal(store.claimTask(), null, "Main goes on once it has");
+  });
+
+  test("a landing waiting for a parked Main says it waits for his answer, and names the task", async () => {
+    const { store, ready, row, quietFolder } = landingHub("note-parked");
+    const b = ready("Line B");
+    parkMain(store, "note-parked", "Rename the parser");
+    assert.equal(await landingModule.claimLanding(store, quietFolder, null), null);
+    assert.match(row(b.id).land_note ?? "", /waiting for your answer/);
+    assert.match(row(b.id).land_note ?? "", /Rename the parser/);
+  });
+});
+
 // Tests that already cover a class elsewhere, by name: the registry fails if one is renamed or removed.
 const COVERED: Record<string, string[]> = {
   "class 1: a denylist, then an allowlist": ["an allowlist, fail closed: every file the review named takes the full verifier; plain source and docs stay quick", "every other Bash call is risky, however harmless it looks"],
