@@ -82,8 +82,9 @@ function workersLines(workers: WorkersSetting | null, scoped: boolean): string {
   }
   return `- In each project: one open task in Main (his own folder), plus up to ${workers.perProject} workers, each in a clone of its own
   (start_task with where "clone", the default; a worker's checked work lands in his folder by itself). At most ${MAX_OPEN}
-  tasks you started are open at once, across all projects. Give each worker its own paths (owns): a worker whose paths
-  meet another open task's waits for it, and Hecate says what for. Work that must happen in order goes one step at a time.
+  tasks you started are open at once, across all projects. Give each worker its own paths (owns): files and folders
+  only, a folder written with its "/" ("src/parser/"), never a pattern. A worker whose paths meet another open task's
+  waits for it, and Hecate says what for. Work that must happen in order goes one step at a time.
 - message_task, stop_task and retry_task name the task (read_project lists Main's task and each worker's).${scoped ? "" : `
 - A request with several parts in one project: delegate it (delegate, with the project) to that project's own
   orchestrator, which starts one worker per part. Hecate copies his message there word for word; add only a one-line
@@ -116,7 +117,8 @@ ${workersLines(workers, !!project)}
 For each request:
 - Read the board (list_projects) and, where it helps, a project's recent work (read_project). Not old transcripts.
 - Write each brief as a record: an objective in one or two sentences, an acceptance command that must pass, the paths
-  the agent owns, and what is out of scope. Give the agent every fact it needs (paths, error text, decisions), because
+  the agent owns (files and folders only: "src/a.ts" is that file, "src/" is everything in that folder; no patterns
+  such as * or **, never the whole project), and what is out of scope. Give the agent every fact it needs (paths, error text, decisions), because
   it sees only the brief. If you don't know a project's acceptance command, use its check command; if it has none, say
   what to run in the objective and pick a command that proves it (for example a test file the agent writes).
 - Judge a task by its acceptance command and the independent check's verdict, never by its own summary.
@@ -279,7 +281,7 @@ export function orchestratorTools(hub: HubClient, requestId: string | null = nul
           where: z.enum(["clone", "main"]).optional().describe("clone (the default): a worker in its own copy. main: a turn of Main, in his folder."),
           objective: z.string().describe("One or two sentences."),
           acceptance: z.string().describe("A shell command that must pass for the task to be done."),
-          owns: z.array(z.string()).describe("Files or folders the agent may change, relative to the project."),
+          owns: z.array(z.string()).describe('Files and folders only, relative to the project: a file as "src/a.ts" (that file alone), a folder as "src/" with its "/" (everything in it). No patterns (no * ? [ ] { } !); never "/" or the whole project.'),
           outOfScope: z.array(z.string()).default([]),
           budgetUsd: z.number().optional().describe("Dollars asked for; the hub grants it or refuses."),
           attachments: z.array(z.string()).optional().describe("Names of the files he attached to his message that this task needs. Leave out to give it all of them; an empty list gives it none."),
@@ -308,7 +310,7 @@ export function orchestratorTools(hub: HubClient, requestId: string | null = nul
       // The global orchestrator only: a project's own has no one to hand a request to.
       ...(scoped ? [] : [tool(
         "delegate",
-        "Hand his request to a project's own orchestrator, which starts one worker per part. Hecate copies his message there word for word (you can't write it); add a one-line note if it helps. Use it for a request with several parts in one project.",
+        "Hand his request to a project's own orchestrator, which starts one worker per part, each owning files and folders only (no patterns). Hecate copies his message there word for word (you can't write it); add a one-line note if it helps. Use it for a request with several parts in one project.",
         {
           projectId: z.string(),
           note: z.string().optional().describe("One line for the project's orchestrator, kept apart from his words."),

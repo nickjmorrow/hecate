@@ -205,16 +205,17 @@ test("files outside its owns: his OK lands exactly that commit; a new commit is 
   assert.ok(h.row(d.id).land_before);
 });
 
-test("owns are compared case-folded and spelled any way; a pattern not understood covers nothing", () => {
+test("owns are compared case-folded and spelled any way; a pattern covers nothing (files and folders only)", () => {
   const cases: [string, string[], boolean][] = [
     ["src/a.ts", ["src/"], true],
-    ["SRC/A.ts", ["src"], true],
+    ["SRC/A.ts", ["Src/"], true],
+    ["SRC/A.ts", ["src"], false],
     ["src/a.ts", ["./src//"], true],
-    ["srcx/a.ts", ["src"], false],
+    ["srcx/a.ts", ["src/"], false],
     ["src/deep/a.ts", ["src/*.ts"], false],
-    ["src/a.ts", ["src/*.ts"], true],
-    ["src/deep/a.ts", ["src/**/*.ts"], true],
-    ["src/a.ts", ["src/**"], true],
+    ["src/a.ts", ["src/*.ts"], false],
+    ["src/deep/a.ts", ["src/**/*.ts"], false],
+    ["src/a.ts", ["src/**"], false],
     // "Everything" isn't an owned path (refused when a chat or brief is made: that is a turn of Main): it covers
     // nothing, so a landing that leans on it asks him. One normaliser, src/shared/owns.ts.
     ["lib/a.ts", ["**"], false],

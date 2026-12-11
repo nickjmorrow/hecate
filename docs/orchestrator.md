@@ -94,15 +94,16 @@ hub from starting.
   `chatsPerProject`. "The project's task" (your messages to the project, your retry, your Claude Code chats,
   `read_project`'s `openTask`) means Main's (`Store.mainOpenTask`); `read_project` lists each worker apart.
   `message_task` names its task.
-- **Owned paths.** Cleaned once (`normaliseOwn`): NFC, `./` and `//` collapsed, a trailing `/` is a folder; `..`,
-  absolute paths, `.git` in any case or place, a space at either end of the path or of a part, invisible, control or
-  odd-space characters and "everything" are refused. Nothing is trimmed: `src/a.ts ` is never read as `src/a.ts`, and a
-  landing that touches such a path is held and you are asked. Compared case-folded; prefixes meet; a glob meets
-  everything under its literal stem; a path that can't be read back meets everything. One matcher (`ownsCover`) says
-  whether a changed file is inside a chat's owns, for the runner's check and the landing alike. On disk every part is
-  looked at with `lstat` in your folder, a glob part through every entry it can match and `**` through every folder
-  below: a link anywhere (a glob matching a linked folder too), a part that leads out, a part that can't be read
-  (anything but "not there yet"), a missing project folder or too many entries to check refuses the brief.
+- **Owned paths.** Files and folders only, never a pattern: a file as `src/a.ts` (itself only), a folder as `src/`
+  (everything under it, nothing above). Cleaned once (`normaliseOwn`): NFC, `./` and `//` collapsed. Refused: any of
+  `* ? [ ] { } !`, the whole project (`/`, `./`, empty: that is a turn of Main), `..`, absolute paths, `.git` in any
+  case or place, a space at either end of the path or of a part, invisible, control or odd-space characters. Nothing
+  is trimmed: `src/a.ts ` is never read as `src/a.ts`, and a landing that touches such a path is held and you are
+  asked. Compared case-folded; prefixes meet; a path that can't be read back meets everything. One matcher
+  (`ownsCover`) says whether a changed file is inside a chat's owns, for the runner's check and the landing alike; a
+  folder written without its `/` covers nothing. On disk every part is looked at with `lstat` in your folder: a link
+  anywhere, a part that leads out, a part that can't be read (anything but "not there yet"), a folder written without
+  `/`, a file written with one or a missing project folder refuses the brief.
 - **Overlap queues, never refuses.** A task whose paths meet another open task's (a worker's, or Main's brief) waits,
   and says "Waiting for <task> · both change <paths>". Whether it may start is decided when it would start
   (`Store.ownsBlocker`, called by `claimTask`), from the state then: a worker that ended meanwhile no longer holds it,
@@ -111,8 +112,9 @@ hub from starting.
 - **Main beside workers.** Main is serialised against landings, not against work in clones: a turn of a worker whose
   clone exists runs while Main runs. A clone being made, a catch-up and an Undo (they read your folder or branch) still
   wait for Main, and Main waits for them and for a landing under way in the project (`landingHeldSql`, one rule for
-  every claim); the landing waits for Main's open task, running or parked for your answer (its edits are uncommitted
-  in your folder), and for uncommitted changes of yours in the files it would write (`landing.ts`). A chat lands only
+  every claim); a new landing waits for Main's open task, running or parked for your answer (its edits are uncommitted
+  in your folder; the note then names the task waiting for your answer), while a journaled landing that stopped
+  part-way is handed out again first, so the two never wait for each other; it also waits for uncommitted changes of yours in the files it would write (`landing.ts`). A chat lands only
   its owns: always for the orchestrator's, and for yours when you gave it some. Retrying a worker's task whose chat has
   closed, from the app or by the orchestrator, starts a new clone with the same owns, never a turn of Main. A new turn that reads your folder doesn't start while a task in Main is queued and free
   to start.

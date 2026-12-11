@@ -735,6 +735,28 @@ function validManifest(v: unknown): Record<string, string | null> | null {
   return out;
 }
 
+/** What a landing waiting for his folder says: a running task is working in it; a parked one waits for his answer. */
+function folderWaitNote(store: Store, projectId: string): string {
+  const open = folderTaskOpen(store, projectId);
+  return open?.parked
+    ? `Ready to land · waiting for your answer to "${plain(open.brief, 80)}" (its changes are in your folder)`
+    : "Ready to land · waiting for your folder (a task of Hecate's is working in it)";
+}
+
+/** The oldest open task in his folder (as folderTask), with its brief and whether it is parked for his answer. */
+function folderTaskOpen(store: Store, projectId: string): { brief: string; parked: boolean } | null {
+  const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
+  const r = store.db
+    .prepare(
+      `SELECT t.brief, t.claimed_at FROM tasks t WHERE t.project_id = ? AND (t.claimed_at IS NOT NULL OR t.state IS NOT NULL)
+         AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.id = t.chat_id AND k.in_place = 0)
+         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))
+         ORDER BY t.claimed_at IS NOT NULL DESC, t.created_at LIMIT 1`,
+    )
+    .get(projectId) as Row | undefined;
+  return r ? { brief: String(r.brief).split("\n")[0], parked: r.claimed_at == null } : null;
+}
+
 /** Open tasks in his own folder in this project (running, or parked for his answer: see folderTaskSql), not ended. */
 function folderTask(store: Store, projectId: string): boolean {
   const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
@@ -851,7 +873,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
         continue;
       }
       if (folderTask(store, projectId)) {
-        wait("Ready to land · waiting for your folder (a task of Hecate's is working in it)");
+        wait(folderWaitNote(store, projectId));
         continue;
       }
       // A ship of the project (queued or running) goes first, in every project: its steps run from the folder, and a
@@ -910,7 +932,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       if (chatRow(store, chat.id)?.land_claim != null) continue; // claimed meanwhile
       // His folder's gates again, after the await: a Main edit or a ship that started meanwhile goes first.
       if (folderTask(store, projectId)) {
-        wait("Ready to land · waiting for your folder (a task of Hecate's is working in it)");
+        wait(folderWaitNote(store, projectId));
         continue;
       }
       if (shipPending(store, projectId) || store.sharedFolder(projectId)) continue;
@@ -937,7 +959,7 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       .prepare(
         `UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ?, land_claim_at = ?, land_auto = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')
            AND NOT ${landingHeldSql("chats.project_id", "chats.id")}
-           AND NOT ${folderTaskSql("chats.project_id")}`,
+           AND (land_before IS NOT NULL OR NOT ${folderTaskSql("chats.project_id")})`,
       )
       .run(now(), claim, now(), auto ? 1 : 0, chat.id);
     if (Number(took.changes) !== 1) continue;

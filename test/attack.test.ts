@@ -284,7 +284,7 @@ const endTask = (h: WorkerHub, taskId: string) => {
 const ownsModule = async () => (await import("../src/shared/" + "owns.ts")) as Record<string, any>;
 
 describe("class 3, several workers: owned paths are compared as his disk compares them", () => {
-  test("owns spellings: case, NFD, ./, //, trailing slash and globs all meet the path they name", async () => {
+  test("owns spellings: case, NFD, ./, // and a trailing slash all meet the path they name", async () => {
     const { normaliseOwn, ownsMeet } = await ownsModule();
     assert.equal(normaliseOwn("./src//App.ts"), "src/App.ts");
     assert.equal(normaliseOwn("src/"), "src/");
@@ -295,9 +295,7 @@ describe("class 3, several workers: owned paths are compared as his disk compare
       ["./src", "src//a.ts"],
       ["lib/", "lib"],
       ["lib/", "LIB/deep/x.ts"],
-      ["src/**", "SRC/deep/x.ts"],
-      ["src/*.ts", "src/x/y.ts"],
-      ["Src/A*", "src/ab.ts"],
+      ["Src/", "SRC/deep/x.ts"],
     ];
     for (const [a, b] of meet) assert.equal(ownsMeet(a, b), true, `${a} meets ${b}`);
     for (const [a, b] of [["src/a.ts", "src/b.ts"], ["src/ab", "src/a"], ["docs/", "src/"]]) assert.equal(ownsMeet(a, b), false, `${a} does not meet ${b}`);
@@ -309,7 +307,7 @@ describe("class 3, several workers: owned paths are compared as his disk compare
       const a = await startWorker(h, "alpha", ["src/App.ts"]);
       assert.equal(a.status, 200, JSON.stringify(a.body));
       assert.equal((await claimNext(h))?.id, a.body.taskId);
-      for (const spelled of ["SRC/app.ts", "./src//App.ts", "src/", "Src/*.TS"]) {
+      for (const spelled of ["SRC/app.ts", "./src//App.ts", "src/", "SRC/"]) {
         const b = await startWorker(h, "alpha", [spelled]);
         assert.equal(b.status, 200, `${spelled}: queued, not refused: ${JSON.stringify(b.body)}`);
         assert.match(String(b.body.waitingFor ?? ""), /waiting for/i, spelled);
@@ -786,22 +784,22 @@ describe("class 3, several workers, round 4: a path is never trimmed or loosened
 });
 
 describe("class 5, several workers, round 4: one matcher for owned paths", () => {
-  test("the runner's outside-owns check reads owns.ts: his disk's case, no trimming, the same globs", async () => {
+  test("the runner's outside-owns check reads owns.ts: his disk's case, no trimming, files and folders only", async () => {
     const { outsideOwned } = (await import("../src/runner/" + "check.ts")) as Record<string, any>;
     assert.deepEqual(outsideOwned(["SRC/A.ts", "src/deep/b.ts"], ["src/"]), []);
-    assert.deepEqual(outsideOwned(["Docs/x.md"], ["docs/*.md"]), []);
+    assert.deepEqual(outsideOwned(["Docs/x.md"], ["docs/"]), []);
     assert.deepEqual(outsideOwned(["src/a.ts "], ["src/a.ts"]), ["src/a.ts "]);
-    assert.deepEqual(outsideOwned(["src/deep/a.ts"], ["src/*.ts"]), ["src/deep/a.ts"]);
+    assert.deepEqual(outsideOwned(["src/a.ts", "src/deep/a.ts"], ["src/*.ts"]), ["src/a.ts", "src/deep/a.ts"], "a pattern covers nothing");
   });
 });
 
 describe("class 2, several workers, round 4: a glob is walked on disk", () => {
-  test("a glob that matches a linked folder is refused (l* reaching lib -> src), and ** over one", async () => {
+  test("no pattern can reach a linked folder (l* reaching lib -> src, ** over one): every pattern is refused at the door", async () => {
     const h = await workersHub("owns-glob-link");
     try {
       symlinkSync("src", join(h.store.project("alpha")!.path, "lib"));
-      for (const via of ["l*/a.ts", "L?B/a.ts", "*/a.ts", "**/a.ts", "**"]) assert.equal((await startWorker(h, "alpha", [via])).status, 400, via);
-      for (const fine of ["src/*.ts", "docs/**", "src/a.ts"]) assert.equal((await startWorker(h, "alpha", [fine])).status, 200, fine);
+      for (const via of ["l*/a.ts", "L?B/a.ts", "*/a.ts", "**/a.ts", "**", "src/*.ts", "docs/**"]) assert.equal((await startWorker(h, "alpha", [via])).status, 400, via);
+      for (const fine of ["src/", "docs/", "src/a.ts"]) assert.equal((await startWorker(h, "alpha", [fine])).status, 200, fine);
     } finally {
       await h.stop();
     }

@@ -568,8 +568,9 @@ test("changed files come from git since the task started; the brief's owned path
     const changed = await changedFiles(sb, s.project, start);
     assert.deepEqual(changed, ["lib/b.ts", "src/a.ts", "src/b.ts", "src/c.ts"]);
     assert.deepEqual(outsideOwned(changed!, ["src/"]), ["lib/b.ts"]);
-    assert.deepEqual(outsideOwned(changed!, ["src/*.ts", "lib/"]), []);
-    assert.deepEqual(outsideOwned(changed!, ["src"]), ["lib/b.ts"]); // a folder without the slash works too
+    assert.deepEqual(outsideOwned(changed!, ["src/", "lib/"]), []);
+    assert.deepEqual(outsideOwned(changed!, ["src/*.ts", "lib/"]), ["src/a.ts", "src/b.ts", "src/c.ts"]); // a pattern covers nothing
+    assert.deepEqual(outsideOwned(changed!, ["src"]), changed); // a folder is owned only written with its "/"
     assert.deepEqual(outsideOwned(["srcx/a.ts"], ["src/"]), ["srcx/a.ts"]);
     write("scratch.txt", "changed during the task\n");
     assert.ok((await changedFiles(sb, s.project, start))!.includes("scratch.txt"));

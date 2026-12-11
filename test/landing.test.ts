@@ -624,7 +624,7 @@ test("the overlap check: a build chat owning paths a live chat owns queues behin
     assert.deepEqual(b.overlap, { chatId: a.id, title: "Atlas", paths: ["src/hub/db.ts"] });
     assert.equal(b.waitingOn, a.id);
     assert.equal(b.landNote, "Waiting on Atlas · both change src/hub/db.ts");
-    const joined = (await h.app("POST", "/v1/projects/overlap/chats", { kind: "build", title: "Comet", owns: ["src/hub/*"], onOverlap: "add" })).body;
+    const joined = (await h.app("POST", "/v1/projects/overlap/chats", { kind: "build", title: "Comet", owns: ["src/hub/main.ts"], onOverlap: "add" })).body;
     assert.equal(joined.id, a.id);
     assert.equal(joined.addedTo, true);
     const free = (await h.app("POST", "/v1/projects/overlap/chats", { kind: "build", title: "Delta", owns: ["app/"] })).body;
@@ -2811,11 +2811,9 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
     assert.deepEqual([...unknown.landings].sort(), [L1, "L2"].sort());
     // Queueing is refused in its transaction when a landing is not covered by what he confirmed (L2 was not sent).
     assert.throws(() => requestShip(t.h.store, task, "button", everyFile, {}, [L1]), /Something new landed/);
-    const queued = requestShip(t.h.store, task, "button", everyFile, {}, [L1, "L2"]);
-    assert.deepEqual(await autoLandedUnseen(t.h.store, "riskyrecipe"), [], "the ids he sent are seen");
     // Seen is checked again when the ship runs: a landing arrives while it waits in the queue, so it does not run.
-    // (a landing needs a chat of its own)
-    // (closed at once, so they don't count against the open-chat limit)
+    // (a landing needs a chat of its own; closed at once, so they don't count against the open-chat limit). Made before
+    // the ship is queued: from the queue to the late landing nothing awaits, so the live runner can't claim the ship first.
     const pool: string[] = [];
     for (const n of [3, 4, 5, 6, 7]) {
       const c = await t.chat(`Late ${n}`);
@@ -2826,6 +2824,8 @@ test("under auto, a file the ship recipe runs lands too, named with why; auto-sh
       t.h.store.db
         .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, auto_landed, auto_checked) VALUES (?, 'riskyrecipe', ?, ?, 'late', ?, ?, ?, 'main', '[]', ?, 1)")
         .run(id, pool.shift()!, task, row.mergeCommit, "f".repeat(40), "a".repeat(40), JSON.stringify([{ file, why: "runs when the project ships" }]));
+    const queued = requestShip(t.h.store, task, "button", everyFile, {}, [L1, "L2"]);
+    assert.deepEqual(unseenLandings(t.h.store, "riskyrecipe"), [], "the ids he sent are seen");
     late("L3", "Makefile");
     assert.equal(claimShip(t.h.store), null, "a ship queued before a landing does not run after it");
     const after = t.h.store.db.prepare("SELECT state, note FROM ships WHERE id = ?").get(queued.id) as { state: string; note: string };
