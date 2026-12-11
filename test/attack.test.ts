@@ -340,6 +340,37 @@ describe("class 8, several workers: a landing fails closed and never loops in si
   });
 });
 
+describe("class 8, several workers: a touched list that was cut short is never judged", () => {
+  const begin = (store: Store, id: string, claim: string, touched: string[]) =>
+    landingModule.reportLanding(store, id, { outcome: "begin", claim, before: "a".repeat(40), merge: "b".repeat(40), touched, branch: "main" }) as { ok: boolean; held?: boolean };
+  test("over the count: 5000 owned files and one outside is held and asked, not judged on the first 5000", async () => {
+    const { store, ready, row, quietFolder } = landingHub("owns-many");
+    const b = ready("Worker B", { owns: ["src/a/"], startedBy: "orchestrator" });
+    const job = await landingModule.claimLanding(store, quietFolder, null);
+    const touched = [...Array.from({ length: 5000 }, (_, i) => `src/a/f${String(i).padStart(5, "0")}.ts`), "zz/outside.ts"];
+    const r = begin(store, b.id, job!.claim, touched);
+    assert.equal(r.ok, true, "no 400: the runner is not sent into back-off");
+    assert.deepEqual([row(b.id).state, row(b.id).land_before], ["open", null], "held, nothing begun");
+    assert.ok(store.inbox("open").some((i) => i.group === `land:${b.id}`), "and he is asked");
+  });
+  test("an over-long path: one outside its owns longer than 4096 is held and asked, not dropped", async () => {
+    const { store, ready, row, quietFolder } = landingHub("owns-long");
+    const b = ready("Worker B", { owns: ["src/a/"], startedBy: "orchestrator" });
+    const job = await landingModule.claimLanding(store, quietFolder, null);
+    const r = begin(store, b.id, job!.claim, ["src/a/x.ts", `zz/${"d/".repeat(2100)}x.ts`]);
+    assert.equal(r.ok, true);
+    assert.deepEqual([row(b.id).state, row(b.id).land_before], ["open", null]);
+    assert.ok(store.inbox("open").some((i) => i.group === `land:${b.id}`));
+  });
+  test("any chat's journal is the whole list: an owner's chat over the count is held too (put-back would miss files)", async () => {
+    const { store, ready, row, quietFolder } = landingHub("journal-many");
+    const b = ready("His chat");
+    const job = await landingModule.claimLanding(store, quietFolder, null);
+    begin(store, b.id, job!.claim, Array.from({ length: 5001 }, (_, i) => `f${i}.md`));
+    assert.deepEqual([row(b.id).state, row(b.id).land_before], ["open", null]);
+  });
+});
+
 describe("class 8, several workers: a claim error is never taken for 'the hub isn't up yet'", () => {
   let fake: Awaited<ReturnType<typeof startFakeModel>>;
   const servers: Server[] = [];
