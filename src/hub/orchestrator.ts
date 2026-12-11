@@ -119,6 +119,15 @@ export function storeReply(store: Store, scope: string, text: string, id: string
   store.db.prepare("INSERT INTO chat (id, sender, text, handled, scope) VALUES (?, 'orchestrator', ?, 1, ?) ON CONFLICT(id) DO NOTHING").run(id ?? randomUUID(), t, scope);
 }
 
+/**
+ * His Stop of a turn that was streaming: the reply so far is stored now, and marked as this turn's reply, so the
+ * runner's own post of the turn (under whichever stream it names) stores nothing more. A new turn clears the mark.
+ */
+export function storeStoppedReply(store: Store, scope: string, text: string, id: string): void {
+  storeReply(store, scope, text, id);
+  store.db.prepare("INSERT INTO orchestrator (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(keyFor(scope, "stopped_reply"), id);
+}
+
 const fail = (status: number, message: string): never => {
   throw new HttpError(status, message);
 };
@@ -343,6 +352,8 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (b.running && runningTurns(store, scope) >= MAX_TURNS_AT_ONCE) fail(409, `${MAX_TURNS_AT_ONCE} orchestrator turns are already running: wait for one to end`);
     set("running", b.running ? "1" : "0", scope);
     set("stop_requested", "0", scope);
+    // A new turn: a Stop's stored reply from an earlier one (whose post never came) doesn't swallow this one's.
+    if (b.running) db.prepare("DELETE FROM orchestrator WHERE key = ?").run(keyFor(scope, "stopped_reply"));
     return { running: b.running };
   });
   route("POST", "/v1/orchestrator/stop", ["app"], (_r, _b, _p, url) => {
@@ -508,7 +519,10 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
         if (get("handoff", scope) && b.sdkSessionId !== get("sdk_session_id", scope)) db.prepare("DELETE FROM orchestrator WHERE key = ?").run(keyFor(scope, "handoff"));
         set("sdk_session_id", b.sdkSessionId, scope);
       }
-      if (typeof b.reply === "string" && b.reply.trim()) storeReply(store, scope, b.reply, sid);
+      // Stopped while streaming: the hub stored the reply so far at his Stop, once; the runner's copy adds nothing.
+      const kept = get("stopped_reply", scope);
+      if (kept) db.prepare("DELETE FROM orchestrator WHERE key = ?").run(keyFor(scope, "stopped_reply"));
+      else if (typeof b.reply === "string" && b.reply.trim()) storeReply(store, scope, b.reply, sid);
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");

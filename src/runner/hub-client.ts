@@ -42,7 +42,8 @@ export class HubClient {
   }
   /** Live reply ops (src/runner/live.ts): the status as well as the body, so a refusal is told apart from a hub that didn't answer. */
   async live(b: LiveBatch): Promise<{ status: number; body: unknown }> {
-    const res = await fetch(this.url + "/v1/live", { method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" }, body: JSON.stringify(b) });
+    // A hub that never answers frees the sender's one POST after 10 s (it is sent again from what the hub holds).
+    const res = await fetch(this.url + "/v1/live", { method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" }, body: JSON.stringify(b), signal: AbortSignal.timeout(10_000) });
     return { status: res.status, body: await res.json().catch(() => null) };
   }
   heartbeat() {

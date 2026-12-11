@@ -5,7 +5,8 @@
 // the stored row has taken the live one's place. Only his Stop makes the hub store a stream itself, once.
 import type { ServerResponse } from "node:http";
 import { HttpError, type Store } from "./db.ts";
-import { REPLY_MAX, SID_RE, replyText, sidPrefix, type LiveEndReason, type LiveFrame, type LiveFrameOp, type LiveKind, type LiveOp, type LiveOwner, type LiveReply, type LiveSnapshot } from "../shared/live.ts";
+import { randomUUID } from "node:crypto";
+import { REPLY_MAX, SID_RE, replyText, sidPrefix, wireJson, type LiveEndReason, type LiveFrame, type LiveFrameOp, type LiveKind, type LiveOp, type LiveOwner, type LiveReply, type LiveSnapshot } from "../shared/live.ts";
 
 export interface LiveOptions {
   /** A stream with no op for this long is ended (its runner went quiet). */
@@ -18,9 +19,25 @@ export interface LiveOptions {
   maxOps: number;
   /** How often the hub looks for streams whose task or turn is over, or that went quiet. */
   sweepMs: number;
+  /** Text held by ended streams waiting for their stored row, for one task or turn and in all (UTF-16 units); past it the oldest go. */
+  maxHeldPerOwner: number;
+  maxHeld: number;
+  /** Stream ids remembered as stored or dropped, for one task or turn and in all; past it the oldest are forgotten. */
+  maxGonePerOwner: number;
+  maxGone: number;
 }
 
-export const LIVE_DEFAULTS: LiveOptions = { idleMs: 5 * 60_000, keepMs: 2 * 60_000, maxOpen: 32, maxOps: 512, sweepMs: 2_000 };
+export const LIVE_DEFAULTS: LiveOptions = {
+  idleMs: 5 * 60_000,
+  keepMs: 2 * 60_000,
+  maxOpen: 32,
+  maxOps: 512,
+  sweepMs: 2_000,
+  maxHeldPerOwner: 250_000,
+  maxHeld: 1_000_000,
+  maxGonePerOwner: 1024,
+  maxGone: 4096,
+};
 
 /** The most text one op may carry (a resend from an early offset can carry a whole reply). */
 const MAX_OP_TEXT = REPLY_MAX * 2;
@@ -59,7 +76,11 @@ export class LiveHub {
   private readonly streams = new Map<string, Stream>();
   /** Streams already stored or dropped: a late op or a resent open for one is answered "ended", never revived. */
   private readonly gone = new Map<string, number>();
+  /** The same ids by their task or turn (`task:<id>` or `orch:<scope>`), oldest first, for the per-owner cap. */
+  private readonly goneOf = new Map<string, Set<string>>();
   private readonly clients = new Set<Client>();
+  /** New for each hub start: frame seqs start over with it, so a client holding an older epoch takes the hello's snapshots. */
+  readonly epoch = randomUUID();
   private seq = 0;
   private opened = 0;
   private readonly timer: NodeJS.Timeout | null;
@@ -100,8 +121,8 @@ export class LiveHub {
   }
 
   /** What a joining client's hello carries: the frame count now and every stream it reads. Call and `add` in one tick. */
-  hello(f: LiveFilter): { seq: number; snapshots: LiveSnapshot[] } {
-    return { seq: this.seq, snapshots: this.snapshots(f) };
+  hello(f: LiveFilter): { epoch: string; seq: number; snapshots: LiveSnapshot[] } {
+    return { epoch: this.epoch, seq: this.seq, snapshots: this.snapshots(f) };
   }
 
   add(res: ServerResponse, filter: LiveFilter): void {
@@ -126,7 +147,7 @@ export class LiveHub {
     if (!ops.length) return;
     s.seq = ++this.seq;
     const frame: LiveFrame = { sid: s.sid, seq: s.seq, projectId: s.projectId, taskId: s.taskId, chatId: s.chatId, scope: s.scope, ops };
-    const line = `event: live\ndata: ${JSON.stringify(frame)}\n\n`;
+    const line = `event: live\ndata: ${wireJson(frame)}\n\n`;
     for (const c of this.clients) {
       if (c.behind || !reads(c.filter, s)) continue;
       if (!c.res.write(line)) {
@@ -134,7 +155,7 @@ export class LiveHub {
         c.behind = true;
         c.res.once("drain", () => {
           c.behind = false;
-          if (this.clients.has(c)) c.res.write(`event: live\ndata: ${JSON.stringify({ seq: this.seq, snapshots: this.snapshots(c.filter) })}\n\n`);
+          if (this.clients.has(c)) c.res.write(`event: live\ndata: ${wireJson({ epoch: this.epoch, seq: this.seq, snapshots: this.snapshots(c.filter) })}\n\n`);
         });
       }
     }
@@ -200,7 +221,7 @@ export class LiveHub {
         }
         if (this.openCount() >= this.o.maxOpen) {
           // Past the cap: never opened, so nothing is shown live; the stored reply comes as it always did.
-          this.gone.set(op.sid, now);
+          this.remember(op.sid, now);
           ended.add(op.sid);
           continue;
         }
@@ -255,6 +276,7 @@ export class LiveHub {
       const s = this.streams.get(op.sid);
       if (s?.kind === "text") reply.at[op.sid] = s.text.length;
     }
+    this.trim();
     reply.unknown = [...unknown];
     reply.ended = [...ended];
     return reply;
@@ -278,7 +300,7 @@ export class LiveHub {
 
   private drop(s: Stream, op: LiveFrameOp = { op: "drop" }): void {
     this.streams.delete(s.sid);
-    this.gone.set(s.sid, Date.now());
+    this.remember(s.sid);
     this.emit(s, [op]);
   }
 
@@ -288,7 +310,7 @@ export class LiveHub {
   stored(sid: string): void {
     const s = this.streams.get(sid);
     if (s) this.drop(s, { op: "stored" });
-    else this.gone.set(sid, Date.now());
+    else this.remember(sid);
   }
 
   /** Whether a task's stored row already holds this sid (the late full message after a Stop is never stored twice). */
@@ -349,7 +371,7 @@ export class LiveHub {
       if (!s.ended) this.emit(s, [{ op: "end", reason: "done" }]);
       this.drop(s, s.sid === sid ? { op: "stored" } : { op: "drop" });
     }
-    if (sid) this.gone.set(sid, Date.now());
+    if (sid) this.remember(sid);
   }
 
   /** The runner went away or started again: every open stream ends where it stands. */
@@ -360,6 +382,7 @@ export class LiveHub {
       this.end(s, "gone", now);
       this.emit(s, [{ op: "end", reason: "gone" }]);
     }
+    this.trim();
   }
 
   /** Ends streams whose task or turn is over or that went quiet; drops ended ones no stored row came for. */
@@ -376,13 +399,67 @@ export class LiveHub {
         }
       } else if (now - s.endedAt > this.o.keepMs) this.drop(s);
     }
-    for (const [sid, at] of this.gone) if (now - at > Math.max(this.o.keepMs, this.o.idleMs) * 2) this.gone.delete(sid);
+    for (const [sid, at] of this.gone) if (now - at > Math.max(this.o.keepMs, this.o.idleMs) * 2) this.forget(sid);
+    this.trim();
+  }
+
+  /** A stream id stored or dropped: a late op for it is answered "ended". Capped per task or turn and in all, oldest forgotten first. */
+  private remember(sid: string, now = Date.now()): void {
+    this.forget(sid);
+    const owner = ownerOf(sid);
+    this.gone.set(sid, now);
+    const mine = this.goneOf.get(owner) ?? this.goneOf.set(owner, new Set()).get(owner)!;
+    mine.add(sid);
+    while (mine.size > this.o.maxGonePerOwner) this.forget(mine.values().next().value!);
+    while (this.gone.size > this.o.maxGone) this.forget(this.gone.keys().next().value!);
+  }
+
+  private forget(sid: string): void {
+    if (!this.gone.delete(sid)) return;
+    const owner = ownerOf(sid);
+    const mine = this.goneOf.get(owner);
+    mine?.delete(sid);
+    if (mine && !mine.size) this.goneOf.delete(owner);
+  }
+
+  /**
+   * Ended streams wait for their stored row with their text in memory: past the cap for one task or turn, then in all,
+   * the oldest go (a drop: the client removes the live row, and the stored row still comes as ever).
+   */
+  private trim(): void {
+    const ended = [...this.streams.values()].filter((s) => s.ended).sort((a, b) => a.endedAt - b.endedAt || a.n - b.n);
+    if (!ended.length) return;
+    const per = new Map<string, number>();
+    let total = 0;
+    for (const s of ended) {
+      per.set(ownerOf(s.sid), (per.get(ownerOf(s.sid)) ?? 0) + s.text.length);
+      total += s.text.length;
+    }
+    for (const s of ended) {
+      const owner = ownerOf(s.sid);
+      if (per.get(owner)! <= this.o.maxHeldPerOwner && total <= this.o.maxHeld) continue;
+      per.set(owner, per.get(owner)! - s.text.length);
+      total -= s.text.length;
+      this.drop(s);
+    }
   }
 
   /** For tests: how many streams the hub holds. */
   size(): number {
     return this.streams.size;
   }
+
+  /** For tests: what it holds in memory: streams, open ones, text held by ended ones, and ids remembered as gone. */
+  held(): { streams: number; open: number; endedChars: number; gone: number } {
+    let endedChars = 0;
+    for (const s of this.streams.values()) if (s.ended) endedChars += s.text.length;
+    return { streams: this.streams.size, open: this.openCount(), endedChars, gone: this.gone.size };
+  }
+}
+
+/** The task or turn a stream id belongs to: `task:<id>` or `orch:<scope>`. */
+function ownerOf(sid: string): string {
+  return sid.slice(0, sid.indexOf("/"));
 }
 
 function reads(f: LiveFilter, s: Stream): boolean {

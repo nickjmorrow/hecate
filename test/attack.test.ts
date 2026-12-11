@@ -19,6 +19,7 @@ import * as landingModule from "../src/hub/landing.ts";
 import * as runnerMain from "../src/runner/main.ts";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { RULES } from "../src/shared/models.ts";
+import { LiveSender } from "../src/runner/live.ts";
 
 const quiet = quietModule as Record<string, any>; // the exploits below are written against the API the fixes introduce
 const hubLanding = landingModule as Record<string, any>;
@@ -1356,6 +1357,133 @@ describe("class 1, live replies: only the runner's own token, only its claimed t
     } finally {
       for (const c of [reader, other, runnerClient, old, madeUp]) await c.close();
       await h.stop();
+    }
+  });
+});
+
+// The security review's should-fixes for live replies, attacks first.
+describe("live replies: what the hub holds, what goes on the wire, Stop and restarts", () => {
+  test("ended streams and remembered ids are capped, for each task and in all: a flood of open, text, end can't hold memory, nor push out another task's", async () => {
+    const { h, queue, claim } = await liveHub("live-held");
+    try {
+      const other = await claim(await queue("beta"));
+      const kept = `task:${other}/msg_made_up/0`;
+      const big = "x".repeat(19_000);
+      assert.equal((await h.runner("POST", "/v1/live", { projectId: "beta", taskId: other, ops: [...liveOps(kept, big), { sid: kept, op: "end" }] })).status, 200);
+      const t = await claim(await queue("alpha"));
+      for (let round = 0; round < 40; round++) {
+        const ops: unknown[] = [];
+        for (let i = 0; i < 20; i++) {
+          const sid = `task:${t}/m${round}/${i}`;
+          ops.push(...liveOps(sid, big), { sid, op: "end" });
+        }
+        assert.equal((await h.runner("POST", "/v1/live", { projectId: "alpha", taskId: t, ops })).status, 200);
+      }
+      const held = h.liveHeld();
+      assert.ok(held.endedChars <= 250_000 + 19_000, `ended text held: ${held.endedChars}`);
+      assert.equal((await h.app("GET", `/v1/live?sid=${encodeURIComponent(kept)}`)).body.text?.length, 19_000, "another task's ended stream is still held");
+      // Ids remembered as gone: 32 open, then 10 batches of 512 opens past the cap.
+      const open = Array.from({ length: 32 }, (_, i) => ({ sid: `task:${t}/open/${i}`, op: "open", kind: "text" }));
+      assert.equal((await h.runner("POST", "/v1/live", { projectId: "alpha", taskId: t, ops: open })).status, 200);
+      for (let round = 0; round < 10; round++) {
+        const ops = Array.from({ length: 512 }, (_, i) => ({ sid: `task:${t}/past${round}/${i}`, op: "open", kind: "text" }));
+        const r = await h.runner("POST", "/v1/live", { projectId: "alpha", taskId: t, ops });
+        assert.equal(r.body.ended.length, 512, "past the open cap");
+      }
+      assert.ok(h.liveHeld().gone <= 1024 + 1, `ids remembered: ${h.liveHeld().gone}`);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("U+2028, U+2029 and U+0085 never go out raw: frames and the hello escape them, and the text arrives exact", async () => {
+    const { h, queue, claim } = await liveHub("live-separators");
+    const raw = async () => {
+      const ac = new AbortController();
+      const res = await fetch(`${h.url}/v1/stream?live=alpha`, { headers: { authorization: `Bearer ${APP}` }, signal: ac.signal });
+      const got = { text: "" };
+      const reading = (async () => {
+        try {
+          for await (const c of res.body!) got.text += Buffer.from(c as Uint8Array).toString("utf8");
+        } catch {}
+      })();
+      return { got, close: async () => (ac.abort(), await reading) };
+    };
+    const first = await raw();
+    const parsed = await listen(h.url, APP, "?live=alpha");
+    try {
+      const t = await claim(await queue("alpha"));
+      const sid = `task:${t}/msg_made_up/0`;
+      const text = "one two three\u0085four";
+      assert.equal((await h.runner("POST", "/v1/live", { projectId: "alpha", taskId: t, ops: liveOps(sid, text) })).status, 200);
+      const f = await until(() => parsed.live().find((x) => x.sid === sid && x.ops.some((o: any) => o.op === "text")));
+      assert.equal(f.ops.find((o: any) => o.op === "text").s, text, "the text arrives exact");
+      const joining = await raw();
+      await settle(200);
+      for (const r of [first, joining]) {
+        assert.ok(r.got.text.includes("one"), "the text was sent");
+        for (const ch of [" ", " ", "\u0085"]) assert.ok(!r.got.text.includes(ch), `no raw U+${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
+      }
+      await joining.close();
+    } finally {
+      await first.close();
+      await parsed.close();
+      await h.stop();
+    }
+  });
+
+  test("his Stop of the orchestrator stores its partial reply once, even when the runner's turn names a newer stream", async () => {
+    const { h } = await liveHub("live-orch-once");
+    try {
+      assert.equal((await h.runner("PUT", "/v1/orchestrator/run", { running: true })).status, 200);
+      const x = "orch:/msg_a/0";
+      assert.equal((await h.runner("POST", "/v1/live", { scope: "", ops: liveOps(x, "First part") })).status, 200);
+      assert.equal((await h.app("POST", "/v1/orchestrator/stop")).status, 200);
+      await h.runner("POST", "/v1/orchestrator/turn", { messages: [], answers: [], cursor: 0, reply: "Second part\n\n(stopped)", sdkSessionId: null, sid: "orch:/msg_b/0" });
+      await h.runner("PUT", "/v1/orchestrator/run", { running: false });
+      const rows = async () => (await h.app("GET", "/v1/chat")).body.filter((m: any) => m.from === "orchestrator");
+      assert.deepEqual((await rows()).map((m: any) => [m.id, m.text]), [[x, "First part\n\n(stopped)"]]);
+      // The next turn's reply is stored as ever.
+      assert.equal((await h.runner("PUT", "/v1/orchestrator/run", { running: true })).status, 200);
+      await h.runner("POST", "/v1/orchestrator/turn", { messages: [], answers: [], cursor: 0, reply: "Next reply", sdkSessionId: null });
+      assert.equal((await rows()).length, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a silent hub never stalls a session: settling the live sender gives up within a second", async () => {
+    const live = new LiveSender(() => new Promise(() => {}), { projectId: "alpha", taskId: "11111111-2222-3333-4444-555555555555" });
+    live.feed({ type: "message_start", message: { id: "msg_made_up" } });
+    live.feed({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+    live.feed({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hello" } });
+    const t0 = Date.now();
+    const out = await Promise.race([live.settle().then(() => "settled"), new Promise((r) => setTimeout(() => r("hung"), 3_000).unref())]);
+    assert.equal(out, "settled");
+    assert.ok(Date.now() - t0 < 1_500, `${Date.now() - t0} ms`);
+  });
+
+  test("a hub started again gives live replies a new epoch, so a client re-snapshots instead of ignoring frames whose seq starts over; the database's id stays", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hecate-live-epoch-"));
+    const hello = async () => {
+      const h = await startHub({ projectsDir: join(dir, "projects") }, {}, dir);
+      const c = await listen(h.url, APP, "?live=orch");
+      try {
+        await until(() => c.frames[0]);
+        return c.frames[0].data;
+      } finally {
+        await c.close();
+        await h.stop();
+      }
+    };
+    try {
+      const a = await hello();
+      const b = await hello();
+      assert.equal(a.epoch, b.epoch, "the database's id stays");
+      assert.ok(typeof a.live?.epoch === "string" && a.live.epoch.length >= 8, JSON.stringify(a.live));
+      assert.notEqual(a.live.epoch, b.live.epoch, "live replies' epoch is new for each start");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

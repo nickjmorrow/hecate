@@ -30,8 +30,9 @@ export const ORCH = "orchestrator-token-for-tests";
 /** Prefix of a project orchestrator's test token: the rest is the project it is limited to. */
 export const SCOPED = "project-orchestrator-token-for-tests:";
 
-export async function startHub(config: Partial<Config> = {}, hubOptions: Omit<Partial<HubOptions>, "store" | "config" | "auth"> = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "hecate-test-"));
+export async function startHub(config: Partial<Config> = {}, hubOptions: Omit<Partial<HubOptions>, "store" | "config" | "auth"> = {}, reuseDir?: string) {
+  // reuseDir: start again on a database a stopped hub left there (the folder is then kept on stop).
+  const dir = reuseDir ?? mkdtempSync(join(tmpdir(), "hecate-test-"));
   const store = new Store(join(dir, "hub.sqlite"));
   const cfg = { ...DEFAULTS, ...config };
   const auth = (t: string | undefined): Role | Auth | null =>
@@ -56,6 +57,8 @@ export async function startHub(config: Partial<Config> = {}, hubOptions: Omit<Pa
     store,
     url,
     routes: hub.routes,
+    /** What the hub holds for live replies (streams, their text, the ids it remembers as gone). */
+    liveHeld: hub.liveHeld,
     config: cfg,
     app: (m: string, p: string, b?: unknown) => call(APP, m, p, b),
     runner: (m: string, p: string, b?: unknown) => call(RUNNER, m, p, b),
@@ -66,7 +69,7 @@ export async function startHub(config: Partial<Config> = {}, hubOptions: Omit<Pa
     async stop() {
       await hub.close();
       store.close();
-      rmSync(dir, { recursive: true, force: true });
+      if (!reuseDir) rmSync(dir, { recursive: true, force: true });
     },
   };
 }
