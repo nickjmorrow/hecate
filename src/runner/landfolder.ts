@@ -237,7 +237,38 @@ type Report = {
   unrun?: boolean;
   /** Risky files that land on his setting, not his OK, each with why it is on the list (begin and landed). */
   autoLanded?: { file: string; why: string; raw?: string; digest?: string }[];
+  /** A catch-up for a conflict: the conflicted files, and the chats whose landings changed them since its work started. */
+  conflict?: { paths: string[]; by: { chatId: string; paths: string[] }[] };
 };
+
+/**
+ * The files the merge of the chat's work onto his branch conflicts in (git merge-tree, nothing written to his folder),
+ * and, from the Hecate-Chat trailers of the landings on his branch since the chat's work started, which chats' landings
+ * changed them. Null when git can't say (the catch-up goes on without names).
+ */
+export function conflictWith(path: string, head: string, job: Pick<LandJob, "readyCommit" | "baseCommit">): { paths: string[]; by: { chatId: string; paths: string[] }[] } | null {
+  const r = his(path, ["merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", head, job.readyCommit]);
+  if (r.ok) return null; // no conflict
+  const parts = r.out.split("\0");
+  if (!SHA.test(parts[0]?.trim() ?? "")) return null; // an error, not a conflict
+  const paths = [...new Set(parts.slice(1).filter(Boolean))].slice(0, 50);
+  if (!paths.length) return null;
+  const by: { chatId: string; paths: string[] }[] = [];
+  const base = job.baseCommit && SHA.test(job.baseCommit) && his(path, ["merge-base", "--is-ancestor", job.baseCommit, head]).ok ? job.baseCommit : null;
+  if (!base) return { paths, by };
+  const log = his(path, ["log", "--first-parent", "-n", "200", "-z", "--format=%H %(trailers:key=Hecate-Chat,valueonly,separator=%x2C)", `${base}..${head}`]);
+  for (const rec of log.ok ? log.out.split("\0") : []) {
+    const m = rec.trim().match(/^([0-9a-f]{40,64}) ([0-9a-z-]{1,64})/);
+    if (!m) continue;
+    const d = his(path, ["--literal-pathspecs", "diff", "--name-only", "-z", "--no-renames", `${m[1]}^1`, m[1], "--", ...paths]);
+    const changed = d.ok ? d.out.split("\0").filter(Boolean) : [];
+    if (!changed.length) continue;
+    const seen = by.find((x) => x.chatId === m[2]);
+    if (seen) seen.paths = [...new Set([...seen.paths, ...changed])];
+    else if (by.length < 20) by.push({ chatId: m[2], paths: changed });
+  }
+  return { paths, by };
+}
 
 /** Why his folder holds a landing that would write `touched` on top of `head`, or null: his uncommitted work and anything in the way. */
 function folderHolds(path: string, head: string, touched: string[]): string | null {
@@ -338,7 +369,11 @@ export async function landChat(hub: HubClient, job: LandJob, s: Settings, progre
   // catch-up turn first.
   const preview = his(path, ["merge-tree", "--write-tree", "--no-messages", head, job.readyCommit]);
   const tree = preview.out.split("\n")[0]?.trim() ?? "";
-  if (!preview.ok || !SHA.test(tree)) return report({ outcome: "catch_up", note: "Catching up: its work conflicts with your folder's latest work" });
+  if (!preview.ok || !SHA.test(tree)) {
+    // A conflict: which files, and which landings since the chat's work started brought the other side (the hub names them).
+    const conflict = preview.ok ? null : conflictWith(path, head, job);
+    return report({ outcome: "catch_up", note: "Catching up: its work conflicts with your folder's latest work", ...(conflict ? { conflict } : {}) });
+  }
   if (job.baseCommit !== head) return report({ outcome: "catch_up", note: "Catching up with your folder's latest work before it lands" });
 
   const changed = changes(path, head, tree);

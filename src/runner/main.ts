@@ -32,6 +32,81 @@ const MAX_SHIPS = 2;
 /** How often the chats' clones are looked after. */
 const CLONE_SWEEP_MS = 60_000;
 
+/** Failures of one kind in a row before a hub call's problem is said (and every so many after). */
+export const HUB_FAILURES_TOLD = 5;
+/** The longest a failing hub call waits before it is tried again. */
+const HUB_BACKOFF_CAP_MS = 60_000;
+
+/** What a call to the hub ran into: no hub listening (down), its token refused (auth), the hub failing (server), or else. */
+export type HubProblemKind = "down" | "auth" | "server" | "other";
+
+/** Tells a refused connection from an auth error and from a server error; anything not recognised is "other", never "down". */
+export function hubProblem(e: unknown): { kind: HubProblemKind; text: string } {
+  const err = e as { message?: unknown; code?: unknown; cause?: { code?: unknown; errors?: { code?: unknown }[] } } | null;
+  const message = typeof err?.message === "string" ? err.message : String(e);
+  // HubClient's error for an answer that isn't 2xx: "hub <METHOD> <path>: <status> <error>".
+  const status = message.match(/^hub \S+ \S+: (\d{3})\b/);
+  if (status) {
+    const n = Number(status[1]);
+    return { kind: n === 401 || n === 403 ? "auth" : n >= 500 ? "server" : "other", text: message.slice(0, 200) };
+  }
+  if (e instanceof SyntaxError) return { kind: "server", text: `an answer that isn't JSON (${message.slice(0, 120)})` };
+  const code = [err?.cause?.code, err?.cause?.errors?.[0]?.code, err?.code].find((c) => typeof c === "string") as string | undefined;
+  const DOWN = ["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EHOSTUNREACH", "ENETUNREACH", "ETIMEDOUT", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"];
+  if (code && DOWN.includes(code)) return { kind: "down", text: code };
+  return { kind: "other", text: message.slice(0, 200) };
+}
+
+/**
+ * One hub call that keeps being made (claiming work, a ship, a landing, the runner's start): after a failure it waits,
+ * twice as long each time up to a minute, and after HUB_FAILURES_TOLD failures of one kind in a row it says which
+ * (and again every 20). There is no route for the runner to put a project-less item on the Board (POST /v1/inbox needs a
+ * project, and a refused token reaches none), so it is said in the runner's log, which the supervisor keeps.
+ */
+export class HubBackoff {
+  private kind: HubProblemKind | null = null;
+  private count = 0;
+  private streak = 0;
+  private until = 0;
+  private readonly what: string;
+  private readonly baseMs: number;
+  private readonly log: (line: string) => void;
+  constructor(what: string, baseMs: number, log: (line: string) => void) {
+    this.what = what;
+    this.baseMs = baseMs;
+    this.log = log;
+  }
+
+  /** Whether the call may be made now. */
+  due(now = Date.now()): boolean {
+    return now >= this.until;
+  }
+
+  ok(): void {
+    if (this.count >= HUB_FAILURES_TOLD) this.log(`${this.what}: the hub answers again`);
+    this.kind = null;
+    this.count = this.streak = this.until = 0;
+  }
+
+  fail(e: unknown, now = Date.now()): void {
+    const p = hubProblem(e);
+    if (p.kind !== this.kind) [this.kind, this.count] = [p.kind, 0];
+    this.count++;
+    this.streak++;
+    const wait = Math.min(HUB_BACKOFF_CAP_MS, Math.max(1, this.baseMs) * 2 ** Math.min(this.streak - 1, 20));
+    this.until = now + wait;
+    if (this.count !== HUB_FAILURES_TOLD && this.count % 20 !== 0) return;
+    const again = `still trying, every ${Math.round(wait / 1000) || 1} s at most`;
+    const said = {
+      auth: `the hub refused the runner's token (${p.text}) ${this.count} times in a row. Nothing runs until the runner's token is put right; ${again}.`,
+      server: `the hub failed (${p.text}) ${this.count} times in a row; ${again}. Its log says why.`,
+      down: `the hub can't be reached (${p.text}) ${this.count} times in a row; ${again}.`,
+      other: `the hub turned it down (${p.text}) ${this.count} times in a row; ${again}.`,
+    }[p.kind];
+    this.log(`${this.what}: ${said}`);
+  }
+}
+
 /** An empty folder the model list and the classifier run in (they read and write nothing there). */
 function modelsDir(): string {
   const dir = join(home(), "models");
@@ -171,9 +246,17 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
   beat();
   const heartbeat = setInterval(beat, 10_000);
 
+  // Each call that keeps being made backs off on its own when the hub fails it, and says why (never "not up yet" for all).
+  const pollEvery = o.pollMs ?? 1000;
+  const starting = new HubBackoff("starting up (telling the hub the runner started)", pollEvery, log);
+  const claiming = new HubBackoff("claiming work", pollEvery, log);
+  const shipClaims = new HubBackoff("claiming a ship", pollEvery, log);
+  const landClaims = new HubBackoff("claiming a landing", pollEvery, log);
+
   const tick = async () => {
     if (stopped || draining || running.size >= (o.maxParallel ?? DEFAULTS.maxConcurrent)) return;
     if (!ready) {
+      if (!starting.due()) return;
       try {
         const { released } = await hub.started();
         if (released) log(`released ${released} task(s) left half-done by the last run`);
@@ -186,15 +269,20 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
         // His rules and skills, copied now so the app can show them before the first task (and again before each session).
         if (o.env.CLAUDE_CONFIG_DIR) void refreshOwnerSetup(hub, o.env.CLAUDE_CONFIG_DIR).catch((e) => log(`could not copy his rules and skills: ${e instanceof Error ? e.message : e}`));
         sweep();
-      } catch {
-        return; // hub not up yet
+        starting.ok();
+      } catch (e) {
+        starting.fail(e); // the hub not up yet, or a refused token or a failing hub: each said after a few
+        return;
       }
     }
+    if (!claiming.due()) return;
     let task;
     try {
       task = (await hub.claim()).task;
-    } catch {
-      return; // hub not up yet
+      claiming.ok();
+    } catch (e) {
+      claiming.fail(e);
+      return;
     }
     if (!task) return;
     log(`[${task.projectId}] claimed task ${task.id.slice(0, 8)}: ${task.brief.split("\n")[0].slice(0, 80)}`);
@@ -211,12 +299,14 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
   // one per project); they count as busy for a reload, so a reload never cuts one.
   const shipping = new Map<string, { abort: AbortController; done: Promise<unknown> }>();
   const shipTick = async () => {
-    if (stopped || draining || !ready || shipping.size >= MAX_SHIPS) return;
+    if (stopped || draining || !ready || shipping.size >= MAX_SHIPS || !shipClaims.due()) return;
     let claimed: { ship: Ship | null; run: ShipRun | null };
     try {
       claimed = await hub.call("POST", "/v1/ships/claim", {});
-    } catch {
-      return; // hub not up yet
+      shipClaims.ok();
+    } catch (e) {
+      shipClaims.fail(e);
+      return;
     }
     const { ship, run } = claimed;
     if (!ship || !run) return;
@@ -234,9 +324,11 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
   let landingNow: Promise<unknown> | null = null;
   const ownRepo = o.ownRepo === undefined ? OWN_REPO : o.ownRepo;
   const landTick = async () => {
-    if (stopped || draining || !ready || landingNow) return;
+    if (stopped || draining || !ready || landingNow || !landClaims.due()) return;
+    // landingTick settles a landing's own failures itself; what reaches here is the hub failing the claim.
     landingNow = landingTick(hub, settings, ownRepo)
-      .catch(() => null) // hub not up yet
+      .then((r) => (landClaims.ok(), r))
+      .catch((e) => (landClaims.fail(e), null))
       .finally(() => (landingNow = null));
     await landingNow;
   };

@@ -152,12 +152,12 @@ export interface Task {
 
 /**
  * catch_up: merge his branch's tip into the chat's branch. undo: revert a landing's merge commit (`git revert -m 1`).
- * redo: land an undone landing again (wired by the landing lane; like undo, it reads his folder, so it waits for Main).
+ * `redo` on a catch-up: his answer "Redo it on top" to a conflict, a turn of his (it starts the catch-up count again);
+ * the git step is the same merge into the chat's own branch, so every runner path for catch_up serves it unchanged.
  */
 export type GitStep =
-  | { op: "catch_up"; builder: string | null }
-  | { op: "undo"; commit: string; landingId: string; builder: string | null }
-  | { op: "redo"; commit: string; landingId: string; builder: string | null };
+  | { op: "catch_up"; builder: string | null; redo?: true }
+  | { op: "undo"; commit: string; landingId: string; builder: string | null };
 
 /** build: changes and lands work; ask: questions only; artifact: makes a file to publish; folder: one of his Claude Code chats. */
 export type ChatKind = "build" | "ask" | "artifact" | "folder";

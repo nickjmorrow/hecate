@@ -1333,7 +1333,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       if (state.gitPrep?.conflicts.length) {
         const left = await unresolved(s, project.path, [...new Set([...state.gitPrep.conflicts, ...((await changedFiles(s, project.path, start)) ?? [])])]);
         if (left.length) {
-          await hub.event({ ...base, kind: "task_failed", data: { reason: `It couldn't resolve the conflicts with ${task.gitStep?.op === "undo" ? "the work that landed after it" : "your folder's latest work"} in ${left.slice(0, 5).join(", ")}: ${oneLine(r.text, 200)}`, unresolved: true } });
+          await hub.event({ ...base, kind: "task_failed", data: { reason: `It couldn't resolve the conflicts with ${task.gitStep?.op === "undo" ? "the work that landed after it" : "your folder's latest work"} in ${left.slice(0, 5).join(", ")}: ${oneLine(r.text, 200)}`, unresolved: true, conflicted: left.slice(0, 50) } });
           return;
         }
       }

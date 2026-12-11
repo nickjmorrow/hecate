@@ -32,6 +32,8 @@ import {
   type TaskResult,
   type TaskState,
 } from "../shared/types.ts";
+// The landing lock, one rule for every claim (read only inside claimTask's statement, so the import cycle is harmless).
+import { landingHeldSql } from "./landing.ts";
 
 /** A task interrupted this many times in a row (no run of it reaching its check in between) fails instead. */
 export const MAX_INTERRUPTS = 3;
@@ -39,19 +41,13 @@ export const MAX_INTERRUPTS = 3;
 const kinds = EVENT_KINDS.map((k) => `'${k}'`).join(",");
 const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
 
-/** A landing's conflict question (landing.ts's CONFLICT_ASKED): each answer acts, so none is the usual one; always risky. */
+/**
+ * A landing's conflict question (landing.ts's CONFLICT_ASKED): each answer acts, so none is the usual one; always risky.
+ * askConflict says so itself; this is the hub's backstop for any row made with that command.
+ */
 export const LAND_CONFLICT = "land-conflict";
 function isLandingConflict(x: { group?: string | null; command?: string | null }): boolean {
   return !!x.group?.startsWith("land:") && x.command === LAND_CONFLICT;
-}
-
-/**
- * STUB until the landing lane merges: the landing lock as an SQL fragment, with landing.ts's `landingHeldSql`
- * signature (a clone chat of the project in state 'landing' with a claim or a journal). On merge, delete this and
- * import `landingHeldSql` from "./landing.ts".
- */
-function landingHeldSql(project: string): string {
-  return `EXISTS (SELECT 1 FROM chats lk WHERE lk.project_id = ${project} AND lk.in_place = 0 AND lk.state = 'landing' AND (lk.land_claim IS NOT NULL OR lk.land_before IS NOT NULL))`;
 }
 const chatKinds = CHAT_KINDS.map((k) => `'${k}'`).join(",");
 const chatStates = CHAT_STATES.map((k) => `'${k}'`).join(",");

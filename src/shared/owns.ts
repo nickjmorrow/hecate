@@ -84,6 +84,35 @@ export function ownsMeet(a: unknown, b: unknown): boolean {
   return (glob(ka) && pb.startsWith(pa)) || (glob(kb) && pa.startsWith(pb));
 }
 
+/**
+ * Whether a path a landing touches lies inside what a chat owns: the path itself, a folder above it, or a glob (`*`,
+ * `?`, `**`) that matches it or a folder above it. Compared as his disk compares (ownKey). Unlike ownsMeet this fails
+ * closed the other way: a path or an owned entry that can't be read, or a glob with brackets or braces, covers nothing.
+ */
+export function ownsCover(path: unknown, owns: readonly unknown[]): boolean {
+  let p: string;
+  try {
+    p = ownKey(path).replace(/\/+$/, "");
+  } catch {
+    return false;
+  }
+  return owns.some((o) => {
+    let k: string;
+    try {
+      k = ownKey(o).replace(/\/+$/, "");
+    } catch {
+      return false;
+    }
+    if (/[[\]{}\\]/.test(k)) return false;
+    if (!/[*?]/.test(k)) return p === k || p.startsWith(`${k}/`);
+    const re = k
+      .split(/(\*\*\/|\*\*|\*|\?)/)
+      .map((part) => (part === "**/" ? "(?:.*/)?" : part === "**" ? ".*" : part === "*" ? "[^/]*" : part === "?" ? "[^/]" : part.replace(/[.+^$()|]/g, "\\$&")))
+      .join("");
+    return new RegExp(`^${re}(?:/.*)?$`).test(p);
+  });
+}
+
 /** The paths of `mine` that meet any of `theirs` (a list that isn't one meets everything). */
 export function ownsOverlap(mine: unknown[], theirs: unknown): string[] {
   const other = Array.isArray(theirs) ? theirs : [theirs];

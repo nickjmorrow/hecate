@@ -13,7 +13,10 @@ import { HttpError, folderKey, type Store } from "./db.ts";
 import type { Config, Role } from "./config.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
 import { isRisky } from "../shared/risky.ts";
-import { LAND_LEASE_MS, recipe, sharedNote } from "./ship.ts";
+import { ownsCover } from "../shared/owns.ts";
+import { LAND_LEASE_MS, landingHeldSql, recipe, sharedNote } from "./ship.ts";
+
+export { landingHeldSql };
 import { alwaysWaitsText, fileAlwaysWaits, plain } from "../runner/landwaits.ts";
 
 type Row = Record<string, unknown>;
@@ -23,6 +26,25 @@ type RouteFn = (method: string, path: string, roles: Role[], handler: (req: any,
 export const CATCH_UP_MODEL = "sonnet";
 /** Failed catch-ups in a row before the chat stops and asks him. */
 export const MAX_CATCH_UPS = 2;
+/**
+ * Catch-ups a chat takes in all since the latest turn of his, passed or not: then it stops and asks him. A catch-up that
+ * passes never starts the count again (a base that keeps moving would otherwise catch up for ever); only his own new turn does.
+ */
+export const MAX_CATCH_UPS_TOTAL = 3;
+/** A chat waiting this long to land: he is told once, naming why (nothing to answer). */
+export const LONG_WAIT_MS = 30 * 60_000;
+/** Folder-busy checks that failed in a row before he is told (each failure is a wait, never a landing). */
+export const BUSY_ERRORS_TOLD = 3;
+/**
+ * The first line of the turn Hecate starts when he answers "Redo it on top", for the agent. The hub tells that turn by
+ * its git step (`{ op: "catch_up", redo: true }`), never by its words, and counts it as a turn of his.
+ */
+export const REDO_MARK = "This is a redo turn.";
+/** His answers to a conflict, by position: redo on top of the other work (the default), an agent merges again, close. */
+export const LAND_MERGE_AGAIN = "Let an agent try the merge again";
+/** The command a conflict question carries, so his answer is read by position. */
+// The same word as db.ts's LAND_CONFLICT (a literal: db.ts imports this module, so its values aren't ready at load).
+const CONFLICT_ASKED = "land-conflict";
 /** His answers to a landing that stopped. */
 export const LAND_RETRY = "Try again";
 export const LAND_CLOSE = "Close the chat";
@@ -214,6 +236,194 @@ function checksRan(store: Store, taskId: string): boolean {
 
 const chatRow = (store: Store, id: string) => store.db.prepare("SELECT * FROM chats WHERE id = ?").get(id) as Row | undefined;
 
+/**
+ * What landing keeps about a chat beside its row in `chats` (kept here, not in db.ts's LANDING_COLUMNS, so this lane
+ * changes no file of the store's): the conflict it last caught up for, catch-ups he granted past the cap, how long it has
+ * been waiting and whether he was told, and the folder-busy checks that failed in a row.
+ */
+const tabled = new WeakSet<Store>();
+function landingTable(store: Store): void {
+  if (tabled.has(store)) return;
+  store.db.exec(`CREATE TABLE IF NOT EXISTS chat_landing (
+    chat_id TEXT PRIMARY KEY,
+    conflict TEXT,
+    granted INTEGER NOT NULL DEFAULT 0,
+    granted_mark INTEGER NOT NULL DEFAULT 0,
+    waiting_since TEXT,
+    waiting_told INTEGER NOT NULL DEFAULT 0,
+    busy_errors INTEGER NOT NULL DEFAULT 0
+  )`);
+  tabled.add(store);
+}
+
+function extra(store: Store, chatId: string): Row {
+  landingTable(store);
+  store.db.prepare("INSERT OR IGNORE INTO chat_landing (chat_id) VALUES (?)").run(chatId);
+  return store.db.prepare("SELECT * FROM chat_landing WHERE chat_id = ?").get(chatId) as Row;
+}
+
+function setExtra(store: Store, chatId: string, column: "conflict" | "granted" | "granted_mark" | "waiting_since" | "waiting_told" | "busy_errors", value: string | number | null): void {
+  extra(store, chatId);
+  store.db.prepare(`UPDATE chat_landing SET ${column} = ? WHERE chat_id = ?`).run(value, chatId);
+}
+
+/**
+ * The latest turn of his in the chat (his message, or the redo he chose), as a task's rowid: catch-ups are counted from
+ * it. A turn the orchestrator sent is not his, and a catch-up is not a turn.
+ */
+function turnMark(store: Store, chatId: string): number {
+  const r = store.db
+    .prepare(
+      `SELECT MAX(rowid) AS n FROM tasks WHERE chat_id = ? AND origin = 'owner'
+         AND (git_step IS NULL OR (json_extract(git_step, '$.op') = 'catch_up' AND json_extract(git_step, '$.redo') = 1))`,
+    )
+    .get(chatId) as Row | undefined;
+  return Number(r?.n ?? 0);
+}
+
+/** Catch-up turns the chat has had since the latest turn of his, passed or failed. Read from the tasks themselves: nothing can set it back. */
+export function catchupsTotal(store: Store, chatId: string): number {
+  const r = store.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE chat_id = ? AND rowid > ? AND json_extract(git_step, '$.op') = 'catch_up'").get(chatId, turnMark(store, chatId)) as Row;
+  return Number(r.n);
+}
+
+/** How many catch-ups the chat may have now: the cap, and one more for each time he said "Try again" since his latest turn. */
+function catchupsAllowed(store: Store, chatId: string): number {
+  const x = extra(store, chatId);
+  return MAX_CATCH_UPS_TOTAL + (Number(x.granted_mark) === turnMark(store, chatId) ? Number(x.granted) : 0);
+}
+
+/** A conflict the runner found on the merge: the files, and the chats whose landings brought the other side. */
+/** `mark`: his turn it came after (one automatic catch-up per turn of his); `task`: the catch-up queued for it. */
+type Conflict = { paths: string[]; with: { chatId: string; title: string; merge: string | null }[]; mark: number; task?: string };
+
+function conflictOf(store: Store, chatId: string): Conflict | null {
+  try {
+    const c = JSON.parse(String(extra(store, chatId).conflict ?? "null"));
+    return c && Array.isArray(c.paths) && Array.isArray(c.with) && typeof c.mark === "number" ? (c as Conflict) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The runner's report of a conflict, read as data: only text paths, and only chats of this project that have landed. */
+function readConflict(store: Store, projectId: string, v: unknown): Omit<Conflict, "mark"> | null {
+  const x = v as { paths?: unknown; by?: unknown } | null;
+  if (!x || typeof x !== "object" || !Array.isArray(x.paths)) return null;
+  const paths = [...new Set(x.paths.filter((p): p is string => typeof p === "string" && p.length > 0 && p.length <= 4096))].slice(0, 50);
+  if (!paths.length) return null;
+  const by: Conflict["with"] = [];
+  for (const b of Array.isArray(x.by) ? x.by.slice(0, 20) : []) {
+    const id = typeof (b as { chatId?: unknown })?.chatId === "string" ? (b as { chatId: string }).chatId : null;
+    const other = id ? store.chat(id) : null;
+    if (!other || other.projectId !== projectId || by.some((w) => w.chatId === other.id)) continue;
+    const landed = landingOfChat(store, other.id);
+    if (landed) by.push({ chatId: other.id, title: other.title, merge: landed.mergeCommit });
+  }
+  return { paths, with: by };
+}
+
+const fileList = (paths: string[]) => paths.slice(0, 3).map((p) => plain(p, 200)).join(", ") + (paths.length > 3 ? ` and ${paths.length - 3} more` : "");
+const others = (c: { with: Conflict["with"] }) => (c.with.length ? c.with.slice(0, 3).map((w) => plain(w.title, 80)).join(" and ") : "your own latest work");
+
+/** The row while a chat catches up for a conflict: "Merging with <A>: both changed a.ts". */
+export function conflictNote(c: { paths: string[]; with: Conflict["with"] }): string {
+  return `Merging with ${others(c)}: both changed ${fileList(c.paths)}`;
+}
+
+/**
+ * A conflict a catch-up couldn't settle (or a second one): the chat stops and he is asked, in plain words, "<B> and <A>
+ * both changed a.ts". Redo B on top of A (the default), an agent merges again, or close B; its work stays on its branch.
+ * The event says it as data for the project's orchestrator, which can't answer it (answers come from his devices only).
+ */
+function askConflict(store: Store, chatId: string, c: Omit<Conflict, "mark">, why: string): void {
+  const chat = store.chat(chatId);
+  if (!chat) return;
+  const b = plain(chat.title, 80);
+  const a = others(c);
+  const files = fileList(c.paths);
+  stopLanding(store, chatId, `${b} and ${a} both changed ${files}`, undefined, {
+    title: `${b} and ${a} both changed ${files}`,
+    detail: [
+      `${why}`,
+      "",
+      `${b}'s work is kept on its branch (hecate/${chat.id}) in its own copy; nothing of it is in your folder.`,
+      `Redo it on top: a new turn of ${b} with its brief, on top of your folder's latest work, with ${a}'s changes named. Or an agent tries the merge once more. Or close ${b}; its work stays on its branch.`,
+    ].join("\n"),
+    options: [
+      { label: `Redo ${b} on top of ${plain(c.with[0]?.title ?? "your latest work", 80)}`, text: `A new turn of ${b}: its brief, on top of ${a}` },
+      { label: LAND_MERGE_AGAIN, text: "One more catch-up turn that merges the two" },
+      { label: `Close ${b}`, text: "Close the chat; its work stays on its branch" },
+    ],
+    command: CONFLICT_ASKED,
+    // Each answer acts (a new turn, a merge, closing the chat): none is the usual one, so no default answers it.
+    risky: true,
+    data: { conflictWith: a, paths: files },
+  });
+}
+
+/** He has waited this long: once per wait, one item that names why (nothing to answer), on every chat that has. */
+function tellLongWaits(store: Store): void {
+  landingTable(store);
+  // A wait is over once the chat left the queue (landed, stopped, closed, a new turn): the next wait starts afresh.
+  store.db.prepare("UPDATE chat_landing SET waiting_since = NULL, waiting_told = 0 WHERE waiting_since IS NOT NULL AND chat_id NOT IN (SELECT id FROM chats WHERE state IN ('ready','landing'))").run();
+  const since = new Date(Date.now() - LONG_WAIT_MS).toISOString();
+  const rows = store.db
+    .prepare(
+      `SELECT c.id, c.project_id, c.title, c.land_note FROM chat_landing l JOIN chats c ON c.id = l.chat_id
+         WHERE l.waiting_since IS NOT NULL AND l.waiting_since <= ? AND l.waiting_told = 0 AND c.state IN ('ready','landing')`,
+    )
+    .all(since) as Row[];
+  for (const r of rows) {
+    setExtra(store, String(r.id), "waiting_told", 1);
+    store.addInbox({
+      projectId: String(r.project_id),
+      taskId: null,
+      group: `landwait:${r.id}`,
+      kind: "question",
+      title: `${plain(String(r.title), 80)} has waited more than ${Math.round(LONG_WAIT_MS / 60_000)} minutes to land`,
+      detail: `${plain(String(r.land_note ?? "It is waiting for your folder"), 500)}.\n\nNothing to answer: it lands on its own once that clears.`,
+      options: [
+        { label: "OK", text: "Got it" },
+        { label: "Dismiss", text: "Dismiss this" },
+      ],
+      defaultLabel: "OK",
+    });
+  }
+}
+
+/** The chat's wait is over (it landed, stopped or caught up): the next one is timed afresh, and an item about this one goes. */
+function endWait(store: Store, chatId: string): void {
+  landingTable(store);
+  store.db.prepare("UPDATE chat_landing SET waiting_since = NULL, waiting_told = 0 WHERE chat_id = ?").run(chatId);
+  store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`landwait:${chatId}`);
+}
+
+/** Tasks running in his own folder in a project (Main's, or one of his Claude Code chats'), as SQL. */
+const folderTaskSql = (project: string) => {
+  const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
+  return `EXISTS (SELECT 1 FROM tasks ft WHERE ft.project_id = ${project} AND ft.claimed_at IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM chats fk WHERE fk.id = ft.chat_id AND fk.in_place = 0)
+    AND NOT EXISTS (SELECT 1 FROM events fe WHERE fe.task_id = ft.id AND fe.kind IN (${ends})))`;
+};
+
+/**
+ * The landing lock is landingHeldSql (one rule, kept in ship.ts beside the lease it reads, re-exported here): a landing
+ * of the project is under way or claimed within its lease. Main edits, ships and landings take turns on it; work in a
+ * clone doesn't. Whether it is held now: */
+export function landingHeld(store: Store, projectId: string): boolean {
+  return Number((store.db.prepare(`SELECT ${landingHeldSql("?")} AS held`).get(projectId) as Row).held) === 1;
+}
+
+/**
+ * Whether a path the landing touches lies inside what the chat owns: the path itself, a folder above it, or a glob
+ * (`*`, `?`, `**`) that matches it or a folder above it. Anything not understood covers nothing (fail closed). One
+ * normaliser for owned paths: src/shared/owns.ts.
+ */
+export function withinOwns(path: string, owns: string[]): boolean {
+  return ownsCover(path, owns);
+}
+
 /** Another task of the chat is queued, running or waiting for him. */
 function otherOpenTask(store: Store, chatId: string, taskId: string): boolean {
   const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
@@ -223,6 +433,8 @@ function otherOpenTask(store: Store, chatId: string, taskId: string): boolean {
 /** Says why the chat waits, on the chat and (when it changed) in its conversation. */
 function setWaiting(store: Store, chat: ProjectChat, note: string, taskId: string | null): void {
   store.db.prepare("UPDATE chats SET land_note = ?, land_checked_at = ? WHERE id = ?").run(note, now(), chat.id);
+  // When this wait began: past LONG_WAIT_MS he is told once (tellLongWaits).
+  if (extra(store, chat.id).waiting_since == null) setExtra(store, chat.id, "waiting_since", now());
   if (chat.landNote !== note) store.addEvent({ projectId: chat.projectId, taskId, kind: "land_waiting", data: { chatId: chat.id, title: chat.title, reason: note } });
 }
 
@@ -230,10 +442,17 @@ function setWaiting(store: Store, chat: ProjectChat, note: string, taskId: strin
  * The chat stops: it leaves the queue (its branch and clone are kept, nothing of it lands) and he is asked what to do.
  * His answer: try again, close the chat, or leave it (a new turn of the chat, once it passes, makes it ready again).
  */
-export function stopLanding(store: Store, chatId: string, reason: string, asked?: { files: string[]; digests: string[]; unrun?: string }): void {
+export function stopLanding(
+  store: Store,
+  chatId: string,
+  reason: string,
+  asked?: { files: string[]; digests: string[]; unrun?: string; owns?: string },
+  question?: { title: string; detail: string; options: { label: string; text: string }[]; command: string; data: Record<string, string>; risky?: boolean },
+): void {
   store.tx(() => {
     const chat = store.chat(chatId);
     if (!chat) return;
+    endWait(store, chatId);
     const row = chatRow(store, chatId);
     // A landing under way (journaled) is settled by the runner first; its journal is never dropped for a hold.
     if (asked?.unrun && row?.land_before != null) return;
@@ -268,42 +487,58 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
     const taskId = (row?.ready_task as string | null) ?? null;
     // Held because part of the check couldn't run here (no risky files named), not because of what it changes.
     const unrun = !!asked?.unrun;
+    // Held because it changes files outside what the orchestrator gave it: his OK covers exactly this commit.
+    const owns = !unrun && !!asked?.owns;
     if (asked) {
       // Held for his OK: it keeps its place in the queue's order and its commit; only his OK (or a new turn) moves it.
       const ok = landOk(row ?? {});
+      const note = unrun ? `Ready to land, check cannot run here yet: ${reason}` : owns ? `Ready to land, waiting for your OK: it changes files outside what it was given: ${reason}` : `Ready to land, waiting for your OK: ${reason}`;
       store.db
         .prepare("UPDATE chats SET state = 'open', land_note = ?, land_before = NULL, land_checked_at = NULL, land_ok = ? WHERE id = ?")
-        .run(unrun ? `Ready to land, check cannot run here yet: ${reason}` : `Ready to land, waiting for your OK: ${reason}`, JSON.stringify({ ...ok, asked: asked.digests, unrunAsked: asked.unrun ?? null }), chatId);
+        .run(note, JSON.stringify({ ...ok, asked: asked.digests, unrunAsked: asked.unrun ?? null, ownsAsked: owns ? asked.owns : null }), chatId);
     } else {
       store.db
         .prepare("UPDATE chats SET state = 'open', ready_at = NULL, land_note = ?, land_before = NULL, land_checked_at = NULL, land_ok = ? WHERE id = ?")
-        .run(`Stopped: ${reason}`, JSON.stringify({ ...landOk(row ?? {}), asked: [], unrunAsked: null }), chatId);
+        .run(`Stopped: ${reason}`, JSON.stringify({ ...landOk(row ?? {}), asked: [], unrunAsked: null, ownsAsked: null }), chatId);
     }
     store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
     store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp LIKE ? AND status = 'open'").run(`landheld:${chatId}:%`);
+    const given = chat.owns.length ? chat.owns.slice(0, 6).map((o) => plain(String(o), 200)).join(", ") : "nothing";
     store.addInbox({
       projectId: chat.projectId,
       taskId: null,
       group: `land:${chatId}`,
       kind: "question",
-      title: unrun ? `${chat.title} is ready to land: its check can't run here yet` : asked ? `${chat.title} is ready to land: waiting for your OK` : `${chat.title} can't land on its own`,
-      detail: unrun
+      title: question && !asked ? question.title : unrun ? `${chat.title} is ready to land: its check can't run here yet` : owns ? `${chat.title} changes files outside what it was given` : asked ? `${chat.title} is ready to land: waiting for your OK` : `${chat.title} can't land on its own`,
+      detail: question && !asked
+        ? question.detail
+        : unrun
         ? `${reason}.\n\nThe verifier read its diff against the brief. Read the diff and run the check yourself if you want it. Its work is kept on its branch (hecate/${chat.id}) in its own copy; nothing of it is in your folder until you say it may land, and your OK covers exactly the commit you were shown: a new turn needs a new OK.`
+        : owns
+        ? `It was given ${given}, and it also changes: ${reason}.\n\nRead them in its diff. Its work is kept on its branch (hecate/${chat.id}) in its own copy; nothing of it is in your folder until you say it may land. Your OK covers exactly the commit you were shown: a new turn needs a new OK.`
         : asked
         ? `It changes files that can change what runs as you: ${reason}.\n\nRead them in its diff. Its work is kept on its branch (hecate/${chat.id}) in its own copy; nothing of it is in your folder until you say it may land. It then lands through the same queue and gates as any work.`
         : `${reason}\n\nIts work is kept on its branch (hecate/${chat.id}) in its own copy; nothing of it is in your folder. Try again, close the chat (its copy is kept while it holds work), or leave it: a new message to the chat starts a turn, and once that passes it lands as usual.`,
-      options: [
-        asked ? { label: LAND_OK, text: "I've read the changes: land it" } : { label: LAND_RETRY, text: "Try to land it again now" },
-        { label: LAND_CLOSE, text: "Close the chat; its work stays on its branch" },
-        { label: LAND_LEAVE, text: "Leave it as it is" },
-      ],
-      defaultLabel: LAND_LEAVE,
+      options:
+        question && !asked
+          ? question.options
+          : [
+              asked ? { label: LAND_OK, text: "I've read the changes: land it" } : { label: LAND_RETRY, text: "Try to land it again now" },
+              { label: LAND_CLOSE, text: "Close the chat; its work stays on its branch" },
+              { label: LAND_LEAVE, text: "Leave it as it is" },
+            ],
+      defaultLabel: question && !asked ? question.options[0].label : LAND_LEAVE,
       // The commit the question was asked for: his answer lands exactly it, and only if the chat is still ready with it.
-      command: unrun ? asked!.unrun : null,
+      command: question && !asked ? question.command : unrun ? asked!.unrun : owns ? `owns:${asked!.owns}` : null,
       // Landing files that can change what runs as him, which he has not seen: no answer is the usual one.
-      risky: isRisky({ kind: "question", projectPath: null, unseenLanded: !!asked }),
+      risky: (!!question && !asked && question.risky === true) || isRisky({ kind: "question", projectPath: null, unseenLanded: !!asked }),
     });
-    store.addEvent({ projectId: chat.projectId, taskId, kind: "land_stopped", data: { chatId, title: chat.title, reason, ...(asked ? { needsOk: asked.files, ...(unrun ? { checkNotRun: true } : {}) } : {}) } });
+    store.addEvent({
+      projectId: chat.projectId,
+      taskId,
+      kind: "land_stopped",
+      data: { chatId, title: chat.title, reason, ...(asked ? { needsOk: asked.files, ...(unrun ? { checkNotRun: true } : {}), ...(owns ? { outsideOwns: true } : {}) } : {}), ...(question && !asked ? question.data : {}) },
+    });
   });
 }
 
@@ -313,14 +548,15 @@ export function stopLanding(store: Store, chatId: string, reason: string, asked?
  * has fields of its own, `unrunAsked` and `unrunOk` ("<commit>:<turn>" tokens): never in the same lists, so a file's
  * name can't pass for one.
  */
-function landOk(r: Row): { asked: string[]; ok: string[]; unrunAsked: string | null; unrunOk: string | null } {
+function landOk(r: Row): { asked: string[]; ok: string[]; unrunAsked: string | null; unrunOk: string | null; ownsAsked: string | null; ownsOk: string | null } {
   try {
     const j = JSON.parse(String(r.land_ok ?? "null"));
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
     const one = (v: unknown) => (typeof v === "string" && v ? v : null);
-    return { asked: list(j?.asked), ok: list(j?.ok), unrunAsked: one(j?.unrunAsked), unrunOk: one(j?.unrunOk) };
+    // ownsAsked / ownsOk: the commit held, and the commit he OK'd, for changing files outside what an orchestrator's chat was given.
+    return { asked: list(j?.asked), ok: list(j?.ok), unrunAsked: one(j?.unrunAsked), unrunOk: one(j?.unrunOk), ownsAsked: one(j?.ownsAsked), ownsOk: one(j?.ownsOk) };
   } catch {
-    return { asked: [], ok: [], unrunAsked: null, unrunOk: null };
+    return { asked: [], ok: [], unrunAsked: null, unrunOk: null, ownsAsked: null, ownsOk: null };
   }
 }
 
@@ -369,9 +605,15 @@ export function okLanding(store: Store, chatId: string, commit?: string, task?: 
     const chat = store.chat(chatId) ?? fail(404, "no such chat");
     const row = chatRow(store, chatId)!;
     const held = landOk(row);
-    if (chat.state !== "open" || (!held.asked.length && !held.unrunAsked) || row.ready_commit == null) fail(409, "the chat isn't waiting for your OK to land");
+    if (chat.state !== "open" || (!held.asked.length && !held.unrunAsked && !held.ownsAsked) || row.ready_commit == null) fail(409, "the chat isn't waiting for your OK to land");
     const changed = () => fail(409, "the chat's work has changed since you looked: read it again");
     if (commit !== undefined && commit !== row.ready_commit) changed();
+    // A hold for files outside what it was given: his OK is for the commit he was shown, and only while it is still the one that lands.
+    let ownsOk = held.ownsOk;
+    if (held.ownsAsked) {
+      if (held.ownsAsked !== row.ready_commit) changed();
+      ownsOk = held.ownsAsked;
+    }
     // A hold for a check that couldn't run: his OK names the commit and the turn that judged it, and only that hold.
     let unrunOk = held.unrunOk;
     if (held.unrunAsked) {
@@ -381,7 +623,7 @@ export function okLanding(store: Store, chatId: string, commit?: string, task?: 
     }
     store.db
       .prepare("UPDATE chats SET state = 'ready', ready_at = COALESCE(ready_at, ?), land_ok = ?, land_note = NULL, land_checked_at = NULL WHERE id = ?")
-      .run(now(), JSON.stringify({ asked: [], ok: [...new Set([...held.ok, ...held.asked])], unrunAsked: null, unrunOk }), chatId);
+      .run(now(), JSON.stringify({ asked: [], ok: [...new Set([...held.ok, ...held.asked])], unrunAsked: null, unrunOk, ownsAsked: null, ownsOk }), chatId);
     store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
     store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp LIKE ? AND status = 'open'").run(`landheld:${chatId}:%`);
     return store.chat(chatId)!;
@@ -442,6 +684,15 @@ export function afterTaskEvent(store: Store, e: HubEvent, chatManifest?: unknown
     }
     const failed = Number(chatRow(store, chat.id)?.catchups_failed ?? 0) + 1;
     const why = typeof d.reason === "string" ? d.reason : typeof d.commitProblem === "string" ? d.commitProblem : "the catch-up turn didn't finish";
+    // A catch-up for a conflict (its one automatic try, or one he asked for) that fails or leaves markers: he is asked,
+    // "<B> and <A> both changed a.ts". Never tried again on its own.
+    const conflict = conflictOf(store, chat.id);
+    if (conflict && conflict.mark === turnMark(store, chat.id) && conflict.task === task.id) {
+      store.db.prepare("UPDATE chats SET catchups_failed = ? WHERE id = ?").run(failed, chat.id);
+      const left = Array.isArray(d.conflicted) ? d.conflicted.filter((p): p is string => typeof p === "string").slice(0, 50) : [];
+      askConflict(store, chat.id, { paths: left.length ? left : conflict.paths, with: conflict.with }, `Merging them didn't work: ${plain(why, 500)}`);
+      return;
+    }
     if (d.unresolved === true || failed >= MAX_CATCH_UPS || e.kind !== "task_failed") {
       store.db.prepare("UPDATE chats SET catchups_failed = ? WHERE id = ?").run(failed, chat.id);
       stopLanding(store, chat.id, d.unresolved === true ? why : failed >= MAX_CATCH_UPS ? `Catching up with your folder's latest work failed ${failed} times in a row; last: ${why}` : why);
@@ -513,6 +764,7 @@ function anythingRunning(store: Store): boolean {
  * running at all. The runner checks the rest (his folder's git state, the merge) and reports.
  */
 export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: string | null): Promise<LandJob | null> {
+  tellLongWaits(store);
   const rows = store.db
     .prepare(
       `SELECT c.*, p.path AS project_path FROM chats c JOIN projects p ON p.id = c.project_id
@@ -604,11 +856,41 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
         wait("Ready to land · waiting for the project's ship to finish");
         continue;
       }
-      let busy: string | null = null;
+      // Whether one of his Claude Code chats is active there. Only an explicit "no" (null) is a pass: a check that throws
+      // or answers anything else is a wait, tried again, and after BUSY_ERRORS_TOLD in a row he is told.
+      let busy: string | null | undefined;
+      let error = "it gave no answer";
       try {
-        busy = await opts.folderBusy(path);
-      } catch {
-        busy = null;
+        const said: unknown = await opts.folderBusy(path);
+        busy = said === null ? null : typeof said === "string" && said ? said : undefined;
+      } catch (e) {
+        busy = undefined;
+        error = plain(e instanceof Error ? e.message : String(e), 200);
+      }
+      if (busy === undefined) {
+        const errors = Number(extra(store, chat.id).busy_errors) + 1;
+        setExtra(store, chat.id, "busy_errors", errors);
+        wait(`Ready to land · waiting: Hecate couldn't tell whether one of your Claude Code chats is working in your folder (${error}); it is tried again`);
+        if (errors === BUSY_ERRORS_TOLD) {
+          store.addInbox({
+            projectId,
+            taskId: null,
+            group: `landbusy:${chat.id}`,
+            kind: "question",
+            title: `${plain(chat.title, 80)} can't land: Hecate can't tell whether your folder is in use`,
+            detail: `Looking for your Claude Code chats in ${plain(path, 300)} failed ${errors} times in a row (${error}). Nothing lands while it can't tell; it keeps trying.\n\nNothing to answer.`,
+            options: [
+              { label: "OK", text: "Got it" },
+              { label: "Dismiss", text: "Dismiss this" },
+            ],
+            defaultLabel: "OK",
+          });
+        }
+        continue;
+      }
+      if (Number(extra(store, chat.id).busy_errors)) {
+        setExtra(store, chat.id, "busy_errors", 0);
+        store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`landbusy:${chat.id}`);
       }
       if (busy) {
         wait(`Ready to land · waiting for your folder (${busy})`);
@@ -622,6 +904,12 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
       const still = store.chat(chat.id);
       if (!still || (still.state !== "ready" && still.state !== "landing") || otherOpenTask(store, chat.id, "")) continue;
       if (chatRow(store, chat.id)?.land_claim != null) continue; // claimed meanwhile
+      // His folder's gates again, after the await: a Main edit or a ship that started meanwhile goes first.
+      if (folderTask(store, projectId)) {
+        wait("Ready to land · waiting for your folder (a task of Hecate's is working in it)");
+        continue;
+      }
+      if (shipPending(store, projectId) || store.sharedFolder(projectId)) continue;
     }
     if (!chat.workDir || !chat.branch || !r.ready_commit || !r.ready_task) {
       stopLanding(store, chat.id, "Hecate lost track of its copy or the commit it lands");
@@ -637,10 +925,16 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
     }
     // Claimed: the chat is "landing" from now (no turn of it starts, it can't be closed) until the runner reports, and
     // only reports carrying this claim are taken. Checked and set at once, so two claims never take the same job.
+    // The landing lock is taken in the same statement: no other landing of the project is claimed or under way, and no
+    // task is working in his folder (a Main edit); otherwise nothing is handed out.
     const claim = randomUUID();
     const auto = riskyLanding(store) === "auto";
     const took = store.db
-      .prepare("UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ?, land_claim_at = ?, land_auto = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')")
+      .prepare(
+        `UPDATE chats SET state = 'landing', land_checked_at = ?, land_claim = ?, land_claim_at = ?, land_auto = ? WHERE id = ? AND land_claim IS NULL AND state IN ('ready','landing')
+           AND NOT ${landingHeldSql("chats.project_id", "chats.id")}
+           AND NOT ${folderTaskSql("chats.project_id")}`,
+      )
       .run(now(), claim, now(), auto ? 1 : 0, chat.id);
     if (Number(took.changes) !== 1) continue;
     let journal: LandJob["journal"] = null;
@@ -698,11 +992,67 @@ export async function claimLanding(store: Store, opts: LandingOptions, ownRepo: 
 
 const files = (v: unknown): string[] => (Array.isArray(v) ? v.filter((f): f is string => typeof f === "string" && f.length <= 4096).slice(0, 5000) : fail(400, "touched must be a list of paths"));
 
+/** The most paths, and the longest path, a landing's list is judged with. */
+const MAX_TOUCHED = 5000;
+const MAX_PATH = 4096;
+
+/**
+ * A landing's whole list of paths, or why it can't be judged whole (over MAX_TOUCHED, a path over MAX_PATH, or an entry
+ * that isn't text). Never cut short: a check that reads part of the list would pass what it never saw.
+ */
+function wholeList(v: unknown): { list: string[] } | { why: string } {
+  if (!Array.isArray(v)) return { why: "the runner's list of the files it changes isn't a list" };
+  if (v.length > MAX_TOUCHED) return { why: `it changes ${v.length} files, more than the ${MAX_TOUCHED} Hecate checks at once` };
+  if (v.some((f) => typeof f !== "string" || !f)) return { why: "the runner's list of the files it changes has an entry that isn't a path" };
+  const long = (v as string[]).find((f) => f.length > MAX_PATH);
+  if (long) return { why: `it changes a file whose path is longer than ${MAX_PATH} characters (${plain(long, 120)})` };
+  return { list: v as string[] };
+}
+
 /** The brief of a chat's turn that made it ready: what a catch-up keeps and the verifier judges. */
 const readyBrief = (store: Store, chatId: string) => {
   const t = chatRow(store, chatId)?.ready_task;
   return t ? (store.task(String(t))?.brief ?? "") : "";
 };
+
+/** What a catch-up's brief says of a conflict: which landing brought the other side, and how to read its changes. */
+function conflictLines(c: { paths: string[]; with: Conflict["with"] }): string[] {
+  return [
+    `It conflicts with ${others(c)}, which changed ${fileList(c.paths)} too.`,
+    ...c.with.filter((w) => w.merge && SHA.test(w.merge)).map((w) => `${plain(w.title, 80)} landed as ${w.merge}; its changes: git diff ${w.merge}^1 ${w.merge}`),
+  ];
+}
+
+/**
+ * Queues a catch-up turn of the chat (Sonnet, never Haiku): his branch's latest work merged into the chat's, conflicts
+ * resolved by the agent, then the check and verifier again. `redo`: his answer "Redo it on top", a turn of his.
+ */
+function queueCatchUp(store: Store, chatId: string, conflict: { paths: string[]; with: Conflict["with"] } | null, note: string, redo = false): string {
+  const chat = store.chat(chatId)!;
+  const row = chatRow(store, chatId)!;
+  const builder = row.builder_model == null ? null : String(row.builder_model);
+  const brief = (
+    redo
+      ? [
+          REDO_MARK,
+          `Redo this chat's work on top of what landed in your folder meanwhile. Hecate first merges your folder's latest work into this chat's branch; where the two conflict, keep the other work's version and make this chat's change again on top of it.`,
+          ...(conflict ? conflictLines(conflict) : []),
+        ]
+      : [
+          CATCH_UP_MARK,
+          `Your folder's branch has moved on since this chat's work was checked. Bring its latest work into this chat's branch, keeping both that work and this chat's own, then check that what the chat was asked to do still holds.`,
+          ...(conflict ? conflictLines(conflict) : []),
+        ]
+  )
+    .concat(["", "The chat's work, as it was asked:", readyBrief(store, chatId) || chat.title])
+    .join("\n");
+  const t = store.addTask({ projectId: chat.projectId, brief, model: CATCH_UP_MODEL, chatId, gitStep: { op: "catch_up", builder, ...(redo ? { redo: true as const } : {}) } });
+  store.db.prepare("UPDATE chats SET state = 'catching_up', ready_at = COALESCE(ready_at, ?), land_before = NULL, land_note = ? WHERE id = ?").run(now(), note, chatId);
+  endWait(store, chatId);
+  // A conflict is said in the conversation too (and read by the project's orchestrator as data).
+  if (conflict) store.addEvent({ projectId: chat.projectId, taskId: t.id, kind: "land_waiting", data: { chatId, title: chat.title, reason: note } });
+  return t.id;
+}
 
 /**
  * The runner's report on a landing. begin: it is about to merge (the journal: his branch's tip, the files it touches);
@@ -735,7 +1085,15 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
       case "begin": {
         if (typeof b.before !== "string" || !SHA.test(b.before) || typeof b.merge !== "string" || !SHA.test(b.merge)) fail(400, "before and merge must be commits");
         if (typeof b.branch !== "string" || !b.branch) fail(400, "branch must be named");
-        const touched = files(b.touched);
+        // The whole list or nothing begun: the owns check, the risky files and the journal (what a put-back restores) all
+        // read it. One that can't be judged whole holds the landing and he is asked (never a 400, which the runner retries).
+        const whole = wholeList(b.touched);
+        if ("why" in whole) {
+          store.db.prepare("UPDATE chats SET land_claim = NULL WHERE id = ?").run(chatId);
+          stopLanding(store, chatId, `Hecate can't check this landing whole: ${whole.why}. Nothing of it is in your folder.`);
+          return { ok: true, held: true } as any;
+        }
+        const touched = whole.list;
         // A ship of the project claimed since this landing was (a ship runs its steps from the folder): nothing is begun, the
         // chat goes back in the queue and is claimed again once the ship has ended. (claimShip leaves a project with a live
         // claim alone, so this is only the window between the two hub calls.)
@@ -743,6 +1101,24 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
           store.db.prepare("UPDATE chats SET state = 'ready', land_claim = NULL, land_before = NULL WHERE id = ?").run(chatId);
           setWaiting(store, { ...chat, state: "ready" }, "Ready to land · waiting for the project's ship (it started as this landing began)", taskId);
           return { ok: true, wait: true } as any;
+        }
+        // A Main edit (or one of his Claude Code chats' turns) started in his folder since the claim (a claim of tasks that
+        // doesn't read the landing lock): nothing is begun, the chat goes back in the queue and waits for it.
+        if (folderTask(store, chat.projectId)) {
+          store.db.prepare("UPDATE chats SET state = 'ready', land_claim = NULL, land_before = NULL WHERE id = ?").run(chatId);
+          setWaiting(store, { ...chat, state: "ready" }, "Ready to land · waiting for your folder (a task of Hecate's started in it as this landing began)", taskId);
+          return { ok: true, wait: true } as any;
+        }
+        // A chat the orchestrator started lands only what it was given (its owns): files outside them hold it for his OK
+        // of exactly this commit. Nothing begun.
+        if (chat.startedBy === "orchestrator") {
+          const outside = touched.filter((f) => !withinOwns(f, chat.owns));
+          if (outside.length && landOk(row).ownsOk !== String(row.ready_commit)) {
+            store.db.prepare("UPDATE chats SET land_claim = NULL WHERE id = ?").run(chatId);
+            const named = outside.slice(0, 6).map((f) => plain(f, 200)).join(", ") + (outside.length > 6 ? ` and ${outside.length - 6} more` : "");
+            stopLanding(store, chatId, named, { files: outside, digests: [], owns: String(row.ready_commit) });
+            return { ok: true, held: true } as any;
+          }
         }
         // Files the runner says land on his setting: the hub looks again, as it journals, at the setting, at the claim's
         // own record and at what it knows of the commit. Anything not covered is held for his OK instead, nothing begun.
@@ -768,8 +1144,15 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
           stopLanding(store, chatId, info.reason, { files: [], digests: [], unrun: info.digest });
           return { ok: true };
         }
-        const held = files(b.files);
-        const digests = files(b.digests);
+        // A hold names every file, or he is asked plainly: an OK for a list cut short would read as an OK for all of it.
+        const wholeHeld = wholeList(b.files);
+        const wholeDigests = wholeList(b.digests);
+        if ("why" in wholeHeld || "why" in wholeDigests) {
+          stopLanding(store, chatId, `Hecate can't list everything it would need your OK for: ${"why" in wholeHeld ? wholeHeld.why : (wholeDigests as { why: string }).why}. Nothing of it is in your folder.`);
+          return { ok: true };
+        }
+        const held = wholeHeld.list;
+        const digests = wholeDigests.list;
         if (!held.length || !digests.length) fail(400, "a hold names its files");
         stopLanding(store, chatId, plain(note || held.slice(0, 6).join(", "), 1000), { files: held, digests });
         return { ok: true };
@@ -780,7 +1163,17 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         const branch = typeof b.branch === "string" ? b.branch.slice(0, 200) : (chat.baseBranch ?? "");
         // Files that landed on his setting, not his OK: as the runner says now, else as the journal of this landing says.
         // Only files this landing touched, and none at all when the claim wasn't handed out on "auto".
-        const touchedNow = files(b.touched);
+        // It has landed: the record is kept whatever the list. The whole list when it is whole; else the journal's (whole
+        // by begin); never one cut short silently as if it were all of it.
+        const sent = wholeList(b.touched);
+        let journaled: string[] | null = null;
+        try {
+          const j = row.land_before == null ? null : JSON.parse(String(row.land_before));
+          journaled = Array.isArray(j?.touched) ? j.touched.filter((f: unknown): f is string => typeof f === "string") : null;
+        } catch {
+          journaled = null;
+        }
+        const touchedNow = "list" in sent ? sent.list : (journaled ?? files(b.touched));
         // The hub's own journal from begin (validated there) is the record; the runner's list only when there is no journal
         // (a landing that never journaled), and then only on a claim handed out on auto.
         let auto: { file: string; why: string }[] = [];
@@ -805,12 +1198,13 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         }
         store.db
           .prepare("INSERT INTO landings (id, project_id, chat_id, task_id, title, merge_commit, before, chat_commit, branch, files, undoes, auto_landed, auto_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-          .run(id, chat.projectId, chatId, taskId, chat.title, b.mergeCommit, b.before, String(row.ready_commit), branch, JSON.stringify(files(b.touched)), chat.undoOf, auto.length ? JSON.stringify(auto) : null, auto.length ? (checkRan(store, chatId, row.ready_commit) ? 1 : 0) : null);
+          .run(id, chat.projectId, chatId, taskId, chat.title, b.mergeCommit, b.before, String(row.ready_commit), branch, JSON.stringify(touchedNow), chat.undoOf, auto.length ? JSON.stringify(auto) : null, auto.length ? (checkRan(store, chatId, row.ready_commit) ? 1 : 0) : null);
         store.db.prepare("UPDATE landings SET folder = ? WHERE id = ?").run(folderKey(String(store.project(chat.projectId)?.path ?? "")), id);
         if (chat.undoOf) store.db.prepare("UPDATE landings SET undone_by = ? WHERE id = ? AND undone_by IS NULL").run(id, chat.undoOf);
         // The landing is recorded now (with its own auto_landed list): what an earlier stop of it kept is replaced by it.
         if (!keepStop) store.db.prepare("DELETE FROM landing_stops WHERE chat_id = ?").run(chatId);
         store.db.prepare("UPDATE chats SET state = 'landed', land_before = NULL, land_note = NULL WHERE id = ?").run(chatId);
+        endWait(store, chatId);
         store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`land:${chatId}`);
         store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp LIKE ? AND status = 'open'").run(`landheld:${chatId}:%`);
         const made = landing(store, id)!;
@@ -828,17 +1222,24 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
         return { ok: true };
       }
       case "catch_up": {
-        const builder = row.builder_model == null ? null : String(row.builder_model);
-        const brief = [
-          CATCH_UP_MARK,
-          `Your folder's branch has moved on since this chat's work was checked. Bring its latest work into this chat's branch, keeping both that work and this chat's own, then check that what the chat was asked to do still holds.`,
-          "",
-          "The chat's work, as it was asked:",
-          readyBrief(store, chatId) || chat.title,
-        ].join("\n");
-        const t = store.addTask({ projectId: chat.projectId, brief, model: CATCH_UP_MODEL, chatId, gitStep: { op: "catch_up", builder } });
-        store.db.prepare("UPDATE chats SET state = 'catching_up', land_before = NULL, land_note = ? WHERE id = ?").run(note || "Catching up with your folder's latest work", chatId);
-        return { ok: true, taskId: t.id };
+        const mark = turnMark(store, chatId);
+        const conflict = readConflict(store, chat.projectId, b.conflict);
+        const before = conflictOf(store, chatId);
+        // A conflict again after the one automatic catch-up since his latest turn: he is asked, never a second try on its own.
+        if (conflict && before && before.mark === mark) {
+          askConflict(store, chatId, conflict, `It conflicts with your folder's latest work again after catching up once.`);
+          return { ok: true };
+        }
+        // The cap: MAX_CATCH_UPS_TOTAL catch-ups since his latest turn, passed or not; then a plain question.
+        const total = catchupsTotal(store, chatId);
+        if (total >= catchupsAllowed(store, chatId)) {
+          if (conflict) askConflict(store, chatId, conflict, `It has caught up with your folder ${total} times since your last message and still can't land.`);
+          else stopLanding(store, chatId, `It has caught up with your folder's latest work ${total} times since your last message and still hasn't landed: your folder keeps moving under it`);
+          return { ok: true };
+        }
+        const queued = queueCatchUp(store, chatId, conflict, conflict ? conflictNote(conflict) : note || "Catching up with your folder's latest work");
+        if (conflict) setExtra(store, chatId, "conflict", JSON.stringify({ ...conflict, mark, task: queued }));
+        return { ok: true, taskId: queued };
       }
       case "stopped": {
         stopLanding(store, chatId, note || "it can't land without you");
@@ -846,6 +1247,7 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
       }
       case "nothing": {
         store.db.prepare("UPDATE chats SET state = 'open', ready_at = NULL, land_before = NULL, land_note = ? WHERE id = ?").run(note || "Nothing to land", chatId);
+        endWait(store, chatId);
         return { ok: true };
       }
       default:
@@ -890,20 +1292,50 @@ export function landingAnswered(store: Store, item: InboxItem): void {
   const chatId = item.group.slice("land:".length);
   const chat = store.chat(chatId);
   if (!chat || CHAT_ENDS.includes(chat.state)) return;
+  // A conflict question ("<B> and <A> both changed a.ts"): read by the position of his answer among its options.
+  if (item.command === CONFLICT_ASKED) {
+    const at = item.options.findIndex((o) => o.label === item.answer);
+    const conflict = conflictOf(store, chatId);
+    const ready = chat.state === "open" && chatRow(store, chatId)?.ready_commit != null;
+    store.tx(() => {
+      if ((at === 0 || at === 1) && ready && conflict) {
+        // Redo: a turn of his (it starts the catch-up count again), with its brief and the other work named. Merge again:
+        // one more catch-up. Either way, if it fails he is asked again, never retried on its own.
+        const queued = queueCatchUp(store, chatId, conflict, at === 0 ? `Redoing on top of ${others(conflict)}` : conflictNote(conflict), at === 0);
+        setExtra(store, chatId, "conflict", JSON.stringify({ ...conflict, mark: turnMark(store, chatId), task: queued }));
+      } else if (at === 2) {
+        try {
+          store.closeChat(chatId);
+        } catch {
+          // a turn of it is open: it stays as it is
+        }
+      }
+    });
+    return;
+  }
   if (item.answer === LAND_OK) {
     try {
       // A question about a commit whose check couldn't run names that commit: it is the one his OK covers, and
-      // okLanding refuses it when the chat has moved on.
+      // okLanding refuses it when the chat has moved on. One about files outside its owns names its commit too.
       const row = chatRow(store, chatId);
       const held = row && landOk(row).unrunAsked !== null;
       const named = item.command?.match(/^unrun:([0-9a-f]{40,64}):(.*)$/);
       if (!!held !== !!named) return; // a question about a hold other than the one the chat is held for
-      okLanding(store, chatId, named?.[1], named?.[2]);
+      const owned = item.command?.match(/^owns:([0-9a-f]{40,64})$/);
+      if (!!(row && landOk(row).ownsAsked !== null) !== !!owned) return;
+      okLanding(store, chatId, named?.[1] ?? owned?.[1], named?.[2]);
     } catch {
       // no longer held (a new turn made it ready again): nothing to do
     }
   } else if (item.answer === LAND_RETRY && chat.state === "open" && chatRow(store, chatId)?.ready_commit != null) {
     store.db.prepare("UPDATE chats SET state = 'ready', ready_at = ?, catchups_failed = 0, land_note = NULL, land_checked_at = NULL WHERE id = ?").run(now(), chatId);
+    // Past the cap, his "Try again" allows exactly one more catch-up (until his next turn).
+    const mark = turnMark(store, chatId);
+    const x = extra(store, chatId);
+    if (catchupsTotal(store, chatId) >= catchupsAllowed(store, chatId)) {
+      setExtra(store, chatId, "granted", (Number(x.granted_mark) === mark ? Number(x.granted) : 0) + 1);
+      setExtra(store, chatId, "granted_mark", mark);
+    }
     holdUnchecked(store, chatId);
   } else if (item.answer === LAND_CLOSE) {
     try {
