@@ -54,7 +54,7 @@
                     ForEach(items) { item in
                         switch item {
                         case let .owner(_, text): UserBubbleA(text: text)
-                        case let .agent(id, text): AgentTextA(text: feed.styled[id] ?? Transcript.styled(text))
+                        case let .agent(_, text): ReplyBodyA(source: .fixed(text))
                         case let .tool(_, title, result, _): ToolRowA(symbol: "checkmark", title: title, detail: result)
                         case let .asked(_, _, _, title, answer): ToolRowA(symbol: "questionmark", title: title, detail: answer)
                         case let .verdict(_, _, text, _): ToolRowA(symbol: "checkmark.seal", title: "Check passed", detail: text)
@@ -137,6 +137,7 @@
         log.note("transcript items shown", Double(items.count))
         let agentTexts = items.compactMap { if case let .agent(_, text) = $0 { text } else { nil } }
         log.time("Transcript.styled, every agent row (\(agentTexts.count))") { for t in agentTexts { _ = Transcript.styled(t) } }
+        log.time("StreamMarkdown.blocks, every agent row (\(agentTexts.count))") { for t in agentTexts { _ = StreamMarkdown.blocks(t) } }
         log.time("resultTask lookups (events.first per row)") {
             for item in items { _ = events.first { $0.seq == item.id }?.taskId }
         }

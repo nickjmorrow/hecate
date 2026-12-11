@@ -16,17 +16,16 @@ enum ReplySource {
     }
 }
 
-/// An agent's reply, as look A draws it: flat text, no bubble (15 on 24 on the Mac, 13.5 on 21 on the iPhone).
+/// An agent's reply, as look A draws it: flat text, no bubble (15 on 24 on the Mac, 13.5 on 21 on the iPhone), its
+/// Markdown as blocks. The blocks are kept between updates (`MarkdownCache`): as live text comes only the open tail is
+/// parsed again, and when the stored reply takes the live row's place the same view (and cache) draws it.
 struct ReplyBodyA: View {
     let source: ReplySource
     var phone = false
-    @Environment(\.self) private var environment
+    @State private var cache = MarkdownCache()
 
     var body: some View {
-        Text(Self.codeSpans(Transcript.styled(source.text), in: environment, phone: phone))
-            .lookAText(phone ? 13.5 : 15, line: phone ? 21 : 24)
-            .foregroundStyle(LookA.ink).textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        MarkdownBlocksView(blocks: cache.blocks(source.text), phone: phone)
     }
 
     /// Inline code as A draws it: monospaced, a size down, on the tool row's colour.
