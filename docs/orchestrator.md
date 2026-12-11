@@ -197,7 +197,9 @@ the runner's sender; `src/hub/live.ts` the hub's side). Nothing here is stored.
   pressed Stop, and the session stops now. One POST at a time; a block's first text at once, then every 75 ms or at
   4 KB. A 4xx turns the session's live text off; its stored replies come as always.
 - **Hub to app**: on `/v1/stream?live=<list>` (his devices' tokens only; the list names projects, `chat:<chat id>`,
-  `orch` and `orch:<project>`; unknown names are left out), the hello gains `live: {seq, snapshots: [...]}`: every
+  `orch` and `orch:<project>`; unknown names are left out), the hello gains `live: {epoch, seq, snapshots: [...]}`: `epoch`
+  is new each time the hub starts (frame seqs start over with it; the hello's own `epoch` is the database's and stays),
+  so a client that held another epoch takes these snapshots and the new seq. Every
   stream the client reads, as it stands (`sid, seq, projectId, taskId, chatId, scope, kind, name, text, bytes, ended`).
   The hello is written and the client added in one tick, so no frame falls between. Then frames as
   `event: live` / `data: {sid, seq, projectId, taskId, chatId, scope, ops}`, `seq` counting up per hub (in memory), one
@@ -206,7 +208,9 @@ the runner's sender; `src/hub/live.ts` the hub's side). Nothing here is stored.
   `{op: "stored"}` (the stored row with `id`/`data.sid` equal to the sid exists now: read the conversation again and let
   it take the live row's place) and `{op: "drop"}` (no stored row will come: remove the live row). A slow client (its
   socket full) is skipped until it drains, then sent one `event: live` / `data: {seq, snapshots}` with everything it
-  reads. `GET /v1/live?sid=<sid>` (his devices) is one stream's snapshot, for a client that sees a gap.
+  reads (`data: {epoch, seq, snapshots}`). `GET /v1/live?sid=<sid>` (his devices) is one stream's snapshot, for a
+  client that sees a gap. Every `data:` line escapes U+2028, U+2029 and U+0085 (` `...), so a line reader never
+  splits a frame on them; the JSON decodes to the exact text.
 - **Applying text on the app**: `at == length`: append; `at < length`: append only the part past the length (maybe
   nothing); `at > length`: a gap, ask for the snapshot. A frame with `seq` at or below the one held is dropped.
 - **Stored rows**: a worker's `assistant_text` event and its `tool_use` event carry `data.sid`; an orchestrator's
@@ -216,9 +220,14 @@ the runner's sender; `src/hub/live.ts` the hub's side). Nothing here is stored.
 - **His Stop**: a task's streams end (`stopped`) and each text stream that has text is stored once as an
   `assistant_text` with `cut: true, stopped: true`; the SDK's late full message for it is not stored again. An
   orchestrator turn keeps its latest text stream as its reply with "(stopped)" after it, as the row with the sid's id;
-  the runner's own post of the turn then adds no second row. The runner's next batch is answered `stop: true`.
+  the runner's own post of the turn then adds no second row, whichever stream it names (the hub marks the turn's reply
+  as kept; a new turn clears the mark). The runner's next batch is answered `stop: true`.
 - **Bounds**: 20,000 UTF-16 units a stream (the same `replyText` cut as every stored reply, so live text is always the
-  start of the stored text), 32 open streams, 512 ops a batch; a stream with no op for 5 minutes, or whose task ended,
+  start of the stored text), 32 open streams, 512 ops a batch; ended streams waiting for their stored row hold at most
+  250,000 characters for one task or turn and 1,000,000 in all, and the hub remembers at most 1,024 stored or dropped
+  stream ids for one task or turn and 4,096 in all (past either, the oldest go: a `drop`, the stored row still comes);
+  the runner waits at most half a second for its live text before posting the finished message, and a live POST gives
+  up after 10 seconds; a stream with no op for 5 minutes, or whose task ended,
   is not claimed any more or whose turn stopped running, or whose runner went away or started again, ends `gone`; an
   ended stream no stored row came for is dropped after 2 minutes.
 - **Never**: an op writes no row and pokes no client the old way (`data: {seq}`); a delta is not a sign of life for

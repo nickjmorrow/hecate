@@ -10,9 +10,9 @@ import { Store, HttpError, folderKey } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
 import { authFor, expand, realThrough, type Auth, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
-import { ANY_PROJECT, detectCheck, idFor, orchestratorRoutes, postQuickResult, runningTurns, storeReply } from "./orchestrator.ts";
+import { ANY_PROJECT, detectCheck, idFor, orchestratorRoutes, postQuickResult, runningTurns, storeStoppedReply } from "./orchestrator.ts";
 import { LiveHub, type LiveOptions } from "./live.ts";
-import { replyText } from "../shared/live.ts";
+import { replyText, wireJson } from "../shared/live.ts";
 import { busyReason, chatInfo, claudeDir, listChats, newestChat, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
 import { STATUSES, applyRules, decide, history, isStatus, setStatuses, statusOf, sweep, type Status } from "./status.ts";
 import { OWN_REPO, isOwnRepo } from "../runner/selfrepo.ts";
@@ -240,7 +240,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   const streams = new Set<ServerResponse>();
   const waiters = new Map<string, Set<() => void>>();
   // Live replies: in memory only, sent as `event: live` to his devices' clients that ask with ?live=.
-  const live = new LiveHub(store, opts.live, (scope, text, id) => storeReply(store, scope, text, id));
+  const live = new LiveHub(store, opts.live, (scope, text, id) => storeStoppedReply(store, scope, text, id));
 
   const notify = () => {
     const line = `data: ${JSON.stringify({ seq: store.lastSeq() })}\n\n`;
@@ -1092,7 +1092,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
         const filter = live.filterFor(url.searchParams.get("live"), role);
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
         // The hello holds every live stream it reads, and the client is added in the same tick: no frame falls between.
-        res.write(`data: ${JSON.stringify({ seq: store.lastSeq(), epoch: store.setting("hubEpoch"), ...(filter ? { live: live.hello(filter) } : {}) })}\n\n`);
+        res.write(`data: ${wireJson({ seq: store.lastSeq(), epoch: store.setting("hubEpoch"), ...(filter ? { live: live.hello(filter) } : {}) })}\n\n`);
         streams.add(res);
         if (filter) live.add(res, filter);
         const ping = setInterval(() => res.write(": ping\n\n"), 15_000);

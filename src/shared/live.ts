@@ -94,6 +94,18 @@ export function replyText(text: string): { text: string; cut: boolean } {
   return { text: text.slice(0, end), cut: true };
 }
 
+/** U+2028, U+2029 and U+0085, built from their codes so no such character sits in the source. */
+const LINE_ENDS = new RegExp(`[${String.fromCharCode(0x2028, 0x2029, 0x85)}]`, "g");
+
+/**
+ * JSON for one `data:` line of the event stream. JSON.stringify leaves U+2028, U+2029 and U+0085 raw, and some line
+ * readers (JavaScript's `$` and `.`, Swift's line splitting) treat them as line ends, which would cut the frame; they
+ * are escaped here, so the text still arrives exact.
+ */
+export function wireJson(v: unknown): string {
+  return JSON.stringify(v).replace(LINE_ENDS, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /** A sid's characters: the owner prefix, ids, slashes and the block index (the hub refuses anything else). */
 export const SID_RE = /^(?:task:[A-Za-z0-9-]{1,80}|orch:[a-z0-9-]{0,80})\/[A-Za-z0-9_.-]{1,120}\/\d{1,4}$/;
 

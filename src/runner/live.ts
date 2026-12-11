@@ -9,6 +9,8 @@ export const FLUSH_MS = 75;
 export const FLUSH_BYTES = 4096;
 /** The longest a session's end waits for its last live POST. */
 const CLOSE_WAIT_MS = 2_000;
+/** The longest the finished message's event waits for the live text before it. */
+const SETTLE_WAIT_MS = 500;
 const RETRY_MAX_MS = 2_000;
 
 /** The hub's answer to one batch: `status` 200 with its reply, a refusal (4xx: never sent again), or anything else (sent again). */
@@ -164,9 +166,19 @@ export class LiveSender {
     return null;
   }
 
-  /** Sends what is waiting now and waits for it (before the finished message's event, so the live row is whole first). */
-  async settle(): Promise<void> {
+  /**
+   * Sends what is waiting now and waits for it (before the finished message's event, so the live row is whole first),
+   * for at most half a second: a hub that doesn't answer never holds up the session (live text is only a preview).
+   */
+  async settle(waitMs = SETTLE_WAIT_MS): Promise<void> {
     if (this.disabled) return;
+    let timer: unknown = null;
+    const giveUp = new Promise<void>((r) => (timer = this.clock.setTimeout(r, waitMs)));
+    await Promise.race([this.flushNow(), giveUp]);
+    this.clock.clearTimeout(timer);
+  }
+
+  private async flushNow(): Promise<void> {
     this.cancelTimer();
     await this.inFlight;
     if (this.pending()) this.kick();
@@ -176,7 +188,7 @@ export class LiveSender {
   /** The session is over: one last send (bounded), then nothing more. */
   async close(): Promise<void> {
     if (this.closed) return;
-    await Promise.race([this.settle(), new Promise((r) => this.clock.setTimeout(() => r(undefined), CLOSE_WAIT_MS))]);
+    await this.settle(CLOSE_WAIT_MS);
     this.closed = true;
     this.cancelTimer();
   }
