@@ -161,18 +161,48 @@ test("a wait of more than 30 minutes: one item that names why, once per wait; it
   const { chat: b } = h.ready("Line B");
   const busy = { retryMs: 0, folderBusy: async () => "your Claude Code chat \"made up\" is active there" };
   assert.equal(await claimLanding(h.store, busy, null), null);
-  const items = () => h.store.inbox("open").filter((i) => i.group === `landwait:${b.id}`);
+  const items = () => h.store.inbox("open", 200, false, true).filter((i) => i.group === `landwait:${b.id}`);
   assert.equal(items().length, 0, "not yet");
   h.store.db.prepare("UPDATE chat_landing SET waiting_since = ? WHERE chat_id = ?").run(new Date(Date.now() - 31 * 60_000).toISOString(), b.id);
   await claimLanding(h.store, busy, null);
   await claimLanding(h.store, busy, null);
   assert.equal(items().length, 1, "told once");
+  assert.equal(items()[0].kind, "information", "nothing to answer: it is information, never a question");
+  assert.equal(h.store.waitingCount(), 0, "and it never counts as waiting for him");
+  assert.equal(h.store.openCount(b.projectId), 0);
   assert.match(items()[0].title, /Line B has waited more than 30 minutes to land/);
   assert.match(items()[0].detail ?? "", /made up/);
   const job = await claimLanding(h.store, { retryMs: 0, folderBusy: async () => null }, null);
   reportLanding(h.store, b.id, { outcome: "begin", claim: job!.claim, before: "a".repeat(40), merge: "b".repeat(40), touched: ["B.md"], branch: "main" });
   reportLanding(h.store, b.id, { outcome: "landed", claim: job!.claim, mergeCommit: "b".repeat(40), before: "a".repeat(40), touched: ["B.md"], branch: "main" });
   assert.equal(items().length, 0, "landed: the item goes");
+});
+
+test("an information item that can't be stored never breaks landing: the claim goes on and the chat lands", async () => {
+  const h = hub("infofail");
+  const { chat: b } = h.ready("Line B");
+  const busy = { retryMs: 0, folderBusy: async () => "your Claude Code chat \"made up\" is active there" };
+  assert.equal(await claimLanding(h.store, busy, null), null);
+  h.store.db.prepare("UPDATE chat_landing SET waiting_since = ? WHERE chat_id = ?").run(new Date(Date.now() - 31 * 60_000).toISOString(), b.id);
+  const real = h.store.addInbox.bind(h.store);
+  h.store.addInbox = (x: Parameters<Store["addInbox"]>[0]) => {
+    if (x.kind === "information") throw new Error("the inbox is full of made-up trouble");
+    return real(x);
+  };
+  const log = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(await claimLanding(h.store, busy, null), null, "the wait tells nobody, and nothing throws");
+    const told = () => (h.store.db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE grp = ?").get(`landwait:${b.id}`) as { n: number }).n;
+    assert.equal(told(), 0);
+    h.store.addInbox = real; // the inbox works again: the wait was not marked told, so the next pass tells him
+    assert.equal(await claimLanding(h.store, busy, null), null);
+    assert.equal(told(), 1, "a failed insert is retried, not marked told");
+    const job = await claimLanding(h.store, { retryMs: 0, folderBusy: async () => null }, null);
+    assert.ok(job, "and the chat is still handed out to land");
+  } finally {
+    console.error = log;
+  }
 });
 
 test("files outside its owns: his OK lands exactly that commit; a new commit is asked again; his own chats are never held for it", async () => {

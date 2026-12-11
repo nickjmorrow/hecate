@@ -163,6 +163,7 @@ export function pushRoutes(route: RouteFn, store: Store, config: Config, opts: P
   store.onInbox(async (item) => {
     const p: PushConfig = { ...PUSH_DEFAULTS, ...(config.push ?? {}) };
     if (p.enabled !== true || !p.keyId || !p.teamId || !p.topic) return;
+    if (item.kind === "information") return; // nothing to answer and never in the badge: no alert either
     const devices = store.db.prepare("SELECT app_hash, device_token, env FROM push_devices").all() as { app_hash: string; device_token: string; env: "sandbox" | "production" }[];
     if (devices.length === 0 || isResting(store, item.projectId)) return; // as the app's own notifications skip them
     const auth = provider(p);

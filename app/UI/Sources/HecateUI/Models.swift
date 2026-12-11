@@ -267,9 +267,10 @@ public struct Option: Codable, Equatable, Hashable, Sendable {
 }
 
 public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
+    /// `information` is something he should know, with nothing to answer: it is dismissed with one tap and is never counted.
     /// `other` is any kind this build doesn't know (the hub's agent-setup row, say): it decodes, and is left out of lists.
     public enum Kind: String, Codable, Sendable {
-        case question, approval, other
+        case question, approval, information, other
 
         public init(from decoder: Decoder) throws {
             self = try Kind(rawValue: decoder.singleValueContainer().decode(String.self)) ?? .other
@@ -278,6 +279,13 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
 
     /// The items this build can show.
     public static func shown(_ items: [InboxItem]) -> [InboxItem] { items.filter { $0.kind != .other } }
+
+    /// The items from the hub split into what needs an answer (questions and approvals: every count and badge reads these)
+    /// and the information to read (never counted). A kind this build doesn't know is in neither.
+    public static func split(_ items: [InboxItem]) -> (asking: [InboxItem], notices: [InboxItem]) {
+        let shown = shown(items)
+        return (shown.filter { $0.kind != .information }, shown.filter { $0.kind == .information })
+    }
     public enum Status: String, Codable, Sendable { case open, answered, cancelled }
 
     public var id: String
@@ -304,12 +312,14 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     /// The hub's word that no answer is the usual one (a ship, a secret, a path outside the project, a delete...). An older hub
     /// sends none: see `isRisky`.
     public var risky: Bool?
+    /// The task that asked (nil from an older hub): which worker of the project the question belongs to.
+    public var taskId: String?
 
     /// What the item's heading calls where it came from when no project of his is named.
     public var fallbackName: String { chatId != nil ? "Chats" : projectId }
 
     private enum Keys: String, CodingKey {
-        case id, projectId, chatId, kind, title, detail, command, options, defaultLabel, status, answer, usedDefault, createdAt, answeredAt, image, snoozedUntil, risky
+        case id, projectId, chatId, kind, title, detail, command, options, defaultLabel, status, answer, usedDefault, createdAt, answeredAt, image, snoozedUntil, risky, taskId
     }
 
     /// projectId is optional on the wire (a one-off chat's item has none; an older hub always sent one).
@@ -332,6 +342,7 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
         image = try c.decodeIfPresent(String.self, forKey: .image)
         snoozedUntil = try c.decodeIfPresent(Date.self, forKey: .snoozedUntil)
         risky = try c.decodeIfPresent(Bool.self, forKey: .risky)
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -353,6 +364,7 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(image, forKey: .image)
         try c.encodeIfPresent(snoozedUntil, forKey: .snoozedUntil)
         try c.encodeIfPresent(risky, forKey: .risky)
+        try c.encodeIfPresent(taskId, forKey: .taskId)
     }
 }
 

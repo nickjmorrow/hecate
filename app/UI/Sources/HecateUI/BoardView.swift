@@ -128,6 +128,32 @@ struct ProjectCardA: View {
 
     private var retry: String? { project.state.canRetry ? project.taskId : nil }
 
+    /// Its other chats that are not over: the workers beside Main.
+    private var workers: [ChatAgent] { project.agents ?? [] }
+
+    /// Each worker under the project: its mark, title and state (working, waiting, ready, landing, catching up, needs you),
+    /// and below it the hub's note ("Waiting for B · both change a.ts", "Merging with A: both changed a.ts").
+    private var workersList: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(workers) { w in
+                let state = w.workerState
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 7) {
+                        DotA(color: WorkerLook.color(w), live: w.state == .working && !w.queued).frame(width: 6, height: 6)
+                        Text(w.title).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.row).lineLimit(1)
+                        Spacer(minLength: 6)
+                        Text(state.word).font(LookA.text(11, .medium)).foregroundStyle(WorkerLook.wordColor(state)).lineLimit(1)
+                    }
+                    if let note = w.workerNote(asking: w.question(in: store.inbox)) {
+                        Text(note).font(LookA.text(11)).foregroundStyle(LookA.time).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 13)
+                    }
+                }
+            }
+        }
+        .padding(.top, 2)
+    }
+
     /// "Working", "Waiting on you"...: the state word, which the pill or the dot carries on screen.
     private var stateWord: String { project.state.label.lowercased() }
 
@@ -142,6 +168,7 @@ struct ProjectCardA: View {
         var parts = [project.name, stateWord]
         if let line { parts.append("\(line.label.replacingOccurrences(of: ":", with: "")) \(line.text)") }
         if project.needsYou { parts.append(project.openItems == 1 ? "1 item for you" : "\(project.openItems) items for you") }
+        for w in workers { parts.append("\(w.title) \(w.workerState.word)\(w.workerNote(asking: w.question(in: store.inbox)).map { ", \($0)" } ?? "")") }
         parts.append("Cost \(Money.usd(project.costUsd))")
         return parts.joined(separator: ", ")
     }
@@ -150,6 +177,7 @@ struct ProjectCardA: View {
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             top
             if let line { bodyLine(line, extra: compact ? (project.needsYou ? attention : nil) : nil) }
+            if !workers.isEmpty { workersList }
             if compact {
                 if let task = retry { retryButton(task).padding(.top, 4) }
             } else {

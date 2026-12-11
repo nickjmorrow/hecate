@@ -86,7 +86,8 @@ public struct HubClient: Sendable {
     /// `limit` asks the hub for no more than that many (the newest, for answered); nil gives its whole default list.
     public func inbox(status: String = "open", limit: Int? = nil) async throws -> [InboxItem] {
         var r = request("GET", "/v1/inbox")
-        var items = [URLQueryItem(name: "status", value: status)]
+        // `information=1`: this build knows that kind (the hub sends it to no one else).
+        var items = [URLQueryItem(name: "status", value: status), URLQueryItem(name: "information", value: "1")]
         if let limit { items.append(URLQueryItem(name: "limit", value: String(limit))) }
         r.url = r.url?.appending(queryItems: items)
         return try await InboxItem.shown(send(r, as: [InboxItem].self))
@@ -170,6 +171,10 @@ public struct HubClient: Sendable {
     /// "Snooze 1h": the question leaves the list for an hour (questions only).
     public func snooze(_ id: String, minutes: Int = 60) async throws -> InboxItem {
         try await send(request("POST", "/v1/inbox/\(id)/snooze", body: ["minutes": minutes]), as: InboxItem.self)
+    }
+    /// "Got it": an information item goes (the hub refuses anything else).
+    public func dismiss(_ id: String) async throws -> InboxItem {
+        try await send(request("POST", "/v1/inbox/\(id)/dismiss", body: [:]), as: InboxItem.self)
     }
     /// Questions only: the hub never grants an approval by default.
     public func useAllDefaults(project: String? = nil) async throws {

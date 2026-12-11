@@ -167,6 +167,17 @@ symlinks and test files (the check runs them as him).
 Each stage of a task is recorded in the `phases` table (`wake`, `claimed`, `worker_start`, `worker_end`, `check_start`,
 `check_end`, `verifier_start`, `verifier_end`, `posted`); read them with `GET /v1/tasks/:id/timing`.
 
+## Several workers on the screens, and information in the inbox
+
+- The board's `agents` carry each worker's `owns` and `landNote` ("Waiting for B · both change a.ts", "Merging with A: both
+  changed a.ts"). A project row shows one quiet count ("3 working · 1 waiting"); its workers show under it only when one
+  waits (or he opens them), each with its state: working, waiting, ready, landing, catching up, needs you.
+- The inbox has a fourth kind, `information`: nothing to answer, never in the badge, a project's open items or what the
+  orchestrators see waiting for him. Only an app that asks (`GET /v1/inbox?information=1`) is sent it, with no options;
+  `POST /v1/inbox/:id/dismiss` closes it (answered "Dismissed"); no phone alert. Used for: a landing that waited over 30
+  minutes, a failing folder-busy check, a landing held in a shared folder, and the hub's own count of failed claims
+  (`src/hub/claimwatch.ts`: 5 failures in a row on `/v1/tasks|landings|ships/claim` post one item; a claim that works closes it).
+
 ## Can and can't, when first built
 
 - Can: start, message, stop and retry project agents; read their state and results; ask you questions; report.

@@ -98,7 +98,11 @@ export interface Option {
   image?: string;
 }
 
-export type InboxKind = "question" | "approval" | "harness";
+/**
+ * "information": something he should know, with nothing to answer: it is never counted (not in the badge, not in a
+ * project's open items, not in what the orchestrators see waiting for him) and he dismisses it with one tap.
+ */
+export type InboxKind = "question" | "approval" | "harness" | "information";
 
 export interface InboxItem {
   id: string;
@@ -190,7 +194,7 @@ export interface ProjectChat {
   startedBy: "owner" | "orchestrator";
   createdAt: string;
   lastActiveAt: string;
-  /** Path globs it owns, compared with other chats' before it starts. */
+  /** Files and folders ("src/") it owns, compared with other chats' before it starts. */
   owns: string[];
   /** The branch of his folder its clone was taken from: it lands only there. */
   baseBranch: string | null;
@@ -383,6 +387,10 @@ export interface ChatAgent {
   task: { id: string; brief: string } | null;
   lastActiveAt: string;
   context: ChatContext | null;
+  /** The files and folders it owns (several workers: what each may change). */
+  owns: string[];
+  /** Why it waits or what it is doing about its landing ("Waiting for B · both change a.ts", "Merging with A: both changed a.ts"), else null. */
+  landNote: string | null;
 }
 
 /**

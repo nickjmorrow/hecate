@@ -253,7 +253,7 @@
                         .onChange(of: marked, initial: true) { if InboxCursor.shared.current != marked { InboxCursor.shared.current = marked } }
                 }
                     .overlay {
-                        if store.inbox.isEmpty, store.answered.isEmpty, store.unseenUpdates.isEmpty, store.board?.problems?.isEmpty ?? true,
+                        if store.inbox.isEmpty, store.notices.isEmpty, store.answered.isEmpty, store.unseenUpdates.isEmpty, store.board?.problems?.isEmpty ?? true,
                            store.board != nil {
                             EmptyStateA("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
                         }

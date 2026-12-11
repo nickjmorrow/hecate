@@ -7,7 +7,10 @@ import Observation
 public final class HubStore {
     public private(set) var client: HubClient?
     public private(set) var board: Board?
+    /// What waits for an answer: questions and approvals. Every count and badge reads this, so information is never in one.
     public private(set) var inbox: [InboxItem] = []
+    /// Information for him to read (nothing to answer, dismissed with one tap); never counted.
+    public private(set) var notices: [InboxItem] = []
     public private(set) var answered: [InboxItem] = []
     /// His conversation with the orchestrator.
     public private(set) var chat: [ChatMessage] = []
@@ -87,10 +90,13 @@ public final class HubStore {
 
     /// For previews and tests.
     public init(board: Board?, inbox: [InboxItem], answered: [InboxItem] = [], schedules: [Schedule] = [], chat: [ChatMessage] = [],
-                graph: Graph? = nil, updates: [UpdateNote] = [], live: Bool = false, pictures: [String: Data] = [:], statusUndo: StatusUndo? = nil) {
+                graph: Graph? = nil, updates: [UpdateNote] = [], live: Bool = false, pictures: [String: Data] = [:], statusUndo: StatusUndo? = nil,
+                notices: [InboxItem] = []) {
         self.statusUndo = statusUndo
         self.board = board
-        self.inbox = inbox
+        // Information handed in with the rest still keeps out of the counts.
+        self.inbox = inbox.filter { $0.kind != .information }
+        self.notices = inbox.filter { $0.kind == .information } + notices
         self.answered = answered
         self.schedules = schedules
         self.chat = chat
@@ -211,13 +217,15 @@ public final class HubStore {
             async let open = client.inbox(status: "open")
             async let done = client.inbox(status: "answered", limit: 20)
             async let talk = client.chat()
-            let (board, inbox, answered, chat) = try await (b, open, done, talk)
+            let (board, everything, answered, chat) = try await (b, open, done, talk)
+            let (inbox, notices) = InboxItem.split(everything)
             if chat != self.chat { self.chat = chat }
             for project in projectChatWatchers.keys { await loadProjectChat(project) }
             // `at` and `runner.lastSeen` change on every read and are drawn nowhere: ignoring them, an unchanged
             // board is not assigned, so views reading it are not redrawn for nothing.
             adopt(board, force: force)
             if inbox != self.inbox { self.inbox = inbox }
+            if notices != self.notices { self.notices = notices }
             let recent = Array(answered.prefix(20))
             if recent != self.answered { self.answered = recent }
             lastError = nil
@@ -398,6 +406,12 @@ public final class HubStore {
     /// Stop on the orchestrator's box: ends its current turn, which then says "Stopped.".
     public func stopOrchestrator() async {
         await send("stop-orchestrator") { try await $0.stopOrchestrator() }
+    }
+
+    /// One tap on an information item: it goes.
+    public func dismiss(_ item: InboxItem) async {
+        notices.removeAll { $0.id == item.id } // at once; the refresh after the call is the hub's word
+        await send(item.id) { try await $0.dismiss(item.id) }
     }
 
     public func snooze(_ item: InboxItem) async {

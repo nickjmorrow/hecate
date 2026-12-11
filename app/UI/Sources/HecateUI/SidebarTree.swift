@@ -19,6 +19,9 @@
             case .done: LookA.done
             }
         }
+
+        /// A worker held behind another reads amber like one waiting on him; the rest by their state.
+        static func color(_ agent: ChatAgent) -> ThemeExtra { WorkerLook.color(agent) }
     }
 
     /// "62%" in the row's meta: the exact share of the context window used, or nothing when it isn't known.
@@ -63,6 +66,10 @@
         let targets: [String]
         let open: () -> Void
         let select: (_ range: Bool) -> Void
+        /// Its other chats in one quiet line ("3 working · 1 waiting"), with a disclosure for them; nil when it has none.
+        var workers: WorkerSummary?
+        var expanded = false
+        var toggle: () -> Void = {}
         @State private var hovering = false
         @State private var choosingIcon = false
 
@@ -74,6 +81,18 @@
                 Text(project.name).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(picked || hovering || selected ? LookA.ink : LookA.row)
                 Spacer(minLength: 6)
+                if let text = workers?.text {
+                    Text(text).font(LookA.text(10)).foregroundStyle(LookA.time).lineLimit(1).fixedSize()
+                        .accessibilityHidden(true)
+                    Button(action: toggle) {
+                        Image(systemName: "chevron.right").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .frame(width: 16, height: 16).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help(expanded ? "Hide its other chats" : "Show its other chats")
+                    .accessibilityHidden(true)
+                }
                 ContextPercentA(context: project.context)
                 if status.resting {
                     Text(status == .inactive ? (project.status.map { Self.quiet($0.at) } ?? "inactive") : status.label.lowercased())
@@ -102,10 +121,11 @@
             }
             .popover(isPresented: $choosingIcon, arrowEdge: .trailing) { IconPickerA(project: project) { choosingIcon = false }.environment(store) }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)")
+            .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)\(workers?.text.map { ", \($0)" } ?? "")")
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(picked || selected ? .isSelected : [])
             .accessibilityAction { open() }
+            .accessibilityAction(named: expanded ? "Hide workers" : "Show workers") { if workers != nil { toggle() } }
             .accessibilityAction(named: selected ? "Deselect" : "Select") { select(false) }
             .accessibilityAction(named: "Set icon") { choosingIcon = true }
             .accessibilityAction(named: "Use default icon") { useDefaultIcon() }
@@ -142,15 +162,31 @@
         let open: () -> Void
         @State private var hovering = false
 
+        @Environment(HubStore.self) private var store
+        private var worker: WorkerState { agent.workerState }
+        /// The question its project has open, which a worker waiting on him names.
+        private var asking: String? { agent.question(in: store.inbox) }
+
         var body: some View {
-            HStack(spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
                 // The mark comes before the name, as in the design.
-                DotA(color: TreeLook.color(agent.state), live: agent.state == .working && !agent.queued)
-                    .frame(width: 6, height: 6)
-                Text(agent.title).font(LookA.text(11, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(picked || hovering ? LookA.ink : LookA.secondary)
-                Spacer(minLength: 6)
-                ContextPercentA(context: agent.context)
+                DotA(color: TreeLook.color(agent), live: agent.state == .working && !agent.queued)
+                    .frame(width: 6, height: 6).padding(.top, 4)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        // The title has the room it needs; the state word goes on the line below with the reason.
+                        Text(agent.title).font(LookA.text(11, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
+                            .foregroundStyle(picked || hovering ? LookA.ink : LookA.secondary).layoutPriority(1)
+                        // No context percentage on a worker's row: that number is gone here (progress will replace it).
+                        Spacer(minLength: 6)
+                    }
+                    // Working is the usual and says nothing; every other state is named, then why, in the hub's words:
+                    // "Waiting for B · both change a.ts", "Merging with A: both changed a.ts".
+                    let note = agent.workerNote(asking: asking)
+                    if worker != .working || note != nil {
+                        stateLine(note)
+                    }
+                }
             }
             .padding(.leading, TreeLook.agentIndent).padding(.trailing, 7).padding(.vertical, 4)
             .modifier(TreeRowBackground(picked: picked, selected: false, hovering: hovering))
@@ -160,10 +196,18 @@
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(agent.title), \(agent.state.word)")
+            .accessibilityLabel("\(agent.title), \(worker.word)\(agent.workerNote(asking: asking).map { ". \($0)" } ?? "")")
             .accessibilityAddTraits(.isButton)
             .accessibilityAddTraits(picked ? .isSelected : [])
             .accessibilityAction(.default, open)
+        }
+
+        /// The state word (not for working, the usual) then the reason, on the line under the title.
+        private func stateLine(_ note: String?) -> some View {
+            let tint: ThemeExtra = worker == .needsYou ? LookA.waiting : LookA.time
+            let word = Text(worker != .working ? worker.word : "").foregroundStyle(tint)
+            let rest = Text((worker != .working && note != nil ? " · " : "") + (note ?? "")).foregroundStyle(LookA.time)
+            return Text("\(word)\(rest)").font(LookA.text(10)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
         }
 
         /// The vertical line at the project's icon, down to the row's middle for the last agent, and the elbow into the row.

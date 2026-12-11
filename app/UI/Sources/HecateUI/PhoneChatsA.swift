@@ -145,6 +145,8 @@ extension HubStore {
     enum PhoneChatRoute: Hashable {
         case orchestrator
         case project(String)
+        /// One of a project's other chats (a worker), from its row under the project.
+        case chat(String)
     }
 
     // MARK: Chats list
@@ -156,6 +158,8 @@ extension HubStore {
         @Binding var path: [PhoneChatRoute]
         @Environment(\.tabIsVisible) private var tabIsVisible
         @State private var archivedOpen = false
+        /// Projects whose workers he opened (or folded) against the default.
+        @State private var chosen: [String: Bool] = [:]
 
         var body: some View {
             let busy = store.chat.awaitsReply || store.openTaskCount > 0
@@ -204,6 +208,7 @@ extension HubStore {
                     switch route {
                     case .orchestrator: PhoneOrchestratorChat()
                     case let .project(id): PhoneProjectChat(projectID: id)
+                    case let .chat(id): PhoneAgentChat(chatID: id)
                     }
                 }
             }
@@ -235,10 +240,17 @@ extension HubStore {
 
         private func projectRow(_ p: ProjectRow, dimmed: Bool) -> some View {
             let asking = store.inbox.first { $0.projectId == p.id }
-            return row(.project(p.id), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking,
-                       name: p.name, time: PhoneChatLine.time(p).map { PhoneChatLine.short($0) },
-                       preview: PhoneChatLine.preview(p, asking: asking), pinned: false, project: p)
-                .opacity(dimmed ? 0.6 : 1)
+            let agents = p.agents ?? []
+            return VStack(alignment: .leading, spacing: 4) {
+                row(.project(p.id), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking,
+                    name: p.name, time: PhoneChatLine.time(p).map { PhoneChatLine.short($0) },
+                    preview: PhoneChatLine.preview(p, asking: asking), pinned: false, project: p)
+                // Its other chats: one quiet count with a disclosure, open when one waits.
+                if !agents.isEmpty {
+                    PhoneWorkers(agents: agents, chosen: chosen[p.id]) { chosen[p.id] = $0 }
+                }
+            }
+            .opacity(dimmed ? 0.6 : 1)
         }
 
         private func row(_ route: PhoneChatRoute, dot: ThemeExtra, live: Bool, name: String, time: String?, preview: String, pinned: Bool, project: ProjectRow? = nil) -> some View {
@@ -602,7 +614,7 @@ extension HubStore {
 
     /// A transcript that opens at its end, follows new lines, lets a drag down hide the keyboard, and keeps the box
     /// (which rides above the keyboard) under it.
-    private struct PhoneChatScroll<Content: View, Composer: View>: View {
+    struct PhoneChatScroll<Content: View, Composer: View>: View {
         let trailingKey: String
         let empty: Bool
         let emptyTitle: String
@@ -636,7 +648,7 @@ extension HubStore {
 
     /// The message box as the drawing has it: an attach button, the field, and a send button (stop beside it while a task
     /// runs). Attach shows when the screen gives it `attachments`: the project chat and the orchestrator's both do.
-    private struct PhoneComposer: View {
+    struct PhoneComposer: View {
         @Binding var draft: String
         let placeholder: String
         let fieldName: String

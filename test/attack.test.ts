@@ -557,7 +557,10 @@ describe("class 8, several workers: a landing fails closed and never loops in si
     for (let i = 0; i < 3; i++) assert.equal(await landingModule.claimLanding(store, broken, null), null, `try ${i + 1}: nothing handed out`);
     assert.deepEqual([row(b.id).state, row(b.id).land_claim], ["ready", null]);
     assert.match(row(b.id).land_note ?? "", /couldn't tell/);
-    assert.ok(store.inbox("open").some((i) => i.group === `landbusy:${b.id}`), "after three failures he is told");
+    const told = store.inbox("open", 200, false, true).filter((i) => i.group === `landbusy:${b.id}`);
+    assert.equal(told.length, 1, "after three failures he is told");
+    assert.equal(told[0].kind, "information", "as information, not a question: there is nothing to answer");
+    assert.equal(store.waitingCount(), 0);
     // An answer that isn't an explicit "not busy" is no pass either.
     const odd = { retryMs: 0, folderBusy: async () => undefined as unknown as string | null };
     assert.equal(await landingModule.claimLanding(store, odd, null), null, "undefined is not null");
@@ -756,6 +759,21 @@ describe("class 3, several workers, round 4: a path is never trimmed or loosened
       assert.equal(ownsCover(p, ["src/a.ts"]), false, `touched ${JSON.stringify(p)} isn't src/a.ts`);
       assert.equal(ownsCover("src/a.ts", [p]), false, `owned ${JSON.stringify(p)} covers nothing`);
     }
+  });
+
+  test("a look-alike of a slash (division slash, fullwidth solidus, fraction slash and the rest) refuses an owned path and is covered by nothing", async () => {
+    const { normaliseOwn, ownsCover, ownsMeet } = await ownsModule();
+    const lookAlikes = ["∕", "／", "⁄", "⧸", "╱", "╲", "∖", "⧵", "⧹", "＼", "﹨", "⟋", "⟍", "᜵"];
+    for (const s of lookAlikes) {
+      for (const p of [`src${s}a.ts`, `src${s}`, `${s}etc${s}passwd`]) {
+        assert.throws(() => normaliseOwn(p), /look-alike/, `owned ${JSON.stringify(p)}`);
+        assert.equal(ownsCover(p, ["src/"]), false, `touched ${JSON.stringify(p)} is in no folder`);
+        assert.equal(ownsCover("src/a.ts", [p]), false, `owned ${JSON.stringify(p)} covers nothing`);
+        assert.equal(ownsMeet(p, "docs/b.ts"), true, `${JSON.stringify(p)} can't be read: it meets everything`);
+      }
+    }
+    // Ordinary names that merely contain other CJK or symbols are still fine.
+    assert.equal(normaliseOwn("docs/日本語.md"), "docs/日本語.md");
   });
 
   test("the hub refuses such an owned path in a brief", async () => {

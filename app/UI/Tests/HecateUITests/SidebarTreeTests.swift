@@ -206,9 +206,10 @@
             #expect(c.pick == .chat("a-glaze"))
             tap(s, 130, 238)
             #expect(c.pick == .chat("a-notes"))
-            tap(s, 130, 419)
+            // (A waiting agent now has its reason, two lines, under its title: the rows below sit lower.)
+            tap(s, 130, 443)
             #expect(c.pick == .chat("c-battery"))
-            tap(s, 130, 446)
+            tap(s, 130, 470)
             #expect(c.pick == .chat("c-talk"))
         }
 
