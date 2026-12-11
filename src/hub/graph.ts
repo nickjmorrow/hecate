@@ -173,8 +173,8 @@ export function graphView(store: Store): Graph {
   const requests = (
     db
       .prepare(
-        `SELECT id, at, text FROM chat c WHERE sender = 'owner' AND (
-           rowid IN (SELECT rowid FROM chat WHERE sender = 'owner' ORDER BY rowid DESC LIMIT ${GRAPH_LIMIT})
+        `SELECT id, at, text FROM chat c WHERE sender IN ('owner','suggestion') AND (
+           rowid IN (SELECT rowid FROM chat WHERE sender IN ('owner','suggestion') ORDER BY rowid DESC LIMIT ${GRAPH_LIMIT})
            OR EXISTS (SELECT 1 FROM tasks t WHERE t.request_id = c.id
              AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))))
          ORDER BY rowid DESC`,

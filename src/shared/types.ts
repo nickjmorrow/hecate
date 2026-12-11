@@ -329,6 +329,11 @@ export interface Verdict {
   reasons: string[];
   /** What it looked at. */
   checked: string[];
+  /**
+   * On a pass, at most three next steps the brief left out that it saw (short phrases). The hub keeps those that pass
+   * checkStepName as Next cards (src/hub/nownext.ts): an agent's words, shown and handed on as data.
+   */
+  followUps?: string[];
 }
 
 /** What one round of a task produced, put together by the runner from what it can check, not from the agent's say-so. */

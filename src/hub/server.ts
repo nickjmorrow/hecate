@@ -10,7 +10,7 @@ import { Store, HttpError, folderKey } from "./db.ts";
 import { board, monthStart, runnerOnline } from "./board.ts";
 import { authFor, expand, realThrough, type Auth, type Config, type Role } from "./config.ts";
 import { workspace } from "./workspace.ts";
-import { ANY_PROJECT, detectCheck, idFor, orchestratorRoutes, postQuickResult, runningTurns, storeStoppedReply } from "./orchestrator.ts";
+import { ANY_PROJECT, BACKLOG_LIMIT, detectCheck, idFor, orchestratorRoutes, postQuickResult, runningTurns, storeStoppedReply } from "./orchestrator.ts";
 import { LiveHub, type LiveOptions } from "./live.ts";
 import { replyText, wireJson } from "../shared/live.ts";
 import { busyReason, chatInfo, claudeDir, listChats, newestChat, outsideLinesSince, readChat, resumeCommand, transcriptFile } from "./chats.ts";
@@ -21,6 +21,7 @@ import { autoReload, recordUpdate, setAutoReload } from "./updates.ts";
 import { resultRoutes } from "./results.ts";
 import { problemRoutes } from "./problems.ts";
 import { planRoutes } from "./plans.ts";
+import { nextRoutes, recordFollowUps } from "./nownext.ts";
 import { pushRoutes, type PushOptions } from "./push.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import { Reply, abandonRunning, autoShip, seedOwnRecipe, shipRoutes, trackAutoShip } from "./ship.ts";
@@ -869,6 +870,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       }
     }
     const event = store.addEvent({ projectId: b.projectId, taskId: b.taskId, sessionId: b.sessionId, kind: b.kind as EventKind, data });
+    // Next steps the verifier named in a passing verdict: kept for Now and Next as untrusted text, checked (nownext.ts).
+    if (b.kind === "task_result") recordFollowUps(store, b.projectId, b.taskId, data);
     if (sid !== null && (b.kind === "assistant_text" || b.kind === "tool_use")) live.stored(sid);
     // A task that ended takes its live streams with it.
     if (ends) live.taskEnded(b.taskId);
@@ -1052,6 +1055,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   resultRoutes(route, store);
   problemRoutes(route, store);
   planRoutes(route, store);
+  nextRoutes(route, store, { backlogLimit: BACKLOG_LIMIT });
   orchestratorRoutes(route, store, config, { checkSpec, briefText, budgetFor, checkOptions, stopTask, live });
   shipRoutes(route, store);
   landingRoutes(route, store, config, {
