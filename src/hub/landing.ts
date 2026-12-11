@@ -13,7 +13,7 @@ import { HttpError, folderKey, type Store } from "./db.ts";
 import type { Config, Role } from "./config.ts";
 import { isOwnRepo } from "../runner/selfrepo.ts";
 import { isRisky } from "../shared/risky.ts";
-import { ownsCover } from "../shared/owns.ts";
+import { ownsCover, pathTextRefusal } from "../shared/owns.ts";
 import { LAND_LEASE_MS, landingHeldSql, recipe, sharedNote } from "./ship.ts";
 
 export { landingHeldSql };
@@ -399,10 +399,14 @@ function endWait(store: Store, chatId: string): void {
   store.db.prepare("UPDATE inbox SET status = 'cancelled' WHERE grp = ? AND status = 'open'").run(`landwait:${chatId}`);
 }
 
-/** Tasks running in his own folder in a project (Main's, or one of his Claude Code chats'), as SQL. */
+/**
+ * Tasks open in his own folder in a project (Main's, or one of his Claude Code chats'), as SQL: running, or parked for
+ * his answer (claimed_at is let go while it waits, but its edits are uncommitted in his folder, and once it goes on it
+ * would count a landing's files as its own). Queued and never started holds nothing: it has no edits yet.
+ */
 const folderTaskSql = (project: string) => {
   const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
-  return `EXISTS (SELECT 1 FROM tasks ft WHERE ft.project_id = ${project} AND ft.claimed_at IS NOT NULL
+  return `EXISTS (SELECT 1 FROM tasks ft WHERE ft.project_id = ${project} AND (ft.claimed_at IS NOT NULL OR ft.state IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM chats fk WHERE fk.id = ft.chat_id AND fk.in_place = 0)
     AND NOT EXISTS (SELECT 1 FROM events fe WHERE fe.task_id = ft.id AND fe.kind IN (${ends})))`;
 };
@@ -731,12 +735,12 @@ function validManifest(v: unknown): Record<string, string | null> | null {
   return out;
 }
 
-/** Running tasks (claimed, not ended) in his own folder in this project: Main's, or a turn of one of his Claude Code chats. */
+/** Open tasks in his own folder in this project (running, or parked for his answer: see folderTaskSql), not ended. */
 function folderTask(store: Store, projectId: string): boolean {
   const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
   return !!store.db
     .prepare(
-      `SELECT 1 FROM tasks t WHERE t.project_id = ? AND t.claimed_at IS NOT NULL
+      `SELECT 1 FROM tasks t WHERE t.project_id = ? AND (t.claimed_at IS NOT NULL OR t.state IS NOT NULL)
          AND NOT EXISTS (SELECT 1 FROM chats k WHERE k.id = t.chat_id AND k.in_place = 0)
          AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))`,
     )
@@ -1006,6 +1010,13 @@ function wholeList(v: unknown): { list: string[] } | { why: string } {
   if (v.some((f) => typeof f !== "string" || !f)) return { why: "the runner's list of the files it changes has an entry that isn't a path" };
   const long = (v as string[]).find((f) => f.length > MAX_PATH);
   if (long) return { why: `it changes a file whose path is longer than ${MAX_PATH} characters (${plain(long, 120)})` };
+  // A path is never loosened to fit ("src/a.ts " is not src/a.ts): one with a space at an end, a control, an invisible
+  // or an odd space can't be judged, so it holds the landing and he is asked.
+  for (const f of v as string[]) {
+    const odd = pathTextRefusal(f);
+    // Escaped for showing (plain), in quotes so a space at an end shows.
+    if (odd) return { why: `it changes a file whose path ${odd} ("${plain(f, 120)}")` };
+  }
   return { list: v as string[] };
 }
 
@@ -1109,9 +1120,10 @@ export function reportLanding(store: Store, chatId: string, b: any): { ok: true;
           setWaiting(store, { ...chat, state: "ready" }, "Ready to land · waiting for your folder (a task of Hecate's started in it as this landing began)", taskId);
           return { ok: true, wait: true } as any;
         }
-        // A chat the orchestrator started lands only what it was given (its owns): files outside them hold it for his OK
-        // of exactly this commit. Nothing begun.
-        if (chat.startedBy === "orchestrator") {
+        // A chat lands only what it was given (its owns): files outside them hold it for his OK of exactly this commit.
+        // Nothing begun. A chat the orchestrator started always has owns (none: everything is outside); his own chat
+        // only when he gave it some (one he made with no owns is his to steer, as Main is).
+        if (chat.startedBy === "orchestrator" || chat.owns.length) {
           const outside = touched.filter((f) => !withinOwns(f, chat.owns));
           if (outside.length && landOk(row).ownsOk !== String(row.ready_commit)) {
             store.db.prepare("UPDATE chats SET land_claim = NULL WHERE id = ?").run(chatId);

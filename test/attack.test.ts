@@ -754,7 +754,7 @@ describe("class 3, several workers, round 4: a path is never trimmed or loosened
   test("an owned path with a space at an end of it or of a part, a control, an invisible or an odd space is refused; such a touched path is covered by nothing", async () => {
     const { normaliseOwn, ownsCover } = await ownsModule();
     for (const p of ODD_PATHS) {
-      assert.throws(() => normaliseOwn(p), undefined, `owned ${JSON.stringify(p)}`);
+      assert.throws(() => normaliseOwn(p), Error, `owned ${JSON.stringify(p)}`);
       assert.equal(ownsCover(p, ["src/a.ts"]), false, `touched ${JSON.stringify(p)} isn't src/a.ts`);
       assert.equal(ownsCover("src/a.ts", [p]), false, `owned ${JSON.stringify(p)} covers nothing`);
     }

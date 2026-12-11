@@ -193,12 +193,16 @@ test("files outside its owns: his OK lands exactly that commit; a new commit is 
   h.store.db.prepare("UPDATE chats SET state = 'ready', land_claim = NULL, land_before = NULL, ready_commit = ? WHERE id = ?").run("f".repeat(40), b.id);
   job = await claimLanding(h.store, quiet, null);
   assert.equal((begin(b.id, job!.claim, ["src/x.ts", "package.json"]) as { held?: boolean }).held, true, "a new commit needs a new OK");
-  // His own chat (not the orchestrator's) lands as before.
+  // His own chat that he gave owns lands only those, the same way; one he gave none is his to steer and lands as before.
   h.store.db.prepare("UPDATE chats SET state = 'closed' WHERE id = ?").run(b.id);
   const { chat: c } = h.ready("His chat", { owns: ["src/"] });
   job = await claimLanding(h.store, quiet, null);
-  begin(c.id, job!.claim, ["README.md"]);
-  assert.ok(h.row(c.id).land_before);
+  assert.equal((begin(c.id, job!.claim, ["README.md"]) as { held?: boolean }).held, true);
+  h.store.db.prepare("UPDATE chats SET state = 'closed' WHERE id = ?").run(c.id);
+  const { chat: d } = h.ready("His other chat");
+  job = await claimLanding(h.store, quiet, null);
+  begin(d.id, job!.claim, ["README.md"]);
+  assert.ok(h.row(d.id).land_before);
 });
 
 test("owns are compared case-folded and spelled any way; a pattern not understood covers nothing", () => {

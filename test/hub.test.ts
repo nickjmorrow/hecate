@@ -681,7 +681,8 @@ test("workspace: every project folder with its Claude Code sessions, read-only",
 test("a fixed-form brief: checked, written out for the agent, kept on retry, and its budget is a cap", async () => {
   const h = await startHub({ perTaskCapUsd: 2, monthlyCapUsd: 25 });
   try {
-    await h.app("PUT", "/v1/projects/p", { name: "P", path: "/tmp/p" });
+    // A real folder: owned paths are checked on disk, and a project folder that isn't there refuses them.
+    await h.app("PUT", "/v1/projects/p", { name: "P", path: mkdtempSync(join(tmpdir(), "hecate-p-")) });
     const spec = { objective: "Fix the parser tests.", acceptance: "npm test", owns: ["src/parser/", "test/parser.test.ts"], outOfScope: ["the CLI"], budgetUsd: 0.5 };
     const bad = async (s: object, why: RegExp) => {
       const r = await h.app("POST", "/v1/projects/p/tasks", { spec: s });
@@ -736,7 +737,7 @@ test("the orchestrator's token: reads its board and starts tasks through its own
   symlinkSync(join(base, "outside"), join(root, "link"));
   const h = await startHub({ projectsDir: root, monthlyCapUsd: 10, orchestratorTurnCapUsd: 0.5 });
   try {
-    for (const id of ["a", "b", "c"]) await h.app("PUT", `/v1/projects/${id}`, { name: `Demo ${id}`, path: `/tmp/${id}` });
+    for (const id of ["a", "b", "c"]) await h.app("PUT", `/v1/projects/${id}`, { name: `Demo ${id}`, path: mkdtempSync(join(base, `${id}-`)) });
     const brief = (projectId: string, extra: object = {}) => ({ projectId, objective: "Add a footer.", acceptance: "npm test", owns: ["src/"], ...extra });
 
     // What it may not do.
@@ -817,7 +818,7 @@ test("the orchestrator's token: reads its board and starts tasks through its own
 test("the orchestrator is woken by his messages, by the end of a task it started and by his answer to its question, each once", async () => {
   const h = await startHub({ monthlyCapUsd: 10, orchestratorTurnCapUsd: 0.5 });
   try {
-    await h.app("PUT", "/v1/projects/a", { name: "Demo a", path: "/tmp/a" });
+    await h.app("PUT", "/v1/projects/a", { name: "Demo a", path: mkdtempSync(join(tmpdir(), "hecate-a-")) });
     const empty = (await h.runner("GET", "/v1/orchestrator/pending")).body;
     assert.deepEqual([empty.messages, empty.finished, empty.answers, empty.sdkSessionId], [[], [], [], null]);
 
@@ -842,7 +843,7 @@ test("the orchestrator is woken by his messages, by the end of a task it started
     assert.deepEqual([p.messages.length, p.finished.length, p.sdkSessionId], [0, 0, "sdk-1"]);
 
     // His own tasks don't wake it; its own do, once.
-    await h.app("PUT", "/v1/projects/b", { name: "Demo b", path: "/tmp/b" });
+    await h.app("PUT", "/v1/projects/b", { name: "Demo b", path: mkdtempSync(join(tmpdir(), "hecate-b-")) });
     const his = (await h.app("POST", "/v1/projects/b/tasks", { brief: "his" })).body;
     await h.runner("POST", "/v1/events", { projectId: "b", taskId: his.id, kind: "task_done", data: { summary: "his" } });
     await h.runner("POST", "/v1/events", { projectId: "a", taskId: t.taskId, kind: "task_done", data: { summary: "Added the footer.", commit: "abc1234" } });
@@ -921,7 +922,7 @@ test("graph stages: a task's place in the loop, rounds and how it ended, from it
 test("the graph: his requests with the tasks the orchestrator started for each, its own, and his", async () => {
   const h = await startHub({ monthlyCapUsd: 10, orchestratorTurnCapUsd: 0.5 });
   try {
-    for (const id of ["a", "b"]) await h.app("PUT", `/v1/projects/${id}`, { name: `Demo ${id}`, path: `/tmp/${id}` });
+    for (const id of ["a", "b"]) await h.app("PUT", `/v1/projects/${id}`, { name: `Demo ${id}`, path: mkdtempSync(join(tmpdir(), `hecate-${id}-`)) });
     assert.equal((await h.runner("GET", "/v1/graph")).status, 403);
     assert.equal((await h.orch("GET", "/v1/graph")).status, 403);
     const m = (await h.app("POST", "/v1/chat", { text: "Add footers to a and b." })).body;

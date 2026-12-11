@@ -342,6 +342,8 @@ test("end to end: the files are in the project when the worker starts, its first
 test("a message to the orchestrator carries files: checked like a task's, shown with the message, seen by the orchestrator, and passed on to the tasks it starts", async () => {
   const h = await startHub();
   try {
+    // Real folders: owned paths are checked on disk, and a project folder that isn't there refuses them.
+    for (const p of ["kiln", "atlas"]) mkdirSync(join(scratch, p), { recursive: true });
     await h.app("PUT", "/v1/projects/kiln", { name: "Kiln", path: join(scratch, "kiln") });
     await h.app("PUT", "/v1/projects/atlas", { name: "Atlas", path: join(scratch, "atlas") });
     const files = [{ name: "spec.md", type: "text/markdown", data: b64("# Spec\n") }, { name: "shot.png", type: "image/png", data: b64(PNG) }];

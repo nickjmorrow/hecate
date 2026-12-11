@@ -143,7 +143,9 @@ export function checkSpec(b: any): BriefSpec {
     if (!Array.isArray(v) || v.length > MAX_LIST || v.some((x) => typeof x !== "string" || !x.trim())) throw new HttpError(400, `spec.${name} must be a list of up to ${MAX_LIST} strings`);
     return v.map((x: string) => x.trim());
   };
-  const owns = cleanOwns(list(b.owns, "owns"), "spec.owns");
+  // Owned paths as written, never trimmed: " src/a.ts" is refused, not read as src/a.ts (src/shared/owns.ts).
+  if (b.owns !== undefined && (!Array.isArray(b.owns) || b.owns.length > MAX_LIST)) throw new HttpError(400, `spec.owns must be a list of up to ${MAX_LIST} strings`);
+  const owns = cleanOwns(b.owns ?? [], "spec.owns");
   if (!owns.length) throw new HttpError(400, "spec.owns must name what the agent may change");
   const budget = b.budgetUsd ?? null;
   if (budget !== null && (typeof budget !== "number" || !(budget > 0))) throw new HttpError(400, "spec.budgetUsd must be a positive number");
@@ -603,13 +605,26 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   route("POST", "/v1/tasks/:id/retry", ["app"], (_r, b, p) => {
     const task = store.task(p.id) ?? fail(404, "no such task");
     if (!store.taskEnded(task.id)) fail(409, "the task is still open");
-    // Per chat: the retry is a turn of the same chat while it is open (Main's, or a worker's clone), else of Main. Its
-    // owned paths are checked when it starts, from the state then (claimTask), like any task's.
-    const chatId = store.chatStillOpen(task.chatId);
-    const busy = chatId && !store.chat(chatId)!.inPlace ? store.chatOpenTask(chatId) : store.mainOpenTask(task.projectId);
-    if (busy) fail(409, "another task is open in that chat: stop it first");
-    // A retry keeps the task's model unless he picks another.
-    const again = store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: given(b.model) ?? task.model, chatId });
+    // Per chat: the retry is a turn of the same chat while it is open (Main's, or a worker's clone). A worker's whose
+    // chat has closed is a worker again, in a new clone with the same owns (as the orchestrator's retry), never a turn
+    // of Main in his folder; Main's is Main's. Its owned paths are checked again on disk now, and against other tasks'
+    // when it starts, from the state then (claimTask), like any task's.
+    const was = task.chatId ? store.chat(task.chatId) : null;
+    const worker = !!was && !was.inPlace;
+    const path = projectOr404(task.projectId).path;
+    const owns = task.spec?.owns ?? (worker ? was!.owns : []);
+    if (owns.length) checkOwnsOnDisk(path, owns);
+    const again = store.tx(() => {
+      let chatId = store.chatStillOpen(task.chatId);
+      const busy = chatId && worker ? store.chatOpenTask(chatId) : !chatId && worker ? null : store.mainOpenTask(task.projectId);
+      if (busy) fail(409, "another task is open in that chat: stop it first");
+      if (!chatId && worker) {
+        if (!lstatSync(join(path, ".git"), { throwIfNoEntry: false })?.isDirectory()) fail(409, "the project isn't a git repository with its own .git folder any more, so the worker can't have a new clone: start it again in Main");
+        chatId = store.addChat({ projectId: task.projectId, kind: "build", title: was!.title, inPlace: false, startedBy: was!.startedBy, owns }, config).id;
+      }
+      // A retry keeps the task's model unless he picks another.
+      return store.addTask({ projectId: task.projectId, goalId: task.goalId, brief: task.brief, spec: task.spec, model: given(b.model) ?? task.model, chatId });
+    });
     // A retry of the orchestrator's task stays its own (it is told when it ends) and stays with the same request.
     store.db.prepare("UPDATE tasks SET origin = (SELECT origin FROM tasks WHERE id = ?), request_id = (SELECT request_id FROM tasks WHERE id = ?) WHERE id = ?").run(task.id, task.id, again.id);
     copyAttachments(store, task.id, again.id);

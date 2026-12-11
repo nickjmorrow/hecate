@@ -10,6 +10,7 @@
 //     write a test that passes trivially, which is what the reviewer is for.
 import { execFileSync, spawn } from "node:child_process";
 import type { CommitIdentity } from "../shared/types.ts";
+import { ownsCover } from "../shared/owns.ts";
 import { createHash } from "node:crypto";
 import { existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -744,8 +745,10 @@ export async function changedFiles(s: { privatePaths: string[]; hubPort: number 
   return now.filter((f) => start.dirty.get(f) !== hashFile(join(path, f)));
 }
 
-/** Changed files no entry of `owns` covers: a folder ("src/") covers everything under it, anything else is a glob. */
+/**
+ * Changed files no entry of `owns` covers. The one matcher for owned paths (src/shared/owns.ts, as the landing reads
+ * them): his disk's case, nothing trimmed, a folder covers what is under it, `*`, `?` and `**` globs.
+ */
 export function outsideOwned(changed: string[], owns: string[]): string[] {
-  const covers = (o: string, f: string) => (o.endsWith("/") ? f.startsWith(o) : f === o || matchesGlob(f, o) || f.startsWith(o + "/"));
-  return changed.filter((f) => !owns.some((o) => covers(o, f)));
+  return changed.filter((f) => !ownsCover(f, owns));
 }
