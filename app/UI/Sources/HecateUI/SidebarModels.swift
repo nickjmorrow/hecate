@@ -108,6 +108,11 @@ public struct ChatAgent: Codable, Equatable, Identifiable, Sendable {
     public var task: Turn?
     public var lastActiveAt: Date
     public var context: ChatContext?
+    /// The files and folders ("src/") this worker owns (missing from an older hub).
+    public var owns: [String]?
+    /// Why it waits or what it is doing about its landing, in words: "Waiting for B · both change a.ts", "Merging with A: both
+    /// changed a.ts" (missing from an older hub, and nil when nothing holds it).
+    public var landNote: String?
 
     public var id: String { chatId }
 }

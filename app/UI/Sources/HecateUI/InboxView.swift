@@ -58,7 +58,7 @@ struct InboxScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(LookA.window)
         .overlay {
-            if store.inbox.isEmpty, store.answered.isEmpty, store.board?.problems?.isEmpty ?? true, store.board != nil {
+            if store.inbox.isEmpty, store.notices.isEmpty, store.answered.isEmpty, store.board?.problems?.isEmpty ?? true, store.board != nil {
                 EmptyStateA("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
             }
         }
@@ -124,6 +124,18 @@ struct InboxList: View {
                 }
             }
             .environment(lock)
+            if !store.notices.isEmpty {
+                // Information from the hub: nothing to answer, never counted; one tap and it goes.
+                HStack(spacing: 10) {
+                    Text("For your information").lookAText(12, compact ? .medium : .regular, line: LookA.line(12)).foregroundStyle(LookA.label)
+                        .accessibilityAddTraits(.isHeader)
+                    if !compact { Rectangle().fill(RGB(0x191B1A).color).frame(height: 1) }
+                }
+                .padding(.top, 4)
+                VStack(spacing: 8) {
+                    ForEach(store.notices) { NoticeRow(item: $0, now: now, compact: compact) }
+                }
+            }
             let problems = store.board?.problems ?? []
             if !problems.isEmpty {
                 // What agents reported (report_problem): for his information, with nothing to answer.
@@ -249,6 +261,45 @@ struct ProblemRow: View {
         .overlay(shape.strokeBorder(LookA.cardBorder))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Reported by an agent: \(problem.heading). \(problem.text)")
+    }
+}
+
+/// An information item: what the hub wants him to know, with nothing to answer. "Got it" (one tap) dismisses it.
+struct NoticeRow: View {
+    @Environment(HubStore.self) private var store
+    let item: InboxItem
+    var now: Date = .now
+    var compact = InboxCard.phone
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Label(store.project(item.projectId)?.name ?? "Hecate", systemImage: "info.circle").labelStyle(.titleAndIcon)
+                Spacer(minLength: 8)
+                Text(InboxAgo.text(item.createdAt, compact: compact, now: now))
+            }
+            .font(LookA.text(11.5)).frame(minHeight: 20).foregroundStyle(LookA.muted)
+            Text(item.title).lookAText(13, .medium, line: LookA.line(13)).foregroundStyle(LookA.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let detail = item.detail, !detail.isEmpty {
+                Text(detail.components(separatedBy: "\n\n").first ?? detail).lookAText(12.5, line: LookA.line(12.5)).foregroundStyle(LookA.secondary).lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack {
+                Spacer(minLength: 0)
+                Button("Got it") { Task { await store.dismiss(item) } }
+                    .buttonStyle(SchedButtonStyle(kind: .secondary))
+                    .disabled(store.sending.contains(item.id))
+                    .accessibilityHint("Dismisses this information. There is nothing to answer.")
+            }
+        }
+        .padding(.horizontal, 11).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RGB(0x0E100F).color, in: shape)
+        .overlay(shape.strokeBorder(LookA.cardBorder))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Information: \(item.title)")
     }
 }
 

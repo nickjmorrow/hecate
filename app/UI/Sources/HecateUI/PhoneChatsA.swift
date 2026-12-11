@@ -156,6 +156,8 @@ extension HubStore {
         @Binding var path: [PhoneChatRoute]
         @Environment(\.tabIsVisible) private var tabIsVisible
         @State private var archivedOpen = false
+        /// Projects whose workers he opened (or folded) against the default.
+        @State private var flipped: Set<String> = []
 
         var body: some View {
             let busy = store.chat.awaitsReply || store.openTaskCount > 0
@@ -235,10 +237,19 @@ extension HubStore {
 
         private func projectRow(_ p: ProjectRow, dimmed: Bool) -> some View {
             let asking = store.inbox.first { $0.projectId == p.id }
-            return row(.project(p.id), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking,
-                       name: p.name, time: PhoneChatLine.time(p).map { PhoneChatLine.short($0) },
-                       preview: PhoneChatLine.preview(p, asking: asking), pinned: false, project: p)
-                .opacity(dimmed ? 0.6 : 1)
+            let agents = p.agents ?? []
+            return VStack(alignment: .leading, spacing: 4) {
+                row(.project(p.id), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking,
+                    name: p.name, time: PhoneChatLine.time(p).map { PhoneChatLine.short($0) },
+                    preview: PhoneChatLine.preview(p, asking: asking), pinned: false, project: p)
+                // Its other chats: one quiet count with a disclosure, open when one waits.
+                if !agents.isEmpty {
+                    PhoneWorkers(agents: agents, flipped: flipped.contains(p.id)) {
+                        if !flipped.insert(p.id).inserted { flipped.remove(p.id) }
+                    }
+                }
+            }
+            .opacity(dimmed ? 0.6 : 1)
         }
 
         private func row(_ route: PhoneChatRoute, dot: ThemeExtra, live: Bool, name: String, time: String?, preview: String, pinned: Bool, project: ProjectRow? = nil) -> some View {

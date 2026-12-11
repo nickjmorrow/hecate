@@ -267,9 +267,10 @@ public struct Option: Codable, Equatable, Hashable, Sendable {
 }
 
 public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
+    /// `information` is something he should know, with nothing to answer: it is dismissed with one tap and is never counted.
     /// `other` is any kind this build doesn't know (the hub's agent-setup row, say): it decodes, and is left out of lists.
     public enum Kind: String, Codable, Sendable {
-        case question, approval, other
+        case question, approval, information, other
 
         public init(from decoder: Decoder) throws {
             self = try Kind(rawValue: decoder.singleValueContainer().decode(String.self)) ?? .other
@@ -278,6 +279,13 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
 
     /// The items this build can show.
     public static func shown(_ items: [InboxItem]) -> [InboxItem] { items.filter { $0.kind != .other } }
+
+    /// The items from the hub split into what needs an answer (questions and approvals: every count and badge reads these)
+    /// and the information to read (never counted). A kind this build doesn't know is in neither.
+    public static func split(_ items: [InboxItem]) -> (asking: [InboxItem], notices: [InboxItem]) {
+        let shown = shown(items)
+        return (shown.filter { $0.kind != .information }, shown.filter { $0.kind == .information })
+    }
     public enum Status: String, Codable, Sendable { case open, answered, cancelled }
 
     public var id: String
