@@ -177,8 +177,8 @@
                         // The title has the room it needs; the state word goes on the line below with the reason.
                         Text(agent.title).font(LookA.text(11, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
                             .foregroundStyle(picked || hovering ? LookA.ink : LookA.secondary).layoutPriority(1)
+                        // No context percentage on a worker's row: that number is gone here (progress will replace it).
                         Spacer(minLength: 6)
-                        ContextPercentA(context: agent.context)
                     }
                     // Working is the usual and says nothing; every other state is named, then why, in the hub's words:
                     // "Waiting for B · both change a.ts", "Merging with A: both changed a.ts".
@@ -207,7 +207,7 @@
             let tint: ThemeExtra = worker == .needsYou ? LookA.waiting : LookA.time
             let word = Text(worker != .working ? worker.word : "").foregroundStyle(tint)
             let rest = Text((worker != .working && note != nil ? " · " : "") + (note ?? "")).foregroundStyle(LookA.time)
-            return Text("\(word)\(rest)").font(LookA.text(10)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            return Text("\(word)\(rest)").font(LookA.text(10)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
         }
 
         /// The vertical line at the project's icon, down to the row's middle for the last agent, and the elbow into the row.
