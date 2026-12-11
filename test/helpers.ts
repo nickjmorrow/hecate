@@ -81,6 +81,51 @@ export async function until<T>(fn: () => Promise<T | undefined | null | false> |
   }
 }
 
+/** One frame read off the hub's event stream: `event:` (or "message" for a plain `data:` line) and its parsed data. */
+export interface StreamFrame {
+  event: string;
+  data: any;
+}
+
+/**
+ * Opens the hub's event stream as a client would (`query` is e.g. "?live=alpha") and collects every frame it sends.
+ * `close()` ends it.
+ */
+export async function listen(url: string, token: string | null, query = "") {
+  const ac = new AbortController();
+  const res = await fetch(`${url}/v1/stream${query}`, { headers: token ? { authorization: `Bearer ${token}` } : {}, signal: ac.signal });
+  const frames: StreamFrame[] = [];
+  let buf = "";
+  const reading = (async () => {
+    if (!res.body || res.status !== 200) return;
+    try {
+      for await (const chunk of res.body) {
+        buf += Buffer.from(chunk as Uint8Array).toString("utf8");
+        for (let i = buf.indexOf("\n\n"); i >= 0; i = buf.indexOf("\n\n")) {
+          const block = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const data = /^data: (.*)$/m.exec(block)?.[1];
+          if (data !== undefined) frames.push({ event: /^event: (.+)$/m.exec(block)?.[1] ?? "message", data: JSON.parse(data) });
+        }
+      }
+    } catch {
+      // closed
+    }
+  })();
+  return {
+    status: res.status,
+    frames,
+    live: () => frames.filter((f) => f.event === "live").map((f) => f.data),
+    close: async () => {
+      ac.abort();
+      await reading;
+    },
+  };
+}
+
+/** Waits a moment for anything still on its way (to show that nothing came). */
+export const settle = (ms = 150) => new Promise((r) => setTimeout(r, ms));
+
 /** A PNG header with a real IHDR (width x height) followed by filler: what the hub's picture checks read. */
 export const pngOf = (width = 1, height = 1, extra = 0) => {
   const ihdr = Buffer.alloc(25);

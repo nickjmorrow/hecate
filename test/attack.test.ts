@@ -12,7 +12,7 @@ import { isProtected, isRisky } from "../src/shared/risky.ts";
 import { riskyChanges } from "../src/runner/ship.ts";
 import { notPlainSource } from "../src/hub/quick.ts";
 import * as quietModule from "../src/runner/quiet.ts";
-import { startHub } from "./helpers.ts";
+import { APP, ORCH, RUNNER, listen, settle, startHub, until } from "./helpers.ts";
 import { createServer, type Server } from "node:http";
 import { Store } from "../src/hub/db.ts";
 import * as landingModule from "../src/hub/landing.ts";
@@ -1235,6 +1235,126 @@ describe("class 1, progress plans: the number never lies", () => {
       h.store.db.prepare("UPDATE landings SET undone_by = 'land-2' WHERE id = 'land-1'").run();
       assert.deepEqual((await planOf(h, "global")).current.steps.map((s: { done: boolean }) => s.done), [false, false]);
     } finally {
+      await h.stop();
+    }
+  });
+});
+
+// Live replies (POST /v1/live, `event: live` frames). A refused batch keeps nothing and sends nothing: the hub's rows,
+// its event seq, every client's frames and the stream's snapshot are all as they were.
+async function liveHub(name: string) {
+  const projectsDir = join(scratch, name);
+  const h = await startHub({ projectsDir });
+  for (const id of ["alpha", "beta"]) {
+    const dir = join(projectsDir, id);
+    mkdirSync(dir, { recursive: true });
+    h.store.upsertProject({ id, name: id.toUpperCase(), path: dir, checkCommand: "true" });
+  }
+  const queue = async (projectId: string) => (await h.app("POST", `/v1/projects/${projectId}/tasks`, { brief: "Made-up work" })).body.id as string;
+  const claim = async (want: string) => {
+    const got = (await h.runner("POST", "/v1/tasks/claim")).body.task?.id;
+    assert.equal(got, want, "the runner claimed the task");
+    return got as string;
+  };
+  return { h, queue, claim };
+}
+const liveOps = (sid: string, text: string) => [
+  { sid, op: "open", kind: "text" },
+  { sid, op: "text", at: 0, s: text },
+];
+/** Posts a refused batch and shows it changed nothing: no row, no seq, no frame anywhere, no snapshot. */
+async function refusedQuietly(h: WorkerHub, clients: { live: () => any[] }[], call: () => Promise<{ status: number }>, status: number | number[], sid: string) {
+  const before = { rows: h.store.changeCount(), seq: h.store.lastSeq(), frames: clients.map((c) => c.live().length) };
+  const r = await call();
+  assert.ok((Array.isArray(status) ? status : [status]).includes(r.status), `refused (${r.status}) for ${sid}`);
+  await settle();
+  assert.equal(h.store.changeCount(), before.rows, "no row written");
+  assert.equal(h.store.lastSeq(), before.seq, "no event stored");
+  assert.deepEqual(clients.map((c) => c.live().length), before.frames, "no frame sent");
+  assert.equal((await h.app("GET", `/v1/live?sid=${encodeURIComponent(sid)}`)).status, 404, "nothing held");
+}
+
+describe("class 1, live replies: only the runner's own token, only its claimed task", () => {
+  test("POST /v1/live takes the runner's token only: his app's, an orchestrator's, a project orchestrator's and none are refused, and nothing is kept or sent", async () => {
+    const { h, queue, claim } = await liveHub("live-tokens");
+    const watcher = await listen(h.url, APP, "?live=alpha,beta,orch,orch:alpha");
+    try {
+      const t = await claim(await queue("alpha"));
+      const sid = `task:${t}/msg_made_up/0`;
+      const body = { projectId: "alpha", taskId: t, ops: liveOps(sid, "Hello") };
+      await refusedQuietly(h, [watcher], () => h.app("POST", "/v1/live", body), 403, sid);
+      await refusedQuietly(h, [watcher], () => h.orch("POST", "/v1/live", body), 403, sid);
+      await refusedQuietly(h, [watcher], () => h.orchOf("alpha")("POST", "/v1/live", body), [403, 404], sid);
+      await refusedQuietly(h, [watcher], () => h.anon("POST", "/v1/live", body), 401, sid);
+      // The runner's own token, for the task it claimed: taken, and sent to the client that reads alpha.
+      const ok = await h.runner("POST", "/v1/live", body);
+      assert.equal(ok.status, 200);
+      const frame = await until(() => watcher.live().find((f) => f.sid === sid));
+      assert.deepEqual(frame.ops, [{ op: "open", kind: "text", name: null }, { op: "text", at: 0, s: "Hello" }]);
+    } finally {
+      await watcher.close();
+      await h.stop();
+    }
+  });
+
+  test("a stream of a task the runner hasn't claimed, that has ended, of another project or under another task's id is refused, with nothing kept or sent", async () => {
+    const { h, queue, claim } = await liveHub("live-claims");
+    const watcher = await listen(h.url, APP, "?live=alpha,beta");
+    try {
+      const mine = await claim(await queue("alpha"));
+      const queued = await queue("beta"); // queued, never claimed
+      const sidOf = (t: string) => `task:${t}/msg_made_up/0`;
+      // Not claimed.
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { projectId: "beta", taskId: queued, ops: liveOps(sidOf(queued), "x") }), 403, sidOf(queued));
+      // No such task.
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { taskId: "00000000-0000-0000-0000-000000000000", ops: liveOps(sidOf("00000000-0000-0000-0000-000000000000"), "x") }), 403, sidOf("00000000-0000-0000-0000-000000000000"));
+      // Its own task, named under another project.
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { projectId: "beta", taskId: mine, ops: liveOps(sidOf(mine), "x") }), 403, sidOf(mine));
+      // Its own task, carrying a sid of another task (or an orchestrator's): refused whole, its own op included.
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { projectId: "alpha", taskId: mine, ops: [...liveOps(sidOf(mine), "x"), ...liveOps(sidOf(queued), "y")] }), 403, sidOf(mine));
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { projectId: "alpha", taskId: mine, ops: liveOps("orch:/msg_made_up/0", "x") }), 403, "orch:/msg_made_up/0");
+      // Malformed: no owner, two owners, an unknown op, a field it doesn't take.
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { ops: liveOps(sidOf(mine), "x") }), 400, sidOf(mine));
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { taskId: mine, scope: "", ops: liveOps(sidOf(mine), "x") }), 400, sidOf(mine));
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { taskId: mine, ops: [{ sid: sidOf(mine), op: "store", text: "x" }] }), 400, sidOf(mine));
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { taskId: mine, ops: [{ sid: sidOf(mine), op: "open", kind: "text", projectId: "beta" }] }), 400, sidOf(mine));
+      // An orchestrator with no turn running.
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { scope: "", ops: liveOps("orch:/msg_made_up/0", "x") }), 403, "orch:/msg_made_up/0");
+      // The claimed task is taken...
+      assert.equal((await h.runner("POST", "/v1/live", { projectId: "alpha", taskId: mine, ops: liveOps(sidOf(mine), "Hi") })).status, 200);
+      await until(() => watcher.live().find((f) => f.sid === sidOf(mine)));
+      // ...until it ends: then it is refused too.
+      endTask(h, mine);
+      const after = `task:${mine}/msg_made_up/1`;
+      await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { projectId: "alpha", taskId: mine, ops: liveOps(after, "late") }), 403, after);
+    } finally {
+      await watcher.close();
+      await h.stop();
+    }
+  });
+
+  test("live frames go only to his devices' clients that read that chat: not another project's, not the runner's, not an old client's", async () => {
+    const { h, queue, claim } = await liveHub("live-readers");
+    const reader = await listen(h.url, APP, "?live=alpha");
+    const other = await listen(h.url, APP, "?live=beta,orch");
+    const runnerClient = await listen(h.url, RUNNER, "?live=alpha");
+    const old = await listen(h.url, APP);
+    const madeUp = await listen(h.url, APP, "?live=no-such-project,chat:no-such-chat,orch:no-such-project");
+    try {
+      assert.equal((await listen(h.url, ORCH, "?live=alpha").then(async (c) => (await c.close(), c.status))), 401, "an orchestrator's token opens no stream");
+      const t = await claim(await queue("alpha"));
+      const sid = `task:${t}/msg_made_up/0`;
+      assert.equal((await h.runner("POST", "/v1/live", { projectId: "alpha", taskId: t, ops: liveOps(sid, "Hello") })).status, 200);
+      await until(() => reader.live().find((f) => f.sid === sid));
+      await settle();
+      for (const c of [other, runnerClient, old, madeUp]) assert.deepEqual(c.live(), []);
+      // The runner's stream and the old client's say nothing about live streams in their hello either.
+      for (const c of [runnerClient, old]) assert.equal(c.frames[0].data.live, undefined);
+      // A snapshot is for his devices only.
+      assert.equal((await h.runner("GET", `/v1/live?sid=${encodeURIComponent(sid)}`)).status, 403);
+      assert.equal((await h.app("GET", `/v1/live?sid=${encodeURIComponent(sid)}`)).body.text, "Hello");
+    } finally {
+      for (const c of [reader, other, runnerClient, old, madeUp]) await c.close();
       await h.stop();
     }
   });
