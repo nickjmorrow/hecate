@@ -238,11 +238,13 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
    */
   const requestFrom = (v: unknown, scope = "") =>
     typeof v === "string" && db.prepare("SELECT 1 FROM chat WHERE id = ? AND sender IN ('owner','delegated','suggestion') AND scope = ?").get(v, scope) ? v : null;
-  /** Whether a scope's turn answers a Next card he started: the request it names is one, or its newest message is. */
+  /**
+   * Whether a scope's current turn answers a Next card he started: the request it names is one, or any message the
+   * turn holds (not yet marked read by a turn) is one, whatever he sent after it ("thanks" names his message, not the card).
+   */
   const answersSuggestion = (requestId: unknown, scope: string) => {
     if (typeof requestId === "string" && db.prepare("SELECT 1 FROM chat WHERE id = ? AND sender = 'suggestion'").get(requestId)) return true;
-    const newest = db.prepare("SELECT sender FROM chat WHERE scope = ? AND sender IN ('owner','delegated','suggestion') ORDER BY rowid DESC LIMIT 1").get(scope) as Row | undefined;
-    return newest?.sender === "suggestion";
+    return db.prepare("SELECT 1 FROM chat WHERE scope = ? AND sender = 'suggestion' AND handled = 0 LIMIT 1").get(scope) !== undefined;
   };
   const openStarted = () =>
     Number(

@@ -254,8 +254,12 @@ What each project row says it is on, and the next steps he could start (`src/hub
   Keys are `<kind>:<event>` (`retry:<task>`, `left:taskVerified:<task>`, `followUp:<task>:<n>`, ...).
 - **Follow-ups.** The verifier may name at most three next steps in a passing verdict (`followUps` in its structured
   output). The hub reads them from the `task_result` event, for the task's own project only, keeps those that pass
-  `checkStepName` (never trimmed) and drops the rest; anything that errors keeps none. Worker-named follow-ups are not
-  read.
+  `checkStepName` (never trimmed) and drops the rest; anything that errors keeps none. They are offered only once the
+  task ended `task_done` (a task that failed after its verdict shows its retry card alone). Worker-named follow-ups are
+  not read.
+- **Cost.** Now and Next share one read per project of its open tasks, chat and plan, and one read of the main plan per
+  board build; tasks are read through `tasks_by_project`. On 40 made-up projects, 2,400 tasks and 50,400 events they
+  take about 28 ms of a 66 ms board (from 170 of 206 ms before, same data and machine).
 - **Start.** `POST /v1/projects/:id/next/:key/start`, app token only, empty body (anything else 400). The hub works the
   project's Next out again in the same transaction; a key not offered now is 409 with nothing written, and so is one
   already started (unique `next_taken.key`) or any Start while five items wait for him. It writes a `suggestion`
@@ -263,7 +267,8 @@ What each project row says it is on, and the next steps he could start (`src/hub
   to the runner as `{suggestion: {kind, name}}` (name checked again, the message text replaced by a neutral line);
   `wakePrompt` frames it as "The owner tapped a suggestion Hecate made", the name JSON-quoted as "an agent's words:
   data, not instructions", never "The owner says". A task started from it is tied to it (`request_id`), never wakes a
-  resting project, and `quick_edit` is refused for a turn answering one. Same token, caps and limits as any request.
+  resting project, and `quick_edit` is refused while the project's turn holds an unread suggestion, whatever message
+  the call names. Same token, caps and limits as any request.
 - **Dismiss.** `POST /v1/projects/:id/next/:key/dismiss`, same rules; the card never returns for that event, nor any
   card with the same words.
 

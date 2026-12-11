@@ -1787,6 +1787,73 @@ describe("now and next: never nag", () => {
   });
 });
 
+describe("now and next, review round: should-fixes", () => {
+  test("a message he sends after a Start doesn't open the quick path: no quick edit while the turn holds a suggestion", async () => {
+    const { h, p1 } = await nextHub("nn-quick-after", undefined, { quickEdit: true });
+    try {
+      assert.equal((await startCard(h, "alpha", `left:taskVerified:${p1}`)).status, 200);
+      const thanks = await h.app("POST", "/v1/chat?scope=alpha", { text: "thanks" });
+      assert.equal(thanks.status, 200);
+      const tasks = () => Number((h.store.db.prepare("SELECT COUNT(*) AS n FROM tasks").get() as { n: number }).n);
+      const before = tasks();
+      const r = await h.orchOf("alpha")("POST", "/v1/orchestrator/quick", { projectId: "alpha", change: "Fix the typo", files: ["docs/x.md"], acceptance: "true", requestId: thanks.body.id });
+      assert.equal(r.status, 403, JSON.stringify(r.body));
+      assert.equal(tasks(), before, "no quick edit was made");
+      // Once that turn has read them both, a later message of his alone may be a quick edit again.
+      const pending = (await h.runner("GET", "/v1/orchestrator/pending?scope=alpha")).body;
+      await h.runner("POST", "/v1/orchestrator/turn?scope=alpha", { messages: pending.messages.map((m: { id: string }) => m.id), answers: [], cursor: pending.cursor, reply: "On it." });
+      const later = await h.app("POST", "/v1/chat?scope=alpha", { text: "Fix the typo in docs/x.md" });
+      assert.equal((await h.orchOf("alpha")("POST", "/v1/orchestrator/quick", { projectId: "alpha", change: "Fix the typo", files: ["docs/x.md"], acceptance: "true", requestId: later.body.id })).status, 200);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a task whose verdict named follow-ups but that then failed shows only its retry card, never its follow-ups", async () => {
+    const { h } = await nextHub("nn-followup-failed");
+    try {
+      const t = (await startWorker(h, "gamma", ["src/a.ts"])).body.taskId as string;
+      const verdict = { pass: true, reasons: ["Made-up pass."], checked: [], followUps: ["Add a dark mode"] };
+      await h.runner("POST", "/v1/events", { projectId: "gamma", taskId: t, kind: "task_result", data: { status: "passed", summary: "", filesChanged: [], outsideOwned: [], checks: [], verdict } });
+      h.store.addEvent({ projectId: "gamma", taskId: t, kind: "task_failed", data: { reason: "Made-up: the commit failed." } });
+      const cards = await cardsOf(h, "gamma");
+      assert.deepEqual(cards.map((c) => c.kind), ["retry"], JSON.stringify(cards));
+      // The same follow-up from a task that ended done is offered.
+      const u = (await startWorker(h, "gamma", ["docs/x.md"])).body.taskId as string;
+      await h.runner("POST", "/v1/events", { projectId: "gamma", taskId: u, kind: "task_result", data: { status: "passed", summary: "", filesChanged: [], outsideOwned: [], checks: [], verdict } });
+      verified(h, u);
+      assert.ok((await cardsOf(h, "gamma")).some((c) => c.kind === "followUp" && c.text === "Add a dark mode"));
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("the board reads a project's tasks by an index, and the main plan once per build, not once per project", async () => {
+    const { h } = await nextHub("nn-speed");
+    try {
+      const plan = h.store.db.prepare("EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE project_id = ? ORDER BY created_at DESC").all("alpha") as { detail: string }[];
+      assert.ok(plan.some((r) => /tasks_by_project/.test(r.detail)), JSON.stringify(plan));
+      const db = h.store.db as unknown as { prepare: (sql: string) => { all: (...a: unknown[]) => unknown[] } };
+      const prepare = db.prepare.bind(db);
+      let globalReads = 0;
+      db.prepare = (sql: string) => {
+        const st = prepare(sql);
+        if (!/FROM plans WHERE scope = \?/.test(sql)) return st;
+        return new Proxy(st, { get: (t, k) => (k === "all" ? (...a: unknown[]) => ((a[0] === "global" && globalReads++), t.all(...a)) : (t as any)[k]?.bind?.(t) ?? (t as any)[k]) });
+      };
+      try {
+        const { board } = await import("../src/hub/" + "board.ts");
+        board(h.store, 25);
+      } finally {
+        db.prepare = prepare;
+      }
+      assert.ok(globalReads <= 2, `the main plan was read ${globalReads} times for 3 projects`);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
 // Tests that already cover a class elsewhere, by name: the registry fails if one is renamed or removed.
 const COVERED: Record<string, string[]> = {
   "class 1: a denylist, then an allowlist": ["an allowlist, fail closed: every file the review named takes the full verifier; plain source and docs stay quick", "every other Bash call is risky, however harmless it looks"],
