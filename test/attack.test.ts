@@ -744,6 +744,123 @@ describe("class 6, several workers: one landing at a time in his folder, never b
   });
 });
 
+// Round 4 (the combined review of the two lanes): a path is never loosened to fit; a parked Main holds his folder;
+// one matcher for owned paths; a glob is walked on disk; a missing folder refuses; his retry of a worker stays a worker.
+const ODD_PATHS = ["src/a.ts ", " src/a.ts", "src/a.ts\t", "src /a.ts", "src/a.ts​", "src/‮a.ts", "src/a .ts", "src/a.ts⁦", "﻿src/a.ts", "src/a.ts\n"];
+const beginWith = (store: Store, id: string, claim: string, touched: string[]) =>
+  landingModule.reportLanding(store, id, { outcome: "begin", claim, before: "a".repeat(40), merge: "b".repeat(40), touched, branch: "main" }) as { ok: boolean; held?: boolean };
+
+describe("class 3, several workers, round 4: a path is never trimmed or loosened to fit", () => {
+  test("an owned path with a space at an end of it or of a part, a control, an invisible or an odd space is refused; such a touched path is covered by nothing", async () => {
+    const { normaliseOwn, ownsCover } = await ownsModule();
+    for (const p of ODD_PATHS) {
+      assert.throws(() => normaliseOwn(p), undefined, `owned ${JSON.stringify(p)}`);
+      assert.equal(ownsCover(p, ["src/a.ts"]), false, `touched ${JSON.stringify(p)} isn't src/a.ts`);
+      assert.equal(ownsCover("src/a.ts", [p]), false, `owned ${JSON.stringify(p)} covers nothing`);
+    }
+  });
+
+  test("the hub refuses such an owned path in a brief", async () => {
+    const h = await workersHub("owns-odd");
+    try {
+      for (const p of [" src/a.ts", "src/a.ts ", "src /a.ts", "src/a.ts​", "src/a .ts"]) assert.equal((await startWorker(h, "alpha", [p])).status, 400, JSON.stringify(p));
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a worker owning src/a.ts that touches 'src/a.ts ', ' src/a.ts' or one with an invisible character is held and he is asked; so is his own chat", async () => {
+    for (const [i, p] of ODD_PATHS.entries()) {
+      for (const who of ["orchestrator", "owner"] as const) {
+        const { store, ready, row, quietFolder } = landingHub(`odd-${who}-${i}`);
+        const b = ready("Worker B", who === "orchestrator" ? { owns: ["src/a.ts"], startedBy: "orchestrator" } : {});
+        const job = await landingModule.claimLanding(store, quietFolder, null);
+        assert.equal(job?.chatId, b.id);
+        const r = beginWith(store, b.id, job!.claim, ["src/a.ts", p]);
+        assert.equal(r.held, true, `${who}: ${JSON.stringify(p)} is held`);
+        assert.deepEqual([row(b.id).state, row(b.id).land_before], ["open", null], "nothing begun");
+        assert.ok(store.inbox("open").some((it) => it.group === `land:${b.id}`), "and he is asked");
+      }
+    }
+  });
+});
+
+describe("class 5, several workers, round 4: one matcher for owned paths", () => {
+  test("the runner's outside-owns check reads owns.ts: his disk's case, no trimming, the same globs", async () => {
+    const { outsideOwned } = (await import("../src/runner/" + "check.ts")) as Record<string, any>;
+    assert.deepEqual(outsideOwned(["SRC/A.ts", "src/deep/b.ts"], ["src/"]), []);
+    assert.deepEqual(outsideOwned(["Docs/x.md"], ["docs/*.md"]), []);
+    assert.deepEqual(outsideOwned(["src/a.ts "], ["src/a.ts"]), ["src/a.ts "]);
+    assert.deepEqual(outsideOwned(["src/deep/a.ts"], ["src/*.ts"]), ["src/deep/a.ts"]);
+  });
+});
+
+describe("class 2, several workers, round 4: a glob is walked on disk", () => {
+  test("a glob that matches a linked folder is refused (l* reaching lib -> src), and ** over one", async () => {
+    const h = await workersHub("owns-glob-link");
+    try {
+      symlinkSync("src", join(h.store.project("alpha")!.path, "lib"));
+      for (const via of ["l*/a.ts", "L?B/a.ts", "*/a.ts", "**/a.ts", "**"]) assert.equal((await startWorker(h, "alpha", [via])).status, 400, via);
+      for (const fine of ["src/*.ts", "docs/**", "src/a.ts"]) assert.equal((await startWorker(h, "alpha", [fine])).status, 200, fine);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("his own chat that owns paths lands only those: a file outside them is held and he is asked", async () => {
+    const { store, ready, row, quietFolder } = landingHub("his-owns");
+    const b = ready("His chat", { owns: ["src/"] });
+    const job = await landingModule.claimLanding(store, quietFolder, null);
+    const r = beginWith(store, b.id, job!.claim, ["src/a.ts", "docs/x.md"]);
+    assert.equal(r.held, true);
+    assert.deepEqual([row(b.id).state, row(b.id).land_before], ["open", null]);
+  });
+});
+
+describe("class 8, several workers, round 4: a missing folder is a refusal", () => {
+  test("owns checked against a project folder that isn't there are refused, never passed", async () => {
+    const { ownsRefusedOnDisk } = await ownsModule();
+    assert.match(String(ownsRefusedOnDisk(join(scratch, "no-such-project"), ["src/a.ts"])), /isn't there/);
+  });
+});
+
+describe("class 6, several workers, round 4: a Main task parked for his answer still holds his folder", () => {
+  test("no landing while Main's task waits for his answer (its edits are uncommitted in his folder); once it ends, the landing goes", async () => {
+    const { store, ready, row, quietFolder } = landingHub("parked-main");
+    const b = ready("Line B");
+    const main = store.addTask({ projectId: "parked-main", brief: "A Main edit" });
+    assert.equal(store.claimTask()?.id, main.id);
+    const q = store.addInbox({ projectId: "parked-main", taskId: main.id, kind: "question", title: "Which?", options: [{ label: "A", text: "" }, { label: "B", text: "" }], defaultLabel: "A" });
+    const state = { start: { commit: null, dirty: [] }, checkFiles: null, round: 0, park: { kind: "question" as const, itemIds: [q.id], tool: null, command: null, title: "Which?", inputHash: null }, interrupted: false, interrupts: 0 };
+    assert.equal(store.releaseTask(main.id, "waiting", state as any, "Waiting for you."), "released");
+    assert.equal(await landingModule.claimLanding(store, quietFolder, null), null, "parked is open: nothing lands under it");
+    assert.equal(row(b.id).state, "ready");
+    store.addEvent({ projectId: "parked-main", taskId: main.id, kind: "task_stopped", data: { reason: "made-up end" } });
+    assert.equal((await landingModule.claimLanding(store, quietFolder, null))?.chatId, b.id, "once it has ended, the landing goes");
+  });
+});
+
+describe("class 6, several workers, round 4: his retry of a worker stays a worker", () => {
+  test("retrying a worker's task whose chat has closed starts a new clone with the same owns, never a turn of Main in his folder", async () => {
+    const h = await workersHub("retry-closed");
+    try {
+      const a = (await startWorker(h, "alpha", ["src/a.ts"])).body.taskId as string;
+      assert.equal((await claimNext(h))?.id, a);
+      endTask(h, a);
+      const was = h.store.task(a)!.chatId!;
+      assert.equal((await h.app("POST", `/v1/chats/${was}/close`)).status, 200);
+      const again = await h.app("POST", `/v1/tasks/${a}/retry`, {});
+      assert.equal(again.status, 200, JSON.stringify(again.body));
+      const chat = h.store.chat(again.body.chatId)!;
+      assert.equal(chat.inPlace, false, "a clone of its own");
+      assert.notEqual(chat.id, was);
+      assert.deepEqual(chat.owns, ["src/a.ts"]);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
 // Tests that already cover a class elsewhere, by name: the registry fails if one is renamed or removed.
 const COVERED: Record<string, string[]> = {
   "class 1: a denylist, then an allowlist": ["an allowlist, fail closed: every file the review named takes the full verifier; plain source and docs stay quick", "every other Bash call is risky, however harmless it looks"],
