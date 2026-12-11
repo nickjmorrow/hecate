@@ -198,3 +198,50 @@ test("his conversation table from before delegation is rebuilt with every row, r
     store.close();
   }
 });
+
+test("a landing's conflict question is risky: 'use all defaults' leaves it open, and its suggestion alone is refused", async () => {
+  const h = await hubWith("conflict-risky");
+  try {
+    const chat = h.store.addChat({ projectId: "alpha", kind: "build", title: "Line B", inPlace: false });
+    const options = [{ label: "Redo Line B on top of Line A", text: "A new turn" }, { label: "Merge again", text: "x" }, { label: "Close Line B", text: "x" }];
+    const conflict = h.store.addInbox({ projectId: "alpha", taskId: null, group: `land:${chat.id}`, kind: "question", title: "Line B and Line A both changed a.ts", options, defaultLabel: options[0].label, command: "land-conflict" });
+    const plain = h.store.addInbox({ projectId: "alpha", taskId: null, kind: "question", title: "Which colour?", options: [{ label: "Red", text: "" }, { label: "Blue", text: "" }], defaultLabel: "Red" });
+    assert.equal(conflict.risky, true, "decided by the hub, whatever the caller passed");
+    assert.equal(plain.risky, false);
+    const bulk = await h.app("POST", "/v1/inbox/defaults", {});
+    assert.equal(bulk.body.answered, 1);
+    assert.equal(h.store.item(conflict.id)!.status, "open", "Redo is never taken as a default");
+    assert.equal(h.store.item(plain.id)!.status, "answered");
+    const one = await h.app("POST", `/v1/inbox/${conflict.id}/answer`, { useDefault: true });
+    assert.equal(one.status, 409);
+    assert.equal(h.store.item(conflict.id)!.status, "open");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("messages that reach no session become the next turn of whoever wrote them: an orchestrator's late note isn't a turn of his", async () => {
+  const h = await hubWith("late-origin");
+  try {
+    const turnAfter = async (from: "orchestrator" | "owner") => {
+      const id = (await start(h, [`src/${from}.ts`])).body.taskId as string;
+      assert.equal((await claim(h))?.id, id);
+      const sent = from === "orchestrator"
+        ? await h.orch("POST", "/v1/orchestrator/projects/alpha/messages", { taskId: id, text: "also update the docs" })
+        : await h.app("POST", "/v1/projects/alpha/messages", { chatId: chatOf(h, id), text: "also update the docs" });
+      assert.equal(sent.status, 200, JSON.stringify(sent.body));
+      h.store.addEvent({ projectId: "alpha", taskId: id, kind: "task_done", data: { summary: "Done." } });
+      h.store.settleMessages(id);
+      const next = h.store.db.prepare("SELECT id, origin, orch_scope, request_id FROM tasks WHERE chat_id = ? AND id != ? ORDER BY rowid DESC LIMIT 1").get(chatOf(h, id), id) as { id: string; origin: string; orch_scope: string; request_id: string | null };
+      const was = h.store.db.prepare("SELECT request_id FROM tasks WHERE id = ?").get(id) as { request_id: string | null };
+      end(h, next.id);
+      return { next, was };
+    };
+    const orch = await turnAfter("orchestrator");
+    assert.deepEqual([orch.next.origin, orch.next.orch_scope, orch.next.request_id], ["orchestrator", "", orch.was.request_id]);
+    const his = await turnAfter("owner");
+    assert.equal(his.next.origin, "owner", "his own message is a turn of his");
+  } finally {
+    await h.stop();
+  }
+});

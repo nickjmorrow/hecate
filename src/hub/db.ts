@@ -39,6 +39,12 @@ export const MAX_INTERRUPTS = 3;
 const kinds = EVENT_KINDS.map((k) => `'${k}'`).join(",");
 const ends = TASK_ENDS.map((k) => `'${k}'`).join(",");
 
+/** A landing's conflict question (landing.ts's CONFLICT_ASKED): each answer acts, so none is the usual one; always risky. */
+export const LAND_CONFLICT = "land-conflict";
+function isLandingConflict(x: { group?: string | null; command?: string | null }): boolean {
+  return !!x.group?.startsWith("land:") && x.command === LAND_CONFLICT;
+}
+
 /**
  * STUB until the landing lane merges: the landing lock as an SQL fragment, with landing.ts's `landingHeldSql`
  * signature (a clone chat of the project in state 'landing' with a claim or a journal). On merge, delete this and
@@ -401,7 +407,9 @@ CREATE TABLE IF NOT EXISTS messages (
   task_id TEXT NOT NULL REFERENCES tasks(id),
   text TEXT NOT NULL CHECK (length(text) > 0),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  delivered_at TEXT
+  delivered_at TEXT,
+  -- Who wrote it: NULL is him; otherwise an orchestrator's scope ('' the main one, else a project id).
+  from_scope TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_task ON messages(task_id, delivered_at);
 
@@ -989,6 +997,7 @@ export class Store {
     // is the global orchestrator (every row from before), otherwise a project id (that project's chat). Caps count
     // across all of them, so only who may steer and which conversation shows it read this.
     addColumn("tasks", tasks, "orch_scope", "TEXT NOT NULL DEFAULT ''");
+    addColumn("messages", this.db.prepare("PRAGMA table_info(messages)").all() as Row[], "from_scope", "TEXT");
     addColumn("inbox", this.db.prepare("PRAGMA table_info(inbox)").all() as Row[], "asked_scope", "TEXT NOT NULL DEFAULT ''");
     addColumn("chat", this.db.prepare("PRAGMA table_info(chat)").all() as Row[], "scope", "TEXT NOT NULL DEFAULT ''");
     addColumn("steps", this.db.prepare("PRAGMA table_info(steps)").all() as Row[], "scope", "TEXT NOT NULL DEFAULT ''");
@@ -1919,10 +1928,11 @@ export class Store {
   }
 
   /** A message he typed to the agent on a task. The runner hands it to the session; the transcript shows it at once. */
-  addMessage(task: Task, text: string, attachments: string[] = []): string {
+  /** `fromScope`: written by an orchestrator (its scope: '' the main one, else a project id); null (the default) is him. */
+  addMessage(task: Task, text: string, attachments: string[] = [], fromScope: string | null = null): string {
     const id = randomUUID();
     this.tx(() => {
-      this.db.prepare("INSERT INTO messages (id, task_id, text) VALUES (?, ?, ?)").run(id, task.id, text);
+      this.db.prepare("INSERT INTO messages (id, task_id, text, from_scope) VALUES (?, ?, ?, ?)").run(id, task.id, text, fromScope);
       this.addEvent({ projectId: task.projectId, taskId: task.id, kind: "user_message", data: { text, ...(attachments.length ? { attachments } : {}) } });
     });
     return id;
@@ -1967,6 +1977,12 @@ export class Store {
       // Typed into one of his chats: the next turn of the same chat.
       else {
         const next = this.addTask({ projectId: task.projectId, goalId: null, brief: late.join("\n\n"), fromMessages: true, chat: task.chat, chatId: this.chatStillOpen(task.chatId) });
+        // The next turn is whoever wrote the messages: his if any is his, else the orchestrator's that wrote them (with
+        // the request it started the task for), so its late note never counts as a turn of his.
+        const from = this.db.prepare(`SELECT DISTINCT from_scope FROM messages WHERE task_id = ? AND id IN (${taken.map(() => "?").join(",")})`).all(taskId, ...taken.map((m) => m.id)) as Row[];
+        if (from.length === 1 && from[0].from_scope != null) {
+          this.db.prepare("UPDATE tasks SET origin = 'orchestrator', orch_scope = ?, request_id = (SELECT request_id FROM tasks WHERE id = ?) WHERE id = ?").run(String(from[0].from_scope), taskId, next.id);
+        }
         // Files he attached to those messages go with them, as the new task's own.
         const move = this.db.prepare("UPDATE task_attachments SET task_id = ?, message_id = NULL WHERE task_id = ? AND message_id = ?");
         for (const m of taken) move.run(next.id, taskId, m.id);
@@ -2199,7 +2215,7 @@ export class Store {
           x.callTool ?? null,
           x.callHash ?? null,
           x.image ?? null,
-          x.risky || x.kind === "harness" ? 1 : 0,
+          x.risky || x.kind === "harness" || isLandingConflict(x) ? 1 : 0,
         );
       if (x.projectId) this.addEvent({ projectId: x.projectId, taskId: x.taskId, sessionId: x.sessionId, kind: "inbox_opened", data: { itemId: id, kind: x.kind, title: x.title } });
       const item = this.item(id)!;

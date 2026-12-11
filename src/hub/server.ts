@@ -770,8 +770,10 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     const now = new Date().toISOString();
     const open = store.inbox("open").filter((i) => i.kind === "question" && !i.risky && (!b.projectId || i.projectId === b.projectId) && !(i.snoozedUntil && i.snoozedUntil > now));
     for (const i of open) {
-      store.answer(i.id, i.defaultLabel, true);
+      const out = store.answer(i.id, i.defaultLabel, true);
       wake(i.id);
+      // A landing question's answer acts as it does one at a time (a risky one, the conflict question, is never here).
+      landingAnswered(store, out);
     }
     return { answered: open.length };
   });

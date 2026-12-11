@@ -693,7 +693,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (store.taskEnded(open.id)) fail(409, "that task has ended");
     const text = typeof b.text === "string" ? b.text.trim() : "";
     if (!text || text.length > MAX_CHAT) fail(400, `text is required, up to ${MAX_CHAT} characters`);
-    store.addMessage(open, `(From the orchestrator) ${text}`);
+    store.addMessage(open, `(From the orchestrator) ${text}`, [], scope);
     step(`Wrote to the agent in ${nameOf(p.id)}`, text, scope);
     return { taskId: open.id };
   }, ofId);
