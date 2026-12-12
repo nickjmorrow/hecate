@@ -110,6 +110,12 @@ export interface Config {
    * clone of its own by default, beside Main and other workers. Off: every orchestrator task is a turn of Main, as before.
    */
   orchestratorClones: boolean;
+  /**
+   * The nightly backup of the hub's database (off by default; missing means off). On: the hub's schedule tick writes
+   * `backups/hub-YYYY-MM-DD.sqlite` beside the database once a day from 3:00 and keeps the newest 14 (src/hub/backup.ts).
+   * Off: nothing is scheduled and nothing is written.
+   */
+  nightlyBackup: boolean;
   /** Phone push (off by default): see README. */
   push: PushConfig;
   /** What workers get beyond the default. */
@@ -199,6 +205,8 @@ export const DEFAULTS: Config = {
   ownerSetup: false,
   quickEdit: false,
   orchestratorClones: true,
+  // Off until he turns it on: a scheduled job that writes files needs his yes.
+  nightlyBackup: false,
   push: PUSH_DEFAULTS,
   worker: WORKER_DEFAULTS,
   effort: EFFORT_DEFAULTS,
@@ -301,6 +309,7 @@ export function loadConfig(): Config {
   if (typeof config.ownerSetup !== "boolean") throw new Error(`${file}: ownerSetup must be true or false`);
   if (typeof config.quickEdit !== "boolean") throw new Error(`${file}: quickEdit must be true or false`);
   if (typeof config.orchestratorClones !== "boolean") throw new Error(`${file}: orchestratorClones must be true or false`);
+  if (typeof config.nightlyBackup !== "boolean") throw new Error(`${file}: nightlyBackup must be true or false`);
   // By real path: a link can't bring the clones folder (whose subfolders the runner removes, and which workers write)
   // into his home folder's top, a private folder, a project or Hecate's home. Neither may hold the other.
   const clones = typeof config.clonesDir === "string" && expand(config.clonesDir).startsWith("/") ? realThrough(expand(config.clonesDir)) : "";

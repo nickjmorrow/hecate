@@ -39,6 +39,7 @@ import { addAttachments, attachmentBytes, attachmentRoutes, attachments, checkAt
 import { ownerSetupView, toolRoutes } from "./tools.ts";
 import { harnessRoutes, type HarnessOptions } from "./harness.ts";
 import { ClaimWatch } from "./claimwatch.ts";
+import { NightlyBackup } from "./backup.ts";
 import { CHAT_ENDS, EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState, type CommitIdentity } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
@@ -67,6 +68,11 @@ export interface HubOptions {
   claimErrorsTold?: number;
   /** Live replies' bounds and timing (tests). */
   live?: Partial<LiveOptions>;
+  /**
+   * The database file the nightly backup copies (src/hub/main.ts passes the real one). The backup runs only when this is
+   * given and `config.nightlyBackup` is true; otherwise the tick schedules nothing and writes nothing.
+   */
+  backupOf?: { dbFile: string; log?: (line: string) => void };
 }
 
 /** `scope`: the project a project orchestrator's token is limited to (null: an unscoped token). */
@@ -1069,6 +1075,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       }),
   });
   pushRoutes(route, store, config, opts.push);
+  // The nightly backup: off unless he turned nightlyBackup on (and main.ts named the database file).
+  const nightly = config.nightlyBackup === true && opts.backupOf ? new NightlyBackup(store, { dbFile: opts.backupOf.dbFile, timeZone: opts.timeZone, log: opts.backupOf.log }) : null;
   const timetable = scheduleRoutes(route, store, { checkSpec, briefText, given, checkBrief, clock: opts.clock, timeZone: opts.timeZone });
   // How it works, and what of his own setup workers load (the runner reads whether that is on).
   route("GET", "/v1/setup", ["app", "runner"], () => ({ ...setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel), ...ownerSetupView(store, config) }));
@@ -1163,6 +1171,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     liveHeld: () => live.held(),
     /** Starts the tasks schedules have come due for; returns how many. */
     tick: (now?: Date) => {
+      // The nightly backup rides the same tick; it runs on its own promise and never holds the schedules up.
+      nightly?.tick(now ?? opts.clock?.() ?? new Date())?.catch((e) => console.error("backup:", e));
       const n = timetable.tick(now);
       if (n) {
         applyRules(store);
@@ -1182,7 +1192,9 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
         harness.close();
         live.close();
         for (const r of streams) r.end();
-        server.close(() => resolve());
+        // A backup under way finishes before the caller closes the database.
+        const settled = nightly ? nightly.settle().catch(() => {}) : Promise.resolve();
+        server.close(() => void settled.then(() => resolve()));
         server.closeAllConnections();
       }),
   };

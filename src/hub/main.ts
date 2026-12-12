@@ -9,8 +9,10 @@ const dir = ensureHome();
 const config = loadConfig();
 const missing = pushProblems(config.push);
 if (missing.length) console.error(`push is on but can't send: missing ${missing.join(", ")}`);
-const store = new Store(join(dir, "hub.sqlite"));
-const hub = createHub({ store, config });
+const dbFile = join(dir, "hub.sqlite");
+const store = new Store(dbFile);
+// The nightly backup (backups/ beside the database) runs on the schedule tick below, only with nightlyBackup on.
+const hub = createHub({ store, config, backupOf: { dbFile } });
 hub.server.listen(config.port, "127.0.0.1", () => {
   console.log(`hub listening on http://127.0.0.1:${config.port} (data in ${dir})`);
 });
