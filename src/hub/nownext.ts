@@ -400,7 +400,11 @@ export function recordFollowUps(store: Store, projectId: unknown, taskId: unknow
     const names = v.followUps.slice(0, FOLLOW_UPS_MAX).map(shownName).filter((x): x is string => x !== null);
     store.tx(() => {
       store.db.prepare("DELETE FROM next_followups WHERE task_id = ?").run(task.id);
-      names.forEach((text, n) => store.db.prepare("INSERT INTO next_followups (task_id, project_id, n, text) VALUES (?, ?, ?, ?)").run(task.id, task.projectId, n, text));
+      // One time for the whole verdict: rows written a millisecond apart would otherwise sort newest first and reverse its order.
+      const at = new Date().toISOString();
+      names.forEach((text, n) =>
+        store.db.prepare("INSERT INTO next_followups (task_id, project_id, n, text, at) VALUES (?, ?, ?, ?, ?)").run(task.id, task.projectId, n, text, at),
+      );
     });
   } catch {
     // Fail closed: none recorded.

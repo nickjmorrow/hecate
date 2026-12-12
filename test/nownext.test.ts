@@ -189,6 +189,9 @@ test("the verifier's follow-ups show in the order it wrote them", async () => {
     const next = (await row(h, "kiln")).next as { key: string; text: string }[];
     assert.deepEqual(next.map((x) => x.text), ["Add a glaze test", "Label the shelves", "Sweep the kiln room"]);
     assert.deepEqual(next.map((x) => x.key), [0, 1, 2].map((n) => `followUp:${t.taskId}:${n}`));
+    // The three rows share one time, so a millisecond tick between inserts can't reverse them (seen on a slow CI runner).
+    const times = h.store.db.prepare("SELECT DISTINCT at FROM next_followups WHERE task_id = ?").all(t.taskId);
+    assert.equal(times.length, 1);
   } finally {
     await h.stop();
   }
