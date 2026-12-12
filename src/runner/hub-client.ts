@@ -6,6 +6,15 @@ import type { Budget, EventKind, InboxItem, Option, PlanStepInput, Project, Task
 import type { Pending } from "./orchestrator.ts";
 import type { OrchestratorRecord } from "./memory.ts";
 
+/** A standing-role run the runner has claimed: the hub read the commit itself, and capUsd is what the run holds. */
+export interface ClaimedRoleRun {
+  id: string;
+  role: "engineer" | "pm";
+  projectId: string;
+  commit: string;
+  capUsd: number;
+}
+
 export class HubClient {
   readonly url: string;
   private readonly token: string;
@@ -51,6 +60,18 @@ export class HubClient {
   }
   claim(): Promise<{ task: Task | null }> {
     return this.call("POST", "/v1/tasks/claim");
+  }
+  /** The oldest queued standing-role run, now running (null when none): what to look at, and the most the run may spend. */
+  roleClaim(): Promise<{ run: ClaimedRoleRun | null }> {
+    return this.call("POST", "/v1/roles/runs/claim", {});
+  }
+  /** Files a role run's ideas (the hub checks every piece of evidence itself and refuses the whole filing on one bad one). */
+  roleFindings(runId: string, f: { projectId: string; commit: string; ideas: unknown[]; spentUsd?: number; paidBy?: "api" | "plan"; note?: string }): Promise<{ runId: string; ideas: { id: string; title: string }[] }> {
+    return this.call("POST", `/v1/roles/runs/${encodeURIComponent(runId)}/findings`, f);
+  }
+  /** Closes a role run that could not finish: failed, its hold let go, what it spent recorded. */
+  roleFail(runId: string, f: { note: string; spentUsd?: number; paidBy?: "api" | "plan" }): Promise<{ ok: true }> {
+    return this.call("POST", `/v1/roles/runs/${encodeURIComponent(runId)}/fail`, f);
   }
   /** The row a task works in: a project, or the private home of free chats (the hub's /v1/places, runner only). */
   project(id: string): Promise<Project> {

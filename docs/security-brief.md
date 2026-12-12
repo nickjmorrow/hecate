@@ -32,6 +32,8 @@ Read this before writing or changing any check that decides what an agent may do
 
 An idea a role files (`src/hub/roles.ts`) is untrusted text. Only the runner's token files findings, only his devices approve or dismiss (an empty body, 409 for anything not waiting), and the hub checks every piece of evidence itself against the run's commit; a check that errors refuses the whole filing. An approved idea's Start text is the hub's words around its title, never its `why`. `roleRuns` is off by default, so the clock never queues a run unless he turned it on. Tests: the "standing roles" classes in `test/attack.test.ts` and `test/roles.test.ts`.
 
+The runner's side (`src/runner/roles.ts`) is the verifier's scope with less: a role session has Read, Glob and Grep and nothing else (no MCP server, none of his settings or the project's own), works in a read-only snapshot of the run's commit with links left out, and may read only inside it (a PreToolUse hook compares real paths, case-folded, besides the engine's own block); anything else is refused, and its answer is a JSON schema the runner checks again before the hub checks the evidence. Tests: `test/roles-runner.test.ts`.
+
 ## How to add an attack
 
 Add the exploit to `test/attack.test.ts` first, in its class's `describe`, and watch it fail. Commit it red. Then fix, and commit it green. The registry at the end of that file fails if a test named here is renamed or removed.

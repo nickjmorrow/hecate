@@ -260,7 +260,10 @@ export interface McpGrant {
  * folder by setup-sync.ts) load as user settings, for workers and the reviewer; never for a turn of his own chat, which
  * runs in his own folder. Only a worker gets MCP servers, only the ones switched on for its project, and no others.
  */
-export function sessionScope(role: "worker" | "verifier", x: { settingSources: SettingSource[]; chat: boolean; ownerSetup: boolean; mcp: McpGrant | null }) {
+export function sessionScope(role: "worker" | "verifier" | "role", x: { settingSources: SettingSource[]; chat: boolean; ownerSetup: boolean; mcp: McpGrant | null }) {
+  // A standing role (src/runner/roles.ts) is the verifier's scope with nothing loaded: neither his settings nor the
+  // project's own (a repo's settings file can carry hooks), no MCP server, and Read, Glob and Grep as its only tools.
+  if (role === "role") return { settingSources: [] as SettingSource[], allowedTools: VERIFIER_TOOLS, tools: VERIFIER_TOOLS as string[] | undefined, strictMcpConfig: true as boolean | undefined, mcpServers: undefined };
   const settingSources: SettingSource[] = x.ownerSetup && !x.chat && !x.settingSources.includes("user") ? [...x.settingSources, "user"] : x.settingSources;
   if (role === "verifier") return { settingSources, allowedTools: VERIFIER_TOOLS, tools: VERIFIER_TOOLS as string[] | undefined, strictMcpConfig: true as boolean | undefined, mcpServers: undefined };
   // His own MCP servers (in his Claude Code config) are not given to a chat run: only the sandboxed tools.

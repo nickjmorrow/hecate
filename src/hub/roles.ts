@@ -43,6 +43,8 @@ export const IDEAS_PER_WEEK = 5;
 export const UNDECIDED_MAX = 3;
 /** An idea he has not answered expires after this long, silently. */
 export const IDEA_EXPIRES_DAYS = 21;
+/** A run the runner claimed and never finished is closed as failed after this long. */
+export const ROLE_RUN_STALE_MS = 2 * 3_600_000;
 /** Evidence per idea, and the largest file the hub reads to check a line. */
 const EVIDENCE_MAX = 6;
 const BLOB_MAX = 4_000_000;
@@ -362,6 +364,43 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
     const commit = gitHead(project.path);
     if (!commit) return fail(409, "the project's git history can't be read");
     return store.tx(() => ({ runId: queue(role, p.id, "manual", now, commit), status: "queued" }));
+  });
+
+  // The runner picks up a queued run (oldest first), as it claims a task: the run becomes 'running' and keeps its hold, and
+  // the answer is only what it needs to look (the hub read the commit itself). A run still 'running' after
+  // ROLE_RUN_STALE_MS is the runner's that went away: it is closed as failed here, so it can't block its project for ever.
+  route("POST", "/v1/roles/runs/claim", ["runner"], (_r, b) => {
+    empty(b);
+    const now = clock();
+    return store.tx(() => {
+      store.db
+        .prepare("UPDATE role_runs SET status = 'failed', ended_at = ?, held_usd = 0, note = 'the runner went away before it finished' WHERE status = 'running' AND started_at <= ?")
+        .run(now.toISOString(), new Date(now.getTime() - ROLE_RUN_STALE_MS).toISOString());
+      const r = store.db.prepare("SELECT id, role, project_id, commit_sha, held_usd FROM role_runs WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get() as Row | undefined;
+      if (!r || typeof r.commit_sha !== "string") return { run: null };
+      if (Number(store.db.prepare("UPDATE role_runs SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'").run(now.toISOString(), String(r.id)).changes) !== 1) return { run: null };
+      return { run: { id: String(r.id), role: r.role as RoleName, projectId: String(r.project_id), commit: r.commit_sha, capUsd: Number(r.held_usd) } };
+    });
+  });
+
+  // The runner could not finish a run (the session gave nothing usable, the filing was refused, it ran out its cap): closed as
+  // failed, its hold let go, what it spent recorded. Nothing is filed.
+  route("POST", "/v1/roles/runs/:id/fail", ["runner"], (_r, b, p) => {
+    if (!ID.test(p.id)) return fail(409, "no such run is open");
+    if (!plainObject(b)) return fail(400, "this takes an object");
+    onlyKeys(b, ["note", "spentUsd", "paidBy"], "a failed run");
+    const note = plainText(b.note, "the note", 2000);
+    if (b.spentUsd !== undefined && !(typeof b.spentUsd === "number" && Number.isFinite(b.spentUsd) && b.spentUsd >= 0 && b.spentUsd <= 1000)) fail(400, "spentUsd is a number of dollars, 0 or more");
+    if (b.paidBy !== undefined && b.paidBy !== "api" && b.paidBy !== "plan") fail(400, "paidBy is api or plan");
+    return store.tx(() => {
+      const run = store.db.prepare("SELECT project_id FROM role_runs WHERE id = ? AND status IN ('queued','running')").get(p.id) as Row | undefined;
+      if (!run) return fail(409, "no such run is open");
+      const spent = typeof b.spentUsd === "number" ? b.spentUsd : 0;
+      const paidBy = b.paidBy === "plan" ? "plan" : "api";
+      store.db.prepare("UPDATE role_runs SET status = 'failed', ended_at = ?, held_usd = 0, spent_usd = ?, paid_by = ?, note = ? WHERE id = ?").run(clock().toISOString(), spent, paidBy, note, p.id);
+      if (spent > 0) store.addCost({ projectId: String(run.project_id), role: "role", usd: spent, paidBy });
+      return { ok: true };
+    });
   });
 
   route("POST", "/v1/roles/runs/:id/findings", ["runner"], (_r, b, p) => {

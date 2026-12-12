@@ -16,6 +16,7 @@ import { haikuClassifier } from "./classify.ts";
 import { RULES, type Classifier } from "../shared/models.ts";
 import { Billing } from "./billing.ts";
 import { runShip, type Lookup } from "./ship.ts";
+import { roleTick, type RoleSettings } from "./roles.ts";
 import { sweepClones } from "./chatclone.ts";
 import { landingTick } from "./landfolder.ts";
 import { OWN_REPO } from "./selfrepo.ts";
@@ -168,6 +169,8 @@ export interface StartRunner {
   apiKeyFile?: string | null;
   /** How a ship asks whether a GitHub repo is private (default: gh, as him). For tests. */
   shipLookup?: Lookup;
+  /** The harness's engineering-standards skill text as a file: the standing engineer's brief (a short built-in one when unset). */
+  standardsFile?: string | null;
 }
 
 /**
@@ -336,8 +339,23 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
     await landingNow;
   };
 
+  // Standing roles: a queued run (his Run now, or the nightly clock when roleRuns is on) is picked up here, one at a time.
+  // It is busy for a reload like a ship is; the hub closes a run the runner never finished (src/hub/roles.ts).
+  let roleNow: Promise<unknown> | null = null;
+  const roleAbort = new AbortController();
+  const roleClaims = new HubBackoff("claiming a role run", pollEvery, log);
+  const roleSettings: RoleSettings = { hub, billing, verifierModel: o.verifierModel, privatePaths: settings.privatePaths, allowedDomains: settings.allowedDomains, standardsFile: o.standardsFile ?? null, log };
+  const roleLook = async () => {
+    if (stopped || draining || !ready || roleNow || !roleClaims.due()) return;
+    roleNow = roleTick(roleSettings, roleAbort)
+      .then(() => roleClaims.ok())
+      .catch((e) => roleClaims.fail(e))
+      .finally(() => (roleNow = null));
+    await roleNow;
+  };
+
   const poll = setInterval(() => {
-    for (const t of [tick(), shipTick(), landTick()]) {
+    for (const t of [tick(), shipTick(), landTick(), roleLook()]) {
       ticking.add(t);
       void t.finally(() => ticking.delete(t));
     }
@@ -399,7 +417,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
       await Promise.all(ticking); // a claim already asked for lands in `running` before the count
       // The orchestrator's poll looks for work every second; a look ends at once, a turn doesn't.
       if (orchBusy || projBusy) await Promise.race([Promise.all([orchBusy, projBusy]), new Promise((r) => setTimeout(r, ORCH_LOOK_MS))]);
-      return running.size + shipping.size + (orchBusy ? 1 : 0) + (projBusy ? 1 : 0) + (landingNow ? 1 : 0);
+      return running.size + shipping.size + (orchBusy ? 1 : 0) + (projBusy ? 1 : 0) + (landingNow ? 1 : 0) + (roleNow ? 1 : 0);
     },
     async stop() {
       stopped = true;
@@ -408,12 +426,14 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
       clearInterval(sweepTimer);
       if (orchPoll) clearInterval(orchPoll);
       orchAbort.abort();
+      roleAbort.abort();
       for (const r of [...running.values(), ...shipping.values()]) r.abort.abort();
       await Promise.all([...running.values(), ...shipping.values()].map((r) => r.done));
       await orchBusy;
       await projBusy;
       await sweeping;
       await landingNow;
+      await roleNow;
     },
   };
 }
