@@ -68,8 +68,16 @@ export async function rolesHub(name: string, config: Partial<Config> = {}) {
     return { status: r.status, id: r.body.runId as string, body: r.body };
   };
   /** Files findings for a run as the runner would. */
-  const file = (runId: string, ideas: unknown[], over: Record<string, unknown> = {}, projectId = "kiln") =>
+  const fileRaw = (runId: string, ideas: unknown[], over: Record<string, unknown> = {}, projectId = "kiln") =>
     h.runner("POST", `/v1/roles/runs/${runId}/findings`, { projectId, commit: head(projectId), ideas, ...over });
+  /** Puts a run the hub closed as failed (a refused filing) back to queued, so one run can be tried with many bad filings. */
+  const reopen = (runId: string) => h.store.db.prepare("UPDATE role_runs SET status = 'queued', held_usd = 1.5, ended_at = NULL, spent_usd = 0, note = NULL WHERE id = ? AND status = 'failed'").run(runId);
+  /** Files findings as `fileRaw` does; a refused filing fails the run, which is then reopened (see `fileRaw` to keep it failed). */
+  const file = async (runId: string, ideas: unknown[], over: Record<string, unknown> = {}, projectId = "kiln") => {
+    const r = await fileRaw(runId, ideas, over, projectId);
+    if (r.status !== 200) reopen(runId);
+    return r;
+  };
   /** A run and its filed ideas in one go: the ids of the ideas. */
   const filed = async (ideas: unknown[], projectId = "kiln", role = "engineer") => {
     const run = await runNow(projectId, role);
@@ -79,5 +87,5 @@ export async function rolesHub(name: string, config: Partial<Config> = {}) {
   const ideasOf = async () => (await h.app("GET", "/v1/ideas")).body.ideas as { id: string; state: string; title: string }[];
   /** A project's Next cards, as the board gives them. */
   const cards = async (projectId = "kiln") => ((await h.app("GET", "/v1/board")).body.projects.find((p: { id: string }) => p.id === projectId)?.next ?? []) as { key: string; kind: string; text: string; source: string }[];
-  return { ...h, paths, head, at, daysFromNow, commit, rows, count, idea, runNow, file, filed, ideasOf, cards, clock };
+  return { ...h, paths, head, at, daysFromNow, commit, rows, count, idea, runNow, file, fileRaw, reopen, filed, ideasOf, cards, clock };
 }

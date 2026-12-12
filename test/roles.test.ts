@@ -227,14 +227,21 @@ test("run now: queues a run whatever the switch and the hour, once per project a
   }
 });
 
-test("budget: a role run's hold never reduces what a task may spend", async () => {
-  const h = await rolesHub("budget-hold");
+test("budget: a role run's hold counts toward the monthly cap, and only there", async () => {
+  const h = await rolesHub("budget-hold", { monthlyCapUsd: 25 });
   try {
+    h.store.addCost({ projectId: "kiln", role: "worker", usd: 14 });
     const task = { projectId: "kiln" };
-    const before = [budgetFor(h.store, h.config, task), orchestratorBudget(h.store, h.config)];
+    assert.equal(budgetFor(h.store, h.config, task).remainingUsd, 11);
     assert.equal((await h.runNow("kiln", "engineer")).status, 200);
     assert.equal(h.rows("SELECT held_usd FROM role_runs")[0].held_usd, ROLE_RUN_CAP_USD);
-    assert.deepEqual([budgetFor(h.store, h.config, task), orchestratorBudget(h.store, h.config)], before);
+    assert.equal(budgetFor(h.store, h.config, task).remainingUsd, 9.5, "tasks no longer see the money the role holds");
+    // Not on the project's own line: a project budget below the monthly room is unchanged by it.
+    h.store.upsertProject({ id: "orchard", name: "Orchard", path: h.paths.orchard, checkCommand: "true", budgetUsd: 1 });
+    assert.equal(budgetFor(h.store, h.config, { projectId: "orchard" }).remainingUsd, 1);
+    assert.equal((await h.runNow("orchard", "engineer")).status, 409, "a project whose own budget can't hold $1.50 is not looked at");
+    assert.equal(h.rows("SELECT * FROM role_runs WHERE project_id = 'orchard'").length, 0);
+    assert.equal(budgetFor(h.store, h.config, { projectId: "orchard" }).remainingUsd, 1, "and nothing was held on its line");
   } finally {
     await h.stop();
   }

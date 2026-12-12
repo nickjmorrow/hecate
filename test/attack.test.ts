@@ -2007,8 +2007,7 @@ describe("class 8, standing roles: the hub checks every piece of evidence itself
         ["negative spend", { spentUsd: -1 }],
       ];
       for (const [what, over] of cases) {
-        const body: Record<string, unknown> = { projectId: "kiln", commit: h.rows("SELECT commit_sha FROM role_runs")[0].commit_sha, ideas: [h.idea()], ...over };
-        const r = await h.runner("POST", `/v1/roles/runs/${run.id}/findings`, body);
+        const r = await h.file(run.id, [h.idea()], { commit: h.rows("SELECT commit_sha FROM role_runs")[0].commit_sha, ...over });
         assert.ok(r.status === 400 || r.status === 409, `${what}: ${r.status}`);
       }
       assert.equal((await h.runner("POST", "/v1/roles/runs/no-such-run/findings", { projectId: "kiln", commit: h.head("kiln"), ideas: [] })).status, 409);
@@ -2168,19 +2167,102 @@ describe("class 1, standing roles: the nightly tick ships off, and money is a ro
     }
   });
 
-  test("a role run's hold never reduces task budget, and a run now cannot take money below the floor", async () => {
-    const h = await rolesHub("roles-money", { monthlyCapUsd: 10 });
+  test("tasks, role holds and spend together never pass the monthly cap, and a run now cannot take money below the floor", async () => {
+    const h = await rolesHub("roles-money", { monthlyCapUsd: 25 });
     try {
-      const { budgetFor, orchestratorBudget } = await import("../src/hub/" + "server.ts");
-      const before = [budgetFor(h.store, h.config, { projectId: "kiln" }), orchestratorBudget(h.store, h.config)];
-      assert.equal((await h.runNow("kiln", "engineer")).status, 200);
-      assert.equal((await h.runNow("kiln", "pm")).status, 200);
-      assert.deepEqual([budgetFor(h.store, h.config, { projectId: "kiln" }), orchestratorBudget(h.store, h.config)], before);
-      h.store.addCost({ projectId: "kiln", role: "worker", usd: 6.5 }); // 35% left
+      const { budgetFor } = await import("../src/hub/" + "server.ts");
+      h.store.addCost({ projectId: "kiln", role: "worker", usd: 14 });
+      assert.equal((await h.runNow("kiln", "engineer")).status, 200); // holds $1.50
+      const room = budgetFor(h.store, h.config, { projectId: "kiln" }).remainingUsd;
+      // What tasks may still spend, plus what the role may spend, plus what is spent, is at most the cap.
+      assert.ok(14 + 1.5 + room <= 25 + 1e-9, `${room} left for tasks`);
+      h.store.addCost({ projectId: "kiln", role: "worker", usd: 5 }); // 19 spent, 1.5 held: 20% left
       assert.equal((await h.runNow("orchard", "engineer")).status, 409);
     } finally {
       await h.stop();
     }
+  });
+});
+
+describe("standing roles, review round: a refused run closes, a dismissal is broad, budgets are whole", () => {
+  test("a refused filing records the spend the runner reported and fails the run, so nothing stays held", async () => {
+    const h = await rolesHub("roles-failed");
+    try {
+      const run = await h.runNow("kiln", "engineer");
+      const bad = await h.fileRaw(run.id, [h.idea({ evidence: [{ kind: "code", file: "src/nope.ts", line: 1 }] })], { spentUsd: 0.4, paidBy: "api" });
+      assert.equal(bad.status, 400);
+      const row = h.rows("SELECT * FROM role_runs WHERE id = ?", run.id)[0];
+      assert.equal(row.status, "failed");
+      assert.equal(row.held_usd, 0);
+      assert.equal(row.spent_usd, 0.4);
+      assert.equal(h.rows("SELECT usd FROM costs WHERE role = 'role'")[0].usd, 0.4);
+      assert.equal(h.count("ideas"), 0);
+      assert.equal((await h.fileRaw(run.id, [h.idea()])).status, 409, "a failed run files nothing more");
+      assert.equal((await h.runNow("kiln", "engineer")).status, 200, "and it no longer blocks the next run");
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a run open for over 30 minutes fails by itself and releases its hold, on the tick and before a run now", async () => {
+    const h = await rolesHub("roles-timeout");
+    try {
+      const a = await h.runNow("kiln", "engineer");
+      h.store.db.prepare("UPDATE role_runs SET status = 'running', started_at = ? WHERE id = ?").run(h.clock.now.toISOString(), a.id);
+      h.tick(new Date(h.clock.now.getTime() + 29 * 60_000));
+      assert.equal(h.rows("SELECT status FROM role_runs WHERE id = ?", a.id)[0].status, "running", "29 minutes is still a run");
+      h.tick(new Date(h.clock.now.getTime() + 31 * 60_000));
+      const row = h.rows("SELECT * FROM role_runs WHERE id = ?", a.id)[0];
+      assert.equal(row.status, "failed");
+      assert.equal(row.held_usd, 0);
+      // A queued one nobody picked up goes the same way, and run now closes it first instead of answering 409.
+      const b = await h.runNow("orchard", "pm");
+      h.clock.now = new Date(h.clock.now.getTime() + 45 * 60_000);
+      assert.equal((await h.runNow("orchard", "pm")).status, 200);
+      assert.equal(h.rows("SELECT status FROM role_runs WHERE id = ?", b.id)[0].status, "failed");
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("a dismissed idea stays dismissed when re-worded with the evidence shifted a few lines, or with one more piece of evidence", async () => {
+    const h = await rolesHub("roles-broad");
+    try {
+      const first = await h.filed([h.idea({ evidence: [{ kind: "code", file: "src/kiln.ts", line: 1 }] })]);
+      assert.equal((await h.app("POST", `/v1/ideas/${first.ids[0]}/dismiss`, {})).status, 200);
+      const run = await h.runNow("kiln", "pm");
+      const shifted = await h.file(run.id, [h.idea({ title: "Give each tile a label", evidence: [{ kind: "code", file: "src/kiln.ts", line: 11 }] })]);
+      assert.equal(shifted.status, 409, "ten lines away is the same place");
+      const more = await h.file(run.id, [h.idea({ title: "Label the tiles", evidence: [{ kind: "code", file: "src/other.ts", line: 1 }, { kind: "code", file: "src/kiln.ts", line: 4 }] })]);
+      assert.equal(more.status, 409, "one more item does not make it new");
+      const far = await h.file(run.id, [h.idea({ title: "Tidy the last tile", evidence: [{ kind: "code", file: "src/kiln.ts", line: 12 }] })]);
+      assert.equal(far.status, 200, "eleven lines away is somewhere else: " + JSON.stringify(far.body));
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("the project's own budget limits a role run: run now refuses, and the nightly pick skips the project", async () => {
+    const h = await rolesHub("roles-project-budget", { roleRuns: true });
+    try {
+      h.store.upsertProject({ id: "kiln", name: "Kiln", path: h.paths.kiln, checkCommand: "true", budgetUsd: 1 });
+      assert.equal((await h.runNow("kiln", "pm")).status, 409);
+      h.tick(h.at(2));
+      assert.deepEqual(h.rows("SELECT project_id FROM role_runs").map((r) => r.project_id), ["orchard"], "Kiln is skipped, Orchard is looked at");
+      // Spent money counts too: Orchard with $1.60 of $3 spent has $1.40 left.
+      h.store.upsertProject({ id: "orchard", name: "Orchard", path: h.paths.orchard, checkCommand: "true", budgetUsd: 3 });
+      h.store.addCost({ projectId: "orchard", role: "worker", usd: 1.6 });
+      h.store.db.prepare("DELETE FROM role_runs").run();
+      assert.equal((await h.runNow("orchard", "pm")).status, 409);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  test("repoPath itself refuses a way up, a flag, an absolute path, a backslash and an empty segment", async () => {
+    const { repoPath } = await import("../src/hub/" + "roles.ts");
+    assert.equal(repoPath("src/kiln.ts"), "src/kiln.ts");
+    for (const bad of ["../x", "a/../b", "./a", "-x", "--output=/tmp/x", "/etc/hosts", "a\\b", "a//b", "a/", "", "a\u0000b", 5, undefined]) assert.throws(() => repoPath(bad), /evidence names a file/, JSON.stringify(bad));
   });
 });
 
