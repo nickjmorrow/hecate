@@ -23,10 +23,14 @@ enum LookAFonts {
 
     /// HecateUI's resource bundle, found without `Bundle.module`, whose generated accessor traps when the bundle is
     /// missing: a broken or hand-copied build then draws SF instead of crashing at launch.
+    /// Where it sits: the Mac app's Contents/Resources, the iPhone app's top folder, and under `swift test` either inside
+    /// the test bundle's Resources (Xcode 27's SwiftPM) or beside the .xctest in the build folder (older SwiftPM, as on
+    /// the CI runner), hence the test bundle's parent folder last.
     private static let bundle: Bundle? = {
         let name = "HecateUI_HecateUI.bundle"
         let hosts = [Bundle.main, Bundle(for: Anchor.self)]
-        let roots = hosts.flatMap { [$0.resourceURL, $0.bundleURL, $0.executableURL?.deletingLastPathComponent()] }.compactMap { $0 }
+        let inside = hosts.flatMap { [$0.resourceURL, $0.bundleURL, $0.executableURL?.deletingLastPathComponent()] }
+        let roots = (inside + [Bundle(for: Anchor.self).bundleURL.deletingLastPathComponent()]).compactMap { $0 }
         for root in roots {
             if let bundle = Bundle(url: root.appendingPathComponent(name)) { return bundle }
         }
