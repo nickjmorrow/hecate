@@ -2061,7 +2061,8 @@ describe("class 8, standing roles: the hub checks every piece of evidence itself
       const run = await h.runNow("kiln");
       const commit = String(h.rows("SELECT commit_sha FROM role_runs")[0].commit_sha);
       rmSync(join(h.paths.kiln, ".git"), { recursive: true, force: true });
-      assert.equal((await h.file(run.id, [h.idea()], { commit })).status, 400);
+      const res = await h.runner("POST", `/v1/roles/runs/${run.id}/findings`, { projectId: "kiln", commit, ideas: [h.idea()] });
+      assert.equal(res.status, 400, JSON.stringify(res.body));
       assert.equal(h.count("ideas"), 0);
     } finally {
       await h.stop();

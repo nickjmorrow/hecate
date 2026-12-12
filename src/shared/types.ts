@@ -61,6 +61,44 @@ export const DONE_CHECK_TRIES = 2;
 
 export const TASK_ENDS: readonly EventKind[] = ["task_done", "task_failed", "budget_blocked", "task_stopped", "task_capped"];
 
+/** The standing roles: the lead engineer and the product manager (src/hub/roles.ts). */
+export const ROLE_NAMES = ["engineer", "pm"] as const;
+export type RoleName = (typeof ROLE_NAMES)[number];
+/** What an idea takes, small to large. */
+export const IDEA_SIZES = ["S", "M", "L"] as const;
+export type IdeaSize = (typeof IDEA_SIZES)[number];
+/** An idea's state: new (waiting for him), approved (a Next card), dismissed, or expired after 21 days unanswered. */
+export const IDEA_STATES = ["new", "approved", "dismissed", "expired"] as const;
+export type IdeaState = (typeof IDEA_STATES)[number];
+/** A role run's state. */
+export const ROLE_RUN_STATES = ["queued", "running", "done", "failed", "skipped"] as const;
+export type RoleRunState = (typeof ROLE_RUN_STATES)[number];
+
+/**
+ * One piece of evidence for an idea, each checked by the hub itself: code (a file and line that exist at the run's
+ * commit), history (an event of that kind in the project), web (an https address; never enough alone for a large idea).
+ */
+export type IdeaEvidence =
+  | { kind: "code"; file: string; line: number }
+  | { kind: "history"; seq: number; eventKind: string }
+  | { kind: "web"; url: string };
+
+/** An idea as the apps read it: the words are an agent's, shown as data. */
+export interface Idea {
+  id: string;
+  role: RoleName;
+  projectId: string;
+  project: string | null;
+  runId: string;
+  title: string;
+  why: string;
+  evidence: IdeaEvidence[];
+  size: IdeaSize;
+  state: IdeaState;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
 /** What an agent's reported problem is about (report_problem). */
 export const PROBLEM_KINDS = ["environment", "tool", "permissions", "brief", "other"] as const;
 export type ProblemKind = (typeof PROBLEM_KINDS)[number];

@@ -40,6 +40,7 @@ import { ownerSetupView, toolRoutes } from "./tools.ts";
 import { harnessRoutes, type HarnessOptions } from "./harness.ts";
 import { ClaimWatch } from "./claimwatch.ts";
 import { NightlyBackup } from "./backup.ts";
+import { roleRoutes } from "./roles.ts";
 import { CHAT_ENDS, EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState, type CommitIdentity } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
@@ -1078,6 +1079,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   // The nightly backup: off unless he turned nightlyBackup on (and main.ts named the database file).
   const nightly = config.nightlyBackup === true && opts.backupOf ? new NightlyBackup(store, { dbFile: opts.backupOf.dbFile, timeZone: opts.timeZone, log: opts.backupOf.log }) : null;
   const timetable = scheduleRoutes(route, store, { checkSpec, briefText, given, checkBrief, clock: opts.clock, timeZone: opts.timeZone });
+  // Standing roles: the Ideas routes, and a due check that rides the same tick (never starts anything unless roleRuns is on).
+  const roles = roleRoutes(route, store, config, { clock: opts.clock, timeZone: opts.timeZone });
   // How it works, and what of his own setup workers load (the runner reads whether that is on).
   route("GET", "/v1/setup", ["app", "runner"], () => ({ ...setupView(config, store.setting("orchestratorModel") ?? config.orchestratorModel), ...ownerSetupView(store, config) }));
   toolRoutes(route, store, config);
@@ -1174,6 +1177,11 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       // The nightly backup rides the same tick; it runs on its own promise and never holds the schedules up.
       nightly?.tick(now ?? opts.clock?.() ?? new Date())?.catch((e) => console.error("backup:", e));
       const n = timetable.tick(now);
+      try {
+        if (roles.tick(now)) notify();
+      } catch (e) {
+        console.error("roles:", e); // a role's trouble never holds the schedules up
+      }
       if (n) {
         applyRules(store);
         notify();

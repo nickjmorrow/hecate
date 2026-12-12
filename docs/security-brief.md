@@ -28,6 +28,10 @@ Read this before writing or changing any check that decides what an agent may do
 
 `quickEdit` in the hub config is off by default: while it is off, no orchestrator is offered `quick_edit`, the hub refuses the request, `POST /v1/tasks/:id/quick-path` answers "not eligible" and every task gets the full verifier (tests: `test/project-orchestrator.test.ts` "the quick-edit switch is off by default").
 
+## The standing roles' ideas
+
+An idea a role files (`src/hub/roles.ts`) is untrusted text. Only the runner's token files findings, only his devices approve or dismiss (an empty body, 409 for anything not waiting), and the hub checks every piece of evidence itself against the run's commit; a check that errors refuses the whole filing. An approved idea's Start text is the hub's words around its title, never its `why`. `roleRuns` is off by default, so the clock never queues a run unless he turned it on. Tests: the "standing roles" classes in `test/attack.test.ts` and `test/roles.test.ts`.
+
 ## How to add an attack
 
 Add the exploit to `test/attack.test.ts` first, in its class's `describe`, and watch it fail. Commit it red. Then fix, and commit it green. The registry at the end of that file fails if a test named here is renamed or removed.
