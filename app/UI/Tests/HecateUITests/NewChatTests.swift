@@ -116,7 +116,7 @@
 
         /// The small + on the Chats header, in this shell's board (one project, no chats): the sidebar's right edge, under the
         /// project's row. (The tree sidebar's own test finds it by walking down that edge.)
-        private static let plus = CGPoint(x: 239, y: 233)
+        private static let plus = CGPoint(x: 239, y: 260)
 
         @Test func newChatAsksTheHubForAFreeChatOpensItAndPutsTheKeyboardInItsBox() async throws {
             let (_, screen, store) = try await shell()

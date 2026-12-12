@@ -26,6 +26,7 @@ import { CHAT_ENDS, TASK_ENDS, type Budget, type BriefSpec, type Option, type Ta
 import { ownsRefusedOnDisk } from "../shared/owns.ts";
 import { onlyKeys, setPlan } from "./plans.ts";
 import { startedCard } from "./nownext.ts";
+import { linkIdea } from "./roles.ts";
 import { SID_RE, replyText } from "../shared/live.ts";
 
 /** Tasks it started that may be open at once. */
@@ -229,8 +230,10 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     return chat(1, scope)[0];
   };
   /** Marks a task as the orchestrator's (the scope that started it steers it), tied to the request it came from (for the graph). */
-  const markStarted = (taskId: string, requestId: string | null, scope = "") =>
+  const markStarted = (taskId: string, requestId: string | null, scope = "") => {
     db.prepare("UPDATE tasks SET origin = 'orchestrator', request_id = ?, orch_scope = ? WHERE id = ?").run(requestId, scope, taskId);
+    linkIdea(store, taskId, requestId); // a task for an approved idea he started carries its id
+  };
   /**
    * The message of his (in this conversation) a turn says it is answering: what a task it starts is for. In a project's
    * chat that includes one of his messages the main orchestrator handed on (copied by the hub, so still his words), and

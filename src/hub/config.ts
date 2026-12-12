@@ -116,6 +116,12 @@ export interface Config {
    * Off: nothing is scheduled and nothing is written.
    */
   nightlyBackup: boolean;
+  /**
+   * The standing roles' nightly runs (off by default; missing means off). On: between 01:00 and 06:00, on an idle hub,
+   * the schedule tick queues one read-only look at one project for the lead engineer, then one for the product manager,
+   * within their own money limits (src/hub/roles.ts). Off: the tick never starts anything; his "run now" still works.
+   */
+  roleRuns: boolean;
   /** Phone push (off by default): see README. */
   push: PushConfig;
   /** What workers get beyond the default. */
@@ -207,6 +213,8 @@ export const DEFAULTS: Config = {
   orchestratorClones: true,
   // Off until he turns it on: a scheduled job that writes files needs his yes.
   nightlyBackup: false,
+  // Off until he turns it on: a nightly job that spends money and reads his projects needs his yes.
+  roleRuns: false,
   push: PUSH_DEFAULTS,
   worker: WORKER_DEFAULTS,
   effort: EFFORT_DEFAULTS,
@@ -310,6 +318,7 @@ export function loadConfig(): Config {
   if (typeof config.quickEdit !== "boolean") throw new Error(`${file}: quickEdit must be true or false`);
   if (typeof config.orchestratorClones !== "boolean") throw new Error(`${file}: orchestratorClones must be true or false`);
   if (typeof config.nightlyBackup !== "boolean") throw new Error(`${file}: nightlyBackup must be true or false`);
+  if (typeof config.roleRuns !== "boolean") throw new Error(`${file}: roleRuns must be true or false`);
   // By real path: a link can't bring the clones folder (whose subfolders the runner removes, and which workers write)
   // into his home folder's top, a private folder, a project or Hecate's home. Neither may hold the other.
   const clones = typeof config.clonesDir === "string" && expand(config.clonesDir).startsWith("/") ? realThrough(expand(config.clonesDir)) : "";

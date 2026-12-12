@@ -139,7 +139,7 @@ test("the chats migration keeps every row, makes each project's Main, links its 
     const unscoped = (rows: Row[], column: string) => rows.map((r) => (assert.equal(r[column], ""), Object.fromEntries(Object.entries(r).filter(([k]) => k !== column))));
     for (const [table, rows] of Object.entries(before)) {
       const now =
-        table === "tasks" ? unscoped(after.tasks, "orch_scope").map(({ chat_id, git_step, ...rest }) => rest)
+        table === "tasks" ? unscoped(after.tasks, "orch_scope").map(({ chat_id, git_step, idea_id, ...rest }) => (assert.equal(idea_id, null, "no old task carries an idea"), rest))
         : table === "projects" ? after.projects.map(({ icon, kind, ...rest }) => (assert.equal(icon, null), assert.equal(kind, "project"), rest))
         : table === "chat" ? unscoped(after.chat, "scope").map(({ from_request, note, suggestion, ...rest }) => (assert.equal(from_request, null), assert.equal(note, null), assert.equal(suggestion, null), rest))
         : table === "steps" ? unscoped(after[table], "scope")

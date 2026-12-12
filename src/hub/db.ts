@@ -159,6 +159,37 @@ const CHAT_TABLE = `CREATE TABLE IF NOT EXISTS chat (
 const CHAT_INDEXES = `CREATE INDEX IF NOT EXISTS chat_scope ON chat(scope);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_delegated_once ON chat(scope, from_request) WHERE from_request IS NOT NULL;`;
 
+/**
+ * Sessions and costs know a third kind besides the worker and the verifier: 'role', a standing role's read-only look at a
+ * project (src/hub/roles.ts). Each is its own constant so an older database can be rebuilt with the wider CHECK.
+ */
+const SESSIONS_TABLE = `CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  task_id TEXT REFERENCES tasks(id),
+  role TEXT NOT NULL CHECK (role IN ('worker','verifier','role')),
+  sdk_session_id TEXT,
+  cost_total REAL NOT NULL DEFAULT 0 CHECK (cost_total >= 0),
+  started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);`;
+const COSTS_TABLE = `CREATE TABLE IF NOT EXISTS costs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  -- No project for the orchestrator's own turns; they still count against the monthly cap.
+  project_id TEXT REFERENCES projects(id),
+  task_id TEXT REFERENCES tasks(id),
+  goal_id TEXT REFERENCES goals(id),
+  session_id TEXT,
+  role TEXT NOT NULL CHECK (role IN ('worker','verifier','orchestrator','role')),
+  usd REAL NOT NULL CHECK (usd >= 0),
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  model TEXT,
+  -- Which credential paid: his Claude plan, or the API key (the caps count the API key's spend only).
+  paid_by TEXT NOT NULL DEFAULT 'api' CHECK (paid_by IN ('api','plan')),
+  CHECK (role = 'orchestrator' OR project_id IS NOT NULL)
+);`;
+
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -214,7 +245,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- A git step the runner takes in a chat's clone before the agent (a catch-up or an Undo): JSON, see GitStep.
   git_step TEXT CHECK (git_step IS NULL OR json_valid(git_step)),
   -- For the orchestrator's tasks: which orchestrator started it ('' the global one, else a project id). It steers the task.
-  orch_scope TEXT NOT NULL DEFAULT ''
+  orch_scope TEXT NOT NULL DEFAULT '',
+  -- The idea he approved that this task carries out (src/hub/roles.ts); null for everything else.
+  idea_id TEXT
 );
 
 -- A project's chats; each task is a turn of one. A chat in place works in his own folder, as every task did before
@@ -311,15 +344,7 @@ CREATE TABLE IF NOT EXISTS chat_commits (
 );
 CREATE INDEX IF NOT EXISTS landings_by_project ON landings(project_id, landed_at);
 
-CREATE TABLE IF NOT EXISTS sessions (
-  id TEXT PRIMARY KEY,
-  project_id TEXT NOT NULL REFERENCES projects(id),
-  task_id TEXT REFERENCES tasks(id),
-  role TEXT NOT NULL CHECK (role IN ('worker','verifier')),
-  sdk_session_id TEXT,
-  cost_total REAL NOT NULL DEFAULT 0 CHECK (cost_total >= 0),
-  started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
+${SESSIONS_TABLE}
 
 CREATE TABLE IF NOT EXISTS events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -385,23 +410,7 @@ BEFORE INSERT ON inbox
 WHEN NOT EXISTS (SELECT 1 FROM json_each(NEW.options) WHERE json_extract(value, '$.label') = NEW.default_label)
 BEGIN SELECT RAISE(ABORT, 'default must be one of the options'); END;
 
-CREATE TABLE IF NOT EXISTS costs (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  -- No project for the orchestrator's own turns; they still count against the monthly cap.
-  project_id TEXT REFERENCES projects(id),
-  task_id TEXT REFERENCES tasks(id),
-  goal_id TEXT REFERENCES goals(id),
-  session_id TEXT,
-  role TEXT NOT NULL CHECK (role IN ('worker','verifier','orchestrator')),
-  usd REAL NOT NULL CHECK (usd >= 0),
-  input_tokens INTEGER NOT NULL DEFAULT 0,
-  output_tokens INTEGER NOT NULL DEFAULT 0,
-  model TEXT,
-  -- Which credential paid: his Claude plan, or the API key (the caps count the API key's spend only).
-  paid_by TEXT NOT NULL DEFAULT 'api' CHECK (paid_by IN ('api','plan')),
-  CHECK (role = 'orchestrator' OR project_id IS NOT NULL)
-);
+${COSTS_TABLE}
 
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
@@ -654,6 +663,55 @@ CREATE TABLE IF NOT EXISTS next_followups (
   at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   PRIMARY KEY (task_id, n)
 );
+
+-- Standing roles (src/hub/roles.ts): the lead engineer and the product manager. A run is one role's read-only look at
+-- one project at one commit (the hub read the commit itself). held_usd is what the run may still spend, kept apart from
+-- tasks' holds; spent_usd is what it reported. At most one run open (queued or running) per project and role.
+CREATE TABLE IF NOT EXISTS role_runs (
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('engineer','pm')),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  commit_sha TEXT CHECK (commit_sha IS NULL OR length(commit_sha) BETWEEN 1 AND 64),
+  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','failed','skipped')),
+  via TEXT NOT NULL DEFAULT 'nightly' CHECK (via IN ('nightly','manual')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  started_at TEXT,
+  ended_at TEXT,
+  held_usd REAL NOT NULL DEFAULT 0 CHECK (held_usd >= 0),
+  spent_usd REAL NOT NULL DEFAULT 0 CHECK (spent_usd >= 0),
+  paid_by TEXT NOT NULL DEFAULT 'api' CHECK (paid_by IN ('api','plan')),
+  note TEXT CHECK (note IS NULL OR length(note) <= 2000)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS role_runs_one_open ON role_runs(project_id, role) WHERE status IN ('queued','running');
+CREATE INDEX IF NOT EXISTS role_runs_by_project ON role_runs(project_id, role, created_at);
+-- What a run proposed. Untrusted text, shown as data and never as an instruction (docs/security-brief.md). The
+-- fingerprint is the hub's own, from the evidence, so new wording does not make a new idea; norm is the title as he
+-- would read it (case and spacing aside). Only he moves an idea out of 'new'; 'expired' is the hub's, after 21 days.
+CREATE TABLE IF NOT EXISTS ideas (
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('engineer','pm')),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  run_id TEXT NOT NULL REFERENCES role_runs(id),
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 480),
+  why TEXT NOT NULL CHECK (length(why) BETWEEN 1 AND 2000),
+  evidence TEXT NOT NULL CHECK (json_valid(evidence)),
+  size TEXT NOT NULL CHECK (size IN ('S','M','L')),
+  fingerprint TEXT NOT NULL CHECK (length(fingerprint) = 64),
+  norm TEXT NOT NULL CHECK (length(norm) BETWEEN 1 AND 600),
+  state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new','approved','dismissed','expired')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ideas_by_project ON ideas(project_id, state);
+-- A dismissed idea, by its evidence's fingerprint and its title: neither is filed again for the project.
+CREATE TABLE IF NOT EXISTS idea_dismissed (
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  fingerprint TEXT NOT NULL CHECK (length(fingerprint) = 64),
+  norm TEXT NOT NULL CHECK (length(norm) BETWEEN 1 AND 600),
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (project_id, fingerprint)
+);
+CREATE INDEX IF NOT EXISTS idea_dismissed_norm ON idea_dismissed(project_id, norm);
 `;
 
 type Row = Record<string, unknown>;
@@ -1051,6 +1109,8 @@ export class Store {
     // is the global orchestrator (every row from before), otherwise a project id (that project's chat). Caps count
     // across all of them, so only who may steer and which conversation shows it read this.
     addColumn("tasks", tasks, "orch_scope", "TEXT NOT NULL DEFAULT ''");
+    // The idea (a standing role's, src/hub/roles.ts) a task carries out.
+    addColumn("tasks", tasks, "idea_id", "TEXT");
     addColumn("messages", this.db.prepare("PRAGMA table_info(messages)").all() as Row[], "from_scope", "TEXT");
     addColumn("inbox", this.db.prepare("PRAGMA table_info(inbox)").all() as Row[], "asked_scope", "TEXT NOT NULL DEFAULT ''");
     addColumn("chat", this.db.prepare("PRAGMA table_info(chat)").all() as Row[], "scope", "TEXT NOT NULL DEFAULT ''");
@@ -1134,6 +1194,41 @@ export class Store {
       this.db.exec("ALTER TABLE costs ADD COLUMN paid_by TEXT NOT NULL DEFAULT 'api' CHECK (paid_by IN ('api','plan'))");
     }
     this.migrateHarnessInbox();
+    this.migrateRoleKinds();
+  }
+
+  /**
+   * Sessions and costs gain the kind 'role' (a standing role's look at a project). An older table's CHECK doesn't list
+   * it, so each is rebuilt once with the wider one, keeping every row, column and index. A table that already lists it
+   * is left alone, so this is safe on every start. Foreign keys are off for the swap and back on after, whatever happened.
+   */
+  private migrateRoleKinds(): void {
+    const rebuild = (table: "sessions" | "costs", wide: string, indexes: string[]) => {
+      const row = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as Row | undefined;
+      if (!row || String(row.sql).includes("'role'")) return;
+      const old = this.db.prepare(`PRAGMA table_info(${table}_old)`).all() as Row[];
+      if (old.length) throw new Error(`db: ${table}_old is left from a failed rebuild; move it aside and restart`);
+      const have = new Set((this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((c) => String(c.name)));
+      const known = (wide.match(/^ {2}([a-z_]+) /gm) ?? []).map((l) => l.trim().split(" ")[0]);
+      const cols = known.filter((c) => have.has(c)).join(", ");
+      this.db.exec("PRAGMA foreign_keys = OFF");
+      try {
+        this.db.exec(`BEGIN IMMEDIATE;
+          ALTER TABLE ${table} RENAME TO ${table}_old;
+          ${wide}
+          INSERT INTO ${table} (${cols}) SELECT ${cols} FROM ${table}_old;
+          DROP TABLE ${table}_old;
+          ${indexes.join("\n")}
+          COMMIT;`);
+      } catch (e) {
+        if (this.db.isTransaction) this.db.exec("ROLLBACK");
+        throw e;
+      } finally {
+        this.db.exec("PRAGMA foreign_keys = ON");
+      }
+    };
+    rebuild("sessions", SESSIONS_TABLE, []);
+    rebuild("costs", COSTS_TABLE, ["CREATE INDEX IF NOT EXISTS costs_by_task ON costs(task_id);"]);
   }
 
   /**
@@ -2204,7 +2299,7 @@ export class Store {
     this.db.exec("DELETE FROM holds");
   }
 
-  addSession(x: { projectId: string; taskId: string | null; role: "worker" | "verifier" }): string {
+  addSession(x: { projectId: string; taskId: string | null; role: "worker" | "verifier" | "role" }): string {
     const id = randomUUID();
     this.db.prepare("INSERT INTO sessions (id, project_id, task_id, role) VALUES (?, ?, ?, ?)").run(id, x.projectId, x.taskId, x.role);
     return id;
@@ -2409,7 +2504,7 @@ export class Store {
     projectId: string | null;
     taskId?: string | null;
     sessionId?: string | null;
-    role: "worker" | "verifier" | "orchestrator";
+    role: "worker" | "verifier" | "orchestrator" | "role";
     usd: number;
     inputTokens?: number;
     outputTokens?: number;

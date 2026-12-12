@@ -36,11 +36,13 @@ export const NOW_MAX = 80;
 export const FOLLOW_UPS_MAX = 3;
 
 /** Where a card comes from, in the order they are offered. */
-export const NEXT_KINDS = ["retry", "dropped", "left", "followUp", "defaulted", "undone"] as const;
+export const NEXT_KINDS = ["idea", "retry", "dropped", "left", "followUp", "defaulted", "undone"] as const;
 export type NextKind = (typeof NEXT_KINDS)[number];
 
 /** A card's key: its kind and the event it came from, in the characters the hub's ids use. Anything else is not offered. */
-const KEY = /^(retry|dropped|left|followUp|defaulted|undone):[A-Za-z0-9_:-]{1,200}$/;
+const KEY = /^(idea|retry|dropped|left|followUp|defaulted|undone):[A-Za-z0-9_:-]{1,200}$/;
+/** An approved idea stays a card until he starts or dismisses it (the card is offered while nothing is live). */
+const IDEA_CARD_DAYS = 3650;
 const REF = /^[A-Za-z0-9_-]{1,100}$/;
 
 /** One suggested next step, as the apps show it. `text` and `detail` are checked untrusted text; `source` is the hub's. */
@@ -297,6 +299,11 @@ function computeNext(store: Store, projectId: string, now: number, reads: Reads)
     if (text && KEY.test(key) && Number.isFinite(t) && t >= now - days * DAY) found.push({ key, kind, text, source, detail, at });
   };
 
+  // idea: one he approved on the Ideas page (src/hub/roles.ts), first, since he asked for it. Its words are the role's:
+  // they pass the same name check as any agent's, and the Start text is the hub's, from the title alone.
+  const approved = store.db.prepare("SELECT id, role, title, why, decided_at FROM ideas WHERE project_id = ? AND state = 'approved' ORDER BY decided_at DESC, rowid DESC LIMIT 10").all(projectId) as Row[];
+  for (const i of approved) add(`idea:${i.id}`, "idea", shownName(i.title), `Approved idea · ${i.role === "pm" ? "Product" : "Engineer"}`, firstLine(i.why, 120), String(i.decided_at), IDEA_CARD_DAYS);
+
   // retry: the newest task ended failed, capped or stopped, and nothing has started since.
   const newest = store.db.prepare("SELECT id, request_id, brief, chat_id FROM tasks WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(projectId) as Row | undefined;
   if (newest) {
@@ -364,6 +371,7 @@ function computeNext(store: Store, projectId: string, now: number, reads: Reads)
 
 /** Who wrote a card's words, for the orchestrator's frame. One fixed phrase per kind: never the card's own text. */
 export const NEXT_ORIGINS: Record<NextKind, string> = {
+  idea: "an idea he approved",
   retry: "a task that ended without finishing",
   dropped: "a step dropped from the project's plan",
   left: "a step still to do in the project's plan",
@@ -435,7 +443,7 @@ export function nextRoutes(route: RouteFn, store: Store, opts: { backlogLimit: n
       const id = randomUUID();
       store.db
         .prepare("INSERT INTO chat (id, sender, text, handled, scope, suggestion) VALUES (?, 'suggestion', ?, 0, ?, ?)")
-        .run(id, suggestionText(card), p.id, JSON.stringify({ key: card.key, kind: card.kind, name: card.text }));
+        .run(id, suggestionText(card), p.id, JSON.stringify({ key: card.key, kind: card.kind, name: card.text, ...(card.kind === "idea" ? { ideaId: card.key.slice("idea:".length) } : {}) }));
       try {
         store.db.prepare("INSERT INTO next_taken (key, project_id, message_id) VALUES (?, ?, ?)").run(card.key, p.id, id);
       } catch {

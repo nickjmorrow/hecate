@@ -22,6 +22,19 @@ public final class HubStore {
     public private(set) var graph: Graph?
     /// Tasks the hub starts on a timetable (Schedules).
     public private(set) var schedules: [Schedule] = []
+    /// The ideas the standing roles filed (the Ideas page). Read only while that page is open: the hub counts the read as
+    /// his looking, which keeps the roles from pausing.
+    public private(set) var ideas: [Idea] = []
+    /// The hub says the roles are paused, since he had not opened Ideas in two weeks.
+    public private(set) var ideasPaused = false
+    /// False until the first read of the Ideas page has answered, so an empty board is not drawn while it is still loading.
+    public private(set) var ideasLoaded = false
+    /// Ideas he answered that the hub said were already answered: hidden at once, before the next read confirms it.
+    public private(set) var hiddenIdeas: Set<String> = []
+    /// The line after his last Approve, Dismiss or Run now (or the hub's refusal), until the next one.
+    public private(set) var ideaNote: IdeaNote?
+    /// How many Ideas screens are open: while any is, the ideas are read again with everything else.
+    var ideasWatchers = 0
     public private(set) var models: ModelsInfo?
     /// Notes about new versions (newest first) and whether Hecate reloads on its own (Updates.swift).
     public internal(set) var updates: [UpdateNote] = []
@@ -91,7 +104,10 @@ public final class HubStore {
     /// For previews and tests.
     public init(board: Board?, inbox: [InboxItem], answered: [InboxItem] = [], schedules: [Schedule] = [], chat: [ChatMessage] = [],
                 graph: Graph? = nil, updates: [UpdateNote] = [], live: Bool = false, pictures: [String: Data] = [:], statusUndo: StatusUndo? = nil,
-                notices: [InboxItem] = [], projectChats: [String: [ChatMessage]] = [:]) {
+                notices: [InboxItem] = [], projectChats: [String: [ChatMessage]] = [:], ideas: [Idea]? = nil, ideaNote: IdeaNote? = nil) {
+        self.ideas = ideas ?? []
+        ideasLoaded = ideas != nil
+        self.ideaNote = ideaNote
         self.statusUndo = statusUndo
         self.projectChats = projectChats
         self.board = board
@@ -358,6 +374,7 @@ public final class HubStore {
             lastError = nil
             if let s = try? await client.schedules(), s != schedules { schedules = s }
             await refreshUpdates(client)
+            if ideasWatchers > 0 { await loadIdeas() }
             // After the board, so a task's Retry is judged against the same refresh.
             if graphWatchers > 0, let g = try? await client.graph(), g != graph { graph = g }
             return true
@@ -439,6 +456,81 @@ public final class HubStore {
         if let g = try? await client.graph(), g != graph { graph = g }
     }
 
+    /// Reads the Ideas board (only while the Ideas page is open; the read tells the hub he looked).
+    public func loadIdeas() async {
+        guard let client, let feed = try? await client.ideas() else { return }
+        if feed.ideas != ideas { ideas = feed.ideas }
+        if feed.paused != ideasPaused { ideasPaused = feed.paused }
+        ideasLoaded = true
+    }
+
+    /// The ideas to draw: those he has not just answered for good.
+    public var shownIdeas: [Idea] { ideas.filter { !hiddenIdeas.contains($0.id) } }
+
+    /// Approve: the idea becomes a Next card in its project. A 409 means it was already answered (the other device, a
+    /// second tap, or it expired): the card goes and the board is read again.
+    @discardableResult
+    public func approveIdea(_ idea: Idea) async -> Bool {
+        await answerIdea(idea, done: "Approved. It is on \(idea.project ?? "the project")'s Next list.") { try await $0.approveIdea(idea.id) }
+    }
+
+    /// Dismiss: it goes and is not suggested again, in any wording.
+    @discardableResult
+    public func dismissIdea(_ idea: Idea) async -> Bool {
+        await answerIdea(idea, done: "Dismissed. It will not be suggested again.") { try await $0.dismissIdea(idea.id) }
+    }
+
+    private func answerIdea(_ idea: Idea, done: String, _ call: (HubClient) async throws -> Void) async -> Bool {
+        guard let client else { return false }
+        sending.insert("idea-\(idea.id)")
+        defer { sending.remove("idea-\(idea.id)") }
+        var ok = true
+        do {
+            try await call(client)
+            ideaNote = IdeaNote(text: done, failed: false)
+            lastError = nil
+        } catch {
+            ok = false
+            lastError = error.localizedDescription
+            if case HubClient.Failure.http(409, _) = error {
+                hiddenIdeas.insert(idea.id)
+                ideaNote = IdeaNote(text: "That idea was already answered, so it is gone from the board.", failed: true)
+            } else {
+                ideaNote = IdeaNote(text: Self.hubWords(error), failed: true)
+            }
+        }
+        await loadIdeas()
+        await refresh()
+        return ok
+    }
+
+    /// Run now: queues one look by a role at one project. The hub's own words say why when it won't (a run already waiting,
+    /// the week's budget used, the project set aside).
+    @discardableResult
+    public func runRole(project: ProjectRow, role: RoleKind) async -> Bool {
+        guard let client else { return false }
+        let key = "role-\(project.id)-\(role.rawValue)"
+        sending.insert(key)
+        defer { sending.remove(key) }
+        var ok = true
+        do {
+            try await client.runRole(project: project.id, role: role)
+            ideaNote = IdeaNote(text: "Queued: \(role.spoken) will look at \(project.name). Any ideas it files appear here.", failed: false)
+            lastError = nil
+        } catch {
+            ok = false
+            lastError = error.localizedDescription
+            ideaNote = IdeaNote(text: Self.hubWords(error), failed: true)
+        }
+        return ok
+    }
+
+    /// What the hub said, without the status code in front, with its first letter capital.
+    nonisolated static func hubWords(_ error: Error) -> String {
+        guard case let HubClient.Failure.http(_, message) = error, !message.isEmpty else { return error.localizedDescription }
+        return message.prefix(1).uppercased() + message.dropFirst() + (message.hasSuffix(".") ? "" : ".")
+    }
+
     /// Saves a new schedule (`id` nil) or a change to one; false if the hub refused it (`lastError` says why).
     public func saveSchedule(_ id: String?, _ fields: [String: Any]) async -> Bool {
         await send("schedule-\(id ?? "new")") { try await $0.saveSchedule(id, fields) }
@@ -513,6 +605,12 @@ public final class HubStore {
         guard case let HubClient.Failure.http(code, message) = error else { return false }
         if code == 409 { return !message.contains("waiting for you") }
         return (400..<500).contains(code)
+    }
+
+    /// A line on the Ideas page after an answer: what happened, or why it did not.
+    public struct IdeaNote: Equatable, Sendable {
+        public var text: String
+        public var failed: Bool
     }
 
     /// The last status change, for the toast and Undo: what it said and what each project was before.

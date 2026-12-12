@@ -658,3 +658,119 @@ public struct Schedule: Decodable, Equatable, Identifiable, Sendable {
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
 }
+
+// MARK: Ideas (the standing roles' board)
+
+/// A standing role: the lead engineer or the product manager.
+public enum RoleKind: String, Sendable, CaseIterable {
+    case engineer, pm
+
+    /// "Engineer" and "Product" as the cards say them.
+    var short: String { self == .pm ? "Product" : "Engineer" }
+    /// "the engineer" and "the product manager", in a sentence.
+    var spoken: String { self == .pm ? "the product manager" : "the engineer" }
+}
+
+/// One piece of an idea's evidence, as the hub checked it (code: a file and line; history: an event; web: an address).
+/// A kind this build does not know decodes as `other` and is left out of the card.
+public enum IdeaEvidence: Decodable, Equatable, Sendable {
+    case code(file: String, line: Int)
+    case history(seq: Int, eventKind: String)
+    case web(url: String)
+    case other
+
+    enum Keys: String, CodingKey { case kind, file, line, seq, eventKind, url }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "code": self = try .code(file: c.decode(String.self, forKey: .file), line: c.decode(Int.self, forKey: .line))
+        case "history": self = try .history(seq: c.decode(Int.self, forKey: .seq), eventKind: c.decode(String.self, forKey: .eventKind))
+        case "web": self = try .web(url: c.decode(String.self, forKey: .url))
+        default: self = .other
+        }
+    }
+}
+
+/// An idea a role filed (GET /v1/ideas). Every word of it is an agent's, shown as plain text.
+public struct Idea: Decodable, Equatable, Identifiable, Sendable {
+    public var id: String
+    /// "engineer" or "pm".
+    public var role: String
+    public var projectId: String
+    public var project: String?
+    public var title: String
+    public var why: String
+    public var evidence: [IdeaEvidence]
+    /// "S", "M" or "L".
+    public var size: String
+    /// "new" (waiting for him), "approved", "dismissed" or "expired".
+    public var state: String
+    /// For an approved idea, where the work on it stands (from the hub's tasks): "none", "in_work" or "done".
+    public var work: String
+    public var createdAt: Date
+    public var decidedAt: Date?
+
+    enum CodingKeys: String, CodingKey { case id, role, projectId, project, title, why, evidence, size, state, work, createdAt, decidedAt }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        role = try c.decode(String.self, forKey: .role)
+        projectId = try c.decode(String.self, forKey: .projectId)
+        project = try c.decodeIfPresent(String.self, forKey: .project)
+        title = try c.decode(String.self, forKey: .title)
+        why = try c.decode(String.self, forKey: .why)
+        evidence = try c.decode([IdeaEvidence].self, forKey: .evidence)
+        size = try c.decode(String.self, forKey: .size)
+        state = try c.decode(String.self, forKey: .state)
+        // A hub that doesn't say yet: nothing is known to be started.
+        work = try c.decodeIfPresent(String.self, forKey: .work) ?? "none"
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        decidedAt = try c.decodeIfPresent(Date.self, forKey: .decidedAt)
+    }
+
+    public init(id: String, role: String, projectId: String, project: String?, title: String, why: String, evidence: [IdeaEvidence],
+                size: String, state: String, createdAt: Date, decidedAt: Date? = nil, work: String = "none") {
+        self.work = work
+        self.id = id
+        self.role = role
+        self.projectId = projectId
+        self.project = project
+        self.title = title
+        self.why = why
+        self.evidence = evidence
+        self.size = size
+        self.state = state
+        self.createdAt = createdAt
+        self.decidedAt = decidedAt
+    }
+
+    /// The Next card an approved idea becomes (src/hub/nownext.ts: key `idea:<id>`).
+    public var nextKey: String { "idea:\(id)" }
+}
+
+/// What GET /v1/ideas says: the ideas, and whether the roles are paused because he has not opened the page in a while.
+public struct IdeasFeed: Decodable, Equatable, Sendable {
+    public var ideas: [Idea]
+    public var paused: Bool
+
+    public init(ideas: [Idea], paused: Bool) {
+        self.ideas = ideas
+        self.paused = paused
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // One idea of a shape this build cannot read never hides the rest.
+        ideas = try c.decode([Lossy<Idea>].self, forKey: .ideas).compactMap(\.value)
+        paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+    }
+
+    enum CodingKeys: String, CodingKey { case ideas, paused }
+
+    private struct Lossy<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+    }
+}
