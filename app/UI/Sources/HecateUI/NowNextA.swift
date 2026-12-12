@@ -186,6 +186,7 @@ enum NowNextText {
     /// A card's mark, by where it came from.
     static func symbol(_ kind: String) -> String {
         switch kind {
+        case "idea": "lightbulb"
         case "retry": "arrow.clockwise"
         case "dropped": "minus.circle"
         case "left": "circle.dashed"

@@ -110,7 +110,7 @@ public struct RootView: View {
 
 /// The app's tabs. `hecate://open?tab=inbox` opens one (for links from elsewhere, such as a notification).
 public enum AppTab: String, Hashable, Sendable {
-    case orchestrator, graph, board, inbox, schedules, costs, how
+    case orchestrator, graph, board, inbox, ideas, schedules, costs, how
 
     public init?(url: URL) {
         guard url.scheme == "hecate", url.host() == "open",

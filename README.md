@@ -129,7 +129,7 @@ A test keeps these three byte-identical to what the dry runs print once the real
 ```sh
 npm test                                # node:test: 1010 tests in 67 files
 npm run typecheck
-app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 360 Swift tests
+app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 374 Swift tests
 ```
 
 The tests run on made-up data only: `test/preload.ts` points `~/.hecate` and every home-relative setting at a stand-in folder. What each suite covers is listed in [CHANGELOG.md](CHANGELOG.md#what-the-tests-cover), and where the project stands (what was checked by hand, known limits) under its Status.

@@ -325,7 +325,7 @@ extension HubStore {
                         case .board: BoardView(open: { id in open(project: id) })
                         case .costs: CostsView()
                         case .how: HowItWorksView()
-                        case .orchestrator, .inbox, .schedules: PhoneMorePage(tab: tab)
+                        case .orchestrator, .inbox, .ideas, .schedules: PhoneMorePage(tab: tab)
                         }
                     }
                     .navigationDestination(for: PhoneChatRoute.self) { route in

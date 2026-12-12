@@ -166,10 +166,10 @@
 
         @Test func theScreensAreTheHeightTheyWereBeforeTheTargetsGrew() {
             // Measured on the code before the 44 pt targets: the More screen 351 pt with four rows and the tab bar 51 pt (main d02d617) at
-            // 360 pt wide; Inbox and Schedules are two more rows of the same height.
+            // 360 pt wide; Inbox, Ideas and Schedules are three more rows of the same height (47 pt each).
             func fit(_ v: some View) -> CGSize { NSHostingView(rootView: v.frame(width: 360).environment(\.colorScheme, .dark)).fittingSize }
             let more = PhoneMoreScreen(summary: PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25), notifications: .constant(true), scrolls: false)
-            #expect(fit(more).height == 398)
+            #expect(fit(more).height == 445)
             #expect(fit(PhoneTabBarA(selection: .chats, boardCount: 3, select: { _ in })).height == 51)
         }
 
@@ -188,7 +188,7 @@
 
         @Test func everyMoreRowIs44PtOrTaller() {
             // Find where each row starts by clicking down the card (coarsely, then by bisection), and measure the rows.
-            let coarse = stride(from: 40, to: 400, by: 8).map { ($0, moreRow(at: $0)) }
+            let coarse = stride(from: 40, to: 450, by: 8).map { ($0, moreRow(at: $0)) }
             var starts: [Int] = [] // the first y of each stretch of one answer
             for i in 1..<coarse.count where coarse[i].1 != coarse[i - 1].1 {
                 var (lo, hi) = (coarse[i - 1].0, coarse[i].0) // the answer at lo is the old one, at hi the new one
@@ -198,9 +198,9 @@
                 }
                 starts.append(hi)
             }
-            #expect(starts.count == 6, "starts \(starts)") // the top of Inbox, Schedules, Work, Costs and How, and the end of How
+            #expect(starts.count == 7, "starts \(starts)") // the top of Inbox, Ideas, Schedules, Work, Costs and How, and the end of How
             // 47 pt with look A's line heights (44 before main's fonts)
-            if starts.count == 6 { #expect(zip(starts, starts.dropFirst()).allSatisfy { $1 - $0 >= 44 }, "starts \(starts)") }
+            if starts.count == 7 { #expect(zip(starts, starts.dropFirst()).allSatisfy { $1 - $0 >= 44 }, "starts \(starts)") }
         }
     }
 #endif

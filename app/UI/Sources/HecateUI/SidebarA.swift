@@ -67,6 +67,7 @@
                         orchestratorRow
                         boardRow
                         inboxRow
+                        ideasRow
                         divider
                         projectsHeader
                         projects
@@ -126,6 +127,15 @@
                 if !store.inbox.isEmpty {
                     PillTag(text: "\(store.inbox.count)", color: LookA.working).accessibilityLabel("\(store.inbox.count) waiting")
                 }
+            }
+        }
+
+        /// Ideas from the standing roles: no count and no badge (nothing here is waiting on a deadline).
+        private var ideasRow: some View {
+            NavRowB(picked: pick == .tab(.ideas), action: { pick = .tab(.ideas) }, name: "Ideas") {
+                Image(systemName: "lightbulb").font(LookA.icon(11)).foregroundStyle(LookA.secondary).frame(width: 16)
+            } meta: {
+                EmptyView()
             }
         }
 

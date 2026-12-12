@@ -200,26 +200,27 @@
         @Test func aProjectItsAgentsAndAFreeChatEachOpenTheirOwn() throws {
             let c = Chosen()
             let (s, _) = try screen(c)
-            tap(s, 130, 189)
+            // (The Ideas row under Inbox is 27 pt, and sits above all of these.)
+            tap(s, 130, 216)
             #expect(c.pick == .project("kiln"))
-            tap(s, 130, 214)
+            tap(s, 130, 241)
             #expect(c.pick == .chat("a-glaze"))
-            tap(s, 130, 238)
+            tap(s, 130, 265)
             #expect(c.pick == .chat("a-notes"))
             // (A waiting agent now has its reason, two lines, under its title: the rows below sit lower.)
-            tap(s, 130, 443)
-            #expect(c.pick == .chat("c-battery"))
             tap(s, 130, 470)
+            #expect(c.pick == .chat("c-battery"))
+            tap(s, 130, 497)
             #expect(c.pick == .chat("c-talk"))
         }
 
         @Test func filterOpensAStripAndOnePillNarrowsTheProjects() throws {
             let c = Chosen()
             let (s, _) = try screen(c)
-            tap(s, 215, 164)
-            // The strip pushes the projects down. Pick "Waiting": only Orchard is waiting, so it is now the first row (y 248).
-            tap(s, 155, 190)
-            tap(s, 130, 248)
+            tap(s, 215, 191)
+            // The strip pushes the projects down. Pick "Waiting": only Orchard is waiting, so it is now the first row (y 275).
+            tap(s, 155, 217)
+            tap(s, 130, 275)
             #expect(c.pick == .project("orchard"), "Kiln is filtered out, so the first row is Orchard")
         }
 
@@ -260,7 +261,7 @@
             let c = Chosen()
             c.selection = ["kiln", "orchard"]
             let (s, _) = try screen(c)
-            tap(s, 96, 199)
+            tap(s, 96, 226)
             #expect(c.selection.isEmpty)
         }
 
