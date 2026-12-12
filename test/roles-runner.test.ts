@@ -5,15 +5,15 @@
 // Made-up projects only (Kiln, Orchard); nothing here reaches a real model, the live hub or his folders.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { HubClient } from "../src/runner/hub-client.ts";
 import { Billing } from "../src/runner/billing.ts";
 import { sessionScope } from "../src/runner/session.ts";
-import { IDEA_SCHEMA, makeSnapshot, readIdeas, runRole, type RoleSettings } from "../src/runner/roles.ts";
+import { IDEA_SCHEMA, insideSnapshot, linesIn, makeSnapshot, readIdeas, roleGuard, runRole, type RoleSettings } from "../src/runner/roles.ts";
 import { RUNNER, until } from "./helpers.ts";
 import { git, rolesHub, type RolesHub } from "./roles-rig.ts";
 
@@ -300,4 +300,94 @@ test("the product manager's run works the same way, on its own built-in brief", 
   } finally {
     await h.stop();
   }
+});
+
+// ---- review fixes: each layer holds alone ----
+
+test("RED: the guard alone refuses any tool but Read, Glob, Grep and the answer, with its own words", async () => {
+  const dir = mkdtempSync(join(scratch, "guard-"));
+  const root = realpathSync(dir);
+  const guard = roleGuard(root);
+  const call = async (tool_name: string, tool_input: Record<string, unknown> = {}) =>
+    (await guard({ hook_event_name: "PreToolUse", tool_name, tool_input } as never, undefined, { signal: new AbortController().signal })) as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
+  for (const t of ["Bash", "Task", "Agent", "Write", "Edit", "WebFetch", "SomethingNew", "mcp__x"]) {
+    const r = await call(t, { command: "x" });
+    assert.equal(r.hookSpecificOutput?.permissionDecision, "deny", t);
+    assert.match(String(r.hookSpecificOutput?.permissionDecisionReason), /only Read, Glob and Grep/, t);
+  }
+  assert.deepEqual(await call("StructuredOutput", {}), {});
+  assert.deepEqual(await call("Read", { file_path: "a.txt" }), {});
+  // A home-relative path is no folder inside the snapshot, whatever the engine would say.
+  for (const [t, input] of [["Grep", { pattern: ".", path: "~" }], ["Read", { file_path: "~/x" }], ["Glob", { pattern: "*", path: "~/" }], ["Grep", { pattern: ".", path: "~root" }]] as const) {
+    assert.equal((await call(t, input)).hookSpecificOutput?.permissionDecision, "deny", `${t} ${JSON.stringify(input)}`);
+  }
+  assert.equal(insideSnapshot(root, "~"), false);
+  assert.equal(insideSnapshot(root, "~/x"), false);
+});
+
+test("RED: a raw ~ path sent unchanged by the session is refused", { timeout: 120_000 }, async () => {
+  const h = await rolesHub("tilde");
+  try {
+    const { run } = await play(h, "Try Grep: raw:~\nTry Read: raw:~/.profile\n");
+    const results = resultsOf(run());
+    assert.equal(results.length, 2);
+    assert.ok(results.every((r) => r.isError), JSON.stringify(results));
+  } finally {
+    await h.stop();
+  }
+});
+
+test("RED: evidence names a path inside the snapshot, relative and without a way up", () => {
+  const dir = mkdtempSync(join(scratch, "lines-"));
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "src", "a.ts"), "one\ntwo\n");
+  assert.equal(linesIn(dir, "src/a.ts"), 2);
+  for (const f of [`../${basename(dir)}/src/a.ts`, "src/../src/a.ts", join(dir, "src", "a.ts"), "/etc/hosts", "~/x", "src\\a.ts", "", "src/a.ts\0"]) assert.equal(linesIn(dir, f), null, f);
+});
+
+test("RED: a run that times out still records what it spent", { timeout: 120_000 }, async () => {
+  const h = await rolesHub("timeout");
+  try {
+    const queued = await h.runNow("kiln", "engineer");
+    const s = { ...settingsFor(h, "Try Read: src/kiln.ts\nSlow: 8000\n"), limitMs: 3000 };
+    const claimed = (await s.hub.roleClaim()).run!;
+    const outcome = await runRole(s, claimed);
+    assert.equal(outcome.posted, false);
+    const row = h.rows("SELECT * FROM role_runs WHERE id = ?", queued.id)[0];
+    assert.equal(row.status, "failed");
+    assert.ok(Number(row.spent_usd) > 0, `spent ${row.spent_usd}`);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("RED: the runner's fail after the hub's own sweep still records the spend, once", async () => {
+  const h = await rolesHub("sweepfail");
+  try {
+    const q = await h.runNow("kiln", "engineer");
+    await h.runner("POST", "/v1/roles/runs/claim", {});
+    h.store.db.prepare("UPDATE role_runs SET status = 'failed', held_usd = 0, note = 'timed out: no findings in 45 minutes' WHERE id = ?").run(q.id);
+    const r = await h.runner("POST", `/v1/roles/runs/${q.id}/fail`, { note: "the session timed out", spentUsd: 0.25, paidBy: "api" });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const row = h.rows("SELECT * FROM role_runs WHERE id = ?", q.id)[0];
+    assert.equal(Number(row.spent_usd), 0.25);
+    assert.equal(row.status, "failed");
+    assert.equal(h.rows("SELECT usd FROM costs WHERE role = 'role'").length, 1);
+    // Said again, it adds nothing.
+    assert.equal((await h.runner("POST", `/v1/roles/runs/${q.id}/fail`, { note: "again", spentUsd: 0.25 })).status, 409);
+    assert.equal(h.rows("SELECT usd FROM costs WHERE role = 'role'").length, 1);
+    // A run that is done is not touched.
+    const q2 = await h.runNow("orchard", "engineer");
+    await h.runner("POST", "/v1/roles/runs/claim", {});
+    h.store.db.prepare("UPDATE role_runs SET status = 'done' WHERE id = ?").run(q2.id);
+    assert.equal((await h.runner("POST", `/v1/roles/runs/${q2.id}/fail`, { note: "x", spentUsd: 1 })).status, 409);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the hub's timeout note names the limit it really has", () => {
+  const src = readFileSync(new URL("../src/hub/roles.ts", import.meta.url), "utf8");
+  assert.ok(!/no findings in 30 minutes/.test(src));
+  assert.match(src, /no findings in 45 minutes/);
 });
