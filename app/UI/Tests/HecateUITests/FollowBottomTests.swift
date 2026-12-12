@@ -73,6 +73,14 @@ private struct Pane: View {
             host.frame = NSRect(origin: .zero, size: size)
             let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.contentView = host
+            // Ordered in, as in TapTargetTests: on macOS 26 a window that never is gets its first layout and no later
+            // scroll updates (the end stayed 446 pt below the view on the CI runner). Far off every screen, invisible,
+            // never key or main, so nothing shows on his screen and nothing takes focus; ordered out by `close`.
+            window.isReleasedWhenClosed = false
+            window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+            window.alphaValue = 0
+            window.orderFrontRegardless()
+            precondition(NSScreen.screens.allSatisfy { !$0.frame.intersects(window.frame) }, "the test window must stay off screen")
             return host
         #else
             let controller = UIHostingController(rootView: Pane(model: model))
@@ -80,6 +88,14 @@ private struct Pane: View {
             window.rootViewController = controller
             window.isHidden = false
             return controller.view
+        #endif
+    }
+
+    private func close(_ host: HostView) {
+        #if os(macOS)
+            host.window?.orderOut(nil)
+        #else
+            host.window?.isHidden = true
         #endif
     }
 
@@ -101,6 +117,7 @@ private struct Pane: View {
     @Test func aLongReplyStreamedIntoALazyListKeepsTheEndInView() {
         let model = FollowModel()
         let host = window(model)
+        defer { close(host) }
         settle(host, 0.5)
         #expect(model.distance < ScrollFollow.slack, "it opens at the end")
         var worst: CGFloat = 0
@@ -119,6 +136,7 @@ private struct Pane: View {
     @Test func aPaneHeScrolledUpInStaysPut() {
         let model = FollowModel()
         let host = window(model)
+        defer { close(host) }
         model.text = String(reply.prefix(400))
         settle(host, 0.5)
         #expect(scrollUp(host, to: 600))
