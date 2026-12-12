@@ -57,6 +57,8 @@ export async function startHub(config: Partial<Config> = {}, hubOptions: Omit<Pa
     store,
     url,
     routes: hub.routes,
+    /** The hub's 30 s tick, run by hand at a time of the test's choosing. */
+    tick: (now?: Date) => hub.tick(now),
     /** What the hub holds for live replies (streams, their text, the ids it remembers as gone). */
     liveHeld: hub.liveHeld,
     config: cfg,
