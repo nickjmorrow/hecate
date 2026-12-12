@@ -4,7 +4,7 @@
 // carries a backup's name. The newest BACKUP_KEEP backups are kept; older ones are removed by their name pattern only,
 // and nothing else in the folder is touched. A failure goes to the hub log every time and, once per outage, to the
 // inbox as information (nothing to answer); the next backup that works takes that item away.
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { backup } from "node:sqlite";
 import type { Store } from "./db.ts";
@@ -53,8 +53,16 @@ export async function backupDatabase(store: Store, dbFile: string, day: string, 
 
 /** Removes all but the newest `keep` files named like a nightly backup; anything else in the folder is left alone. */
 export function pruneBackups(dir: string, keep = BACKUP_KEEP): string[] {
+  // Plain files only: a folder, link or anything else that happens to carry a backup's name is left alone, quietly.
+  const plainFile = (n: string): boolean => {
+    try {
+      return lstatSync(join(dir, n)).isFile();
+    } catch {
+      return false;
+    }
+  };
   const names = readdirSync(dir)
-    .filter((n) => BACKUP_NAME.test(n))
+    .filter((n) => BACKUP_NAME.test(n) && plainFile(n))
     .sort()
     .reverse();
   const gone = names.slice(keep);
@@ -120,6 +128,11 @@ export class NightlyBackup {
       this.log(`backup: failed: ${why}`);
       if (this.told) return;
       try {
+        // The "told" mark is in memory only: after a restart, an item still open from before is this outage's notice.
+        if (this.store.openInformation(BACKUP_GROUP)) {
+          this.told = true;
+          return;
+        }
         this.store.addInbox({
           projectId: null,
           taskId: null,

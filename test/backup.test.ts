@@ -3,7 +3,7 @@
 // reports a failure once per outage as information. Everything here works on made-up databases in temp folders.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, backup } from "node:sqlite";
@@ -87,6 +87,41 @@ test("pruning keeps the newest 14 nightly backups and touches nothing else in th
   const left = readdirSync(dir);
   for (const o of others) assert.ok(left.includes(o), `${o} is left alone`);
   assert.equal(left.filter((f) => /^hub-\d{4}-\d{2}-\d{2}\.sqlite$/.test(f)).length, BACKUP_KEEP);
+});
+
+test("pruning skips a folder or link named like a backup, quietly, and still prunes the plain files", async () => {
+  const { store, dbFile } = madeUp(fresh());
+  try {
+    const dir = backupsDir(dbFile);
+    mkdirSync(dir);
+    const days = Array.from({ length: 16 }, (_, i) => `2026-11-${String(i + 1).padStart(2, "0")}`);
+    for (const d of days) writeFileSync(join(dir, `hub-${d}.sqlite`), "x");
+    mkdirSync(join(dir, "hub-2026-10-01.sqlite")); // oldest name of all: would be pruned first
+    symlinkSync(join(dir, "hub-2026-11-16.sqlite"), join(dir, "hub-2026-10-02.sqlite"));
+    const gone = pruneBackups(dir);
+    assert.deepEqual(gone.sort(), ["hub-2026-11-01.sqlite", "hub-2026-11-02.sqlite"]);
+    assert.ok(statSync(join(dir, "hub-2026-10-01.sqlite")).isDirectory(), "the folder is left");
+    assert.ok(lstatSync(join(dir, "hub-2026-10-02.sqlite")).isSymbolicLink(), "the link is left");
+    // A night with such a folder in the way still backs up and prunes.
+    const { pruned } = await backupDatabase(store, dbFile, "2026-12-11");
+    assert.deepEqual(pruned, ["hub-2026-11-03.sqlite"]);
+  } finally {
+    store.close();
+  }
+});
+
+test("after a restart, an outage notice still open is not posted again", async () => {
+  const { store, dbFile } = madeUp(fresh());
+  try {
+    writeFileSync(backupsDir(dbFile), "a file where the folder goes");
+    await new NightlyBackup(store, { dbFile, timeZone: "UTC", log: () => {} }).tick(new Date("2026-12-11T03:00:00Z"));
+    // A new hub process: its "told" mark starts empty.
+    await new NightlyBackup(store, { dbFile, timeZone: "UTC", log: () => {} }).tick(new Date("2026-12-11T05:00:00Z"));
+    const open = store.inbox("open", undefined, false, true).filter((i) => i.group === BACKUP_GROUP);
+    assert.equal(open.length, 1, "one notice for the outage, across the restart");
+  } finally {
+    store.close();
+  }
 });
 
 test("the nightly tick: nothing before 3:00, one backup a day from then, none while one exists", async () => {
