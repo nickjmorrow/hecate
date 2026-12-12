@@ -269,8 +269,13 @@
         /// "2 running · 1 finished · 1 failed", from every task.
         private var summary: String? {
             guard let tasks = store.graph?.allTasks, !tasks.isEmpty else { return nil }
-            return [(tasks.filter { !$0.ended }.count, "running"), (tasks.filter(\.passed).count, "finished"), (tasks.filter(\.failedOrStopped).count, "failed")]
-                .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
+            // Typed parts: as one literal of tuples from three filter chains, a slower compiler gives up type-checking it.
+            let running: Int = tasks.filter { !$0.ended }.count
+            let finished: Int = tasks.filter(\.passed).count
+            let failed: Int = tasks.filter(\.failedOrStopped).count
+            let counts: [(count: Int, label: String)] = [(running, "running"), (finished, "finished"), (failed, "failed")]
+            let parts: [String] = counts.filter { $0.count > 0 }.map { "\($0.count) \($0.label)" }
+            return parts.joined(separator: " · ")
         }
 
         var body: some View {

@@ -127,9 +127,17 @@ private struct WrapLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let width = proposal.width ?? .infinity
         let rs = rows(subviews, width: width)
-        let heights = rs.map { $0.map(\.size.height).max() ?? 0 }
-        let widest = rs.map { $0.reduce(CGFloat(0)) { $0 + $1.size.width } + spacing * CGFloat(max(0, $0.count - 1)) }.max() ?? 0
-        return CGSize(width: widest, height: heights.reduce(0, +) + lineSpacing * CGFloat(max(0, rs.count - 1)))
+        // Typed parts: as single expressions, a slower compiler gives up type-checking the row widths.
+        let heights: [CGFloat] = rs.map { row -> CGFloat in row.map(\.size.height).max() ?? 0 }
+        let widths: [CGFloat] = rs.map { row -> CGFloat in
+            let items: CGFloat = row.reduce(CGFloat(0)) { $0 + $1.size.width }
+            let gaps: CGFloat = spacing * CGFloat(max(0, row.count - 1))
+            return items + gaps
+        }
+        let widest: CGFloat = widths.max() ?? 0
+        let lineGaps: CGFloat = lineSpacing * CGFloat(max(0, rs.count - 1))
+        let height: CGFloat = heights.reduce(0, +) + lineGaps
+        return CGSize(width: widest, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {

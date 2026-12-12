@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { RUN_SOURCE, SOURCE, mkJob, resultOf, rig, runWrapper } from "./checksuser-rig.ts";
 
@@ -59,12 +59,31 @@ test("the wrapper runs a job correctly when its cwd is a folder it cannot resolv
   }
 });
 
+/**
+ * The dry runs' test settings (as test/checksuser-setup.test.ts uses them): an empty folder for /, and stand-ins for dscl,
+ * xcode-select, defaults and ps. Without them the exit code would also say whether this Mac is ready for the checks user
+ * (Xcode selected in a root-owned app, its licence accepted, nothing in the way), which a CI runner is not; the cwd is
+ * what these tests are about. The stand-ins sit outside the closed folder.
+ */
+function standIns(base: string): Record<string, string> {
+  const root = join(base, "root");
+  const fake = join(base, "fake");
+  mkdirSync(root);
+  mkdirSync(fake);
+  writeFileSync(join(fake, "dscl"), '#!/bin/sh\ncase "$1 $2" in ". -list") exit 0;; ". -read") exit 56;; esac\necho "dscl: unexpected call: $*" >&2; exit 99\n', { mode: 0o755 });
+  writeFileSync(join(fake, "xcode-select"), "#!/bin/sh\necho /Applications/Xcode.app/Contents/Developer\n", { mode: 0o755 });
+  writeFileSync(join(fake, "defaults"), "#!/bin/sh\necho 27.0\n", { mode: 0o755 });
+  writeFileSync(join(fake, "ps"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  return { HC_TEST_PREFIX: root, HC_TEST_DSCL: join(fake, "dscl"), HC_TEST_XCODE_SELECT: join(fake, "xcode-select"), HC_TEST_DEFAULTS: join(fake, "defaults"), HC_TEST_PS: join(fake, "ps"), HC_TEST_USER: userInfo().username };
+}
+
 test("setup's and uninstall's dry runs print no getcwd complaint from a cwd that cannot be resolved, and say where they ran from", () => {
   for (const script of ["setup", "uninstall"]) {
     const b = brokenCwd();
     try {
       // (--update: the installed wrapper differs from this repo's, so a plain dry run of setup refuses by design.)
-      const out = inBroken(b, join(SOURCE, script), script === "setup" ? ["--dry-run", "--update"] : ["--dry-run"]);
+      const out = inBroken(b, join(SOURCE, script), script === "setup" ? ["--dry-run", "--update"] : ["--dry-run"], undefined, standIns(b.base));
+      assert.match(out.out, /Preflight passed/, `${script}: ${out.out.slice(0, 1200)}`);
       assert.equal(out.code, 0, out.out.slice(0, 400));
       assert.doesNotMatch(out.out, /chdir:/, `${script}: ${out.out.slice(0, 400)}`);
       assert.ok((out.out.match(/getcwd/g) ?? []).length <= 1, `${script}: ${out.out.slice(-600)}`);

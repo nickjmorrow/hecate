@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { startAndBaseline } from "../src/runner/session.ts";
-import { BASELINE_UNKNOWN, UNREADABLE, baselineFiles, changedFiles, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
+import { BASELINE_UNKNOWN, UNREADABLE, baselineFiles, changedFiles, commitTask, repoIdentity, gitIn, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
 
 function scratch() {
   const base = mkdtempSync(join(tmpdir(), "hecate-check-test-"));
@@ -468,9 +468,15 @@ test("a HEAD git can't read is an unknown start; a repository with no commit yet
   const s = scratch();
   const env = { privatePaths: [s.priv], hubPort: 1 };
   try {
-    execFileSync("git", ["init", "-q"], { cwd: s.project });
+    // Made with the git startPoint runs (/usr/bin/git) and a named first branch, not whichever git PATH finds first (a CI
+    // runner's is Homebrew's, a newer git with no system config) or what its config would pick.
+    execFileSync("/usr/bin/git", ["-c", "init.defaultBranch=main", "init", "-q"], { cwd: s.project });
     const unborn = await startPoint(env, s.project);
-    assert.equal(unborn.unreadable, undefined, "no commit yet is the empty tree");
+    if (unborn.unreadable) {
+      // What git said, so a failure here names its cause.
+      const said = await gitIn(env, s.project)(["rev-parse", "--verify", "-q", "HEAD"], 1 << 16);
+      assert.fail(`no commit yet is the empty tree, but git said: exit ${said.code}, ${JSON.stringify(said.out.slice(0, 600))}`);
+    }
     assert.deepEqual([...(await baselineFiles(env, s.project, unborn, true, "npm test")).run.keys()], [], "an unborn HEAD in a clone: nothing existed");
     writeFileSync(join(s.project, ".git/HEAD"), "garbage\n");
     const broken = await startPoint(env, s.project);
