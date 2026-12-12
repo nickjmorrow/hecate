@@ -5,6 +5,8 @@ import Foundation
 /// conversation this way.
 enum ChatTurn: Identifiable {
     case owner(ChatMessage)
+    /// A Next card he started: a request like his own message (its tasks follow it), drawn quietly as plain text.
+    case suggestion(ChatMessage)
     case reply(ChatMessage)
     /// One request's tasks and the steps the orchestrator took for it.
     case work(String, [GraphTask], [ChatMessage])
@@ -14,7 +16,7 @@ enum ChatTurn: Identifiable {
 
     var id: String {
         switch self {
-        case let .owner(m), let .reply(m): m.id
+        case let .owner(m), let .suggestion(m), let .reply(m): m.id
         case let .work(r, _, _): "work-\(r)"
         case let .live(row): row.sid
         }
@@ -34,10 +36,10 @@ enum ChatTurn: Identifiable {
             steps = []
         }
         for m in chat {
-            if m.isOwner {
+            if m.isOwner || m.isSuggestion {
                 close()
                 request = m.id
-                out.append(.owner(m))
+                out.append(m.isOwner ? .owner(m) : .suggestion(m))
             } else if m.isStep {
                 steps.append(m)
             } else {

@@ -6,6 +6,7 @@ import { CHAT_ENDS, PROBLEM_KINDS, TASK_ENDS as TASK_END_KINDS, type BoardProble
 import type { Store } from "./db.ts";
 import { statusOf, suggestions } from "./status.ts";
 import { planView, strainHint } from "./plans.ts";
+import { globalPlan, nextCards, normalise, nowLine, readsFor } from "./nownext.ts";
 
 /** How long the runner may stay silent before live rows are shown as stuck. */
 export const RUNNER_STALE_MS = 45_000;
@@ -135,11 +136,17 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
   const online = runnerOnline(store, now);
   const since = monthStart(new Date(now));
   const proposed = suggestions(store);
+  const global = globalPlan(store); // the main plan, read once for every project's Now and Next
   const projects = store.projects().map((p) => {
     const open = store.openCount(p.id);
     const d = derive(store.stateEvents(p.id), open, online);
     const chats = agents(store, p.id);
     const main = chats.find((a) => a.kind === "build" && a.inPlace);
+    const reads = readsFor(store, p.id, global); // what Now and Next both read, once
+    const line = nowLine(store, p.id, d.state, reads);
+    // The sidebar leaves the Now line out when the only active worker below it has the same title.
+    const active = chats.filter((a) => a !== main && !CHAT_ENDS.includes(a.chatState) && a.state !== "done");
+    const repeats = line.kind === "now" && active.length === 1 && normalise(active[0].title) === normalise(line.text);
     return {
       id: p.id,
       name: p.name,
@@ -153,6 +160,10 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       plan: planView(store, { kind: "project", projectId: p.id }),
       /** A quiet hint when its orchestrator keeps starting afresh (a limit compaction can't help with), else null. */
       strain: strainHint(store, p.id, now),
+      /** What it is on (src/hub/nownext.ts): Now, or Last, or "No work yet", with the task or worker it comes from. */
+      now: { ...line, repeatsOnlyWorker: repeats },
+      /** At most three next steps he could start, only while nothing is live or waits on him; else []. Never counted. */
+      next: nextCards(store, p.id, now, reads),
       /** Its other chats that are not over, each an agent with its own state (Main is the project row itself). */
       agents: chats.filter((a) => a !== main && !CHAT_ENDS.includes(a.chatState)),
       ...d,

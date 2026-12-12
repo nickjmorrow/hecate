@@ -94,6 +94,10 @@ export function stepsOf(v: unknown): PlanStep[] {
 }
 
 /** Where a step's event belongs: its project, and the task and chat when it has them. Null: no such record. */
+export function stepOwner(store: Store, kind: DoneKind, ref: string) {
+  return owner(store, kind, ref);
+}
+
 function owner(store: Store, kind: DoneKind, ref: string): { projectId: string; taskId: string | null; chatId: string | null } | null {
   switch (kind) {
     case "taskVerified":
@@ -215,6 +219,29 @@ export function planView(store: Store, scope: PlanScope): PlanView | null {
   } catch {
     return null;
   }
+}
+
+/** One step of the current plan as Now and Next read it: its name as stored, its event, and whether that has happened. */
+export interface CurrentStep {
+  name: string;
+  kind: DoneKind;
+  ref: string;
+  done: boolean;
+}
+
+/**
+ * The current version of a scope's plan for Now and Next (src/hub/nownext.ts): its steps with their events, and the
+ * steps of the version before that it left out unfinished. Null when there is none. Unlike planView, an error is let
+ * through: the caller fails closed (no Now text, no Next), never shows part of a plan.
+ */
+export function currentSteps(store: Store, scope: PlanScope): { version: number; at: string; steps: CurrentStep[]; dropped: CurrentStep[] } | null {
+  const [r, prev] = store.db.prepare("SELECT * FROM plans WHERE scope = ? ORDER BY version DESC LIMIT 2").all(scopeKey(scope)) as Row[];
+  if (!r) return null;
+  const read = (s: PlanStep): CurrentStep => ({ name: s.name, kind: s.doneWhen.kind, ref: s.doneWhen.ref, done: happened(store, s.doneWhen.kind, s.doneWhen.ref) });
+  const mine = parseSteps(String(r.steps));
+  const kept = new Set(mine.map(eventKey));
+  const dropped = prev ? parseSteps(String(prev.steps)).filter((s) => !kept.has(eventKey(s))).map(read).filter((s) => !s.done) : [];
+  return { version: Number(r.version), at: String(r.created_at), steps: mine.map(read), dropped };
 }
 
 /** Every version of a scope's plan, oldest first, each with its steps as they read now. */

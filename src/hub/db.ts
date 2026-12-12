@@ -138,19 +138,23 @@ export interface OwnsBlocker {
 /**
  * His conversation with the orchestrator agent. An owner message is handled once a turn has read it. 'delegated' is
  * one of his messages from the global chat, copied word for word into a project's chat by the hub (from_request names
- * his original; note is the global orchestrator's line beside it, never his words).
+ * his original; note is the global orchestrator's line beside it, never his words). 'suggestion' is a Next card he
+ * tapped Start on (src/hub/nownext.ts): its text is the hub's, and `suggestion` holds the card ({key, kind, name}),
+ * whose name is an agent's words, handed to the orchestrator as data.
  */
 const CHAT_TABLE = `CREATE TABLE IF NOT EXISTS chat (
   id TEXT PRIMARY KEY,
   at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  sender TEXT NOT NULL CHECK (sender IN ('owner','orchestrator','delegated')),
+  sender TEXT NOT NULL CHECK (sender IN ('owner','orchestrator','delegated','suggestion')),
   text TEXT NOT NULL CHECK (length(text) > 0),
   handled INTEGER NOT NULL DEFAULT 0 CHECK (handled IN (0,1)),
   -- Whose conversation: '' is the global orchestrator's, a project id is that project's chat.
   scope TEXT NOT NULL DEFAULT '',
   from_request TEXT,
   note TEXT,
-  CHECK ((sender = 'delegated') = (from_request IS NOT NULL))
+  suggestion TEXT CHECK (suggestion IS NULL OR json_valid(suggestion)),
+  CHECK ((sender = 'delegated') = (from_request IS NOT NULL)),
+  CHECK ((sender = 'suggestion') = (suggestion IS NOT NULL))
 );`;
 const CHAT_INDEXES = `CREATE INDEX IF NOT EXISTS chat_scope ON chat(scope);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_delegated_once ON chat(scope, from_request) WHERE from_request IS NOT NULL;`;
@@ -421,6 +425,8 @@ CREATE TABLE IF NOT EXISTS holds (
 -- The graph reads a task's events and its requests' tasks.
 CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id, seq);
 CREATE INDEX IF NOT EXISTS tasks_by_request ON tasks(request_id);
+-- Now and Next read a project's tasks on every board build. (project_id only: a very old tasks table has no created_at.)
+CREATE INDEX IF NOT EXISTS tasks_by_project ON tasks(project_id);
 CREATE INDEX IF NOT EXISTS costs_by_task ON costs(task_id);
 
 ${CHAT_TABLE}
@@ -618,6 +624,35 @@ CREATE TABLE IF NOT EXISTS chat_attachments (
   data BLOB NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   UNIQUE (message_id, name)
+);
+
+-- Now and Next (src/hub/nownext.ts). Suggestions themselves are never stored: the hub works them out from its records on
+-- every read. These rows only take a card away. A card he dismissed, by its key and by its text normalised, so a re-plan
+-- with the same name can't bring it back.
+CREATE TABLE IF NOT EXISTS next_dismissed (
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  key TEXT NOT NULL CHECK (length(key) BETWEEN 3 AND 240),
+  norm TEXT NOT NULL CHECK (length(norm) BETWEEN 1 AND 600),
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (project_id, key)
+);
+CREATE INDEX IF NOT EXISTS next_dismissed_norm ON next_dismissed(project_id, norm);
+-- A card he started: one row per key, ever, so two taps make one request.
+CREATE TABLE IF NOT EXISTS next_taken (
+  key TEXT NOT NULL UNIQUE CHECK (length(key) BETWEEN 3 AND 240),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  message_id TEXT NOT NULL REFERENCES chat(id),
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+-- Next steps the verifier named in a passing verdict (its followUps), as the hub read them: at most three a task, each
+-- one that passed checkStepName when it was read (and checked again when shown). Untrusted text, shown as data.
+CREATE TABLE IF NOT EXISTS next_followups (
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  n INTEGER NOT NULL CHECK (n BETWEEN 0 AND 2),
+  text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 480),
+  at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (task_id, n)
 );
 `;
 
@@ -888,12 +923,14 @@ export class Store {
    */
   private migrateChatSenders(): void {
     const row = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'chat'").get() as Row | undefined;
-    if (row && !String(row.sql).includes("'delegated'")) {
+    // Rebuilt again for 'suggestion' (Now and Next), keeping delegation's two columns where the old table has them.
+    if (row && !String(row.sql).includes("'suggestion'")) {
+      const cols = ["rowid", "id", "at", "sender", "text", "handled", "scope", ...(String(row.sql).includes("'delegated'") ? ["from_request", "note"] : [])].join(", ");
       this.db.exec("PRAGMA foreign_keys = OFF");
       try {
         this.db.exec(`BEGIN IMMEDIATE;
           ${CHAT_TABLE.replace("CREATE TABLE IF NOT EXISTS chat (", "CREATE TABLE chat_new (")}
-          INSERT INTO chat_new (rowid, id, at, sender, text, handled, scope) SELECT rowid, id, at, sender, text, handled, scope FROM chat;
+          INSERT INTO chat_new (${cols}) SELECT ${cols} FROM chat;
           DROP TABLE chat;
           ALTER TABLE chat_new RENAME TO chat;
           COMMIT;`);

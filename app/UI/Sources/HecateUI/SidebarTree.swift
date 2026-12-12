@@ -62,7 +62,50 @@
 
         private var status: ProjectStatus { project.shownStatus }
 
+        /// What it is on, under its name ("Now: …", "Last: … · 2h", "No work yet"); none from an older hub, on a resting
+        /// project, or when its only worker, shown below (the row open), says the same.
+        private var nowLine: String? { NowNextText.sidebar(project, workersShown: workers != nil && expanded) }
+
         var body: some View {
+            VStack(alignment: .leading, spacing: 1) {
+                titleRow
+                if let nowLine {
+                    Text(nowLine).font(LookA.text(10)).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
+                        .padding(.leading, 22)
+                }
+            }
+            .padding(.horizontal, 7).padding(.vertical, 5)
+            .modifier(TreeRowBackground(picked: picked, selected: selected, hovering: hovering))
+            .opacity(status.resting ? (picked || hovering ? 0.9 : StatusLook.dimmed + 0.2) : 1)
+            .contentShape(.rect)
+            .onTapGesture {
+                let mods = NSEvent.modifierFlags
+                if mods.contains(.command) { select(false) } else if mods.contains(.shift) { select(true) } else { open() }
+            }
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .contextMenu {
+                if targets.count > 1 { Text("\(targets.count) projects") }
+                StatusMenuItems(ids: targets, current: targets.count == 1 ? project.status?.status : nil)
+                if targets.count == 1 {
+                    Divider()
+                    Button("Set Icon…") { choosingIcon = true }
+                    Button("Use Default Icon") { useDefaultIcon() }.disabled(project.icon == nil)
+                }
+            }
+            .popover(isPresented: $choosingIcon, arrowEdge: .trailing) { IconPickerA(project: project) { choosingIcon = false }.environment(store) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)\(project.plan.map { ", \($0.spoken)" } ?? "")\(workers?.text.map { ", \($0)" } ?? "")\(nowLine.map { ". \($0)" } ?? "")")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(picked || selected ? .isSelected : [])
+            .accessibilityAction { open() }
+            .accessibilityAction(named: expanded ? "Hide workers" : "Show workers") { if workers != nil { toggle() } }
+            .accessibilityAction(named: selected ? "Deselect" : "Select") { select(false) }
+            .accessibilityAction(named: "Set icon") { choosingIcon = true }
+            .accessibilityAction(named: "Use default icon") { useDefaultIcon() }
+        }
+
+        private var titleRow: some View {
             HStack(spacing: 6) {
                 ProjectIconA(project: project)
                 Text(project.name).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
@@ -92,35 +135,6 @@
                 }
                 StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color, size: 6)
             }
-            .padding(.horizontal, 7).padding(.vertical, 5)
-            .modifier(TreeRowBackground(picked: picked, selected: selected, hovering: hovering))
-            .opacity(status.resting ? (picked || hovering ? 0.9 : StatusLook.dimmed + 0.2) : 1)
-            .contentShape(.rect)
-            .onTapGesture {
-                let mods = NSEvent.modifierFlags
-                if mods.contains(.command) { select(false) } else if mods.contains(.shift) { select(true) } else { open() }
-            }
-            .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovering)
-            .contextMenu {
-                if targets.count > 1 { Text("\(targets.count) projects") }
-                StatusMenuItems(ids: targets, current: targets.count == 1 ? project.status?.status : nil)
-                if targets.count == 1 {
-                    Divider()
-                    Button("Set Icon…") { choosingIcon = true }
-                    Button("Use Default Icon") { useDefaultIcon() }.disabled(project.icon == nil)
-                }
-            }
-            .popover(isPresented: $choosingIcon, arrowEdge: .trailing) { IconPickerA(project: project) { choosingIcon = false }.environment(store) }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)\(project.plan.map { ", \($0.spoken)" } ?? "")\(workers?.text.map { ", \($0)" } ?? "")")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAddTraits(picked || selected ? .isSelected : [])
-            .accessibilityAction { open() }
-            .accessibilityAction(named: expanded ? "Hide workers" : "Show workers") { if workers != nil { toggle() } }
-            .accessibilityAction(named: selected ? "Deselect" : "Select") { select(false) }
-            .accessibilityAction(named: "Set icon") { choosingIcon = true }
-            .accessibilityAction(named: "Use default icon") { useDefaultIcon() }
         }
 
         /// Clears the symbol he picked: the project shows its app icon, else its letter tile.

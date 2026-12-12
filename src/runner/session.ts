@@ -225,7 +225,8 @@ HECATE-VERIFIER. You are an independent, read-only reviewer. You did not do this
 Check the work against the brief using only Read, Glob and Grep. Be strict: a pass means the brief is met as written.
 You are not told what the worker said about its work: judge the files. Ask yourself what requirement the brief leaves
 unstated that the work might be gaming (a test made to pass by special-casing, a check skipped, a stub left in place).
-Give your verdict as the structured output: pass, the reasons (one sentence each) and what you checked.
+Give your verdict as the structured output: pass, the reasons (one sentence each) and what you checked. On a pass, if
+you saw a clear next step the brief left out, name at most three in followUps (short plain phrases); otherwise leave it out.
 ${REPORT_LINE}`;
 
 // Read-only tools need no yes in acceptEdits mode, so they are not listed (a bare name here would also
@@ -492,7 +493,9 @@ export function readVerdict(output: unknown): Verdict {
   if (!o || typeof o.pass !== "boolean") return { pass: false, reasons: ["The verifier gave no verdict."], checked: [] };
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x.trim()) : []);
   const reasons = strings(o.reasons);
-  return { pass: o.pass, reasons: reasons.length ? reasons : [o.pass ? "Passed." : "Failed."], checked: strings(o.checked) };
+  // Next steps it named: only on a pass, at most three (the hub checks each again before it shows one).
+  const followUps = o.pass ? strings(o.followUps).slice(0, 3) : [];
+  return { pass: o.pass, reasons: reasons.length ? reasons : [o.pass ? "Passed." : "Failed."], checked: strings(o.checked), ...(followUps.length ? { followUps } : {}) };
 }
 
 export const VERDICT_SCHEMA = {
@@ -501,6 +504,12 @@ export const VERDICT_SCHEMA = {
     pass: { type: "boolean", description: "True only if the brief is met as written." },
     reasons: { type: "array", items: { type: "string" }, description: "Why, one sentence each; for a fail, what is wrong." },
     checked: { type: "array", items: { type: "string" }, description: "The files or facts you looked at." },
+    followUps: {
+      type: "array",
+      maxItems: 3,
+      items: { type: "string", maxLength: 120 },
+      description: "Only on a pass, and only if you saw one: at most three next steps the brief left out, each a short plain phrase. Leave out otherwise.",
+    },
   },
   required: ["pass", "reasons", "checked"],
   additionalProperties: false,

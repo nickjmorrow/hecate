@@ -25,6 +25,7 @@ import { joinReasons } from "../shared/sentences.ts";
 import { CHAT_ENDS, TASK_ENDS, type Budget, type BriefSpec, type Option, type Task, type WorkerPlace } from "../shared/types.ts";
 import { ownsRefusedOnDisk } from "../shared/owns.ts";
 import { onlyKeys, setPlan } from "./plans.ts";
+import { startedCard } from "./nownext.ts";
 import { SID_RE, replyText } from "../shared/live.ts";
 
 /** Tasks it started that may be open at once. */
@@ -42,8 +43,9 @@ export interface ChatMessage {
   /**
    * "step": something the orchestrator did with a tool (started an agent, read a project), with its detail.
    * "delegated": one of his messages from the main chat, copied word for word into a project's chat by the hub.
+   * "suggestion": a Next card he started (src/hub/nownext.ts): the hub's words, quoting an agent's.
    */
-  from: "owner" | "orchestrator" | "step" | "delegated";
+  from: "owner" | "orchestrator" | "step" | "delegated" | "suggestion";
   text: string;
   detail?: string | null;
   /** Files he attached to this message (his messages only). */
@@ -180,7 +182,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   };
   /** A message of his with its files, when it has any. */
   const withFiles = (m: ChatMessage, files: Map<string, ChatAttachmentInfo[]>): ChatMessage => (files.has(m.id) ? { ...m, attachments: files.get(m.id) } : m);
-  const fromOf = (sender: unknown): ChatMessage["from"] => (sender === "owner" ? "owner" : sender === "delegated" ? "delegated" : "orchestrator");
+  const fromOf = (sender: unknown): ChatMessage["from"] => (sender === "owner" ? "owner" : sender === "delegated" ? "delegated" : sender === "suggestion" ? "suggestion" : "orchestrator");
   const chat = (limit: number, scope = ""): ChatMessage[] => {
     const rows = db.prepare("SELECT * FROM (SELECT rowid AS n, * FROM chat WHERE scope = ? ORDER BY rowid DESC LIMIT ?) ORDER BY n").all(scope, limit) as Row[];
     const files = chatAttachments(store, rows.map((r) => String(r.id)));
@@ -231,10 +233,19 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     db.prepare("UPDATE tasks SET origin = 'orchestrator', request_id = ?, orch_scope = ? WHERE id = ?").run(requestId, scope, taskId);
   /**
    * The message of his (in this conversation) a turn says it is answering: what a task it starts is for. In a project's
-   * chat that includes one of his messages the main orchestrator handed on (copied by the hub, so still his words).
+   * chat that includes one of his messages the main orchestrator handed on (copied by the hub, so still his words), and
+   * a Next card he started (the task is tied to it; it names no project, so it never wakes a resting one: see named()).
    */
   const requestFrom = (v: unknown, scope = "") =>
-    typeof v === "string" && db.prepare("SELECT 1 FROM chat WHERE id = ? AND sender IN ('owner','delegated') AND scope = ?").get(v, scope) ? v : null;
+    typeof v === "string" && db.prepare("SELECT 1 FROM chat WHERE id = ? AND sender IN ('owner','delegated','suggestion') AND scope = ?").get(v, scope) ? v : null;
+  /**
+   * Whether a scope's current turn answers a Next card he started: the request it names is one, or any message the
+   * turn holds (not yet marked read by a turn) is one, whatever he sent after it ("thanks" names his message, not the card).
+   */
+  const answersSuggestion = (requestId: unknown, scope: string) => {
+    if (typeof requestId === "string" && db.prepare("SELECT 1 FROM chat WHERE id = ? AND sender = 'suggestion'").get(requestId)) return true;
+    return db.prepare("SELECT 1 FROM chat WHERE scope = ? AND sender = 'suggestion' AND handled = 0 LIMIT 1").get(scope) !== undefined;
+  };
   const openStarted = () =>
     Number(
       (db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE origin = 'orchestrator' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = t.id AND e.kind IN (${ends}))`).get() as Row).n,
@@ -368,15 +379,18 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   /** What wakes one orchestrator: his unread messages, tasks it started that ended, and answers to its questions. */
   const pendingFor = (scope: string) => {
     const cursor = Number(get("cursor", scope) ?? 0);
-    const unread = db.prepare("SELECT id, text, at, sender, note FROM chat WHERE sender IN ('owner','delegated') AND handled = 0 AND scope = ? ORDER BY rowid").all(scope) as Row[];
+    const unread = db.prepare("SELECT id, text, at, sender, note, suggestion FROM chat WHERE sender IN ('owner','delegated','suggestion') AND handled = 0 AND scope = ? ORDER BY rowid").all(scope) as Row[];
     const files = chatAttachments(store, unread.map((r) => String(r.id)));
     const messages = unread.map((r) => ({
       id: String(r.id),
-      text: String(r.text),
+      // A started card's agent words travel only in `suggestion`, never as message text a runner could read as his.
+      text: r.sender === "suggestion" ? "He started one of Hecate's suggestions." : String(r.text),
       at: String(r.at),
       attachments: files.get(String(r.id)) ?? [],
       // His words handed on from the main chat, with the main orchestrator's note kept apart from them.
       ...(r.sender === "delegated" ? { delegated: true, note: r.note == null ? null : String(r.note) } : {}),
+      // A Next card he started: its kind and the agent's words it names, checked again; the runner frames them as data.
+      ...(r.sender === "suggestion" ? { suggestion: startedCard(r.suggestion) } : {}),
     }));
     // A quick edit that passed has already been shown in the project's chat (postQuickResult): it wakes nothing.
     const rows = db
@@ -441,7 +455,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
    * message first), so it only starts a project's turn when there is one to run. Ids only.
    */
   route("GET", "/v1/orchestrator/scopes", ["runner"], () => {
-    const candidates = (db.prepare("SELECT scope AS s, MIN(rowid) AS n FROM chat WHERE scope != '' AND sender IN ('owner','delegated') AND handled = 0 GROUP BY scope ORDER BY n").all() as Row[]).map((r) => String(r.s));
+    const candidates = (db.prepare("SELECT scope AS s, MIN(rowid) AS n FROM chat WHERE scope != '' AND sender IN ('owner','delegated','suggestion') AND handled = 0 GROUP BY scope ORDER BY n").all() as Row[]).map((r) => String(r.s));
     const others = (
       db.prepare("SELECT orch_scope AS s FROM tasks WHERE orch_scope != '' AND origin = 'orchestrator' UNION SELECT asked_scope AS s FROM inbox WHERE asked_scope != '' AND asked_by = 'orchestrator'").all() as Row[]
     ).map((r) => String(r.s));
@@ -511,7 +525,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const sid = b.sid === undefined || b.sid === null ? null : typeof b.sid === "string" && SID_RE.test(b.sid) && b.sid.startsWith(`orch:${scope}/`) ? b.sid : fail(400, "sid must be one of this orchestrator's streams");
     db.exec("BEGIN IMMEDIATE");
     try {
-      for (const id of messages) db.prepare("UPDATE chat SET handled = 1 WHERE id = ? AND sender IN ('owner','delegated') AND scope = ?").run(id, scope);
+      for (const id of messages) db.prepare("UPDATE chat SET handled = 1 WHERE id = ? AND sender IN ('owner','delegated','suggestion') AND scope = ?").run(id, scope);
       for (const id of answers) db.prepare("UPDATE inbox SET seen = 1 WHERE id = ? AND asked_by = 'orchestrator' AND asked_scope = ?").run(id, scope);
       if (b.cursor > Number(get("cursor", scope) ?? 0)) set("cursor", String(b.cursor), scope);
       if (typeof b.sdkSessionId === "string" && b.sdkSessionId) {
@@ -676,6 +690,8 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
   route("POST", "/v1/orchestrator/quick", ["orchestrator"], (_r, b, _p, _u, _role, token) => {
     if (config.quickEdit !== true) fail(403, "quick edit is switched off: start a task with a full brief");
     const scope = token ?? "";
+    // A suggestion he started is never the quick path: its work gets a full brief and the full verifier.
+    if (answersSuggestion(b.requestId, scope)) fail(403, "a suggestion he started is never a quick edit: start a task with a full brief");
     const projectId = typeof b.projectId === "string" && b.projectId ? b.projectId : fail(400, "projectId is required");
     const project = known(projectId) ?? fail(404, "no such project");
     const change =typeof b.change === "string" && b.change.trim() ? b.change.trim() : fail(400, "change is required: what to change, in a sentence or two");

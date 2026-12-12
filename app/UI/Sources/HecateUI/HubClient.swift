@@ -131,6 +131,25 @@ public struct HubClient: Sendable {
         _ = try await send(request("POST", "/v1/tasks/\(task)/retry", body: model.map { ["model": $0] } ?? [:]), as: Queued.self)
     }
 
+    /// Start or dismiss one of a project's Next cards: POST /v1/projects/:id/next/:key/start|dismiss with an empty body
+    /// (the hub works the card out again itself and takes no words from the app). Nil for a key the hub never makes.
+    func nextRequest(project: String, key: String, start: Bool) -> URLRequest? {
+        guard NowNextText.validKey(key), NowNextText.validId(project) else { return nil }
+        return request("POST", "/v1/projects/\(project)/next/\(key)/\(start ? "start" : "dismiss")", body: [:])
+    }
+
+    public func startNext(project: String, key: String) async throws {
+        struct Started: Decodable { let messageId: String }
+        guard let r = nextRequest(project: project, key: key, start: true) else { throw Failure.http(400, "not a suggestion Hecate made") }
+        _ = try await send(r, as: Started.self)
+    }
+
+    public func dismissNext(project: String, key: String) async throws {
+        struct OK: Decodable { let ok: Bool }
+        guard let r = nextRequest(project: project, key: key, start: false) else { throw Failure.http(400, "not a suggestion Hecate made") }
+        _ = try await send(r, as: OK.self)
+    }
+
     /// Sets projects' statuses ({projectId: status}, nil clears one); returns what each was before, for Undo.
     /// `rule`: put a rule's status back as that rule's (Undo), so the rules keep it up to date.
     public func setStatuses(_ changes: [(String, ProjectStatus?)], rules: [String: String] = [:]) async throws -> [StatusChange] {
