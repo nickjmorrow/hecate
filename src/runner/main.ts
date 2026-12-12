@@ -136,6 +136,8 @@ export interface StartRunner {
   /** Work time a task may take in all, and how long an agent may go silent (defaults: 60 and 20 minutes). */
   runLimitMs?: number;
   idleLimitMs?: number;
+  /** The clock work time is measured by (default Date.now; tests move it ahead). */
+  workClock?: () => number;
   /** Rounds of work before he is asked to rewrite the brief (default 3). */
   maxRounds?: number;
   /** Commit passed tasks as this identity instead of the repo's own (default: the repo's own). */
@@ -219,6 +221,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
     ownRepo: o.ownRepo,
     clonesDir: o.clonesDir ?? expand(DEFAULTS.clonesDir),
     runLimitMs: o.runLimitMs ?? 60 * 60_000,
+    workClock: o.workClock,
     idleLimitMs: o.idleLimitMs ?? 20 * 60_000,
     effort: o.effort ?? EFFORT_DEFAULTS,
     controlMs: o.pollMs ?? 1000,

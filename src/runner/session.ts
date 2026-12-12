@@ -96,6 +96,8 @@ export interface RunnerSettings {
   agentCommitIdentity?: { name: string; email: string } | null;
   /** Work time a task may take in all (waiting for him does not count). */
   runLimitMs: number;
+  /** The clock work time is measured by (unset: Date.now). Tests move it ahead to reach the warning without waiting. */
+  workClock?: () => number;
   /** How long a worker may go without any output before it is stopped as stuck. */
   idleLimitMs: number;
   /** Reasoning effort for workers and the reviewer (his own chats keep their own); unset: the model's default. */
@@ -1093,6 +1095,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   let limitCap: "time" | "silence" | null = null;
   let runStarted = 0;
   let workedBefore = 0;
+  const workNow = s.workClock ?? Date.now;
   let lastSign = 0;
   /** His Stop, seen on a poll or in the hub's answer to a live reply's ops (which comes sooner). */
   const ownerStop = () => {
@@ -1106,11 +1109,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   };
   const poll = setInterval(async () => {
     if (conversation && runStarted && !limitHit && !stoppedByOwner) {
-      const now = Date.now();
-      if (now - lastSign > s.idleLimitMs) {
+      if (Date.now() - lastSign > s.idleLimitMs) {
         limitHit = `It went ${minutes(s.idleLimitMs)} without any output, so it was stopped as stuck.`;
         limitCap = "silence";
-      } else if (workedBefore + now - runStarted > s.runLimitMs) {
+      } else if (workedBefore + workNow() - runStarted > s.runLimitMs) {
         limitHit = `It used up its time limit (${minutes(s.runLimitMs)} of work) without finishing.`;
         limitCap = "time";
       }
@@ -1262,7 +1264,8 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       s.log(`[${project.id}] worker round ${round + 1}, budget $${budget.remainingUsd}`);
       conversation = new Conversation(prompt);
       workedBefore = state.activeMs ?? 0;
-      runStarted = lastSign = Date.now();
+      runStarted = workNow();
+      lastSign = Date.now();
       // Cost is recorded turn by turn as the running total grows, so a crash loses at most the turn in progress.
       let last: number | null = null;
       let spent = 0;
@@ -1283,7 +1286,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         doneCheck: checkedBy && !chat ? doneCheck : undefined,
         chat,
         tools,
-        limits: chat ? null : { workMs: s.runLimitMs, idleMs: s.idleLimitMs, worked: () => workedBefore + (runStarted ? Date.now() - runStarted : 0) },
+        limits: chat ? null : { workMs: s.runLimitMs, idleMs: s.idleLimitMs, worked: () => workedBefore + (runStarted ? workNow() - runStarted : 0) },
         record: chat ? undefined : () => taskRecord(state),
         grant,
         onGrantUsed: answerTaken,
@@ -1302,7 +1305,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
           // A total lower than the last (a crash result with zeroed values) is unknown, not a refund.
           if (last === null || t.totalCostUsd < last) return;
           await answerTaken();
-          state.activeMs = workedBefore + Date.now() - runStarted;
+          state.activeMs = workedBefore + workNow() - runStarted;
           await hub.setState(task.id, state);
           const usd = t.totalCostUsd - last;
           last = runningTotal = t.totalCostUsd;
@@ -1312,7 +1315,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         },
       });
       // The session is over: no limit applies from here, and its work time is counted now.
-      state.activeMs = workedBefore + Date.now() - runStarted;
+      state.activeMs = workedBefore + workNow() - runStarted;
       runStarted = 0;
       grant = null;
       stopSession = null;

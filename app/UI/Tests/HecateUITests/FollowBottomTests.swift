@@ -19,6 +19,8 @@ import Testing
     /// How far the end is below the view's bottom, and where the view starts.
     var distance: CGFloat = 0
     var offset: CGFloat = 0
+    /// The test's window, held for the whole test: the settles hand the run loop back, and its pool would free it.
+    @ObservationIgnored var window: AnyObject?
 }
 
 /// A conversation pane as the chats draw it: earlier rows of many heights in a LazyVStack, then the reply.
@@ -54,14 +56,18 @@ private struct Pane: View {
     /// A long reply: the fixture's paragraphs, list, fence and table, several times over.
     private let reply = String(repeating: markdownFixture + "\n\n", count: 6)
 
-    private func settle(_ host: HostView, _ seconds: Double = 0.03) {
+    /// Lays out, then gives the main thread back to its run loop for `seconds`, so SwiftUI's updates (queued on the main
+    /// queue) and the follower's once-a-frame move run as they do in the app. A nested `RunLoop.main.run` inside the
+    /// test's main-actor job does not drain the main queue on every toolchain: on the CI runner's (Xcode 26.6) the pane
+    /// never saw a change after its first layout.
+    private func settle(_ host: HostView, _ seconds: Double = 0.03) async {
         #if os(macOS)
             host.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+            try? await Task.sleep(for: .seconds(seconds))
             host.layoutSubtreeIfNeeded()
         #else
             host.layoutIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+            try? await Task.sleep(for: .seconds(seconds))
             host.layoutIfNeeded()
         #endif
     }
@@ -73,12 +79,14 @@ private struct Pane: View {
             host.frame = NSRect(origin: .zero, size: size)
             let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.contentView = host
+            model.window = window
             return host
         #else
             let controller = UIHostingController(rootView: Pane(model: model))
             let window = UIWindow(frame: CGRect(origin: .zero, size: size))
             window.rootViewController = controller
             window.isHidden = false
+            model.window = window
             return controller.view
         #endif
     }
@@ -98,10 +106,10 @@ private struct Pane: View {
         return true
     }
 
-    @Test func aLongReplyStreamedIntoALazyListKeepsTheEndInView() {
+    @Test func aLongReplyStreamedIntoALazyListKeepsTheEndInView() async {
         let model = FollowModel()
         let host = window(model)
-        settle(host, 0.5)
+        await settle(host, 0.5)
         #expect(model.distance < ScrollFollow.slack, "it opens at the end")
         var worst: CGFloat = 0
         var trace: [Int] = []
@@ -109,27 +117,27 @@ private struct Pane: View {
         while i < reply.endIndex {
             i = reply.index(i, offsetBy: 60, limitedBy: reply.endIndex) ?? reply.endIndex
             model.text = String(reply[..<i])
-            settle(host)
+            await settle(host)
             worst = max(worst, model.distance)
             trace.append(Int(model.distance))
         }
         #expect(worst < ScrollFollow.slack, "the end stayed in view (worst \(worst) pt below it): \(trace)")
     }
 
-    @Test func aPaneHeScrolledUpInStaysPut() {
+    @Test func aPaneHeScrolledUpInStaysPut() async {
         let model = FollowModel()
         let host = window(model)
         model.text = String(reply.prefix(400))
-        settle(host, 0.5)
+        await settle(host, 0.5)
         #expect(scrollUp(host, to: 600))
-        settle(host, 0.2)
+        await settle(host, 0.2)
         let start = model.offset
         #expect(model.distance > 200, "he is well above the end")
         var i = reply.index(reply.startIndex, offsetBy: 400)
         for _ in 0..<30 {
             i = reply.index(i, offsetBy: 60, limitedBy: reply.endIndex) ?? reply.endIndex
             model.text = String(reply[..<i])
-            settle(host)
+            await settle(host)
         }
         #expect(abs(model.offset - start) < 1, "new text left him where he was (moved \(model.offset - start) pt)")
         #expect(model.distance > 1000)

@@ -1,10 +1,11 @@
-# Every push and pull request to main: install, typecheck, the full Node suite, and the Swift checks (format, lint,
-# UI tests). Nothing here signs, deploys or pushes, and no secret is read.
+# Every push and pull request to main, and pushes to ci/* branches (to try a CI fix on the runner before it lands):
+# install, typecheck, the full Node suite, and the Swift checks (format, lint, UI tests). Nothing here signs, deploys
+# or pushes, and no secret is read.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "ci/**"]
   pull_request:
     branches: [main]
 

@@ -25,7 +25,7 @@ after(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; ownRepo?: string; orchestratorMemory?: MemorySettings; env?: Record<string, string>; planTokenFile?: string; configAllow?: string[] } = {}) {
+async function setup(name: string, config: Record<string, number> = {}, limits: { runLimitMs?: number; idleLimitMs?: number; workClock?: () => number; ownRepo?: string; orchestratorMemory?: MemorySettings; env?: Record<string, string>; planTokenFile?: string; configAllow?: string[] } = {}) {
   const h = await startHub(config);
   const dir = join(scratch, `project ${name}`); // a space in the path, like Application Support
   mkdirSync(dir, { recursive: true });
@@ -365,18 +365,23 @@ test("an agent that goes quiet, or past its work-time limit, is stopped and reco
 });
 
 test("an agent sees its limits in its brief and a status line with its tool results, and is warned near the work-time limit", { timeout: 180_000 }, async () => {
-  // 12 s of work in all; the stand-in sleeps 10 s (past 80%), then writes the greeting and quotes what it was shown.
-  const t = await setup("meter", {}, { runLimitMs: 12_000 });
+  // 10 min of work in all. Once the stand-in asks for its 1 s sleep, the work clock jumps 8.5 min (past 80%), so its
+  // result carries the warning, and the stand-in still has 90 s of real time to write the greeting and quote what it
+  // was shown: no race with a slow machine.
+  const from = fake.log.requests.length;
+  const asleep = () => fake.log.requests.slice(from).some((r) => r.step === "status-sleep");
+  const workClock = () => Date.now() + (asleep() ? 510_000 : 0);
+  const t = await setup("meter", {}, { runLimitMs: 600_000, workClock });
   try {
-    await t.h.app("POST", "/v1/projects/meter/tasks", { brief: `Write a greeting file. STUB:status\nSleep: 10\nTarget: ${t.dir}` });
+    await t.h.app("POST", "/v1/projects/meter/tasks", { brief: `Write a greeting file. STUB:status\nSleep: 1\nTarget: ${t.dir}` });
     const row = await answerUntilEnd(t, "meter");
     assert.equal(row.state, "done", row.endReason ?? "");
     const events = (await t.h.app("GET", "/v1/projects/meter/events")).body;
     const said = events.find((e: any) => e.kind === "assistant_text" && /^STATUS-SEEN/.test(e.data.text)).data.text as string;
     assert.match(said, /\(limits in the brief\)/);
     const seen: string[] = JSON.parse(said.slice(said.indexOf("[")));
-    assert.ok(seen.some((l) => /^\[Hecate status: turn \d+ of 200, \d+ (s|min) of 12 s worked, \$\d+\.\d\d (of \$\d+\.\d\d )?spent/.test(l)), seen.join(" | "));
-    assert.ok(seen.some((l) => /^Warning: You have worked \d+ s of your 12 s\. At 12 s Hecate stops this task/.test(l)), seen.join(" | "));
+    assert.ok(seen.some((l) => /^\[Hecate status: turn \d+ of 200, \d+ (s|min) of 10 min worked, \$\d+\.\d\d (of \$\d+\.\d\d )?spent/.test(l)), seen.join(" | "));
+    assert.ok(seen.some((l) => /^Warning: You have worked 8 min of your 10 min\. At 10 min Hecate stops this task/.test(l)), seen.join(" | "));
     // The warning is kept for him too, once.
     const warnings = events.filter((e: any) => e.kind === "agent_nudged" && e.data.cap === "time");
     assert.equal(warnings.length, 1);
