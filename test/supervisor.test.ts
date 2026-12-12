@@ -118,6 +118,8 @@ test("the supervisor moves to a newer commit only when nothing is mid-turn, and 
     put("busy", "0");
     await until(() => state().good === b, 8000);
     assert.deepEqual(lines("started"), [a, b]);
+    // The state is saved just before the note is posted: wait for the note, not only the state (a slow CI runner shows the gap).
+    await until(() => notes().length >= 1, 8000);
     assert.deepEqual(notes().at(-1), { from: a, to: b, outcome: "updated" });
 
     // A version that fails as it starts: back to the one before, a note, and never tried again.
@@ -343,6 +345,8 @@ test("rewritten history counts as forward: the running commit is gone but an anc
     const c = r.commit("ok", "Third version");
     await until(() => r.state().good === c, 8000);
     assert.deepEqual(r.lines("started"), [b, c]);
+    // The state is saved just before the note is posted: wait for the note too.
+    await until(() => r.notes().some((n) => n.to === c), 8000);
     assert.deepEqual(r.notes().at(-1), { from: b, to: c, outcome: "updated" });
   } finally {
     await sup.stop(0);
