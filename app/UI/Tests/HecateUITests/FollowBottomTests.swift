@@ -19,6 +19,8 @@ import Testing
     /// How far the end is below the view's bottom, and where the view starts.
     var distance: CGFloat = 0
     var offset: CGFloat = 0
+    @ObservationIgnored var probe = ""
+    @ObservationIgnored var calls = 0
 }
 
 /// A conversation pane as the chats draw it: earlier rows of many heights in a LazyVStack, then the reply.
@@ -40,10 +42,12 @@ private struct Pane: View {
             }
             .followBottom(proxy, force: 0)
             .onScrollGeometryChange(for: [CGFloat].self) { g in
-                [g.contentSize.height + g.contentInsets.bottom - g.visibleRect.maxY, g.contentOffset.y]
+                [g.contentSize.height + g.contentInsets.bottom - g.visibleRect.maxY, g.contentOffset.y, g.contentSize.height, g.contentInsets.bottom, g.visibleRect.maxY, g.containerSize.height]
             } action: { _, v in
                 model.distance = v[0]
                 model.offset = v[1]
+                model.calls += 1
+                model.probe = "calls \(model.calls) geo \(v.map { Int($0) }) text \(model.text.count)"
             }
             .onAppear { proxy.scrollTo("end", anchor: .bottom) }
         }
@@ -119,7 +123,7 @@ private struct Pane: View {
         let host = window(model)
         defer { close(host) }
         settle(host, 0.5)
-        #expect(model.distance < ScrollFollow.slack, "it opens at the end")
+        #expect(model.distance < ScrollFollow.slack, "it opens at the end: \(model.probe)")
         var worst: CGFloat = 0
         var trace: [Int] = []
         var i = reply.startIndex
@@ -130,7 +134,7 @@ private struct Pane: View {
             worst = max(worst, model.distance)
             trace.append(Int(model.distance))
         }
-        #expect(worst < ScrollFollow.slack, "the end stayed in view (worst \(worst) pt below it): \(trace)")
+        #expect(worst < ScrollFollow.slack, "the end stayed in view (worst \(worst) pt below it): \(trace) \(model.probe)")
     }
 
     @Test func aPaneHeScrolledUpInStaysPut() {
