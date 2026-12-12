@@ -127,7 +127,7 @@ A test keeps these three byte-identical to what the dry runs print once the real
 ## Tests
 
 ```sh
-npm test                                # node:test: 1010 tests in 67 files
+npm test                                # node:test: 1016 tests in 67 files
 npm run typecheck
 app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 374 Swift tests
 ```

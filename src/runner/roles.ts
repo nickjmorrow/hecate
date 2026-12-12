@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { query, type HookCallback, type PreToolUseHookInput, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query, type HookCallback, type PreToolUseHookInput, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { AUTO } from "../shared/models.ts";
 import { IDEA_SIZES, type IdeaSize, type RoleName } from "../shared/types.ts";
 import { SAFE_GIT } from "./check.ts";
@@ -27,6 +27,8 @@ import { confinement, sessionScope, type RunnerSettings } from "./session.ts";
 /** Turns a role session may take, and the time it may run (it is stopped at either). */
 export const ROLE_MAX_TURNS = 30;
 export const ROLE_RUN_LIMIT_MS = 30 * 60_000;
+/** After the time limit the session is interrupted and given this long to report its result (its cost) before it is aborted. */
+export const ROLE_GRACE_MS = 10_000;
 /** Most ideas a run files, evidence in an idea, and the length of a title, as the hub holds them. */
 const IDEAS_MAX = 3;
 const EVIDENCE_MAX = 6;
@@ -201,9 +203,13 @@ export function makeSnapshot(projectPath: string, commit: string): Snapshot {
 }
 
 /** The lines of a plain file inside the snapshot (counted as the hub counts them), or null: not there, not a file, binary, too big. */
-function linesIn(snapshot: string, file: string): number | null {
+export function linesIn(snapshot: string, file: string): number | null {
   try {
-    const p = join(snapshot, file);
+    // The model chose this path: relative, no way up, and (links resolved) inside the snapshot.
+    if (typeof file !== "string" || !file || file.startsWith("/") || file.startsWith("~") || /[\0\\]/.test(file) || file.split("/").some((s) => s === ".." || s === "." || s === "")) return null;
+    const root = realpathSync(snapshot);
+    if (!insideSnapshot(root, file)) return null;
+    const p = join(root, file);
     const st = lstatSync(p);
     if (!st.isFile() || st.size > BLOB_MAX) return null;
     const buf = readFileSync(p);
@@ -222,6 +228,8 @@ const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: "PreToo
 /** Whether a path (relative ones are the snapshot's) really lies inside the snapshot: links resolved, compared case-folded. */
 export function insideSnapshot(root: string, p: unknown): boolean {
   if (typeof p !== "string" || !p || p.includes("\0")) return false;
+  // "~" is the home folder to the engine and a plain folder name here: either way it is not a path in the snapshot.
+  if (p.startsWith("~")) return false;
   const abs = resolve(root, p);
   const rest: string[] = [];
   let cur = abs;
@@ -349,7 +357,6 @@ export async function runRole(s: RoleSettings, run: ClaimedRoleRun, abort: Abort
     return { posted: false, filed: 0, dropped: 0, text, why };
   };
   let snap: Snapshot | null = null;
-  const timer = setTimeout(() => abort.abort(), s.limitMs ?? ROLE_RUN_LIMIT_MS);
   try {
     let name: string;
     try {
@@ -360,7 +367,7 @@ export async function runRole(s: RoleSettings, run: ClaimedRoleRun, abort: Abort
       return await failed(`no snapshot of the project at that commit: ${e instanceof Error ? e.message : e}`);
     }
     if (!(run.capUsd > 0)) return await failed("the run holds no money");
-    const session = await roleSession(s, run, name, snap.dir, abort);
+    const session = await roleSession(s, run, name, snap.dir, abort, s.limitMs ?? ROLE_RUN_LIMIT_MS);
     text = session.text;
     const spent = { usd: session.costUsd, paidBy: session.paidBy };
     if (session.error) return await failed(session.error, spent);
@@ -381,7 +388,6 @@ export async function runRole(s: RoleSettings, run: ClaimedRoleRun, abort: Abort
     s.log(`[${run.projectId}] ${run.role} run ${run.id.slice(0, 8)} filed ${kept.length} idea${kept.length === 1 ? "" : "s"}`);
     return { posted: true, filed: kept.length, dropped, text, why: null };
   } finally {
-    clearTimeout(timer);
     snap?.cleanup();
   }
 }
@@ -396,13 +402,21 @@ interface SessionOut {
 }
 
 /** The one read-only session. It stops at the run's cap (the SDK's budget on the API key), its turns and its time. */
-async function roleSession(s: RoleSettings, run: ClaimedRoleRun, name: string, dir: string, abort: AbortController): Promise<SessionOut> {
+async function roleSession(s: RoleSettings, run: ClaimedRoleRun, name: string, dir: string, abort: AbortController, limitMs: number): Promise<SessionOut> {
   const cred = s.billing.pick();
   const scope = sessionScope("role", { settingSources: [], chat: false, ownerSetup: false, mcp: null });
   const append = `HECATE-ROLE. You are a standing ${run.role === "pm" ? "product manager" : "lead engineer"} for one project, with no way to change anything.\n${COMMON}`;
   const prompt = [`Project: ${name}`, `Commit: ${run.commit}`, "", briefFor(run.role, s.standardsFile)].join("\n");
+  // The prompt goes in as streaming input, held open until the session's result: only then can it be interrupted, and an
+  // interrupted turn still ends with a result, which carries what it cost.
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  async function* input(): AsyncGenerator<SDKUserMessage> {
+    yield { type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null };
+    await held;
+  }
   const q = query({
-    prompt,
+    prompt: input(),
     options: {
       cwd: dir,
       model: s.verifierModel && s.verifierModel !== AUTO ? s.verifierModel : "sonnet",
@@ -424,6 +438,14 @@ async function roleSession(s: RoleSettings, run: ClaimedRoleRun, name: string, d
   let error: string | null = null;
   const said: string[] = [];
   let ended = false;
+  let timedOut = false;
+  let grace: NodeJS.Timeout | null = null;
+  // At its time the session is interrupted and given a short grace to report its result (and so its cost) before the abort.
+  const timer = setTimeout(() => {
+    timedOut = true;
+    void q.interrupt().catch(() => {});
+    grace = setTimeout(() => abort.abort(), ROLE_GRACE_MS);
+  }, limitMs);
   try {
     for await (const m of q as AsyncIterable<SDKMessage>) {
       const x = m as any;
@@ -436,16 +458,22 @@ async function roleSession(s: RoleSettings, run: ClaimedRoleRun, name: string, d
         for (const b of x.message?.content ?? []) if (b.type === "text" && b.text?.trim()) said.push(b.text);
       } else if (x.type === "result") {
         ended = true;
+        release();
         costUsd = Number(x.total_cost_usd ?? 0);
         structured = x.structured_output;
-        if (x.is_error || x.subtype !== "success") error = error ?? `the session ended without an answer (${String(x.subtype ?? "error")})`;
+        if (timedOut) error = error ?? "the session was stopped (its time ran out)";
+        else if (x.is_error || x.subtype !== "success") error = error ?? `the session ended without an answer (${String(x.subtype ?? "error")})`;
         else if (structured === undefined) error = error ?? "the session ended without an answer";
       }
     }
   } catch (e) {
     error = error ?? `the session failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`;
+  } finally {
+    clearTimeout(timer);
+    if (grace) clearTimeout(grace);
+    release();
   }
-  if (!ended && !error) error = abort.signal.aborted ? "the session was stopped (its time ran out)" : "the session ended without a result";
+  if (!ended && !error) error = timedOut || abort.signal.aborted ? "the session was stopped (its time ran out)" : "the session ended without a result";
   return { structured, text: said.join("\n"), costUsd, paidBy: cred.paidBy, error };
 }
 

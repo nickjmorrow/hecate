@@ -2205,20 +2205,21 @@ describe("standing roles, review round: a refused run closes, a dismissal is bro
     }
   });
 
-  test("a run open for over 30 minutes fails by itself and releases its hold, on the tick and before a run now", async () => {
+  test("a run open for longer than RUN_OPEN_MS fails by itself and releases its hold, on the tick and before a run now", async () => {
     const h = await rolesHub("roles-timeout");
+    const { RUN_OPEN_MS } = await import("../src/hub/roles.ts");
     try {
       const a = await h.runNow("kiln", "engineer");
       h.store.db.prepare("UPDATE role_runs SET status = 'running', started_at = ? WHERE id = ?").run(h.clock.now.toISOString(), a.id);
-      h.tick(new Date(h.clock.now.getTime() + 29 * 60_000));
-      assert.equal(h.rows("SELECT status FROM role_runs WHERE id = ?", a.id)[0].status, "running", "29 minutes is still a run");
-      h.tick(new Date(h.clock.now.getTime() + 31 * 60_000));
+      h.tick(new Date(h.clock.now.getTime() + RUN_OPEN_MS - 60_000));
+      assert.equal(h.rows("SELECT status FROM role_runs WHERE id = ?", a.id)[0].status, "running", "a minute under the limit is still a run");
+      h.tick(new Date(h.clock.now.getTime() + RUN_OPEN_MS + 60_000));
       const row = h.rows("SELECT * FROM role_runs WHERE id = ?", a.id)[0];
       assert.equal(row.status, "failed");
       assert.equal(row.held_usd, 0);
       // A queued one nobody picked up goes the same way, and run now closes it first instead of answering 409.
       const b = await h.runNow("orchard", "pm");
-      h.clock.now = new Date(h.clock.now.getTime() + 45 * 60_000);
+      h.clock.now = new Date(h.clock.now.getTime() + RUN_OPEN_MS + 60_000);
       assert.equal((await h.runNow("orchard", "pm")).status, 200);
       assert.equal(h.rows("SELECT status FROM role_runs WHERE id = ?", b.id)[0].status, "failed");
     } finally {

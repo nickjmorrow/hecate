@@ -330,7 +330,7 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
     const cut = new Date(now.getTime() - RUN_OPEN_MS).toISOString();
     return Number(
       store.db
-        .prepare("UPDATE role_runs SET status = 'failed', held_usd = 0, ended_at = ?, note = 'timed out: no findings in 30 minutes' WHERE status IN ('queued','running') AND COALESCE(started_at, created_at) <= ?")
+        .prepare("UPDATE role_runs SET status = 'failed', held_usd = 0, ended_at = ?, note = 'timed out: no findings in 45 minutes' WHERE status IN ('queued','running') AND COALESCE(started_at, created_at) <= ?")
         .run(now.toISOString(), cut).changes,
     );
   };
@@ -462,10 +462,16 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
     if (b.spentUsd !== undefined && !(typeof b.spentUsd === "number" && Number.isFinite(b.spentUsd) && b.spentUsd >= 0 && b.spentUsd <= 1000)) fail(400, "spentUsd is a number of dollars, 0 or more");
     if (b.paidBy !== undefined && b.paidBy !== "api" && b.paidBy !== "plan") fail(400, "paidBy is api or plan");
     return store.tx(() => {
-      const run = store.db.prepare("SELECT project_id FROM role_runs WHERE id = ? AND status IN ('queued','running')").get(p.id) as Row | undefined;
-      if (!run) return fail(409, "no such run is open");
+      const run = store.db.prepare("SELECT project_id, status, note, spent_usd FROM role_runs WHERE id = ?").get(p.id) as Row | undefined;
       const spent = typeof b.spentUsd === "number" ? b.spentUsd : 0;
       const paidBy = b.paidBy === "plan" ? "plan" : "api";
+      // A run the hub's own sweep already failed (it timed out) still takes the spend the runner reports, once, and nothing else.
+      if (run && run.status === "failed" && String(run.note ?? "").startsWith("timed out:") && Number(run.spent_usd) === 0 && spent > 0) {
+        store.db.prepare("UPDATE role_runs SET spent_usd = ?, paid_by = ? WHERE id = ?").run(spent, paidBy, p.id);
+        store.addCost({ projectId: String(run.project_id), role: "role", usd: spent, paidBy });
+        return { ok: true };
+      }
+      if (!run || (run.status !== "queued" && run.status !== "running")) return fail(409, "no such run is open");
       store.db.prepare("UPDATE role_runs SET status = 'failed', ended_at = ?, held_usd = 0, spent_usd = ?, paid_by = ?, note = ? WHERE id = ?").run(clock().toISOString(), spent, paidBy, note, p.id);
       if (spent > 0) store.addCost({ projectId: String(run.project_id), role: "role", usd: spent, paidBy });
       return { ok: true };
