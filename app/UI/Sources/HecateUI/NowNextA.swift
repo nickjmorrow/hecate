@@ -144,9 +144,10 @@ enum NowNextText {
     }
 
     /// The Mac sidebar's second line: none from an older hub, on a resting project, or when the only worker below
-    /// already says it (the hub's `repeatsOnlyWorker`); nor the bare state word, which the row's mark already shows.
-    static func sidebar(_ p: ProjectRow, at date: Date = .now) -> String? {
-        guard let now = p.now, !now.repeatsOnlyWorker, !p.resting, now.kind != "state" else { return nil }
+    /// already says it (the hub's `repeatsOnlyWorker`) and is showing (`workersShown`: the row is open); nor the bare state
+    /// word, which the row's mark already shows. While the workers are folded the line is the only place that says it.
+    static func sidebar(_ p: ProjectRow, workersShown: Bool, at date: Date = .now) -> String? {
+        guard let now = p.now, !(now.repeatsOnlyWorker && workersShown), !p.resting, now.kind != "state" else { return nil }
         return line(now, at: date)
     }
 

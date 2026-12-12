@@ -475,19 +475,44 @@ public final class HubStore {
     /// picks up. False if the hub refused (the card is no longer offered, or five items wait for him).
     @discardableResult
     public func startNext(project: String, key: String) async -> Bool {
-        hiddenNext.insert(key)
-        let ok = await send("next-\(key)") { try await $0.startNext(project: project, key: key) }
-        if ok { await loadProjectChat(project) } else { hiddenNext.remove(key) }
+        let ok = await nextCall(key) { try await $0.startNext(project: project, key: key) }
+        if ok { await loadProjectChat(project) }
         return ok
     }
 
     /// × on a Next card: it goes for good (the hub never offers it again for that event or those words).
     @discardableResult
     public func dismissNext(project: String, key: String) async -> Bool {
+        await nextCall(key) { try await $0.dismissNext(project: project, key: key) }
+    }
+
+    /// Hides the card at once and makes the call. A refusal that says the card is gone (409 "not offered": already
+    /// started, say by a second tap) keeps it hidden; it comes back only when the hub might still offer it (no answer,
+    /// a 5xx, or a 409 because five items wait for him).
+    private func nextCall(_ key: String, _ call: (HubClient) async throws -> some Any) async -> Bool {
+        guard let client else { return false }
         hiddenNext.insert(key)
-        let ok = await send("next-\(key)") { try await $0.dismissNext(project: project, key: key) }
-        if !ok { hiddenNext.remove(key) }
+        sending.insert("next-\(key)")
+        defer { sending.remove("next-\(key)") }
+        var ok = true
+        do {
+            _ = try await call(client)
+            lastError = nil
+        } catch {
+            ok = false
+            lastError = error.localizedDescription
+            if !Self.cardGone(after: error) { hiddenNext.remove(key) }
+        }
+        await refresh()
         return ok
+    }
+
+    /// Whether a refused Start or × means the hub no longer offers the card (it stays hidden): any 4xx but the 409 for
+    /// five items waiting. Network errors and 5xx: no.
+    nonisolated static func cardGone(after error: Error) -> Bool {
+        guard case let HubClient.Failure.http(code, message) = error else { return false }
+        if code == 409 { return !message.contains("waiting for you") }
+        return (400..<500).contains(code)
     }
 
     /// The last status change, for the toast and Undo: what it said and what each project was before.

@@ -324,7 +324,7 @@ function computeNext(store: Store, projectId: string, now: number, reads: Reads)
       `SELECT f.task_id, f.n, f.text, f.at FROM next_followups f JOIN tasks t ON t.id = f.task_id
        WHERE f.project_id = ? AND t.project_id = f.project_id
          AND (SELECT e.kind FROM events e WHERE e.task_id = f.task_id AND e.kind IN (${ends}) ORDER BY e.seq LIMIT 1) = 'task_done'
-       ORDER BY f.at DESC, f.rowid DESC LIMIT 30`,
+       ORDER BY f.at DESC, f.task_id, f.n LIMIT 30`,
     )
     .all(projectId) as Row[];
   for (const f of ups) add(`followUp:${f.task_id}:${f.n}`, "followUp", shownName(f.text), "Named by the verifier", null, String(f.at));

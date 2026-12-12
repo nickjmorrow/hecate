@@ -63,8 +63,8 @@
         private var status: ProjectStatus { project.shownStatus }
 
         /// What it is on, under its name ("Now: …", "Last: … · 2h", "No work yet"); none from an older hub, on a resting
-        /// project, or when its only worker below says the same.
-        private var nowLine: String? { NowNextText.sidebar(project) }
+        /// project, or when its only worker, shown below (the row open), says the same.
+        private var nowLine: String? { NowNextText.sidebar(project, workersShown: workers != nil && expanded) }
 
         var body: some View {
             VStack(alignment: .leading, spacing: 1) {

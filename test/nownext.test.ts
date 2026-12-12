@@ -179,6 +179,21 @@ test("the verifier's follow-ups: kept from a passing verdict (checked, at most t
   }
 });
 
+test("the verifier's follow-ups show in the order it wrote them", async () => {
+  const h = await hub("next-followups-order");
+  try {
+    const t = await start(h, "kiln", "Fire the test tiles", ["src/a.ts"]);
+    const data = { status: "passed", summary: "", filesChanged: [], outsideOwned: [], checks: [], verdict: { pass: true, reasons: ["Made-up."], checked: [], followUps: ["Add a glaze test", "Label the shelves", "Sweep the kiln room"] } };
+    await h.runner("POST", "/v1/events", { projectId: "kiln", taskId: t.taskId, kind: "task_result", data });
+    pass(h, t.taskId);
+    const next = (await row(h, "kiln")).next as { key: string; text: string }[];
+    assert.deepEqual(next.map((x) => x.text), ["Add a glaze test", "Label the shelves", "Sweep the kiln room"]);
+    assert.deepEqual(next.map((x) => x.key), [0, 1, 2].map((n) => `followUp:${t.taskId}:${n}`));
+  } finally {
+    await h.stop();
+  }
+});
+
 test("a question Hecate took the default for, and a landing he undid this week, are cards; an older undo is not", async () => {
   const h = await hub("next-default-undone");
   try {

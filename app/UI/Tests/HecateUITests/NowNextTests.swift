@@ -26,7 +26,7 @@ import Testing
     let p = board.projects[0]
     #expect(p.now == nil)
     #expect(p.next == nil)
-    #expect(NowNextText.sidebar(p) == nil)
+    #expect(NowNextText.sidebar(p, workersShown: false) == nil)
     #expect(NowNextText.strip(p) == nil)
     #expect(NowNextText.cards(p).isEmpty)
     #expect(PhoneChatLine.preview(p, asking: nil) == "the raw brief, never shown", "an older hub's preview reads as it did")
@@ -47,15 +47,16 @@ import Testing
 
 @Test func theSidebarLineHidesWhenTheOnlyWorkerSaysIt() throws {
     var p = try #require(fxNowNextBoard().projects.first { $0.id == "kiln" })
-    #expect(NowNextText.sidebar(p) == nil, "Kiln's only worker is \"Mend the kiln door\": no second line saying it again")
+    #expect(NowNextText.sidebar(p, workersShown: true) == nil, "Kiln's only worker is \"Mend the kiln door\", shown below: no second line saying it again")
+    #expect(NowNextText.sidebar(p, workersShown: false) == "Now: Mend the kiln door", "folded (the default), the line is the only place that says it")
     p.now?.repeatsOnlyWorker = false
-    #expect(NowNextText.sidebar(p) == "Now: Mend the kiln door")
+    #expect(NowNextText.sidebar(p, workersShown: true) == "Now: Mend the kiln door")
     // A resting project shows no Now line; nor does the bare state word.
     p.status = KeptStatus(status: .inactive, by: "owner", rule: nil, why: nil, at: .now)
-    #expect(NowNextText.sidebar(p) == nil)
+    #expect(NowNextText.sidebar(p, workersShown: false) == nil)
     p.status = nil
     p.now = NowLine(kind: "state", text: "Working")
-    #expect(NowNextText.sidebar(p) == nil)
+    #expect(NowNextText.sidebar(p, workersShown: false) == nil)
 }
 
 @Test func theNowLineReadsAsTheDesign() {
@@ -123,6 +124,48 @@ import Testing
         #expect(client.nextRequest(project: "orchard", key: bad, start: true) == nil, "\(bad)")
     }
     #expect(client.nextRequest(project: "../inbox", key: "left:s1", start: true) == nil)
+}
+
+/// A hub that answers every Next call with the status and error its path names (`.../next/<status>:x/start`).
+private final class NextStandIn: URLProtocol, @unchecked Sendable {
+    override class func canInit(with _: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for r: URLRequest) -> URLRequest { r }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let parts = url.path.split(separator: "/")
+        var code = 404
+        var body = #"{"error":"not found"}"#
+        if parts.count >= 6, parts[3] == "next", let c = Int(parts[4].split(separator: ":").last ?? "") {
+            code = c
+            body = c == 200 ? #"{"messageId":"m1","ok":true}"# : c == 409 && parts[4].hasPrefix("busy")
+                ? #"{"error":"5 items are waiting for you: answer some before starting more"}"# : #"{"error":"that suggestion isn't offered now"}"#
+        }
+        let head = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: head, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor @Test func aRefusedStartKeepsAGoneCardHiddenAndBringsBackOneStillOffered() async {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [NextStandIn.self]
+    let store = HubStore(client: HubClient(baseURL: URL(string: "http://hub.test")!, token: "t", session: URLSession(configuration: config)))
+    // Started already (a second tap, the other device): 409 "not offered", so the card stays away.
+    #expect(await store.startNext(project: "orchard", key: "left:409") == false)
+    #expect(store.hiddenNext.contains("left:409"))
+    #expect(await store.dismissNext(project: "orchard", key: "dropped:409") == false)
+    #expect(store.hiddenNext.contains("dropped:409"))
+    // The hub had trouble, or five items wait for him: the card may still be offered, so it comes back.
+    #expect(await store.startNext(project: "orchard", key: "left:503") == false)
+    #expect(!store.hiddenNext.contains("left:503"))
+    #expect(await store.startNext(project: "orchard", key: "busy:409") == false)
+    #expect(!store.hiddenNext.contains("busy:409"))
+    #expect(await store.startNext(project: "orchard", key: "left:200"))
+    #expect(store.hiddenNext.contains("left:200"))
+    #expect(!HubStore.cardGone(after: URLError(.notConnectedToInternet)))
 }
 
 @Test func aCardsWordsArePlainText() {

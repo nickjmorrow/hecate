@@ -33,6 +33,18 @@ private func nowNextStore() throws -> HubStore {
         started.projects[2].next = []
         let startedStore = try HubStore(board: started, inbox: [fxKilnQuestion()], live: true, projectChats: fxNowNextChats())
         try hosted(window("lantern", startedStore), size, "nownext-mac-lantern-started", dir)
+        // Demo with one task, its worker folded (the default): the Now line says what it is on, though the worker repeats it.
+        var demo = try fxNowNextBoard()
+        demo.projects[3] = try fxBoard([fxNowNextProject("demo", "Demo", "working",
+                                                         now: fxNow("now", "Write the demo script", from: "request", at: fxAgo(2), repeats: true),
+                                                         agents: """
+                                                         [{"chatId":"w-demo","projectId":"demo","title":"Write the demo script","kind":"build","state":"working","queued":false,
+                                                           "chatState":"open","inPlace":false,"startedBy":"orchestrator","task":{"id":"t-demo","brief":"Write the demo script"},
+                                                           "lastActiveAt":"\(fxAgo(1))","context":null,"landNote":null,"owns":[]}]
+                                                         """, stateAt: fxAgo(2))]).projects[0]
+        let demoStore = HubStore(board: demo, inbox: [], live: true)
+        try hosted(SidebarA(pick: .constant(.tab(.orchestrator)), selection: .constant([]), onNew: {}).environment(demoStore).background(LookA.window),
+                   CGSize(width: 260, height: 640), "nownext-mac-sidebar-demo-one-worker", dir)
         let board = try fxNowNextBoard()
         try hosted(ScrollView { BoardSections(board: board, selection: .constant(nil), compact: false) }.environment(store).background(LookA.window),
                    CGSize(width: 900, height: 620), "nownext-mac-board", dir)
