@@ -40,7 +40,7 @@ import { ownerSetupView, toolRoutes } from "./tools.ts";
 import { harnessRoutes, type HarnessOptions } from "./harness.ts";
 import { ClaimWatch } from "./claimwatch.ts";
 import { NightlyBackup } from "./backup.ts";
-import { roleRoutes } from "./roles.ts";
+import { roleHeldUsd, roleRoutes } from "./roles.ts";
 import { CHAT_ENDS, EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type EventKind, type Option, type Park, type Task, type TaskState, type CommitIdentity } from "../shared/types.ts";
 
 /** The longest message he can type to an agent. */
@@ -104,7 +104,7 @@ export interface RouteOpts {
  */
 /** What the orchestrator may spend on its next turn: the monthly cap less spend and what running tasks hold. */
 export function orchestratorBudget(store: Store, config: Config, otherTurns = 0): Budget {
-  const held = store.holds().reduce((a, h) => a + h.usd, 0) + otherTurns * config.orchestratorTurnCapUsd;
+  const held = store.holds().reduce((a, h) => a + h.usd, 0) + roleHeldUsd(store) + otherTurns * config.orchestratorTurnCapUsd;
   const left = Math.max(0, Math.round((config.monthlyCapUsd - store.spent({ since: monthStart() }) - held) * 10_000) / 10_000);
   const usd = Math.min(left, config.orchestratorTurnCapUsd);
   return { allowed: usd >= 0.001, remainingUsd: usd, reason: left <= config.orchestratorTurnCapUsd ? "the monthly cap" : "the orchestrator's limit per request" };
@@ -114,7 +114,8 @@ export function budgetFor(store: Store, config: Config, x: { projectId: string; 
   const project = store.project(x.projectId);
   const others = store.holds().filter((h) => h.taskId !== x.taskId);
   const held = (f: (h: { projectId: string; goalId: string | null }) => boolean) => others.filter(f).reduce((a, h) => a + h.usd, 0);
-  const caps: [number, string][] = [[config.monthlyCapUsd - store.spent({ since: monthStart() }) - held(() => true), "the monthly cap"]];
+  // The monthly line also counts what open role runs hold (src/hub/roles.ts); the per-task, project and goal lines never do.
+  const caps: [number, string][] = [[config.monthlyCapUsd - store.spent({ since: monthStart() }) - held(() => true) - roleHeldUsd(store), "the monthly cap"]];
   if (x.taskId) caps.push([config.perTaskCapUsd - store.spent({ taskId: x.taskId }), "the per-task cap"]);
   const briefBudget = x.taskId ? store.task(x.taskId)?.spec?.budgetUsd : null;
   if (x.taskId && briefBudget != null) caps.push([briefBudget - store.spent({ taskId: x.taskId }), "the brief's budget"]);

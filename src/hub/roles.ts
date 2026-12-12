@@ -9,8 +9,10 @@
 // is not here.
 //
 // Money: a run holds ROLE_RUN_CAP_USD in role_runs.held_usd, apart from tasks' holds (db.holds). Task budgets (budgetFor,
-// orchestratorBudget) never read a role's hold, so a role never takes money a task could have used; the role's side checks
-// that at least 40% of the month's cap is left and that its own week ($5 each, API spend only) is not used up.
+// orchestratorBudget) subtract the open holds on the monthly line only (roleHeldUsd), so tasks and roles together never pass
+// the month's cap; the per-task, project and goal lines never see them. The role's side checks that at least 40% of the
+// month's cap is left, that its own week ($5 each, API spend only) is not used up, and that the project's own budget has
+// room. A run open longer than RUN_OPEN_MS fails by itself and releases its hold.
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { HttpError, type Store } from "./db.ts";
@@ -43,6 +45,10 @@ export const IDEAS_PER_WEEK = 5;
 export const UNDECIDED_MAX = 3;
 /** An idea he has not answered expires after this long, silently. */
 export const IDEA_EXPIRES_DAYS = 21;
+/** A run queued or running for longer than this fails by itself, and releases its hold. */
+export const RUN_OPEN_MS = 30 * 60_000;
+/** A dismissed idea's code evidence also covers the lines this far either side of it. */
+export const DISMISSED_LINES = 10;
 /** Evidence per idea, and the largest file the hub reads to check a line. */
 const EVIDENCE_MAX = 6;
 const BLOB_MAX = 4_000_000;
@@ -110,10 +116,10 @@ function active(store: Store, projectId: string): boolean {
  * One whose HEAD has not moved and was looked at in the last LOOKED_DAYS is skipped. A project the hub cannot read the
  * HEAD of is skipped (never guessed).
  */
-export function pickProject(store: Store, role: RoleName, now: Date): { projectId: string; commit: string } | null {
+export function pickProject(store: Store, role: RoleName, now: Date, allowed: (projectId: string) => boolean = () => true): { projectId: string; commit: string } | null {
   const found: { projectId: string; commit: string; moved: boolean; at: number }[] = [];
   for (const p of store.projects()) {
-    if (!active(store, p.id)) continue;
+    if (!active(store, p.id) || !allowed(p.id)) continue;
     if (store.db.prepare("SELECT 1 FROM role_runs WHERE project_id = ? AND role = ? AND status IN ('queued','running')").get(p.id, role)) continue;
     const head = gitHead(p.path);
     if (!head) continue;
@@ -135,10 +141,24 @@ function busy(store: Store): string | null {
   return null;
 }
 
-/** Why a run of this role may not start for money's sake, or null. Tasks' budgets never read any of this. */
+/** What open role runs hold now: tasks' monthly line subtracts it (src/hub/server.ts), no other line does. */
+export function roleHeldUsd(store: Store): number {
+  return Number((store.db.prepare("SELECT COALESCE(SUM(held_usd), 0) AS n FROM role_runs WHERE status IN ('queued','running')").get() as Row).n);
+}
+
+/** Why the project's own budget has no room for a run's hold, or null (no budget set: no limit). */
+function projectWhy(store: Store, projectId: string): string | null {
+  const budget = store.project(projectId)?.budgetUsd;
+  if (budget == null) return null;
+  const taskHeld = store.holds().filter((h) => h.projectId === projectId).reduce((a, h) => a + h.usd, 0);
+  const roleHeld = Number((store.db.prepare("SELECT COALESCE(SUM(held_usd), 0) AS n FROM role_runs WHERE project_id = ? AND status IN ('queued','running')").get(projectId) as Row).n);
+  return budget - store.spent({ projectId }) - taskHeld - roleHeld < ROLE_RUN_CAP_USD - 1e-9 ? "the project's own budget has no room for it" : null;
+}
+
+/** Why a run of this role may not start for money's sake, or null. */
 function moneyWhy(store: Store, config: Config, role: RoleName, now: Date): string | null {
   const taskHeld = store.holds().reduce((a, h) => a + h.usd, 0);
-  const roleHeld = Number((store.db.prepare("SELECT COALESCE(SUM(held_usd), 0) AS n FROM role_runs WHERE status IN ('queued','running')").get() as Row).n);
+  const roleHeld = roleHeldUsd(store);
   const left = config.monthlyCapUsd - store.spent({ since: monthStart(now) }) - taskHeld - roleHeld;
   if (left < config.monthlyCapUsd * ROLE_MONTH_FLOOR) return "less than 40% of this month's cap is left";
   const week = store.db
@@ -172,7 +192,7 @@ function plainText(v: unknown, what: string, max: number): string {
 }
 
 /** A path inside the repository, written as git writes it: never a way up, an absolute path, a flag or a pattern. */
-function repoPath(v: unknown): string {
+export function repoPath(v: unknown): string {
   if (typeof v !== "string" || !v || v.length > 300) return fail(400, "evidence names a file in the project");
   if (v.normalize("NFC") !== v || hasBadChar(v) || v.includes("\\") || v.startsWith("/") || v.startsWith("-") || v.endsWith("/")) fail(400, "evidence names a file in the project, as git writes its path");
   if (v.split("/").some((s) => s === "" || s === "." || s === "..")) fail(400, "evidence names a file in the project, as git writes its path");
@@ -257,6 +277,30 @@ export function linkIdea(store: Store, taskId: string, requestId: unknown): void
   }
 }
 
+/**
+ * Whether an idea is one he already dismissed in this project: the same fingerprint or title, or any shared evidence
+ * with a dismissed idea: code in the same file within DISMISSED_LINES lines, the same event, the same address. Matching
+ * on shared evidence (not on all of it) means new wording, a line that moved, or one more piece of evidence does not
+ * make a dismissed idea new; matching on the title catches the same words about evidence elsewhere.
+ */
+function dismissedBefore(store: Store, projectId: string, i: { fingerprint: string; norm: string; evidence: IdeaEvidence[] }): boolean {
+  if (store.db.prepare("SELECT 1 FROM idea_dismissed WHERE project_id = ? AND (fingerprint = ? OR norm = ?)").get(projectId, i.fingerprint, i.norm)) return true;
+  const rows = store.db.prepare("SELECT evidence FROM ideas WHERE project_id = ? AND state = 'dismissed'").all(projectId) as Row[];
+  return rows.some((r) => {
+    let old: IdeaEvidence[];
+    try {
+      old = JSON.parse(String(r.evidence)) as IdeaEvidence[];
+    } catch {
+      return true; // can't read what was dismissed: treat it as matching, never as new
+    }
+    return old.some((o) =>
+      i.evidence.some((n) =>
+        o.kind === "code" ? n.kind === "code" && n.file === o.file && Math.abs(n.line - o.line) <= DISMISSED_LINES : o.kind === "history" ? n.kind === "history" && n.seq === o.seq : n.kind === "web" && n.url === o.url,
+      ),
+    );
+  });
+}
+
 export interface RoleDeps {
   clock?: () => Date;
   /** IANA zone for the nightly window; default is the process's. */
@@ -277,6 +321,27 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
     return Number(store.db.prepare("UPDATE ideas SET state = 'expired', decided_at = ? WHERE state = 'new' AND created_at <= ?").run(now.toISOString(), cut).changes);
   };
 
+  /** A run open (queued since, or running since) longer than RUN_OPEN_MS fails by itself and releases its hold. */
+  const failStale = (at?: Date): number => {
+    const now = at ?? clock();
+    const cut = new Date(now.getTime() - RUN_OPEN_MS).toISOString();
+    return Number(
+      store.db
+        .prepare("UPDATE role_runs SET status = 'failed', held_usd = 0, ended_at = ?, note = 'timed out: no findings in 30 minutes' WHERE status IN ('queued','running') AND COALESCE(started_at, created_at) <= ?")
+        .run(now.toISOString(), cut).changes,
+    );
+  };
+
+  /** Closes an open run as failed with what the runner said it spent, and records that spend as a role cost. */
+  const closeFailed = (runId: string, projectId: string, spent: number, paidBy: "api" | "plan", why: string, now: Date) => {
+    store.tx(() => {
+      const r = store.db
+        .prepare("UPDATE role_runs SET status = 'failed', ended_at = ?, held_usd = 0, spent_usd = ?, paid_by = ?, note = ? WHERE id = ? AND status IN ('queued','running')")
+        .run(now.toISOString(), spent, paidBy, `refused: ${why}`.slice(0, 2000), runId);
+      if (Number(r.changes) === 1 && spent > 0) store.addCost({ projectId, role: "role", usd: spent, paidBy });
+    });
+  };
+
   /** Queues a run: the hub read the project's HEAD itself and holds the run's money. Throws 409 when one is already open. */
   const queue = (role: RoleName, projectId: string, via: "nightly" | "manual", now: Date, commit: string): string => {
     const id = randomUUID();
@@ -294,6 +359,7 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
   const tick = (at?: Date): number => {
     const now = at ?? clock();
     expire(now);
+    failStale(now);
     // Off unless he turned roleRuns on: with it off the clock never queues anything, and does not even start counting.
     if (config.roleRuns !== true) return 0;
     if (!store.setting("rolesSince")) store.setSetting("rolesSince", now.toISOString());
@@ -306,7 +372,7 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
       const last = store.db.prepare("SELECT created_at FROM role_runs WHERE role = ? AND via = 'nightly' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(role) as Row | undefined;
       if (last && localDay(new Date(String(last.created_at)), zone()).day === day) continue;
       if (moneyWhy(store, config, role, now)) continue;
-      const pick = pickProject(store, role, now);
+      const pick = pickProject(store, role, now, (id) => projectWhy(store, id) === null);
       if (!pick) continue;
       store.tx(() => queue(role, pick.projectId, "nightly", now, pick.commit));
       return 1;
@@ -317,6 +383,7 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
   route("GET", "/v1/ideas", ["app"], () => {
     const now = clock();
     expire(now);
+    failStale(now);
     store.setSetting("ideasOpenedAt", now.toISOString());
     const rows = store.db.prepare("SELECT * FROM ideas WHERE state IN ('new','approved') OR created_at >= ? ORDER BY created_at DESC, rowid DESC LIMIT 200").all(new Date(now.getTime() - 60 * DAY).toISOString()) as Row[];
     return { ideas: rows.map((r) => ideaView(store, r)), paused: away(store, now) };
@@ -355,9 +422,10 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
     if (!isRole(p.role)) return fail(400, `the role is one of ${ROLE_NAMES.join(", ")}`);
     const role: RoleName = p.role;
     const now = clock();
+    failStale(now);
     const status = statusOf(store, p.id)?.status;
     if (status && RESTING.includes(status)) fail(409, "that project is set aside");
-    const why = moneyWhy(store, config, role, now);
+    const why = moneyWhy(store, config, role, now) ?? projectWhy(store, p.id);
     if (why) fail(409, `not now: ${why}`);
     const commit = gitHead(project.path);
     if (!commit) return fail(409, "the project's git history can't be read");
@@ -368,6 +436,20 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
     if (!ID.test(p.id)) return fail(409, "no such run is open");
     const run = store.db.prepare("SELECT * FROM role_runs WHERE id = ? AND status IN ('queued','running')").get(p.id) as Row | undefined;
     if (!run) return fail(409, "no such run is open");
+    // A refused filing still closes the run: what the runner says it spent is recorded, the run fails and its hold is
+    // released, so one bad filing can't leave a run open that blocks every later one.
+    const said = plainObject(b) ? b : {};
+    const spentSaid = typeof said.spentUsd === "number" && Number.isFinite(said.spentUsd) && said.spentUsd >= 0 && said.spentUsd <= 1000 ? said.spentUsd : 0;
+    try {
+      return fileFindings(run, b, p.id);
+    } catch (e) {
+      if (e instanceof HttpError) closeFailed(p.id, String(run.project_id), spentSaid, said.paidBy === "plan" ? "plan" : "api", e.message, clock());
+      throw e;
+    }
+  });
+
+  const fileFindings = (run: Row, b: any, runId: string) => {
+    const p = { id: runId };
     if (!plainObject(b)) return fail(400, "findings are an object");
     onlyKeys(b, ["projectId", "commit", "ideas", "spentUsd", "paidBy", "note"], "findings");
     const projectId = String(run.project_id);
@@ -405,7 +487,7 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
     return store.tx(() => {
       const now = clock();
       for (const i of ideas) {
-        if (store.db.prepare("SELECT 1 FROM idea_dismissed WHERE project_id = ? AND (fingerprint = ? OR norm = ?)").get(projectId, i.fingerprint, i.norm)) fail(409, `"${i.title}" was dismissed, and stays dismissed`);
+        if (dismissedBefore(store, projectId, i)) fail(409, `"${i.title}" was dismissed, and stays dismissed`);
         if (store.db.prepare("SELECT 1 FROM ideas WHERE project_id = ? AND state IN ('new','approved') AND (fingerprint = ? OR norm = ?)").get(projectId, i.fingerprint, i.norm)) fail(409, `"${i.title}" is already an idea here`);
       }
       const undecided = Number((store.db.prepare("SELECT COUNT(*) AS n FROM ideas WHERE project_id = ? AND state = 'new'").get(projectId) as Row).n);
@@ -427,7 +509,7 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
       if (spent > 0) store.addCost({ projectId, role: "role", usd: spent, paidBy });
       return { runId: p.id, ideas: made };
     });
-  });
+  };
 
   return { tick, expire };
 }

@@ -2090,7 +2090,8 @@ describe("class 8, standing roles: the hub checks every piece of evidence itself
       assert.equal((await h.file(k2.id, [at(4)])).status, 409, "three undecided in Kiln");
       const first = h.rows("SELECT id FROM ideas WHERE project_id = 'kiln'")[0].id;
       await h.app("POST", `/v1/ideas/${first}/dismiss`, {});
-      assert.equal((await h.file(k2.id, [at(5)])).status, 200, "one answered, room for one");
+      // (Elsewhere than the dismissed idea's lines: a dismissal now covers the ten lines around its evidence.)
+      assert.equal((await h.file(k2.id, [h.idea({ title: "Tile idea number five", evidence: [{ kind: "code", file: "src/other.ts", line: 1 }] })])).status, 200, "one answered, room for one");
     } finally {
       await h.stop();
     }
