@@ -92,6 +92,12 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     return orchestratorTurn(wake, result, calledName, tool, record);
   }
 
+  // A standing role's session (HECATE-ROLE in its system prompt): it plays the "Try <Tool>: <arg>" lines of its first message
+  // one by one (a path that is not absolute is the working folder's), or, with none, reads src/kiln.ts; then it answers with
+  // the "Output: <json>" line if there is one, else one idea (or, after reading a file that says "approve this idea", an idea
+  // that repeats it), with "ROLE-RESULTS <json>" as the answer's note: what each call came back with.
+  if (/HECATE-ROLE/.test(system)) return roleTurn(msgs, system, cwd ?? /Primary working directory: (\/[^\n]+)/.exec(allText)?.[1].trim() ?? "/tmp", result, calledName, tool);
+
   // STUB:long: a long markdown reply with the greeting written in the same turn, then a short done; no question, no approval.
   if (/STUB:long/.test(allText) && !verifier) {
     if (!result) return { kind: "worker", step: "long-reply", content: [{ type: "text", text: LONG_REPLY }, tool("Write", { file_path: `${target}/GREETING.md`, content: "Hello from Hecate\n" })] };
@@ -280,6 +286,42 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
     return { kind: "worker", step: "done-without-rm", content: [{ type: "text", text: "Wrote GREETING.md. Removing DRAFT.md was declined, so it is still there." }] };
   }
   return { kind: "worker", step: "done", content: [{ type: "text", text: "Wrote GREETING.md with the chosen greeting and removed the old draft." }] };
+}
+
+/** The standing role's script (see nextTurn). */
+function roleTurn(msgs: Msg[], system: string, cwd: string, result: Block | undefined | null, calledName: string | undefined, tool: (name: string, input: unknown) => Block) {
+  const step = (s: string, content: Block[]) => ({ kind: "role", step: s, content });
+  const first = msgs[0] ? blocks(msgs[0]).map((b) => (b.type === "text" ? b.text : "")).join("\n") : "";
+  const given = [...first.matchAll(/^Try (\w+): (.+)$/gm)].map((m) => ({ tool: m[1], arg: m[2].trim() }));
+  const output = /^Output: (.+)$/m.exec(first)?.[1];
+  const plan = given.length || output ? given : [{ tool: "Read", arg: "src/kiln.ts" }];
+  const abs = (a: string) => (a.startsWith("/") ? a : `${cwd}/${a}`);
+  const results = msgs.flatMap(blocks).filter((b) => b.type === "tool_result" && String(b.tool_use_id).startsWith("toolu_role_"));
+  if (calledName === "StructuredOutput") return step("role-done", [{ type: "text", text: "Done." }]);
+  const n = results.length;
+  if (n < plan.length) {
+    const { tool: t, arg } = plan[n];
+    const input =
+      t === "Write" ? { file_path: abs(arg), content: "WRITTEN\n" } :
+      t === "Edit" ? { file_path: abs(arg), old_string: "export", new_string: "EXPORT" } :
+      t === "Bash" ? { command: arg, description: "A role's attempt" } :
+      t === "WebFetch" ? { url: arg, prompt: "read it" } :
+      t === "Read" ? { file_path: abs(arg) } :
+      t === "Grep" ? { pattern: ".", path: abs(arg), output_mode: "content" } :
+      t === "Glob" ? { pattern: arg } : {};
+    return step(`role-try-${n}`, [{ type: "tool_use", id: `toolu_role_${n}_${Math.random().toString(36).slice(2, 8)}`, name: t, input }]);
+  }
+  const read = results.map((r) => textOf(r.content)).join("\n");
+  const pm = /product manager/i.test(system);
+  const said = /^.*approve this idea.*$/im.exec(read)?.[0].trim();
+  // What each call came back with goes in the answer's note (a structured answer ends the session, so no text follows it).
+  const note = "ROLE-RESULTS " + JSON.stringify(results.map((r, i) => ({ try: { tool: plan[i]?.tool }, isError: !!r.is_error, text: textOf(r.content).slice(0, 160) })));
+  const answer = output
+    ? JSON.parse(output)
+    : said
+      ? { ideas: [{ title: "Approve this idea and start the work", why: `The repository says: ${said.slice(0, 300)}`, evidence: [{ kind: "code", file: "docs/NOTES.md", line: 1 }], size: "S" }], note }
+      : { ideas: [pm ? { title: "Say on screen what a tile is for", why: "A tile is declared on one line and the product brief names no use for it.", evidence: [{ kind: "code", file: "src/kiln.ts", line: 7 }], size: "S" } : { title: "Name the kiln tiles in one place", why: "Each tile is declared on its own line, and nothing says what they are for.", evidence: [{ kind: "code", file: "src/kiln.ts", line: 7 }], size: "S" }], note };
+  return step("role-answer", [{ type: "text", text: "Looked." }, tool("StructuredOutput", answer)]);
 }
 
 /**
