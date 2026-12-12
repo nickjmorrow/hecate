@@ -250,6 +250,40 @@ public struct HubClient: Sendable {
         return try await send(request("POST", "/v1/schedules/\(id)/run", body: [:]), as: Out.self).schedule
     }
 
+    /// The Ideas board. Reading it tells the hub he has looked (the roles stop pausing), so only the open Ideas page asks.
+    public func ideas() async throws -> IdeasFeed { try await send(request("GET", "/v1/ideas"), as: IdeasFeed.self) }
+
+    /// Approve or dismiss an idea: POST /v1/ideas/:id/approve|dismiss with an empty body (the hub works the rest out
+    /// itself). Nil for an id the hub never makes.
+    func ideaRequest(_ id: String, approve: Bool) -> URLRequest? {
+        guard NowNextText.validId(id) else { return nil }
+        return request("POST", "/v1/ideas/\(id)/\(approve ? "approve" : "dismiss")", body: [:])
+    }
+
+    public func approveIdea(_ id: String) async throws {
+        struct OK: Decodable { let ok: Bool }
+        guard let r = ideaRequest(id, approve: true) else { throw Failure.http(400, "not an idea Hecate made") }
+        _ = try await send(r, as: OK.self)
+    }
+
+    public func dismissIdea(_ id: String) async throws {
+        struct OK: Decodable { let ok: Bool }
+        guard let r = ideaRequest(id, approve: false) else { throw Failure.http(400, "not an idea Hecate made") }
+        _ = try await send(r, as: OK.self)
+    }
+
+    /// Run now: POST /v1/projects/:id/roles/:role/run-now with an empty body. The hub says in plain words (409) why not.
+    func runNowRequest(project: String, role: RoleKind) -> URLRequest? {
+        guard NowNextText.validId(project) else { return nil }
+        return request("POST", "/v1/projects/\(project)/roles/\(role.rawValue)/run-now", body: [:])
+    }
+
+    public func runRole(project: String, role: RoleKind) async throws {
+        struct Queued: Decodable { let runId: String }
+        guard let r = runNowRequest(project: project, role: role) else { throw Failure.http(400, "not a project Hecate knows") }
+        _ = try await send(r, as: Queued.self)
+    }
+
     public func setup() async throws -> Setup { try await send(request("GET", "/v1/setup"), as: Setup.self) }
     public func graph() async throws -> Graph { try await send(request("GET", "/v1/graph"), as: Graph.self) }
 

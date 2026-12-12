@@ -170,6 +170,7 @@ struct PhoneBoardSections: View {
             Group {
                 switch tab {
                 case .inbox: InboxScreen(compact: true)
+                case .ideas: IdeasScreen(compact: true)
                 case .schedules: SchedulesScreen(compact: true)
                 default: EmptyView()
                 }

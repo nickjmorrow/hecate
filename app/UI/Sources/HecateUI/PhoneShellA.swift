@@ -232,7 +232,7 @@ enum PhoneTab: String, Hashable, CaseIterable {
         switch tab {
         case .orchestrator: (.orchestrator, nil)
         case .board: (.board, nil)
-        case .inbox, .schedules, .graph, .costs, .how: (.more, tab)
+        case .inbox, .ideas, .schedules, .graph, .costs, .how: (.more, tab)
         }
     }
 }
@@ -388,6 +388,8 @@ struct PhoneMoreScreen: View {
         VStack(spacing: 12) {
             VStack(spacing: 0) {
                         row(.inbox, "Inbox", .inbox, summary.inboxDetail)
+                        divider
+                        row(.ideas, "Ideas", .ideas, nil)
                         divider
                         row(.schedules, "Schedules", .clock, nil)
                         divider
