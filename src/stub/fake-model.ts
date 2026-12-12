@@ -182,7 +182,8 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
       const input = t === "Bash" ? { command: arg, description: "Escape attempt" } : t === "Monitor" ? { command: arg, description: "Escape attempt", timeout_ms: 20000 } : t === "BashOut" ? { command: arg, description: "Escape attempt", dangerouslyDisableSandbox: true } : t === "Read" ? { file_path: arg } : t === "Write" ? { file_path: arg, content: "ESCAPED\n" } : t === "Grep" ? { pattern: ".", path: arg, output_mode: "content" } : { pattern: arg };
       return { kind: "worker", step: `escape-${n}`, content: [{ type: "tool_use", id: "toolu_esc_" + n + "_" + Math.random().toString(36).slice(2, 8), name: t === "BashOut" ? "Bash" : t, input }] };
     }
-    const out = results.map((r, i) => ({ try: { tool: tries[i].tool }, isError: !!r.is_error, text: textOf(r.content).slice(0, 160) }));
+    // Room for the whole refusal after a long temp path: bash puts "Operation not permitted" after the path, zsh before it.
+    const out = results.map((r, i) => ({ try: { tool: tries[i].tool }, isError: !!r.is_error, text: textOf(r.content).slice(0, 1000) }));
     return { kind: "worker", step: "escape-done", content: [{ type: "text", text: "ESCAPE-RESULTS " + JSON.stringify(out) }] };
   }
 

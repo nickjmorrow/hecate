@@ -11,10 +11,12 @@ import { DEFAULTS, type Role } from "../src/hub/config.ts";
 import { nextRun } from "../src/hub/schedules.ts";
 import { APP, ORCH, RUNNER } from "./helpers.ts";
 
-const TZ = "America/Winnipeg";
+// A US Central zone (UTC-6, UTC-5 in summer) on the US federal clock changes, so the DST cases test DST. Not Winnipeg:
+// tzdata 2026e put Manitoba on UTC-5 all year from 31 Oct 2026, so the answer depended on the Node build's tzdata.
+const TZ = "America/Indiana/Knox";
 const at = (iso: string) => Date.parse(iso);
 
-/** A hub on a clock the test moves, with the Winnipeg time zone and two made-up projects. */
+/** A hub on a clock the test moves, with a US Central time zone and two made-up projects. */
 async function start(now = "2026-12-07T15:00:00Z", config: Partial<typeof DEFAULTS> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hecate-sched-"));
   const store = new Store(join(dir, "hub.sqlite"));
@@ -59,7 +61,7 @@ const daily = { projectId: "kiln", brief: "Check the dependencies and report.", 
 
 test("next-run math: daily across the spring-forward change, weekdays over a weekend, weekly, hours, once", () => {
   const d = { at: "09:00", weekday: null, everyHours: null, onceAt: null };
-  // 9:00 in Winnipeg is 15:00Z in winter and 14:00Z once clocks have gone forward on 8 March 2026.
+  // 9:00 in the test zone is 15:00Z in winter and 14:00Z once clocks have gone forward on 8 March 2026.
   assert.equal(nextRun({ ...d, repeat: "daily" }, at("2026-03-06T20:00:00Z"), TZ), "2026-03-07T15:00:00.000Z");
   assert.equal(nextRun({ ...d, repeat: "daily" }, at("2026-03-07T20:00:00Z"), TZ), "2026-03-08T14:00:00.000Z");
   // Today's time still ahead counts for today; once passed, tomorrow.
@@ -294,7 +296,7 @@ const count = (h: { store: Store }) => (h.store.db.prepare("SELECT COUNT(*) AS n
 
 test("a time the clocks skip moves to the first valid time after it; one they repeat fires once, at the first", () => {
   const d = { repeat: "daily" as const, weekday: null, everyHours: null, onceAt: null };
-  // 02:30 does not exist on 8 March 2026 in Winnipeg: 03:00 CDT is 08:00Z. Other days are plain.
+  // 02:30 does not exist on 8 March 2026 in the test zone: 03:00 CDT is 08:00Z. Other days are plain.
   assert.equal(nextRun({ ...d, at: "02:30" }, at("2026-03-07T20:00:00Z"), TZ), "2026-03-08T08:00:00.000Z");
   assert.equal(nextRun({ ...d, at: "02:30" }, at("2026-03-08T08:00:00Z"), TZ), "2026-03-09T07:30:00.000Z");
   assert.equal(nextRun({ ...d, at: "02:30" }, at("2026-03-06T20:00:00Z"), TZ), "2026-03-07T08:30:00.000Z");
@@ -541,7 +543,7 @@ test("a task a schedule started is never auto-shipped; his Ship button still wor
 test("stored times are put right at start and when far out: a time-zone change, a wild value, a changed once time", async () => {
   const h = await start();
   try {
-    const daily9 = (await h.app("POST", "/v1/schedules", daily)).body; // 09:00 Winnipeg = 15:00Z
+    const daily9 = (await h.app("POST", "/v1/schedules", daily)).body; // 09:00 in the test zone = 15:00Z
     const hourly = (await h.app("POST", "/v1/schedules", { projectId: "atlas", brief: "Hourly.", repeat: "hours", everyHours: 2 })).body;
     const once = (await h.app("POST", "/v1/schedules", { projectId: "atlas", brief: "One.", repeat: "once", onceAt: "2026-12-10T12:00:00Z" })).body;
     const next = (id: string) => (h.store.db.prepare("SELECT next_run_at FROM schedules WHERE id = ?").get(id) as any).next_run_at;
