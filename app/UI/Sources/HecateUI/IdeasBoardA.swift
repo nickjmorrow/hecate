@@ -65,6 +65,14 @@ enum IdeasText {
     }
 
     /// What VoiceOver says for a card.
+    /// Where an approved idea's work stands, in words: nil while nothing has started (the card then says it is on the Next list).
+    /// `started`: he pressed Start on this device in this session, before the hub's own record says so.
+    static func progress(_ idea: Idea, started: Bool = false) -> String? {
+        if idea.work == "done" { return "Done" }
+        if idea.work == "in_work" || started { return "In work: \(idea.project ?? "the project")'s orchestrator has it" }
+        return nil
+    }
+
     static func spoken(_ idea: Idea, now: Date) -> String {
         let evidence = idea.evidence.compactMap(evidence).map { "\($0.tag): \($0.text)" }.joined(separator: ". ")
         return [idea.project, role(idea), "size \(idea.size)", idea.title, idea.why, evidence, age(idea.createdAt, now: now)]
@@ -422,11 +430,12 @@ struct IdeaCard: View {
 
     @ViewBuilder private var footer: some View {
         if idea.state == "approved" {
+            let inWork = started || idea.work == "in_work"
             HStack(spacing: 10) {
-                Text(started ? "Started: \(idea.project ?? "the project")'s orchestrator has it" : "On \(idea.project ?? "the project")'s Next list")
+                Text(IdeasText.progress(idea, started: started) ?? "On \(idea.project ?? "the project")'s Next list")
                     .schedText(12).foregroundStyle(SchedLook.muted).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
-                if !started {
+                if !inWork && idea.work != "done" {
                     Button("Start", action: start).buttonStyle(SchedButtonStyle(kind: .secondary)).disabled(starting)
                         .tapTarget(enabled: !starting, action: start)
                         .accessibilityLabel("Start: \(idea.title)")

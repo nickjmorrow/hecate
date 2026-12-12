@@ -95,6 +95,8 @@ export interface Idea {
   evidence: IdeaEvidence[];
   size: IdeaSize;
   state: IdeaState;
+  /** For an approved idea: whether a task tied to it is going ("in_work") or finished ("done"); "none" otherwise. */
+  work: "none" | "in_work" | "done";
   createdAt: string;
   decidedAt: string | null;
 }

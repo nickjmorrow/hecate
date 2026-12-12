@@ -202,6 +202,28 @@ private func sample(_ id: String, project: String = "Kiln") -> Idea {
     #expect(store.ideaNote == HubStore.IdeaNote(text: "Not now: the engineer's week is used up.", failed: true))
 }
 
+// MARK: Where an approved idea's work stands
+
+@Test func anApprovedIdeaSaysInWorkOrDoneFromTheHubAndHidesStart() throws {
+    func approved(_ work: String?) throws -> Idea {
+        let w = work.map { #","work":"\#($0)""# } ?? ""
+        return try fxDecode(Idea.self, #"{"id":"i-1","role":"pm","projectId":"kiln","project":"Kiln","runId":"r","title":"T","why":"W","evidence":[],"size":"S","state":"approved","createdAt":"\#(fxAgo(60))","decidedAt":null\#(w)}"#)
+    }
+    #expect(try approved(nil).work == "none", "a hub that says nothing: not started")
+    #expect(IdeasText.progress(try approved("none")) == nil, "the card says it is on the Next list and offers Start")
+    #expect(IdeasText.progress(try approved("in_work"))?.hasPrefix("In work") == true)
+    #expect(IdeasText.progress(try approved("done")) == "Done")
+    #expect(IdeasText.progress(try approved("none"), started: true)?.hasPrefix("In work") == true, "a start tapped just now shows at once")
+}
+
+@Test func theIdeasIconIsALightbulbOnBothPlatforms() {
+    // The phone draws FeatherIcon.ideas, the Mac sidebar the SF Symbol "lightbulb": the same picture, not a bolt.
+    let paths = FeatherIcon.Name.ideas.paths
+    #expect(paths.count == 3 && !paths.contains { $0.contains("M13 2L3 14") })
+    let r = SVGPathShape(paths: paths).path(in: CGRect(x: 0, y: 0, width: 24, height: 24)).boundingRect
+    #expect(r.width > 6 && r.height > 12 && r.maxY <= 24.5)
+}
+
 // MARK: Approved ideas as Next cards
 
 private func ideaNextBoard() throws -> Board {

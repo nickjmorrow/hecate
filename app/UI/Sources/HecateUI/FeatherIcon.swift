@@ -13,8 +13,8 @@ struct FeatherIcon: View {
             // Feather's share-2: one node that sends work out to two others.
             case .orchestrator: ["M15 5a3 3 0 1 0 6 0a3 3 0 1 0-6 0", "M3 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0", "M15 19a3 3 0 1 0 6 0a3 3 0 1 0-6 0",
                                  "M8.59 13.51l6.83 3.98", "M15.41 6.51l-6.82 3.98"]
-            // Feather's zap: a spark, for a thought worth a look.
-            case .ideas: ["M13 2L3 14h9l-1 8 10-12h-9l1-8z"]
+            // A lightbulb (the Mac sidebar's SF Symbol "lightbulb"): a thought worth a look.
+            case .ideas: ["M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.3 1.5 3.5.7.7 1.3 1.5 1.5 2.5", "M9 18h6", "M10 22h4"]
             case .chat: ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"]
             case .clock: ["M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0", "M12 7v5l3 3"]
             case .inbox: ["M22 12h-6l-2 3h-4l-2-3H2",

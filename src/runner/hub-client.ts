@@ -13,6 +13,8 @@ export interface ClaimedRoleRun {
   projectId: string;
   commit: string;
   capUsd: number;
+  /** The ideas still open in the project (titles and where they point), so the session doesn't repeat them. */
+  openIdeas?: { title: string; at: string[] }[];
 }
 
 export class HubClient {

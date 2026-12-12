@@ -242,6 +242,22 @@ export function fingerprintOf(projectId: string, evidence: IdeaEvidence[]): stri
   return createHash("sha256").update(JSON.stringify([projectId, keys])).digest("hex");
 }
 
+/**
+ * Where the work on an approved idea stands, from the tasks tied to it (tasks.idea_id): "done" when one of them ended
+ * done, "in_work" when one is still going (queued, running or waiting), otherwise "none" (never started, or every task
+ * it had ended without finishing, so it may be started again).
+ */
+function workOf(store: Store, ideaId: string): "none" | "in_work" | "done" {
+  const rows = store.db.prepare("SELECT id FROM tasks WHERE idea_id = ?").all(ideaId) as Row[];
+  let going = false;
+  for (const t of rows) {
+    const ended = store.db.prepare(`SELECT kind FROM events WHERE task_id = ? AND kind IN (${ends}) ORDER BY seq DESC LIMIT 1`).get(String(t.id)) as Row | undefined;
+    if (!ended) going = true;
+    else if (ended.kind === "task_done") return "done";
+  }
+  return going ? "in_work" : "none";
+}
+
 /** An idea's stored form, for the apps. */
 function ideaView(store: Store, r: Row) {
   return {
@@ -255,6 +271,7 @@ function ideaView(store: Store, r: Row) {
     evidence: JSON.parse(String(r.evidence)) as IdeaEvidence[],
     size: r.size as IdeaSize,
     state: r.state,
+    work: r.state === "approved" ? workOf(store, String(r.id)) : "none",
     createdAt: String(r.created_at),
     decidedAt: r.decided_at == null ? null : String(r.decided_at),
   };
@@ -448,7 +465,17 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
       const r = store.db.prepare("SELECT id, role, project_id, commit_sha, held_usd FROM role_runs WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1").get() as Row | undefined;
       if (!r || typeof r.commit_sha !== "string") return { run: null };
       if (Number(store.db.prepare("UPDATE role_runs SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'").run(now.toISOString(), String(r.id)).changes) !== 1) return { run: null };
-      return { run: { id: String(r.id), role: r.role as RoleName, projectId: String(r.project_id), commit: r.commit_sha, capUsd: Number(r.held_usd) } };
+      // The ideas still open in the project (titles and the lines they point at), so the session is told what not to repeat.
+      const open = (store.db.prepare("SELECT title, evidence FROM ideas WHERE project_id = ? AND state IN ('new','approved') ORDER BY created_at DESC, rowid DESC LIMIT 10").all(String(r.project_id)) as Row[]).map((i) => {
+        let at: string[] = [];
+        try {
+          at = (JSON.parse(String(i.evidence)) as IdeaEvidence[]).flatMap((e) => (e.kind === "code" ? [`${e.file}:${e.line}`] : []));
+        } catch {
+          // titles alone
+        }
+        return { title: String(i.title), at };
+      });
+      return { run: { id: String(r.id), role: r.role as RoleName, projectId: String(r.project_id), commit: r.commit_sha, capUsd: Number(r.held_usd), openIdeas: open } };
     });
   });
 
@@ -513,7 +540,7 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
     // Every idea is checked, evidence and all, before anything is written; one failure refuses the whole filing.
     const where = { projectId, commit: String(run.commit_sha), path: project.path };
     const seen = new Set<string>();
-    const ideas = b.ideas.map((raw: unknown) => {
+    let ideas = b.ideas.map((raw: unknown) => {
       if (!plainObject(raw)) return fail(400, "each idea is an object");
       onlyKeys(raw, ["title", "why", "evidence", "size"], "an idea");
       const title = checkStepName(raw.title);
@@ -532,10 +559,18 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
 
     return store.tx(() => {
       const now = clock();
-      for (const i of ideas) {
-        if (dismissedBefore(store, projectId, i)) fail(409, `"${i.title}" was dismissed, and stays dismissed`);
-        if (store.db.prepare("SELECT 1 FROM ideas WHERE project_id = ? AND state IN ('new','approved') AND (fingerprint = ? OR norm = ?)").get(projectId, i.fingerprint, i.norm)) fail(409, `"${i.title}" is already an idea here`);
-      }
+      // An idea that repeats one he dismissed, or one still open here, is left out alone: the rest of the filing stands and the
+      // run's note names what was skipped. (Anything else wrong with a filing still refuses all of it.)
+      const skipped: string[] = [];
+      const all = ideas;
+      ideas = all.filter((i) => {
+        if (dismissedBefore(store, projectId, i)) skipped.push(`"${i.title}" (dismissed before)`);
+        else if (store.db.prepare("SELECT 1 FROM ideas WHERE project_id = ? AND state IN ('new','approved') AND (fingerprint = ? OR norm = ?)").get(projectId, i.fingerprint, i.norm)) skipped.push(`"${i.title}" (already an idea here)`);
+        else return true;
+        return false;
+      });
+      const skippedNote = skipped.length ? `Skipped, a repeat: ${skipped.join("; ")}.` : null;
+      const fullNote = [note, skippedNote].filter(Boolean).join(" ").slice(0, 2000) || null;
       const undecided = Number((store.db.prepare("SELECT COUNT(*) AS n FROM ideas WHERE project_id = ? AND state = 'new'").get(projectId) as Row).n);
       if (undecided + ideas.length > UNDECIDED_MAX) fail(409, `${project.name} already has ${undecided} ideas waiting for an answer`);
       const thisWeek = Number((store.db.prepare("SELECT COUNT(*) AS n FROM ideas WHERE created_at >= ?").get(weekAgo(now)) as Row).n);
@@ -551,7 +586,7 @@ export function roleRoutes(route: RouteFn, store: Store, config: Config, deps: R
       const paidBy = b.paidBy === "plan" ? "plan" : "api";
       store.db
         .prepare("UPDATE role_runs SET status = 'done', ended_at = ?, held_usd = 0, spent_usd = ?, paid_by = ?, note = ? WHERE id = ?")
-        .run(now.toISOString(), spent, paidBy, note, p.id);
+        .run(now.toISOString(), spent, paidBy, fullNote, p.id);
       if (spent > 0) store.addCost({ projectId, role: "role", usd: spent, paidBy });
       return { runId: p.id, ideas: made };
     });

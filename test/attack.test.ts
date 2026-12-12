@@ -2108,15 +2108,16 @@ describe("class 6, standing roles: a dismissal is remembered, and two taps make 
       const again = await h.runNow("kiln", "pm");
       const reworded = h.idea({ title: "Give every kiln tile a name", why: "A completely different sentence about the same line." });
       const res = await h.file(again.id, [reworded]);
-      assert.ok(res.status === 400 || res.status === 409, JSON.stringify(res.body));
+      assert.equal(res.status, 200, JSON.stringify(res.body)); // the repeat is skipped alone; the run is done with a note
+      assert.deepEqual(res.body.ideas, [], "nothing filed");
       assert.equal(h.count("ideas"), 1, "nothing new");
       assert.equal(h.rows("SELECT state FROM ideas")[0].state, "dismissed");
       // The same words (case and spacing aside) about other evidence are refused too: a dismissed title stays dismissed.
-      const same = await h.file(again.id, [h.idea({ title: "NAME the kiln tiles in one place", evidence: [{ kind: "code", file: "src/other.ts", line: 1 }] })]);
-      assert.ok(same.status === 400 || same.status === 409, JSON.stringify(same.body));
+      const same = await h.file((await h.runNow("kiln", "pm")).id, [h.idea({ title: "NAME the kiln tiles in one place", evidence: [{ kind: "code", file: "src/other.ts", line: 1 }] })]);
+      assert.equal(same.status, 200, JSON.stringify(same.body));
       assert.equal(h.count("ideas"), 1);
       // Other words about other evidence: its own idea, not remembered.
-      const other = await h.file(again.id, [h.idea({ title: "Show the tile count", evidence: [{ kind: "code", file: "src/other.ts", line: 1 }] })]);
+      const other = await h.file((await h.runNow("kiln", "pm")).id, [h.idea({ title: "Show the tile count", evidence: [{ kind: "code", file: "src/other.ts", line: 1 }] })]);
       assert.equal(other.status, 200, JSON.stringify(other.body));
     } finally {
       await h.stop();
@@ -2232,12 +2233,12 @@ describe("standing roles, review round: a refused run closes, a dismissal is bro
     try {
       const first = await h.filed([h.idea({ evidence: [{ kind: "code", file: "src/kiln.ts", line: 1 }] })]);
       assert.equal((await h.app("POST", `/v1/ideas/${first.ids[0]}/dismiss`, {})).status, 200);
-      const run = await h.runNow("kiln", "pm");
-      const shifted = await h.file(run.id, [h.idea({ title: "Give each tile a label", evidence: [{ kind: "code", file: "src/kiln.ts", line: 11 }] })]);
-      assert.equal(shifted.status, 409, "ten lines away is the same place");
-      const more = await h.file(run.id, [h.idea({ title: "Label the tiles", evidence: [{ kind: "code", file: "src/other.ts", line: 1 }, { kind: "code", file: "src/kiln.ts", line: 4 }] })]);
-      assert.equal(more.status, 409, "one more item does not make it new");
-      const far = await h.file(run.id, [h.idea({ title: "Tidy the last tile", evidence: [{ kind: "code", file: "src/kiln.ts", line: 12 }] })]);
+      const next = async () => (await h.runNow("kiln", "pm")).id;
+      const shifted = await h.file(await next(), [h.idea({ title: "Give each tile a label", evidence: [{ kind: "code", file: "src/kiln.ts", line: 11 }] })]);
+      assert.deepEqual([shifted.status, shifted.body.ideas], [200, []], "ten lines away is the same place: skipped");
+      const more = await h.file(await next(), [h.idea({ title: "Label the tiles", evidence: [{ kind: "code", file: "src/other.ts", line: 1 }, { kind: "code", file: "src/kiln.ts", line: 4 }] })]);
+      assert.deepEqual([more.status, more.body.ideas], [200, []], "one more item does not make it new: skipped");
+      const far = await h.file(await next(), [h.idea({ title: "Tidy the last tile", evidence: [{ kind: "code", file: "src/kiln.ts", line: 12 }] })]);
       assert.equal(far.status, 200, "eleven lines away is somewhere else: " + JSON.stringify(far.body));
     } finally {
       await h.stop();

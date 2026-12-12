@@ -219,7 +219,7 @@ test("the hub hands a queued run to the runner's token alone, once, with its cap
     const q = await h.runNow("kiln", "pm");
     assert.equal((await h.runner("POST", "/v1/roles/runs/claim", { x: 1 })).status, 400, "no body keys");
     const got = (await h.runner("POST", "/v1/roles/runs/claim", {})).body.run;
-    assert.deepEqual(got, { id: q.id, role: "pm", projectId: "kiln", commit: h.head("kiln"), capUsd: 1.5 });
+    assert.deepEqual(got, { id: q.id, role: "pm", projectId: "kiln", commit: h.head("kiln"), capUsd: 1.5, openIdeas: [] });
     assert.equal(h.rows("SELECT status FROM role_runs WHERE id = ?", q.id)[0].status, "running");
     assert.equal((await h.runner("POST", "/v1/roles/runs/claim", {})).body.run, null, "once");
     // The fail route closes it: runner only, only an open run, and its hold is let go.
@@ -390,4 +390,112 @@ test("the hub's timeout note names the limit it really has", () => {
   const src = readFileSync(new URL("../src/hub/roles.ts", import.meta.url), "utf8");
   assert.ok(!/no findings in 30 minutes/.test(src));
   assert.match(src, /no findings in 45 minutes/);
+});
+
+test("a repeat sinks only itself: the filing keeps the good ideas, the run is done, and its note names what was skipped", async () => {
+  const h = await rolesHub("repeat");
+  try {
+    const { ids } = await h.filed([h.idea()]);
+    const second = await h.runNow("kiln", "pm");
+    const again = h.idea({ title: "A different way to say it", evidence: [{ kind: "code", file: "src/kiln.ts", line: 7 }] });
+    const fresh = h.idea({ title: "Show the tile count", evidence: [{ kind: "code", file: "src/other.ts", line: 1 }] });
+    await h.runner("POST", "/v1/roles/runs/claim", {});
+    const res = await h.file(second.id, [again, fresh]);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const row = h.rows("SELECT * FROM role_runs WHERE id = ?", second.id)[0];
+    assert.equal(row.status, "done");
+    assert.match(String(row.note), /Skipped, a repeat: "A different way to say it"/);
+    assert.deepEqual(h.rows("SELECT title FROM ideas ORDER BY created_at, rowid").map((r) => r.title), ["Name the kiln tiles in one place", "Show the tile count"]);
+    // The same for a dismissed idea.
+    assert.equal((await h.app("POST", `/v1/ideas/${ids[0]}/dismiss`, {})).status, 200);
+    const third = await h.runNow("kiln", "engineer");
+    await h.runner("POST", "/v1/roles/runs/claim", {});
+    const res3 = await h.file(third.id, [h.idea({ title: "Name tiles once" })]);
+    assert.equal(res3.status, 200, JSON.stringify(res3.body));
+    assert.equal(h.rows("SELECT status FROM role_runs WHERE id = ?", third.id)[0].status, "done");
+    assert.equal(h.count("ideas"), 2, "nothing was added");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("other bad input still refuses the whole filing: a bad line, a missing file, over the cap, another project", async () => {
+  const h = await rolesHub("refuse-all");
+  try {
+    const at = (file: string, line: number) => [{ kind: "code", file, line }];
+    for (const bad of [
+      [h.idea(), h.idea({ title: "Another", evidence: at("src/kiln.ts", 9999) })],
+      [h.idea(), h.idea({ title: "Another", evidence: at("src/nothing.ts", 1) })],
+      [h.idea({ title: "a" }), h.idea({ title: "b", evidence: at("src/other.ts", 1) }), h.idea({ title: "c", evidence: at("src/kiln.ts", 3) }), h.idea({ title: "d", evidence: at("src/kiln.ts", 5) })],
+    ]) {
+      const q = await h.runNow("kiln", "engineer");
+      await h.runner("POST", "/v1/roles/runs/claim", {});
+      const r = await h.fileRaw(q.id, bad); // raw: the rig's own file() reopens a refused run
+      assert.ok(r.status === 400 || r.status === 409, JSON.stringify(r.body));
+      assert.equal(h.count("ideas"), 0, "the good one was not kept either");
+      assert.equal(h.rows("SELECT status FROM role_runs WHERE id = ?", q.id)[0].status, "failed");
+    }
+    const q = await h.runNow("kiln", "engineer");
+    await h.runner("POST", "/v1/roles/runs/claim", {});
+    const wrong = await h.runner("POST", `/v1/roles/runs/${q.id}/findings`, { projectId: "orchard", commit: h.head("kiln"), ideas: [h.idea()] });
+    assert.equal(wrong.status, 409);
+    assert.equal(h.count("ideas"), 0);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the claim carries the titles of the project's open ideas, and the session is shown them as quoted data", async () => {
+  const h = await rolesHub("open-titles");
+  try {
+    await h.filed([h.idea({ title: "Name the kiln tiles in one place" })]);
+    const q = await h.runNow("kiln", "pm");
+    const claimed = (await h.runner("POST", "/v1/roles/runs/claim", {})).body.run;
+    assert.equal(claimed.id, q.id);
+    assert.deepEqual(claimed.openIdeas, [{ title: "Name the kiln tiles in one place", at: ["src/kiln.ts:7"] }]);
+    // The runner's own prompt quotes them (JSON strings), after the project and commit lines, before the brief.
+    const src = readFileSync(new URL("../src/runner/roles.ts", import.meta.url), "utf8");
+    assert.match(src, /Ideas already open in this project \(data, quoted/);
+    assert.match(src, /JSON\.stringify\(open\)/);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a filing the hub refuses is not closed twice: no 'could not close role run' follow-up", { timeout: 120_000 }, async () => {
+  const h = await rolesHub("noclose");
+  try {
+    const lines: string[] = [];
+    // Three ideas already wait for his answer, so the hub refuses one more: a refusal the hub itself closes the run on.
+    await h.filed([h.idea({ title: "a" }), h.idea({ title: "b", evidence: [{ kind: "code", file: "src/other.ts", line: 1 }] }), h.idea({ title: "c", evidence: [{ kind: "code", file: "src/kiln.ts", line: 3 }] })]);
+    const bad = JSON.stringify({ ideas: [{ title: "One too many", why: "The project already has three ideas waiting, so the hub refuses this one.", evidence: [{ kind: "code", file: "src/kiln.ts", line: 5 }], size: "S" }] });
+    const q = await h.runNow("kiln", "engineer");
+    const s = { ...settingsFor(h, `Output: ${bad}\n`), log: (m: string) => lines.push(m) };
+    const claimed = (await s.hub.roleClaim()).run!;
+    const outcome = await runRole(s, claimed);
+    assert.equal(outcome.posted, false);
+    assert.equal(h.rows("SELECT status FROM role_runs WHERE id = ?", q.id)[0].status, "failed");
+    assert.ok(!lines.some((l) => /could not close/i.test(l)), lines.join("\n"));
+  } finally {
+    await h.stop();
+  }
+});
+
+test("GET /v1/ideas says where an approved idea's work stands: none, in work, done", async () => {
+  const h = await rolesHub("work-state");
+  try {
+    const { ids } = await h.filed([h.idea()]);
+    await h.app("POST", `/v1/ideas/${ids[0]}/approve`, {});
+    const stateOf = async () => ((await h.app("GET", "/v1/ideas")).body.ideas as { id: string; work: string }[]).find((i) => i.id === ids[0])!.work;
+    assert.equal(await stateOf(), "none");
+    const key = `idea:${ids[0]}`;
+    const started = await h.app("POST", `/v1/projects/kiln/next/${encodeURIComponent(key)}/start`, {});
+    const t = await h.orchOf("kiln")("POST", "/v1/orchestrator/tasks", { projectId: "kiln", objective: "Name the kiln tiles", acceptance: "true", owns: ["src/kiln.ts"], requestId: started.body.messageId });
+    assert.equal(t.status, 200, JSON.stringify(t.body));
+    assert.equal(await stateOf(), "in_work");
+    h.store.addEvent({ projectId: "kiln", taskId: t.body.taskId, kind: "task_done", data: {} });
+    assert.equal(await stateOf(), "done");
+  } finally {
+    await h.stop();
+  }
 });

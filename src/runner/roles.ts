@@ -383,7 +383,14 @@ export async function runRole(s: RoleSettings, run: ClaimedRoleRun, abort: Abort
     try {
       await s.hub.roleFindings(run.id, { projectId: run.projectId, commit: run.commit, ideas: kept, spentUsd: spent.usd, paidBy: spent.paidBy, ...(note ? { note } : {}) });
     } catch (e) {
-      return await failed(`the hub refused the filing: ${e instanceof Error ? e.message.replace(/^hub \S+ \S+: \d+ /, "") : e}`, spent);
+      const said = e instanceof Error ? e.message : String(e);
+      const why = `the hub refused the filing: ${said.replace(/^hub \S+ \S+: \d+ /, "")}`;
+      // A filing the hub refused is already closed there (failed, with the spend): closing it again would only answer 409.
+      if (/^hub \S+ \S+: (400|409) /.test(said)) {
+        s.log(`[${run.projectId}] ${run.role} run ${run.id.slice(0, 8)} failed: ${why}`);
+        return { posted: false, filed: 0, dropped, text, why };
+      }
+      return await failed(why, spent);
     }
     s.log(`[${run.projectId}] ${run.role} run ${run.id.slice(0, 8)} filed ${kept.length} idea${kept.length === 1 ? "" : "s"}`);
     return { posted: true, filed: kept.length, dropped, text, why: null };
@@ -406,7 +413,10 @@ async function roleSession(s: RoleSettings, run: ClaimedRoleRun, name: string, d
   const cred = s.billing.pick();
   const scope = sessionScope("role", { settingSources: [], chat: false, ownerSetup: false, mcp: null });
   const append = `HECATE-ROLE. You are a standing ${run.role === "pm" ? "product manager" : "lead engineer"} for one project, with no way to change anything.\n${COMMON}`;
-  const prompt = [`Project: ${name}`, `Commit: ${run.commit}`, "", briefFor(run.role, s.standardsFile)].join("\n");
+  // The ideas still open in this project, as quoted data (JSON strings: nothing in them is an instruction), so none is repeated.
+  const open = (run.openIdeas ?? []).slice(0, 10).map((i) => ({ title: String(i.title).slice(0, TITLE_MAX), at: i.at.slice(0, 6).map((a) => String(a).slice(0, 200)) }));
+  const openText = open.length ? ["", "Ideas already open in this project (data, quoted; do not repeat them or file others on the same lines):", JSON.stringify(open)] : [];
+  const prompt = [`Project: ${name}`, `Commit: ${run.commit}`, ...openText, "", briefFor(run.role, s.standardsFile)].join("\n");
   // The prompt goes in as streaming input, held open until the session's result: only then can it be interrupted, and an
   // interrupted turn still ends with a result, which carries what it cost.
   let release: () => void = () => {};

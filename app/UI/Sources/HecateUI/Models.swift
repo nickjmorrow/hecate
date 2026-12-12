@@ -706,11 +706,33 @@ public struct Idea: Decodable, Equatable, Identifiable, Sendable {
     public var size: String
     /// "new" (waiting for him), "approved", "dismissed" or "expired".
     public var state: String
+    /// For an approved idea, where the work on it stands (from the hub's tasks): "none", "in_work" or "done".
+    public var work: String
     public var createdAt: Date
     public var decidedAt: Date?
 
+    enum CodingKeys: String, CodingKey { case id, role, projectId, project, title, why, evidence, size, state, work, createdAt, decidedAt }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        role = try c.decode(String.self, forKey: .role)
+        projectId = try c.decode(String.self, forKey: .projectId)
+        project = try c.decodeIfPresent(String.self, forKey: .project)
+        title = try c.decode(String.self, forKey: .title)
+        why = try c.decode(String.self, forKey: .why)
+        evidence = try c.decode([IdeaEvidence].self, forKey: .evidence)
+        size = try c.decode(String.self, forKey: .size)
+        state = try c.decode(String.self, forKey: .state)
+        // A hub that doesn't say yet: nothing is known to be started.
+        work = try c.decodeIfPresent(String.self, forKey: .work) ?? "none"
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        decidedAt = try c.decodeIfPresent(Date.self, forKey: .decidedAt)
+    }
+
     public init(id: String, role: String, projectId: String, project: String?, title: String, why: String, evidence: [IdeaEvidence],
-                size: String, state: String, createdAt: Date, decidedAt: Date? = nil) {
+                size: String, state: String, createdAt: Date, decidedAt: Date? = nil, work: String = "none") {
+        self.work = work
         self.id = id
         self.role = role
         self.projectId = projectId
