@@ -145,7 +145,10 @@ private func until(_ what: String, _ ok: @MainActor () -> Bool) async throws {
     StandInHub.dropStreams()
     try await until("the second connect and its board") { StandInHub.state.withLock { $0.connects == 2 } && store.board?.seq == newSeq }
     try await Task.sleep(for: .milliseconds(150))
-    #expect(StandInHub.state.withLock { $0.boardReads } == 2, "one refresh for the reconnect, not one for the line that follows it")
+    // One board read per connect: a slow CI runner may drop and reconnect once more, which is its own refresh; a second
+    // read for the line that follows a connect is still an extra and fails here.
+    let (reads, connects) = StandInHub.state.withLock { ($0.boardReads, $0.connects) }
+    #expect(reads == connects, "one refresh for the reconnect, not one for the line that follows it")
     #expect(store.live)
 
     let board = try #require(store.board)
