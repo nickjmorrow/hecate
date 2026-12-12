@@ -1,0 +1,56 @@
+# Every push and pull request to main: install, typecheck, the full Node suite, and the Swift checks (format, lint,
+# UI tests). Nothing here signs, deploys or pushes, and no secret is read.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Node (typecheck and npm test)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      # Tests make throwaway git repositories; a runner has no identity of its own. Documentation domain only.
+      - name: Git identity for test repositories
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+      - run: npm ci
+      - run: npm run typecheck
+      # test/preload.ts points every home-relative setting at a stand-in folder, so no test reads a real ~/.hecate.
+      - run: npm test
+
+  swift:
+    name: Swift (app/scripts/check)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install SwiftFormat and SwiftLint
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install swiftformat swiftlint
+      # Format, lint and `swift test` on the UI package: no Xcode project, no signing.
+      - run: app/scripts/check
