@@ -673,8 +673,9 @@ extension HubStore {
         }
     }
 
-    /// The message box as the drawing has it: an attach button, the field, and a send button (stop beside it while a task
-    /// runs). Attach shows when the screen gives it `attachments`: the project chat and the orchestrator's both do.
+    /// The message box (chat-a.html `.iphone-composer`): one 22-pt-rounded box with an attach button, the field, and a
+    /// round Send; Stop takes Send's place while a task runs and nothing is typed, and sits beside it once he types.
+    /// Attach shows when the screen gives it `attachments`: the project chat and the orchestrator's both do.
     struct PhoneComposer: View {
         @Binding var draft: String
         let placeholder: String
@@ -692,51 +693,48 @@ extension HubStore {
         private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 6) {
-                if let warning = attachError ?? warning { Text(warning).lookARole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, 4) }
+            let shape = RoundedRectangle(cornerRadius: Radius.widget, style: .continuous)
+            VStack(alignment: .leading, spacing: Space.s) {
+                if let warning = attachError ?? warning { Text(warning).lookARole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, Space.xs) }
                 if let files = attachments?.wrappedValue, !files.isEmpty { chips(files) }
-                HStack(alignment: .bottom, spacing: 8) {
+                HStack(alignment: .bottom, spacing: Space.xs) {
                     if attachments != nil {
                         Button { picking = true } label: {
-                            FeatherIcon(name: .paperclip, size: 15).foregroundStyle(PhoneLook.secondary)
-                                .frame(width: 28, height: 28)
+                            FeatherIcon(name: .paperclip, size: 18).foregroundStyle(PhoneLook.secondary)
+                                .frame(width: Target.minimum, height: Target.minimum).contentShape(.rect)
                         }
                         .buttonStyle(.plain)
-                        .tapTarget(grow: .horizontal(leading: 10, trailing: 0)) { picking = true }
                         .accessibilityLabel("Attach a file")
                     }
                     TextField(fieldName, text: $draft, prompt: Text(placeholder).foregroundStyle(PhoneLook.placeholder), axis: .vertical)
-                        .lookARole(.footnote).foregroundStyle(PhoneLook.ink)
+                        .lookARole(.callout).foregroundStyle(PhoneLook.ink)
                         .lineLimit(1...6)
                         .focused($focused)
                         .submitLabel(.send)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, Space.xs).padding(.vertical, Space.s)
+                        .frame(minHeight: Target.minimum)
                     if let stop {
-                        Button(action: stop) {
-                            Image(systemName: "stop.fill").font(LookA.icon(11, .bold))
-                                .frame(width: 28, height: 28)
-                                .foregroundStyle(PhoneLook.ink)
-                                .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.control, style: .continuous))
-                        }
-                        .tapTarget(action: stop)
-                        .accessibilityLabel("Stop the task")
+                        Button(action: stop) { StopSquareA() }
+                            .buttonStyle(ActionButtonA(kind: .stop, round: true))
+                            .frame(height: Target.minimum)
+                            .tapTarget(action: stop)
+                            .accessibilityLabel("Stop the task")
                     }
-                    Button(action: send) {
-                        FeatherIcon(name: .sendArrow, size: 14, stroke: 2.2)
-                            .frame(width: 28, height: 28)
-                            .foregroundStyle(PhoneLook.window)
-                            .background(PhoneLook.ink, in: .rect(cornerRadius: Radius.control, style: .continuous))
+                    if stop == nil || !empty {
+                        Button(action: send) { FeatherIcon(name: .sendArrow, size: 16, stroke: 2) }
+                            .buttonStyle(ActionButtonA(kind: .send))
+                            .disabled(empty || busy)
+                            .frame(height: Target.minimum)
+                            .tapTarget(enabled: !(empty || busy), action: send)
+                            .accessibilityLabel("Send")
                     }
-                    .buttonStyle(PhoneSendButtonStyle()) // the design draws it solid in the empty state too, not dimmed
-                    .disabled(empty || busy)
-                    .tapTarget(enabled: !(empty || busy), action: send)
-                    .accessibilityLabel("Send")
                 }
-                .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 6)
-                .background(PhoneLook.input, in: .rect(cornerRadius: Radius.card, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(PhoneLook.inputBorder))
+                .padding(.leading, attachments == nil ? Space.m : Space.s).padding(.trailing, Space.xs).padding(.vertical, Space.xs)
+                .background(PhoneLook.input, in: shape)
+                .overlay(shape.strokeBorder(focused ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(PhoneLook.inputBorder)).allowsHitTesting(false))
+                .animate(Motion.press, value: focused)
             }
-            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 10)
+            .padding(.horizontal, Space.m).padding(.vertical, Space.s)
             .tapTargets()
             .background(PhoneLook.window.opacity(0.96))
             .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
@@ -756,30 +754,16 @@ extension HubStore {
 
         private func chips(_ files: [HubClient.OutgoingFile]) -> some View {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: Space.s) {
                     ForEach(Array(files.enumerated()), id: \.offset) { i, f in
-                        HStack(spacing: 6) {
-                            FeatherIcon(name: .paperclip, size: 11).foregroundStyle(PhoneLook.muted)
-                            Text(f.name).lookARole(.caption).foregroundStyle(PhoneLook.row).lineLimit(1)
-                            Button { if attachments?.wrappedValue.indices.contains(i) == true { attachments?.wrappedValue.remove(at: i) }; attachError = nil } label: {
-                                Image(systemName: "xmark").font(LookA.icon(9, .bold)).foregroundStyle(PhoneLook.muted).frame(width: 20, height: 20)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Remove \(f.name)")
+                        FileChipA(name: f.name) {
+                            if attachments?.wrappedValue.indices.contains(i) == true { attachments?.wrappedValue.remove(at: i) }
+                            attachError = nil
                         }
-                        .padding(.leading, 8).padding(.trailing, 2).padding(.vertical, 2)
-                        .background(PhoneLook.tool, in: .rect(cornerRadius: Radius.small, style: .continuous))
                     }
                 }
             }
-            .padding(.horizontal, 2)
-        }
-    }
-
-    /// A button that keeps its look when it can't be used: the design's send button is solid ink with nothing typed.
-    struct PhoneSendButtonStyle: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
+            .padding(.horizontal, Space.xxs)
         }
     }
 #endif

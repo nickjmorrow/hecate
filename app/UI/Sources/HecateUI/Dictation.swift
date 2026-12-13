@@ -228,11 +228,17 @@
                     Task { await dictation.start(read: { draft }, write: { draft = $0 }) }
                 }
             } label: {
+                // chat-a.html: a dim 17 pt microphone in a 44 pt button; while listening, `.mic-ring` (a 32 pt accent
+                // ring on the accent's soft tint).
                 Image(systemName: dictation.isActive ? "waveform" : "mic")
-                    .lookARole(.callout, .semibold)
+                    .font(LookA.icon(15))
                     .symbolEffect(.variableColor.iterative, isActive: dictation.state == .listening)
-                    .frame(width: Space.xl, height: Space.xl)
-                    .foregroundStyle(dictation.isActive ? ThemeColor.accent : ThemeColor.dim)
+                    .foregroundStyle(dictation.isActive ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(LookA.secondary))
+                    .frame(width: Space.xxl, height: Space.xxl)
+                    .background(dictation.isActive ? AnyShapeStyle(ThemeColor.accent.soft()) : LookA.none, in: Circle())
+                    .overlay(Circle().strokeBorder(dictation.isActive ? AnyShapeStyle(ThemeColor.accent) : LookA.none, lineWidth: 1.5))
+                    .frame(width: Target.minimum, height: Target.minimum)
+                    .contentShape(.rect)
             }
             .buttonStyle(.pressable)
             .help(dictation.isActive ? "Stop talking" : "Talk (or hold the right ⌥ key)")

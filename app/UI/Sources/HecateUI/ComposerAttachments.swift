@@ -54,7 +54,7 @@
         case unavailable(String)
     }
 
-    /// The paperclip at the left of the message box (orch-a.html `.icon-btn`: 28 pt, 15 pt icon, muted, a faint fill on hover).
+    /// The paperclip at the left of the message box (chat-a.html `.icon-btn`: 44 pt, 17 pt icon, dim, a fill on hover).
     struct AttachButtonA: View {
         let attach: ComposerAttach
         let pick: () -> Void
@@ -64,10 +64,10 @@
 
         var body: some View {
             Button(action: pick) {
-                FeatherIcon(name: .paperclip, size: 15)
-                    .foregroundStyle(hovering && note == nil ? LookA.ink : LookA.muted)
-                    .frame(width: 28, height: 28)
-                    .background(hovering && note == nil ? Color.white.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous))
+                FeatherIcon(name: .paperclip, size: 17)
+                    .foregroundStyle(hovering && note == nil ? LookA.ink : LookA.secondary)
+                    .frame(width: Target.minimum, height: Target.minimum)
+                    .background(hovering && note == nil ? AnyShapeStyle(LookA.pressed) : LookA.none, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -85,34 +85,32 @@
         @Binding var files: [PendingFile]
 
         var body: some View {
-            FlowLayout(spacing: 8, itemSpacing: 8) {
+            FlowLayout(spacing: Space.s, itemSpacing: Space.s) {
                 ForEach(files) { f in
-                    HStack(spacing: f.isImage ? 9 : 8) {
-                        if f.isImage, let image = NSImage(data: f.data) {
+                    if f.isImage, let image = NSImage(data: f.data) {
+                        // A picture keeps its thumbnail, in the chip's colours.
+                        HStack(spacing: Space.s) {
                             Image(nsImage: image).resizable().scaledToFill().frame(width: 44, height: 32)
-                                .clipShape(RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
-                        } else {
-                            FeatherIcon(name: .file, size: 15).foregroundStyle(LookA.secondary)
+                                .clipShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                            Text(f.name).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.middle)
+                            Button { files.removeAll { $0.id == f.id } } label: {
+                                FeatherIcon(name: .x, size: 12, stroke: 2).foregroundStyle(LookA.secondary)
+                                    .frame(width: Space.l, height: Space.l).contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(f.name)")
                         }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(f.name).lookAMono(12, line: 15).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.middle)
-                            Text(f.size).lookAText(11, line: 14).foregroundStyle(LookA.muted)
-                        }
-                        Button { files.removeAll { $0.id == f.id } } label: {
-                            FeatherIcon(name: .x, size: 12, stroke: 2).foregroundStyle(LookA.muted).frame(width: 20, height: 20).contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Remove \(f.name)")
+                        .padding(.leading, Space.xs).padding(.trailing, Space.s).padding(.vertical, Space.xs)
+                        .background(ThemeColor.field, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(ThemeColor.line))
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("\(f.name), \(f.size)")
+                    } else {
+                        FileChipA(name: f.name) { files.removeAll { $0.id == f.id } }
+                            .help(f.size)
                     }
-                    .padding(.leading, f.isImage ? 5 : 10).padding(.trailing, 8).padding(.vertical, f.isImage ? 5 : 7)
-                    .background(RGB(0x131514).color, in: RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous).strokeBorder(RGB(0x2B2E2D).color))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(f.name), \(f.size)")
                 }
             }
-            .padding(.bottom, 2)
         }
     }
 

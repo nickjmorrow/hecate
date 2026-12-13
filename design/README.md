@@ -12,6 +12,7 @@ The app's look comes from Juice (see the design rule in the top-level README).
 | `juice/b1-mac.html`, `hecate-b1-mac.png` | B1 laid out for the Mac: a sidebar, Board as a list beside the picked project's page, Inbox as a centred column. The Mac app is built from it |
 | `juice/b1-mac-talk.html`, `hecate-b1-mac-talk.png` | The conversation pane for B1 Mac: the picked project's transcript (your messages, the agent's replies and steps, questions and approvals inline) with a message box and Stop or Retry. Built 1:1 |
 | `juice/orch-a.html`, `orch-b.html`, `orch-c.html` and `hecate-orch-a.png`, `-b`, `-c` | Three directions for the redesign around one orchestrator chat, with a sidebar, transcript and input closer to Claude Code's (6 Dec 2026), on stand-in data. The owner picked A; the Mac's sidebar, orchestrator, conversation and message box are built from it 1:1 (`LookA.swift`, its differences listed at the top) |
+| `juice/chat-a.html`, `chat-b.html`, `chat-c.html` and `hecate-chat-a.jpg`, `-b`, `-c` | Three directions for the conversation message and the chat input, Mac and iPhone (13 Dec 2026), on stand-in data, briefed with `juice/chat-before-mac.jpg` and `chat-before-iphone.jpg` (the app as built that day). The owner picked A: the outlined bubble with its file chips, the reply's type and code block, the tool rows, the thinking line and the message box on both platforms are built from it (differences below) |
 | `proof/index.html` | One page to sign off the design pass: each screen's Juice design beside the built app. Rebuilt by `node design/proof/make.ts` (the built renders come from the Render*Tests; the iPhone Chats list and orchestrator chat from RenderPhoneIOSTests in an iOS Simulator) |
 | `hecate-icon-512.png` | The app icon: an engraved plate (a key under a crescent) in the same family as the owner's other app icons |
 
@@ -20,3 +21,17 @@ Built from B1 (iPhone) and B1 Mac on SharedUI's tokens, with these deliberate di
 ## Juice generations
 
 The `juice/` HTML files and `a.html`, `b.html`, `c.html` come from Juice generations. Which generation each file came from, and how it matched (identical or edited), is in [`juice/MANIFEST.md`](juice/MANIFEST.md). Files: `a.html`, `b.html`, `c.html`, and everything in `juice/*.html`.
+
+## The message and the message box (chat-a.html): differences from the drawing
+
+Built on the theme's roles (`field`, `line`, `raised`, `accent`, `onAccent`, `faint`) and look A's existing extras; nothing new is defined in the app.
+
+1. Colours the theme doesn't have yet are drawn with the nearest existing one until SharedUI carries them: the focused box's outline is the accent (the drawing's is a dimmer violet, `#534386`, with `#6855B0` inside); the code block and its outline are look A's task card (`#111312` and `#1E201F`; the drawing has `#141615` and `#222524`).
+2. A code block's output is not green: a reply's fenced block doesn't say which lines are output. Its header shows the language only (the drawing also names the project).
+3. Inline code has no outline (an attributed run can't draw one); it keeps its fill.
+4. A reply being written has no accent caret after its last word.
+5. Listening keeps the text field in view, since the words appear in it as he talks: the microphone becomes the drawing's ring, the box takes the focus outline and "Listening…" shows under it. The drawing swaps the field for a waveform and a Cancel pill.
+6. Send is the dimmed circle whenever there is nothing to send, on iPhone too (the drawing's iPhone shows it lit over an empty field; its own "Empty" state dims it).
+7. On iPhone, Stop is a round button the size of Send: alone while a task runs and nothing is typed, beside Send once he types (the drawing's iPhone shows Send only).
+8. A picture attached on the Mac keeps its thumbnail in the chip.
+9. The task list and the approval card in the drawing are not built in this pass: they are shared with the Inbox and keep look A's drawing.

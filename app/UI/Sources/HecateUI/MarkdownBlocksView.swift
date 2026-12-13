@@ -9,13 +9,14 @@ struct MarkdownBlocksView: View {
     var phone = false
     @Environment(\.self) private var environment
 
-    private var size: CGFloat { phone ? 13.5 : 15 }
-    private var line: CGFloat { phone ? 21 : 24 }
-    private var mono: CGFloat { phone ? 12 : 13 }
-    private var monoLine: CGFloat { phone ? 18 : 20 }
+    // chat-a.html `.msg-agent`: 15 on 1.5, the same on the Mac and the iPhone; code at 12 on 1.55.
+    private var size: CGFloat { 15 }
+    private var line: CGFloat { 22.5 }
+    private var mono: CGFloat { 12 }
+    private var monoLine: CGFloat { 18.5 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: phone ? 10 : 12) {
+        VStack(alignment: .leading, spacing: Space.m) {
             // By place: the block being written keeps its place (and its view) as it grows, and a finished one never moves.
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 view(block)
@@ -44,10 +45,10 @@ struct MarkdownBlocksView: View {
         case let .list(items):
             // One marker column for the list, as wide as its numbers need, so every item's text starts in one place.
             let numbered = items.contains { $0.marker.hasSuffix(".") }
-            VStack(alignment: .leading, spacing: phone ? 3 : 4) {
+            VStack(alignment: .leading, spacing: Space.xs) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(item.marker).lookAText(size, line: line).foregroundStyle(LookA.muted).monospacedDigit()
+                        Text(item.marker).lookAText(size, line: line).foregroundStyle(LookA.secondary).monospacedDigit()
                             .frame(minWidth: numbered ? 18 : 10, alignment: .trailing)
                         Text(inline(item.text)).lookAText(size, line: line)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -69,21 +70,26 @@ struct MarkdownBlocksView: View {
         }
     }
 
-    /// A fenced block: mono on the tool rows' colour, its language small in the corner; long lines scroll sideways.
+    /// A fenced block (chat-a.html `.code-block`): an outlined 10-pt-rounded card, its language in a header row over
+    /// a hairline, the code in mono under it; long lines scroll sideways.
     private func code(_ language: String?, _ text: String) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Text(text.isEmpty ? " " : text).lookACode(mono, line: monoLine).foregroundStyle(LookA.ink)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 12).padding(.vertical, 10)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LookA.tool, in: RoundedRectangle(cornerRadius: LookA.toolRadius, style: .continuous))
-        .overlay(alignment: .topTrailing) {
+        let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
             if let language {
-                Text(language).lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.muted)
-                    .padding(.horizontal, 8).padding(.vertical, 4)
+                Text(language).lookAText(11, .semibold, line: LookA.line(11)).foregroundStyle(LookA.secondary)
+                    .padding(.horizontal, Space.m).padding(.vertical, Space.s)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Rectangle().fill(LookA.cardBorder).frame(height: 1)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(text.isEmpty ? " " : text).lookACode(mono, line: monoLine).foregroundStyle(LookA.ink)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(Space.m)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LookA.card, in: shape)
+        .overlay(shape.strokeBorder(LookA.cardBorder))
         .accessibilityLabel(language.map { "Code, \($0): \(text)" } ?? "Code: \(text)")
     }
 

@@ -97,26 +97,27 @@ import SwiftUI
         }
     }
 
-    /// His message: a bubble on the right, at most 88% wide, with the time under it.
+    /// His message (chat-a.html `.msg-user-bubble`): an outlined bubble on the right, at most 88% wide, any files as
+    /// chips over the text, and the time under it.
     struct PhoneBubble: View {
         let text: String
         let time: Date?
         var files: [ChatAttachment] = []
 
         var body: some View {
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(text).lookAText(13.5, line: 20).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
-                    .padding(.horizontal, 13).padding(.vertical, 10)
-                    .background(PhoneLook.bubble, in: .rect(cornerRadius: LookA.bubbleRadius, style: .continuous))
-                    .containerRelativeFrame(.horizontal, alignment: .trailing) { w, _ in w * 0.88 }
-                ForEach(files) { f in
-                    HStack(spacing: 5) {
-                        FeatherIcon(name: .paperclip, size: 11)
-                        Text(f.name).lookARole(.caption).lineLimit(1)
-                    }
-                    .foregroundStyle(PhoneLook.secondary)
+            VStack(alignment: .trailing, spacing: Space.xs) {
+                VStack(alignment: .leading, spacing: Space.s) {
+                    ForEach(files) { FileChipA(name: $0.name) }
+                    Text(text).lookAText(15, line: 22).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
                 }
-                if let time { Text(time.formatted(date: .omitted, time: .shortened)).lookARole(.fine).foregroundStyle(PhoneLook.time) }
+                .padding(.horizontal, Space.l).padding(.vertical, Space.m)
+                .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(PhoneLook.inputBorder))
+                .containerRelativeFrame(.horizontal, alignment: .trailing) { w, _ in w * 0.88 }
+                if let time {
+                    Text(time.formatted(date: .omitted, time: .shortened)).lookARole(.fine).monospacedDigit()
+                        .foregroundStyle(PhoneLook.secondary).padding(.trailing, Space.xs)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityElement(children: .ignore)
@@ -124,7 +125,8 @@ import SwiftUI
         }
     }
 
-    /// A tool call or step: an icon and a line, a chevron when there is more, which opens in mono underneath.
+    /// A tool call or step (chat-a.html `.tool-row`): an outlined row at least 44 pt high with an icon and a line, a
+    /// chevron when there is more, which opens in mono under a hairline.
     struct PhoneToolRow: View {
         let symbol: String
         let title: String
@@ -132,33 +134,34 @@ import SwiftUI
         @State private var expanded = false
 
         var body: some View {
+            let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
             VStack(alignment: .leading, spacing: 0) {
-                let toggle = { if detail?.isEmpty == false { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } }
+                let toggle = { if detail?.isEmpty == false { withAnimation(Motion.standard) { expanded.toggle() } } }
                 Button(action: toggle) {
-                    HStack(spacing: 8) {
-                        HStack(spacing: 7) {
-                            icon.foregroundStyle(PhoneLook.muted).frame(width: 14)
-                            Text(title).lookAText(12.5, line: 17).foregroundStyle(PhoneLook.row).multilineTextAlignment(.leading)
-                        }
-                        Spacer(minLength: 8)
+                    HStack(spacing: Space.s) {
+                        icon.foregroundStyle(PhoneLook.secondary).frame(width: Space.l)
+                        Text(title).lookAText(13, line: 18).foregroundStyle(PhoneLook.ink).multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         if detail?.isEmpty == false {
-                            FeatherIcon(name: .chevron, size: 13, stroke: 1.75).foregroundStyle(PhoneLook.muted)
+                            FeatherIcon(name: .chevron, size: 14, stroke: 1.75).foregroundStyle(ThemeColor.faint)
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
                         }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .padding(.horizontal, Space.m).padding(.vertical, Space.s)
+                    .frame(minHeight: Target.minimum)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .tapTarget(shareGap: true, enabled: detail?.isEmpty == false, action: toggle)
                 if expanded, let detail {
-                    Text(detail).lookAMono(12, line: 18).foregroundStyle(PhoneLook.muted).textSelection(.enabled)
+                    Text(detail).lookAMono(12, line: 18).foregroundStyle(PhoneLook.secondary).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 31).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 9)
-                        .overlay(alignment: .top) { Rectangle().fill(PhoneLook.cardBorder).frame(height: 1) }
+                        .padding(.leading, 36).padding(.trailing, Space.m).padding(.top, Space.s).padding(.bottom, Space.m)
+                        .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
                 }
             }
-            .background(PhoneLook.tool, in: .rect(cornerRadius: Radius.small, style: .continuous))
+            .background(PhoneLook.bubble, in: shape)
+            .overlay(shape.strokeBorder(PhoneLook.inputBorder).allowsHitTesting(false))
             .accessibilityElement(children: .contain)
             .accessibilityValue(detail?.isEmpty == false ? (expanded ? "Expanded" : "Collapsed") : "")
         }
@@ -166,9 +169,9 @@ import SwiftUI
         /// The design's icons where it draws one (a terminal for a started agent, a check for what it read); the rest are the system's.
         @ViewBuilder private var icon: some View {
             switch symbol {
-            case "terminal": FeatherIcon(name: .terminal, size: 13, stroke: 1.75)
-            case "check": FeatherIcon(name: .check, size: 13, stroke: 1.75)
-            default: Image(systemName: symbol).font(LookA.icon(11))
+            case "terminal": FeatherIcon(name: .terminal, size: 15, stroke: 1.75)
+            case "check": FeatherIcon(name: .check, size: 15, stroke: 1.75)
+            default: Image(systemName: symbol).font(LookA.icon(12))
             }
         }
 

@@ -15,6 +15,10 @@ import SwiftUI
 ///   "Ask before edits" mode picker (Hecate's approvals are fixed rules). The "/ commands" and "@ file mentions"
 ///   hints are Hecate's own hints.
 /// - The sidebar adds Work, Board and How it works under Inbox, and the costs line opens Costs.
+///
+/// The message and the message box are a later pick (13 Dec 2026): design/juice/chat-a.html, direction A. Its bubble,
+/// file chip, tool rows, thinking line and box are drawn here from that file's CSS, on the theme's roles and look A's
+/// extras. What differs from the drawing is listed in design/README.md.
 enum LookA {
     static let window = ThemeExtra("aWindow")
     static let sidebar = ThemeExtra("aSidebar")
@@ -151,22 +155,80 @@ struct HeaderA<Trailing: View>: View {
     }
 }
 
-/// His message: a 14-pt-rounded bubble on the right, at most 520 wide, with the time under it.
+/// A file's name as chat-a.html draws it (`.file-chip`): a capsule on the field colour with a hairline, a file icon
+/// and the name at 12 pt; in the message box it carries a remove button.
+struct FileChipA: View {
+    let name: String
+    var remove: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            FeatherIcon(name: .file, size: 13).foregroundStyle(LookA.secondary)
+            Text(name).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.middle)
+            if let remove {
+                Button(action: remove) {
+                    FeatherIcon(name: .x, size: 12, stroke: 2).foregroundStyle(LookA.secondary)
+                        .frame(width: Space.l, height: Space.l).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(name)")
+            }
+        }
+        .padding(.leading, Space.m).padding(.trailing, remove == nil ? Space.m : Space.s).padding(.vertical, Space.xs)
+        .background(ThemeColor.field, in: Capsule())
+        .overlay(Capsule().strokeBorder(ThemeColor.line))
+    }
+}
+
+/// His message (chat-a.html `.msg-user-bubble`): an outlined bubble on the right, 12 pt corners, at most 520 wide, any
+/// files as chips over the text, and the time under it.
 struct UserBubbleA: View {
     let text: String
     var time: Date?
+    var files: [String] = []
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            Text(text).lookAText(15, line: 24).foregroundStyle(LookA.ink).textSelection(.enabled)
-                .padding(.horizontal, 16).padding(.vertical, 13)
-                .background(LookA.bubble, in: RoundedRectangle(cornerRadius: LookA.bubbleRadius, style: .continuous))
-                .frame(maxWidth: LookA.bubbleWidth, alignment: .trailing)
-            if let time { Text(time.formatted(date: .omitted, time: .shortened)).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.time) }
+        VStack(alignment: .trailing, spacing: Space.xs) {
+            VStack(alignment: .leading, spacing: Space.s) {
+                ForEach(Array(files.enumerated()), id: \.offset) { _, name in FileChipA(name: name) }
+                Text(text).lookAText(15, line: 22).foregroundStyle(LookA.ink).textSelection(.enabled)
+            }
+            .padding(.horizontal, Space.l).padding(.vertical, Space.m)
+            .background(LookA.bubble, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(LookA.inputBorder))
+            .frame(maxWidth: LookA.bubbleWidth, alignment: .trailing)
+            if let time {
+                Text(time.formatted(date: .omitted, time: .shortened)).lookAText(11, line: LookA.line(11)).monospacedDigit()
+                    .foregroundStyle(LookA.secondary).padding(.trailing, Space.xs)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("You: \(text)")
+        .accessibilityLabel("You: \(text)" + (files.isEmpty ? "" : ". Attached: " + files.joined(separator: ", ")))
+    }
+}
+
+/// "Thinking…" with three dots that take turns lighting (chat-a.html `.thinking-row`); still under Reduce Motion.
+struct ThinkingRowA: View {
+    var phone = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: Space.s) {
+            Text("Thinking…").lookAText(13, line: LookA.line(13))
+            TimelineView(.periodic(from: .now, by: 0.35)) { context in
+                let lit = reduceMotion ? -1 : Int(context.date.timeIntervalSinceReferenceDate / 0.35) % 4
+                HStack(spacing: 3) {
+                    ForEach(0..<3, id: \.self) { i in
+                        Circle().frame(width: Space.xs, height: Space.xs).opacity(i == lit ? 1 : 0.3)
+                    }
+                }
+                .animate(Motion.standard, value: lit)
+            }
+            .accessibilityHidden(true)
+        }
+        .foregroundStyle(LookA.secondary)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -217,16 +279,17 @@ struct TaskListA: View {
     }
 }
 
-/// A's collapsible tool row: an icon and what happened, a chevron that turns when opened, and the detail in mono.
+/// A's collapsible tool row (chat-a.html `.tool-row`): an outlined row at least 44 pt high with an icon and what
+/// happened, a chevron that turns when opened, and the detail in mono under a hairline.
 struct ToolRowA: View {
     let symbol: String
     let title: String
     let detail: String?
-    /// The design's own line icon (orch-a.html draws a prompt and a tick), used in place of the SF symbol when given.
+    /// The design's own line icon (a prompt and a tick), used in place of the SF symbol when given.
     var feather: FeatherIcon.Name?
     @State private var open: Bool
 
-    /// `startOpen`: the detail shows from the start (orch-a.html's Kiln view draws its tool call open).
+    /// `startOpen`: the detail shows from the start.
     init(symbol: String, title: String, detail: String?, feather: FeatherIcon.Name? = nil, startOpen: Bool = false) {
         self.symbol = symbol
         self.title = title
@@ -236,36 +299,37 @@ struct ToolRowA: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             Button { if detail != nil { open.toggle() } } label: {
-                HStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        Group {
-                            if let feather { FeatherIcon(name: feather, size: 14) } else { Image(systemName: symbol).font(LookA.icon(11)) }
-                        }
-                        .foregroundStyle(LookA.muted).frame(width: 14)
-                        Text(title).lookAText(14, line: LookA.line(14)).foregroundStyle(LookA.row).lineLimit(open ? nil : 1)
+                HStack(spacing: Space.s) {
+                    Group {
+                        if let feather { FeatherIcon(name: feather, size: 15) } else { Image(systemName: symbol).font(LookA.icon(12)) }
                     }
-                    Spacer(minLength: 10)
+                    .foregroundStyle(LookA.secondary).frame(width: Space.l)
+                    Text(title).lookAText(13, line: LookA.line(13)).foregroundStyle(LookA.ink).lineLimit(open ? nil : 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if detail != nil {
-                        FeatherIcon(name: .chevron, size: 14).foregroundStyle(LookA.muted)
+                        FeatherIcon(name: .chevron, size: 14).foregroundStyle(ThemeColor.faint)
                             .rotationEffect(.degrees(open ? 90 : 0))
                     }
                 }
-                .padding(.horizontal, 12).padding(.vertical, 8)
+                .padding(.horizontal, Space.m).padding(.vertical, Space.s)
+                .frame(minHeight: Target.minimum)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityHint(detail == nil ? "" : open ? "Hides the detail" : "Shows the detail")
             if open, let detail {
-                Rectangle().fill(LookA.inputBorder).frame(height: 1)
-                Text(detail).lookAMono(12, line: 18).foregroundStyle(LookA.muted).textSelection(.enabled)
-                    .padding(.leading, 34).padding(.trailing, 12).padding(.top, 8).padding(.bottom, 10)
+                Rectangle().fill(LookA.headerRule).frame(height: 1)
+                Text(detail).lookAMono(12, line: 18).foregroundStyle(LookA.secondary).textSelection(.enabled)
+                    .padding(.leading, 36).padding(.trailing, Space.m).padding(.top, Space.s).padding(.bottom, Space.m)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(LookA.tool, in: RoundedRectangle(cornerRadius: LookA.toolRadius, style: .continuous))
-        .animation(.easeOut(duration: 0.16), value: open)
+        .background(LookA.bubble, in: shape)
+        .overlay(shape.strokeBorder(LookA.inputBorder))
+        .animate(Motion.standard, value: open)
     }
 }
 
@@ -356,29 +420,50 @@ struct ApprovalButtonA: ButtonStyle {
     }
 }
 
-/// A's Send (light, filled) and Stop (black, outlined) in the message box: 28 pt high, 12 pt semibold.
+/// The message box's Send and Stop (chat-a.html `.btn-send`, `.btn-stop`): Send is a 36 pt accent circle with an
+/// arrow (on the field colour with a faint arrow when there is nothing to send); Stop is 36 pt high on the raised colour.
 struct ActionButtonA: ButtonStyle {
     enum Kind { case send, stop }
     var kind: Kind
+    /// Stop as a circle the size of Send, for the iPhone's one-line box.
+    var round = false
     @Environment(\.isEnabled) private var isEnabled
 
+    static let size: CGFloat = 36
+
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
-        configuration.label
-            .font(LookA.text(12, .semibold))
-            .foregroundStyle(kind == .send ? LookA.window : LookA.ink)
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .background(kind == .send ? (configuration.isPressed ? LookA.white : LookA.ink) : LookA.activeRow, in: shape)
-            .overlay(shape.strokeBorder(kind == .send ? LookA.ink : (configuration.isPressed ? LookA.stopPressed : LookA.stopBorder)))
-            .opacity(isEnabled ? 1 : 0.4)
-            .contentShape(shape)
+        switch kind {
+        case .send:
+            configuration.label
+                .foregroundStyle(isEnabled ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(ThemeColor.faint))
+                .frame(width: Self.size, height: Self.size)
+                .background(isEnabled ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent) : AnyShapeStyle(ThemeColor.field), in: Circle())
+                .contentShape(Circle())
+        case .stop:
+            let shape = RoundedRectangle(cornerRadius: round ? Self.size / 2 : Radius.control, style: .continuous)
+            configuration.label
+                .font(LookA.text(13, .medium))
+                .foregroundStyle(LookA.ink)
+                .padding(.horizontal, round ? 0 : Space.m)
+                .frame(width: round ? Self.size : nil, height: Self.size)
+                .background(configuration.isPressed ? AnyShapeStyle(LookA.stopPressed) : AnyShapeStyle(ThemeColor.raised), in: shape)
+                .overlay(shape.strokeBorder(LookA.stopBorder))
+                .contentShape(shape)
+        }
+    }
+}
+
+/// Stop's square, as the drawing has it: 10 pt.
+struct StopSquareA: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: Radius.xxs / 2, style: .continuous).frame(width: 10, height: 10)
     }
 }
 
 #if os(macOS)
-/// A's message box: a text field over a hairline, then the microphone and the model on the left and Send or Stop
-/// on the right; hints under the box.
+/// The message box (chat-a.html `.composer`): one 12-pt-rounded box holding any file chips, the text field, and a bar
+/// with attach, the microphone and the model on the left and Stop and the round Send on the right; hints under it.
+/// The box's outline is the accent while he types or talks.
 struct ComposerA: View {
     @Binding var draft: String
     let placeholder: String
@@ -418,15 +503,17 @@ struct ComposerA: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 8) {
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+        return VStack(alignment: .leading, spacing: Space.s) {
+            VStack(alignment: .leading, spacing: Space.m) {
                 if case let .files(files) = attach, !files.wrappedValue.isEmpty { AttachmentStripA(files: files) }
                 TextField(fieldName, text: $draft, prompt: Text(placeholder).foregroundStyle(LookA.placeholder), axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(LookA.text(14))
+                    .font(LookA.text(15))
                     .foregroundStyle(LookA.ink)
                     .lineLimit(2...7)
-                    .frame(minHeight: 40, alignment: .topLeading)
+                    .frame(minHeight: Target.minimum, alignment: .topLeading)
+                    .padding(.horizontal, Space.xs)
                     .focused($focused)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) { return .ignored }
@@ -434,52 +521,49 @@ struct ComposerA: View {
                         return .handled
                     }
                     .onExitCommand { onEscape?() }
-                Rectangle().fill(LookA.toolbarRule).frame(height: 1)
-                HStack(spacing: 6) {
+                HStack(spacing: Space.xs) {
                     if case .hidden = attach {} else { AttachButtonA(attach: attach, pick: pickFiles) }
                     DictationButton(dictation: dictation, draft: $draft)
                     if let model { model }
-                    Spacer(minLength: 10)
-                    if let stop {
-                        Button(action: stop) {
-                            HStack(spacing: 6) {
-                                // orch-a.html: the 12 pt square icon, drawn as the 6 pt square inside it.
-                                RoundedRectangle(cornerRadius: Radius.xxs / 2).frame(width: 6, height: 6).frame(width: 12, height: 12)
-                                Text("Stop")
+                    Spacer(minLength: Space.s)
+                    HStack(spacing: Space.s) {
+                        if let stop {
+                            Button(action: stop) {
+                                HStack(spacing: Space.s) {
+                                    StopSquareA()
+                                    Text("Stop")
+                                }
                             }
+                            .buttonStyle(ActionButtonA(kind: .stop))
+                            .accessibilityLabel(stopLabel)
                         }
-                        .buttonStyle(ActionButtonA(kind: .stop))
-                        .accessibilityLabel(stopLabel)
-                    }
-                    if stop == nil || !empty {
-                        Button(action: send) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.up").font(LookA.icon(10, .bold))
-                                Text("Send")
-                            }
+                        if stop == nil || !empty {
+                            Button(action: send) { FeatherIcon(name: .sendArrow, size: 16, stroke: 2) }
+                                .buttonStyle(ActionButtonA(kind: .send))
+                                .disabled(empty || busy)
+                                .help("Send")
+                                .accessibilityLabel("Send")
                         }
-                        .buttonStyle(ActionButtonA(kind: .send))
-                        .disabled(empty || busy)
                     }
                 }
             }
-            .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
-            .background(LookA.input, in: RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(focused ? LookA.inputFocus : LookA.inputBorder))
-            .animation(.easeOut(duration: 0.15), value: focused)
+            .padding(Space.m)
+            .background(LookA.input, in: shape)
+            .overlay(shape.strokeBorder(focused || dictation.isActive ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(LookA.inputBorder)))
+            .animate(Motion.press, value: focused)
             if let warning {
-                Label(warning, systemImage: "arrow.uturn.backward.circle").font(LookA.text(12)).foregroundStyle(LookA.waiting).padding(.horizontal, 2)
+                Label(warning, systemImage: "arrow.uturn.backward.circle").font(LookA.text(12)).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
             }
             if let problem {
-                Label(problem, systemImage: "exclamationmark.circle").font(LookA.text(12)).foregroundStyle(LookA.waiting).padding(.horizontal, 2)
+                Label(problem, systemImage: "exclamationmark.circle").font(LookA.text(12)).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
             }
-            DictationStatus(dictation: dictation).padding(.horizontal, 2)
+            DictationStatus(dictation: dictation).padding(.horizontal, Space.xs)
             HStack {
                 Text(hints)
-                Spacer(minLength: 14)
+                Spacer(minLength: Space.l)
                 Text("Enter to send")
             }
-            .font(LookA.text(12)).foregroundStyle(LookA.muted).padding(.horizontal, 2)
+            .font(LookA.text(11)).foregroundStyle(LookA.secondary).padding(.horizontal, Space.xs)
         }
         .frame(maxWidth: LookA.column)
         .padding(.horizontal, 28).padding(.bottom, 22)

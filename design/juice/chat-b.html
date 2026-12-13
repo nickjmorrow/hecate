@@ -1,0 +1,1680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hecate — Conversation &amp; Chat Input</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      /* SharedUI — Hecate Dark Palette */
+      --color-background: #000000;
+      --color-bar: #000000;
+      --color-card: #1C1C1E;
+      --color-field: #2C2C2E;
+      --color-raised: #363638;
+      --color-line: #38383A;
+      --color-text: #FFFFFF;
+      --color-dim: #939399;
+      --color-faint: #696969;
+      --color-accent: #A893F0;
+      --color-accent-bright: #BCABF5;
+      --color-on-accent: #140B2E;
+      --color-done: #30D158;
+      --color-danger: #FF453A;
+      --color-warning: #FF9F0A;
+      --color-info: #0A84FF;
+      --color-record: #FFD60A;
+
+      /* Extra Hecate Named Colors */
+      --color-window: #0B0E0D;
+      --color-ink: #EEEEEE;
+      --color-input-border: #242625;
+      --color-code-bg: #111312;
+      --color-working: #0098D6;
+      --color-waiting: #D4A72C;
+      --color-menu-border: #48484B;
+
+      /* Spacing Scale (pt/px) */
+      --space-xxs: 2px;
+      --space-xs: 4px;
+      --space-s: 8px;
+      --space-m: 12px;
+      --space-l: 16px;
+      --space-xl: 24px;
+      --space-xxl: 32px;
+
+      /* Corner Radii (pt/px) */
+      --radius-xxs: 2px;
+      --radius-xs: 4px;
+      --radius-small: 6px;
+      --radius-control: 10px;
+      --radius-card: 12px;
+      --radius-sheet: 20px;
+      --radius-widget: 22px;
+      --radius-pill: 9999px;
+
+      /* Typography */
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+      /* Motion */
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --dur-press: 150ms;
+      --dur-standard: 280ms;
+      --dur-settle: 400ms;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      background: var(--color-background);
+      color: var(--color-text);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      background: var(--color-background);
+      min-height: 100vh;
+      padding: var(--space-xl);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Stage Layout */
+    .stage {
+      width: 100%;
+      max-width: 1172px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: var(--space-xxl);
+    }
+
+    /* =========================================
+       MAC CONVERSATION PANE (Left)
+       ========================================= */
+    .mac-pane {
+      width: 740px;
+      flex: 0 0 740px;
+      background: var(--color-window);
+      border-radius: var(--radius-card);
+      border: 1px solid var(--color-input-border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Quiet Mac Header Context */
+    .mac-header {
+      height: 52px;
+      padding: 0 var(--space-xl);
+      border-bottom: 1px solid #161817;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+
+    .mac-header-left {
+      display: flex;
+      align-items: center;
+      gap: var(--space-s);
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: var(--radius-pill);
+      flex-shrink: 0;
+    }
+
+    .status-dot--accent { background: var(--color-accent-bright); }
+    .status-dot--working { background: var(--color-working); }
+    .status-dot--waiting { background: var(--color-waiting); }
+    .status-dot--done { background: var(--color-done); }
+
+    .mac-title {
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: -0.34px;
+      color: var(--color-text);
+      line-height: 22px;
+    }
+
+    .mac-subtitle {
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--color-dim);
+      margin-left: var(--space-xs);
+    }
+
+    .mac-header-right {
+      display: flex;
+      align-items: center;
+      gap: var(--space-m);
+      color: var(--color-dim);
+      font-size: 13px;
+    }
+
+    /* 680pt Reading Column */
+    .mac-thread {
+      width: 100%;
+      max-width: 680px;
+      margin: 0 auto;
+      padding: var(--space-xl) 0 var(--space-xxl);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-xl);
+    }
+
+    /* Turn Animations */
+    .turn {
+      animation: turnIn 320ms var(--ease-out) both;
+    }
+    .turn:nth-child(1) { animation-delay: 40ms; }
+    .turn:nth-child(2) { animation-delay: 100ms; }
+    .turn:nth-child(3) { animation-delay: 160ms; }
+    .turn:nth-child(4) { animation-delay: 220ms; }
+
+    @keyframes turnIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* 1. User Message */
+    .msg-user-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: var(--space-s);
+    }
+
+    .msg-user-bubble {
+      max-width: 460px;
+      background: var(--color-card);
+      border-radius: var(--radius-card);
+      padding: var(--space-m) var(--space-l);
+      color: var(--color-ink);
+      font-size: 15px;
+      line-height: 22px;
+      letter-spacing: -0.18px;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-s);
+    }
+
+    .msg-attachment-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-s);
+      padding-top: var(--space-xs);
+    }
+
+    .file-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-xs);
+      height: 28px;
+      padding: 0 var(--space-s);
+      border-radius: var(--radius-pill);
+      background: var(--color-code-bg);
+      border: 1px solid var(--color-line);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--color-dim);
+    }
+
+    .file-chip svg {
+      width: 13px;
+      height: 13px;
+      color: var(--color-dim);
+      flex-shrink: 0;
+    }
+
+    .file-chip-remove {
+      background: none;
+      border: none;
+      color: var(--color-faint);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      margin-left: var(--space-xxs);
+      border-radius: var(--radius-pill);
+      transition: color var(--dur-press) ease, background var(--dur-press) ease;
+    }
+
+    .file-chip-remove:hover {
+      color: var(--color-text);
+      background: var(--color-raised);
+    }
+
+    .msg-time {
+      font-size: 12px;
+      line-height: 16px;
+      color: var(--color-dim);
+      font-variant-numeric: tabular-nums;
+      padding: 0 var(--space-xs);
+    }
+
+    .msg-time--live {
+      color: var(--color-accent);
+    }
+
+    /* 2. Agent Reply (Markdown) */
+    .msg-agent {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-l);
+      padding: 0 var(--space-l);
+    }
+
+    .msg-agent p {
+      font-size: 15px;
+      line-height: 23px;
+      color: var(--color-text);
+      letter-spacing: -0.1px;
+    }
+
+    .msg-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-s);
+      padding-left: var(--space-l);
+    }
+
+    .msg-list li {
+      position: relative;
+      font-size: 15px;
+      line-height: 22px;
+      color: var(--color-text);
+    }
+
+    .msg-list li::before {
+      content: "";
+      position: absolute;
+      left: -14px;
+      top: 9px;
+      width: 4px;
+      height: 4px;
+      border-radius: var(--radius-pill);
+      background: var(--color-dim);
+    }
+
+    .inline-code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 18px;
+      color: var(--color-ink);
+      background: var(--color-code-bg);
+      border: 1px solid var(--color-input-border);
+      border-radius: var(--radius-small);
+      padding: 1px 6px;
+      white-space: nowrap;
+    }
+
+    /* Fenced Code Block */
+    .code-block {
+      background: var(--color-code-bg);
+      border: 1px solid var(--color-input-border);
+      border-radius: var(--radius-card);
+      overflow: hidden;
+    }
+
+    .code-block-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: var(--space-s) var(--space-m);
+      border-bottom: 1px solid var(--color-input-border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--color-dim);
+    }
+
+    .code-block-body {
+      padding: var(--space-m) var(--space-l);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 20px;
+      overflow-x: auto;
+    }
+
+    .code-cmd {
+      color: var(--color-text);
+    }
+
+    .code-cmd::before {
+      content: "$ ";
+      color: var(--color-faint);
+      user-select: none;
+    }
+
+    .code-out {
+      color: var(--color-done);
+      margin-top: var(--space-xs);
+    }
+
+    /* 3. Inline Task List Card */
+    .task-card {
+      background: var(--color-card);
+      border: 1px solid var(--color-input-border);
+      border-radius: var(--radius-card);
+      overflow: hidden;
+    }
+
+    .task-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-m);
+      padding: var(--space-m) var(--space-l);
+      min-height: 44px;
+    }
+
+    .task-row + .task-row {
+      border-top: 1px solid var(--color-input-border);
+    }
+
+    .task-row-left {
+      display: flex;
+      align-items: center;
+      gap: var(--space-s);
+      min-width: 0;
+    }
+
+    .task-agent {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--color-text);
+      white-space: nowrap;
+    }
+
+    .task-sep {
+      color: var(--color-faint);
+    }
+
+    .task-title {
+      font-size: 14px;
+      color: var(--color-ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .task-meta {
+      display: flex;
+      align-items: center;
+      gap: var(--space-s);
+      font-size: 12px;
+      color: var(--color-dim);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .task-status--working {
+      color: var(--color-working);
+      font-weight: 500;
+    }
+
+    .task-status--queued {
+      color: var(--color-waiting);
+      font-weight: 500;
+    }
+
+    /* 4. Tool Step Rows (Expandable) */
+    .tool-steps {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-xs);
+    }
+
+    .tool-step {
+      background: var(--color-card);
+      border: 1px solid var(--color-input-border);
+      border-radius: var(--radius-control);
+      overflow: hidden;
+      transition: background var(--dur-press) ease;
+    }
+
+    .tool-step-btn {
+      width: 100%;
+      min-height: 44px;
+      padding: var(--space-s) var(--space-m);
+      background: transparent;
+      border: none;
+      color: var(--color-dim);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-s);
+      cursor: pointer;
+      text-align: left;
+      transition: background var(--dur-press) ease, color var(--dur-press) ease;
+    }
+
+    .tool-step-btn:hover {
+      background: var(--color-field);
+      color: var(--color-text);
+    }
+
+    .tool-step-left {
+      display: flex;
+      align-items: center;
+      gap: var(--space-s);
+    }
+
+    .tool-step-icon {
+      width: 15px;
+      height: 15px;
+      color: var(--color-dim);
+      flex-shrink: 0;
+    }
+
+    .tool-step-icon--done {
+      color: var(--color-done);
+    }
+
+    .tool-step-chevron {
+      width: 14px;
+      height: 14px;
+      color: var(--color-faint);
+      transition: transform var(--dur-standard) var(--ease-out), color var(--dur-press) ease;
+      flex-shrink: 0;
+    }
+
+    .tool-step-btn:hover .tool-step-chevron {
+      color: var(--color-dim);
+    }
+
+    .tool-step[data-open="true"] .tool-step-chevron {
+      transform: rotate(90deg);
+      color: var(--color-dim);
+    }
+
+    .tool-step-detail {
+      display: none;
+      padding: var(--space-s) var(--space-m) var(--space-m);
+      border-top: 1px solid var(--color-input-border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--color-dim);
+      background: var(--color-code-bg);
+    }
+
+    .tool-step[data-open="true"] .tool-step-detail {
+      display: block;
+    }
+
+    /* 5. Inline Approval Card (Edged Card) */
+    .approval-card {
+      background: var(--color-card);
+      border: 1px solid var(--color-line);
+      border-left: 3px solid var(--color-warning);
+      border-radius: var(--radius-card);
+      padding: var(--space-l);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-m);
+    }
+
+    .approval-card[data-state="approved"] {
+      border-left-color: var(--color-done);
+    }
+
+    .approval-card[data-state="denied"] {
+      border-left-color: var(--color-danger);
+    }
+
+    .approval-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-m);
+    }
+
+    .approval-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--color-text);
+      line-height: 20px;
+    }
+
+    .approval-source {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--color-warning);
+      background: rgba(255, 159, 10, 0.14);
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+    }
+
+    .approval-cmd {
+      background: var(--color-window);
+      border: 1px solid var(--color-input-border);
+      border-radius: var(--radius-small);
+      padding: var(--space-s) var(--space-m);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 18px;
+      color: var(--color-ink);
+    }
+
+    .approval-actions {
+      display: flex;
+      align-items: center;
+      gap: var(--space-s);
+    }
+
+    .btn-primary {
+      height: 36px;
+      padding: 0 var(--space-l);
+      border-radius: var(--radius-control);
+      border: none;
+      background: linear-gradient(180deg, var(--color-accent-bright) 0%, var(--color-accent) 100%);
+      color: var(--color-on-accent);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: filter var(--dur-press) ease, transform 120ms ease;
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.06);
+    }
+
+    .btn-primary:active {
+      transform: translateY(1px);
+    }
+
+    .btn-secondary {
+      height: 36px;
+      padding: 0 var(--space-l);
+      border-radius: var(--radius-control);
+      border: 1px solid var(--color-line);
+      background: var(--color-field);
+      color: var(--color-text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--dur-press) ease, transform 120ms ease;
+    }
+
+    .btn-secondary:hover {
+      background: var(--color-raised);
+    }
+
+    .btn-secondary:active {
+      transform: translateY(1px);
+    }
+
+    .approval-result {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      color: var(--color-dim);
+    }
+
+    .approval-card[data-state="approved"] .approval-actions,
+    .approval-card[data-state="denied"] .approval-actions {
+      display: none;
+    }
+
+    .approval-card[data-state="approved"] .approval-result,
+    .approval-card[data-state="denied"] .approval-result {
+      display: flex;
+    }
+
+    .btn-link {
+      background: none;
+      border: none;
+      color: var(--color-accent);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    /* 6. Streaming Reply & Thinking State */
+    .streaming-text {
+      font-size: 15px;
+      line-height: 23px;
+      color: var(--color-text);
+    }
+
+    .caret {
+      display: inline-block;
+      width: 2px;
+      height: 15px;
+      background: var(--color-accent);
+      vertical-align: -2px;
+      margin-left: 2px;
+      border-radius: 1px;
+      animation: blink 1s steps(1, end) infinite;
+    }
+
+    @keyframes blink {
+      0%, 50% { opacity: 1; }
+      50.01%, 100% { opacity: 0; }
+    }
+
+    .thinking-row {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-s);
+      font-size: 14px;
+      color: var(--color-dim);
+    }
+
+    .thinking-dots {
+      display: inline-flex;
+      gap: 3px;
+    }
+
+    .thinking-dots span {
+      width: 4px;
+      height: 4px;
+      border-radius: var(--radius-pill);
+      background: var(--color-accent);
+      opacity: 0.35;
+      animation: pulseDot 1.2s ease-in-out infinite;
+    }
+
+    .thinking-dots span:nth-child(2) { animation-delay: 0.2s; }
+    .thinking-dots span:nth-child(3) { animation-delay: 0.4s; }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 0.3; }
+      50% { opacity: 1; }
+    }
+
+    /* =========================================
+       MAC CHAT INPUT (Docked + Specimen)
+       ========================================= */
+    .mac-input-dock {
+      width: 100%;
+      max-width: 680px;
+      margin: 0 auto;
+      padding: 0 0 var(--space-xl);
+    }
+
+    .chat-box {
+      background: var(--color-field);
+      border: 1px solid var(--color-input-border);
+      border-radius: var(--radius-control);
+      padding: var(--space-m);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-s);
+      transition: border-color 200ms ease, box-shadow 200ms ease;
+    }
+
+    .chat-box:focus-within,
+    .chat-box--focused {
+      border-color: var(--color-accent);
+      box-shadow: 0 0 0 1px var(--color-accent), 0 0 20px rgba(168, 147, 240, 0.14);
+    }
+
+    .chat-box-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-s);
+    }
+
+    .chat-textarea {
+      width: 100%;
+      min-height: 42px;
+      max-height: 154px; /* ~7 lines */
+      resize: none;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--color-text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 21px;
+    }
+
+    .chat-textarea::placeholder {
+      color: var(--color-dim);
+    }
+
+    .chat-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-s);
+    }
+
+    .chat-toolbar-left,
+    .chat-toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: var(--space-s);
+    }
+
+    .icon-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--radius-small);
+      border: none;
+      background: transparent;
+      color: var(--color-dim);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background var(--dur-press) ease, color var(--dur-press) ease;
+    }
+
+    .icon-btn:hover {
+      background: var(--color-raised);
+      color: var(--color-text);
+    }
+
+    .icon-btn svg {
+      width: 16px;
+      height: 16px;
+    }
+
+    .icon-btn--listening {
+      background: rgba(168, 147, 240, 0.18);
+      color: var(--color-accent);
+    }
+
+    /* MenuChip ("Automatic") */
+    .menu-chip {
+      height: 30px;
+      padding: 0 var(--space-s);
+      border-radius: var(--radius-small);
+      border: 1px solid var(--color-menu-border);
+      background: var(--color-card);
+      color: var(--color-text);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-xs);
+      cursor: pointer;
+      transition: background var(--dur-press) ease;
+    }
+
+    .menu-chip:hover {
+      background: var(--color-raised);
+    }
+
+    .menu-chip svg {
+      width: 12px;
+      height: 12px;
+      color: var(--color-dim);
+    }
+
+    /* Stop Button */
+    .btn-stop {
+      height: 32px;
+      padding: 0 var(--space-m);
+      border-radius: var(--radius-control);
+      border: 1px solid var(--color-line);
+      background: var(--color-card);
+      color: var(--color-text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-xs);
+      cursor: pointer;
+      transition: background var(--dur-press) ease, border-color var(--dur-press) ease;
+    }
+
+    .btn-stop:hover {
+      background: var(--color-raised);
+      border-color: var(--color-danger);
+    }
+
+    .stop-square {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      background: var(--color-danger);
+    }
+
+    /* Send Disc */
+    .btn-send {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--radius-pill);
+      border: none;
+      background: var(--color-accent);
+      color: var(--color-on-accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: filter var(--dur-press) ease, transform 120ms ease;
+    }
+
+    .btn-send:hover {
+      filter: brightness(1.08);
+    }
+
+    .btn-send:active {
+      transform: translateY(-1px);
+    }
+
+    .btn-send svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    .btn-send[hidden] {
+      display: none;
+    }
+
+    /* Voice Listening Pill */
+    .listening-pill {
+      display: none;
+      align-items: center;
+      gap: var(--space-s);
+      height: 28px;
+      padding: 0 var(--space-s);
+      border-radius: var(--radius-pill);
+      background: rgba(168, 147, 240, 0.14);
+      border: 1px solid rgba(168, 147, 240, 0.35);
+      color: var(--color-accent-bright);
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .listening-pill.is-active {
+      display: inline-flex;
+    }
+
+    .voice-bars {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      height: 12px;
+    }
+
+    .voice-bars span {
+      width: 2px;
+      height: 4px;
+      border-radius: 1px;
+      background: var(--color-accent);
+      animation: voiceBar 0.8s ease-in-out infinite;
+    }
+
+    .voice-bars span:nth-child(2) { animation-delay: 0.15s; height: 10px; }
+    .voice-bars span:nth-child(3) { animation-delay: 0.3s; height: 6px; }
+    .voice-bars span:nth-child(4) { animation-delay: 0.45s; height: 9px; }
+
+    @keyframes voiceBar {
+      0%, 100% { transform: scaleY(0.45); }
+      50% { transform: scaleY(1.15); }
+    }
+
+    .chat-hints {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: var(--space-s);
+      padding: 0 var(--space-xs);
+      font-size: 11.5px;
+      line-height: 16px;
+      color: var(--color-faint);
+    }
+
+    /* =========================================
+       RIGHT COLUMN: IPHONE + INPUT SPECIMENS
+       ========================================= */
+    .right-col {
+      width: 400px;
+      flex: 0 0 400px;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-xxl);
+    }
+
+    /* iPhone Conversation Screen */
+    .iphone-frame {
+      width: 400px;
+      aspect-ratio: 390 / 844;
+      background: var(--color-background);
+      border: 6px solid var(--color-line);
+      border-radius: 40px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .iphone-notch {
+      position: absolute;
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 132px;
+      height: 26px;
+      background: #1C1C1E;
+      border-bottom-left-radius: 16px;
+      border-bottom-right-radius: 16px;
+      z-index: 2;
+    }
+
+    .iphone-status {
+      height: 44px;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--color-text);
+      flex-shrink: 0;
+    }
+
+    .iphone-status-icons {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .iphone-header {
+      padding: var(--space-s) var(--space-l) var(--space-m);
+      border-bottom: 1px solid #161817;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+
+    .iphone-header-left {
+      display: flex;
+      align-items: center;
+      gap: var(--space-s);
+    }
+
+    .iphone-header-titles {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .iphone-title {
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: -0.34px;
+      line-height: 21px;
+    }
+
+    .iphone-sub {
+      font-size: 12px;
+      color: var(--color-dim);
+      line-height: 16px;
+    }
+
+    .iphone-thread {
+      flex: 1;
+      padding: var(--space-l);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-l);
+      overflow-y: auto;
+    }
+
+    .iphone-thread .msg-user-bubble {
+      max-width: 86%;
+      font-size: 15px;
+      line-height: 21px;
+    }
+
+    .iphone-thread .msg-agent {
+      padding: 0;
+      gap: var(--space-m);
+    }
+
+    .iphone-input-bar {
+      padding: var(--space-s) var(--space-m) var(--space-l);
+      border-top: 1px solid #161817;
+      background: var(--color-bar);
+      flex-shrink: 0;
+    }
+
+    .iphone-input-pill {
+      background: var(--color-field);
+      border: 1px solid var(--color-input-border);
+      border-radius: var(--radius-sheet);
+      padding: var(--space-xs) var(--space-s);
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      gap: var(--space-s);
+    }
+
+    .iphone-input-field {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--color-text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 20px;
+    }
+
+    .iphone-input-field::placeholder {
+      color: var(--color-dim);
+    }
+
+    .iphone-send-disc {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--radius-pill);
+      border: none;
+      background: var(--color-accent);
+      color: var(--color-on-accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .iphone-send-disc svg {
+      width: 15px;
+      height: 15px;
+    }
+
+    /* Specimen Cards (Focused Draft + Voice Listening) */
+    .specimen {
+      background: var(--color-window);
+      border: 1px solid var(--color-input-border);
+      border-radius: var(--radius-card);
+      padding: var(--space-l);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-m);
+    }
+
+    .specimen-label {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--color-dim);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Footer */
+    .footer {
+      width: 100%;
+      max-width: 1172px;
+      margin-top: var(--space-xxl);
+      padding: var(--space-l) 0 var(--space-xl);
+      border-top: 1px solid #161817;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--color-faint);
+    }
+
+    .footer-brand {
+      display: flex;
+      align-items: center;
+      gap: var(--space-s);
+      color: var(--color-dim);
+      font-weight: 500;
+    }
+
+    /* Responsive */
+    @media (max-width: 1220px) {
+      .stage {
+        flex-direction: column;
+        align-items: center;
+      }
+      .mac-pane {
+        width: 100%;
+        max-width: 740px;
+        flex: none;
+      }
+      .right-col {
+        width: 100%;
+        max-width: 400px;
+        flex: none;
+      }
+    }
+
+    @media (max-width: 760px) {
+      body {
+        padding: var(--space-l);
+      }
+      .mac-thread,
+      .mac-input-dock {
+        padding-left: var(--space-l);
+        padding-right: var(--space-l);
+      }
+      .iphone-frame {
+        width: 100%;
+      }
+      .footer {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--space-s);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .turn, .caret, .thinking-dots span, .voice-bars span {
+        animation: none !important;
+      }
+      .caret { opacity: 1; }
+    }
+  </style>
+</head>
+<body>
+
+  <main class="stage">
+    <!-- =====================================
+         MAC CONVERSATION PANE (680pt column)
+         ===================================== -->
+    <section class="mac-pane" aria-label="Mac conversation pane">
+      <!-- Quiet Header Context -->
+      <header class="mac-header">
+        <div class="mac-header-left">
+          <span class="status-dot status-dot--accent" aria-hidden="true"></span>
+          <h1 class="mac-title">Orchestrator</h1>
+          <span class="mac-subtitle tabular">2 active tasks</span>
+        </div>
+        <div class="mac-header-right">
+          <span>Automatic</span>
+        </div>
+      </header>
+
+      <!-- 680pt Reading Column -->
+      <div class="mac-thread">
+
+        <!-- 1. User Message + Attached File -->
+        <div class="turn msg-user-wrap">
+          <div class="msg-user-bubble">
+            <p>Get the parser tests green in Kiln, then update Atlas's README with the new test count.</p>
+            <div class="msg-attachment-row">
+              <span class="file-chip">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                  <polyline points="14 2 14 8 20 8"/>
+                </svg>
+                parser-failures.log
+              </span>
+            </div>
+          </div>
+          <time class="msg-time">9:43 AM</time>
+        </div>
+
+        <!-- 2. Agent Reply (Markdown + List + Inline Code + Fenced Code Block) -->
+        <div class="turn msg-agent">
+          <p>I'll start two agents: Kiln fixes the parser tests, then Atlas updates its README once Kiln's check passes.</p>
+
+          <ul class="msg-list">
+            <li>Kiln: 3 failing tests in <code class="inline-code">parser/tokens.test.ts</code></li>
+            <li>Atlas: README says 212 tests, it will be 215</li>
+          </ul>
+
+          <p>Kiln runs <code class="inline-code">npm test</code> to confirm, then Atlas makes the edit.</p>
+
+          <div class="code-block">
+            <div class="code-block-header">
+              <span>shell</span>
+              <span>Kiln</span>
+            </div>
+            <div class="code-block-body">
+              <div class="code-cmd">npm test -- parser</div>
+              <div class="code-out tabular">215 passed, 0 failed</div>
+            </div>
+          </div>
+
+          <!-- 3. Inline Task List -->
+          <div class="task-card" role="list" aria-label="Active tasks">
+            <div class="task-row" role="listitem">
+              <div class="task-row-left">
+                <span class="status-dot status-dot--working" aria-hidden="true"></span>
+                <span class="task-agent">Kiln</span>
+                <span class="task-sep">—</span>
+                <span class="task-title">Fix failing parser tests</span>
+              </div>
+              <div class="task-meta">
+                <span class="task-status--working">working</span>
+                <span>·</span>
+                <span>3 min</span>
+                <span>·</span>
+                <span>$0.31</span>
+              </div>
+            </div>
+            <div class="task-row" role="listitem">
+              <div class="task-row-left">
+                <span class="status-dot status-dot--waiting" aria-hidden="true"></span>
+                <span class="task-agent">Atlas</span>
+                <span class="task-sep">—</span>
+                <span class="task-title">Update README test count</span>
+              </div>
+              <div class="task-meta">
+                <span class="task-status--queued">queued</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. Expandable Tool Steps -->
+          <div class="tool-steps">
+            <div class="tool-step" data-open="false">
+              <button class="tool-step-btn" type="button" aria-expanded="false">
+                <span class="tool-step-left">
+                  <svg class="tool-step-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="4 17 10 11 4 5"/>
+                    <line x1="12" y1="19" x2="20" y2="19"/>
+                  </svg>
+                  <span>Started agent in Kiln</span>
+                </span>
+                <svg class="tool-step-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="9 18 15 12 9 6"/>
+                </svg>
+              </button>
+              <div class="tool-step-detail">
+                spawned agent #42 in ~/work/kiln (branch main) · attached parser-failures.log
+              </div>
+            </div>
+
+            <div class="tool-step" data-open="false">
+              <button class="tool-step-btn" type="button" aria-expanded="false">
+                <span class="tool-step-left">
+                  <svg class="tool-step-icon tool-step-icon--done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12"/>
+                  </svg>
+                  <span>Read Kiln's progress</span>
+                </span>
+                <svg class="tool-step-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="9 18 15 12 9 6"/>
+                </svg>
+              </button>
+              <div class="tool-step-detail">
+                patched tokenizer escape handling · 215/215 tests passing · ready to push
+              </div>
+            </div>
+          </div>
+
+          <!-- 5. Inline Approval Card -->
+          <div class="approval-card" id="approvalCard" data-state="pending">
+            <div class="approval-header">
+              <span class="approval-title">Push to origin/main?</span>
+              <span class="approval-source">Kiln</span>
+            </div>
+            <div class="approval-cmd">git push origin main</div>
+            <div class="approval-actions">
+              <button class="btn-primary" type="button" data-action="approve">Allow</button>
+              <button class="btn-secondary" type="button" data-action="deny">Deny</button>
+            </div>
+            <div class="approval-result">
+              <span id="approvalResultText">Approved · pushing to origin/main</span>
+              <button class="btn-link" type="button" data-action="reset">Undo</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 6. Streaming Reply (Live) -->
+        <div class="turn msg-agent">
+          <p class="streaming-text">Kiln's push was approved. Waiting for the remote check to finish before Atlas updates the README.<span class="caret" aria-hidden="true"></span></p>
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span class="thinking-row" aria-live="polite">
+              <span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+              Thinking…
+            </span>
+            <time class="msg-time msg-time--live">9:44 AM</time>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Docked Mac Chat Input (Empty + Working) -->
+      <div class="mac-input-dock">
+        <div class="chat-box" id="macLiveBox">
+          <textarea
+            class="chat-textarea"
+            id="macLiveInput"
+            rows="2"
+            placeholder="Ask the orchestrator…"
+            aria-label="Ask the orchestrator"
+          ></textarea>
+          <div class="chat-toolbar">
+            <div class="chat-toolbar-left">
+              <button class="icon-btn" type="button" title="Attach file" aria-label="Attach file">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+                </svg>
+              </button>
+              <button class="icon-btn" type="button" id="macMicBtn" title="Voice input" aria-label="Voice input" aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="2" width="6" height="12" rx="3"/>
+                  <path d="M5 10a7 7 0 0 0 14 0"/>
+                  <line x1="12" y1="17" x2="12" y2="21"/>
+                  <line x1="9" y1="21" x2="15" y2="21"/>
+                </svg>
+              </button>
+              <span class="listening-pill" id="macListeningPill">
+                <span class="voice-bars" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+                Listening…
+              </span>
+              <button class="menu-chip" type="button" aria-label="Task start mode: Automatic">
+                <span>Automatic</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </button>
+            </div>
+            <div class="chat-toolbar-right">
+              <button class="btn-stop" type="button">
+                <span class="stop-square" aria-hidden="true"></span>
+                Stop
+              </button>
+              <button class="btn-send" type="button" id="macLiveSend" hidden aria-label="Send message">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="12" y1="19" x2="12" y2="5"/>
+                  <polyline points="5 12 12 5 19 12"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="chat-hints">
+          <span>Hold right ⌥ to talk · ⇧↩ new line</span>
+          <span>Enter to send</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================
+         RIGHT COLUMN: IPHONE + INPUT SPECIMEN
+         ===================================== -->
+    <div class="right-col">
+
+      <!-- iPhone Conversation Screen -->
+      <section class="iphone-frame" aria-label="iPhone conversation screen">
+        <div class="iphone-notch" aria-hidden="true"></div>
+
+        <div class="iphone-status">
+          <span class="tabular">9:41</span>
+          <div class="iphone-status-icons" aria-hidden="true">
+            <svg width="16" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="4" y1="20" x2="4" y2="16"/>
+              <line x1="9" y1="20" x2="9" y2="12"/>
+              <line x1="14" y1="20" x2="14" y2="8"/>
+              <line x1="19" y1="20" x2="19" y2="4"/>
+            </svg>
+            <svg width="15" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M5 12.55a11 11 0 0 1 14.08 0"/>
+              <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
+              <circle cx="12" cy="19.5" r="1" fill="currentColor"/>
+            </svg>
+            <svg width="22" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="7" width="18" height="10" rx="2"/>
+              <rect x="4.5" y="9.5" width="11" height="5" rx="0.5" fill="currentColor" stroke="none"/>
+              <line x1="22" y1="10" x2="22" y2="14"/>
+            </svg>
+          </div>
+        </div>
+
+        <header class="iphone-header">
+          <div class="iphone-header-left">
+            <span class="status-dot status-dot--accent" aria-hidden="true"></span>
+            <div class="iphone-header-titles">
+              <span class="iphone-title">Orchestrator</span>
+              <span class="iphone-sub tabular">2 active tasks</span>
+            </div>
+          </div>
+          <span style="font-size:13px; color:var(--color-dim);">Automatic</span>
+        </header>
+
+        <div class="iphone-thread">
+          <div class="msg-user-wrap">
+            <div class="msg-user-bubble">
+              <p>Get the parser tests green in Kiln, then update Atlas's README with the new test count.</p>
+            </div>
+            <time class="msg-time">9:43 AM</time>
+          </div>
+
+          <div class="msg-agent">
+            <p>On it. I started Kiln on the parser tests, and Atlas's README update will follow once they pass.</p>
+
+            <div class="tool-steps">
+              <div class="tool-step" data-open="false">
+                <button class="tool-step-btn" type="button" aria-expanded="false">
+                  <span class="tool-step-left">
+                    <svg class="tool-step-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="4 17 10 11 4 5"/>
+                      <line x1="12" y1="19" x2="20" y2="19"/>
+                    </svg>
+                    <span>Started agent in Kiln</span>
+                  </span>
+                  <svg class="tool-step-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6"/>
+                  </svg>
+                </button>
+                <div class="tool-step-detail">spawned agent #42 in ~/work/kiln</div>
+              </div>
+
+              <div class="tool-step" data-open="false">
+                <button class="tool-step-btn" type="button" aria-expanded="false">
+                  <span class="tool-step-left">
+                    <svg class="tool-step-icon tool-step-icon--done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                    <span>Read Kiln's progress</span>
+                  </span>
+                  <svg class="tool-step-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6"/>
+                  </svg>
+                </button>
+                <div class="tool-step-detail">215/215 tests passing</div>
+              </div>
+            </div>
+
+            <span class="thinking-row">
+              <span class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+              Thinking…
+            </span>
+          </div>
+        </div>
+
+        <!-- iPhone Compact Input (Bottom Edge) -->
+        <div class="iphone-input-bar">
+          <div class="iphone-input-pill">
+            <button class="icon-btn" type="button" aria-label="Attach file">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+              </svg>
+            </button>
+            <input class="iphone-input-field" type="text" placeholder="Ask the orchestrator…" aria-label="Ask the orchestrator" />
+            <button class="iphone-send-disc" type="button" aria-label="Send message">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="19" x2="12" y2="5"/>
+                <polyline points="5 12 12 5 19 12"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Mac Chat Input Specimen: Focused + Draft + Attached File + Send & Stop -->
+      <section class="specimen" aria-label="Focused chat input state with draft and attachment">
+        <div class="specimen-label">
+          <span>Input · Focused &amp; Draft</span>
+          <span style="color:var(--color-accent);">Mac</span>
+        </div>
+
+        <div>
+          <div class="chat-box chat-box--focused">
+            <div class="chat-box-chips" id="specimenChips">
+              <span class="file-chip" id="specimenFileChip">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                  <polyline points="14 2 14 8 20 8"/>
+                </svg>
+                parser-failures.log
+                <button class="file-chip-remove" type="button" id="removeChipBtn" aria-label="Remove parser-failures.log">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                    <line x1="18" y1="6" x2="6" y2="18"/>
+                    <line x1="6" y1="6" x2="18" y2="18"/>
+                  </svg>
+                </button>
+              </span>
+            </div>
+
+            <textarea class="chat-textarea" rows="2" aria-label="Draft message">Also bump the version in package.json</textarea>
+
+            <div class="chat-toolbar">
+              <div class="chat-toolbar-left">
+                <button class="icon-btn" type="button" aria-label="Attach file">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+                  </svg>
+                </button>
+                <button class="icon-btn icon-btn--listening" type="button" aria-label="Listening for voice input" aria-pressed="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="2" width="6" height="12" rx="3"/>
+                    <path d="M5 10a7 7 0 0 0 14 0"/>
+                    <line x1="12" y1="17" x2="12" y2="21"/>
+                    <line x1="9" y1="21" x2="15" y2="21"/>
+                  </svg>
+                </button>
+                <button class="menu-chip" type="button" aria-label="Task start mode: Automatic">
+                  <span>Automatic</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"/>
+                  </svg>
+                </button>
+              </div>
+              <div class="chat-toolbar-right">
+                <button class="btn-stop" type="button">
+                  <span class="stop-square" aria-hidden="true"></span>
+                  Stop
+                </button>
+                <button class="btn-send" type="button" aria-label="Send message">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="19" x2="12" y2="5"/>
+                    <polyline points="5 12 12 5 19 12"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="chat-hints">
+            <span>Hold right ⌥ to talk · ⇧↩ new line</span>
+            <span>Enter to send</span>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-brand">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="11" cy="13" r="7"/>
+        <circle cx="19" cy="5" r="2" fill="currentColor" stroke="none"/>
+      </svg>
+      <span>Hecate</span>
+    </div>
+    <span>Conversation &amp; chat input · SharedUI</span>
+  </footer>
+
+  <script>
+    // Expandable Tool Step Rows
+    document.querySelectorAll('.tool-step-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const step = btn.closest('.tool-step');
+        const isOpen = step.getAttribute('data-open') === 'true';
+        step.setAttribute('data-open', String(!isOpen));
+        btn.setAttribute('aria-expanded', String(!isOpen));
+      });
+    });
+
+    // Inline Approval Card (Allow / Deny / Undo)
+    const approvalCard = document.getElementById('approvalCard');
+    const approvalResultText = document.getElementById('approvalResultText');
+    if (approvalCard) {
+      approvalCard.addEventListener('click', e => {
+        const action = e.target.getAttribute('data-action');
+        if (!action) return;
+        if (action === 'approve') {
+          approvalCard.setAttribute('data-state', 'approved');
+          approvalResultText.textContent = 'Approved · pushing to origin/main';
+        } else if (action === 'deny') {
+          approvalCard.setAttribute('data-state', 'denied');
+          approvalResultText.textContent = 'Denied · push cancelled';
+        } else if (action === 'reset') {
+          approvalCard.setAttribute('data-state', 'pending');
+        }
+      });
+    }
+
+    // Auto-grow Textarea (2 to 7 lines) + Show Send when text exists
+    const macLiveInput = document.getElementById('macLiveInput');
+    const macLiveSend = document.getElementById('macLiveSend');
+    if (macLiveInput && macLiveSend) {
+      macLiveInput.addEventListener('input', () => {
+        macLiveInput.style.height = 'auto';
+        macLiveInput.style.height = Math.min(macLiveInput.scrollHeight, 154) + 'px';
+        macLiveSend.hidden = macLiveInput.value.trim().length === 0;
+      });
+    }
+
+    // Microphone Listening State Toggle
+    const macMicBtn = document.getElementById('macMicBtn');
+    const macListeningPill = document.getElementById('macListeningPill');
+    if (macMicBtn && macListeningPill) {
+      macMicBtn.addEventListener('click', () => {
+        const active = macMicBtn.classList.toggle('icon-btn--listening');
+        macMicBtn.setAttribute('aria-pressed', String(active));
+        macListeningPill.classList.toggle('is-active', active);
+      });
+    }
+
+    // Removable File Chip in Specimen
+    const removeChipBtn = document.getElementById('removeChipBtn');
+    const specimenFileChip = document.getElementById('specimenFileChip');
+    if (removeChipBtn && specimenFileChip) {
+      removeChipBtn.addEventListener('click', () => {
+        specimenFileChip.remove();
+      });
+    }
+  </script>
+</body>
+</html>

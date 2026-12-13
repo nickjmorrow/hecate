@@ -16,7 +16,7 @@ enum ReplySource {
     }
 }
 
-/// An agent's reply, as look A draws it: flat text, no bubble (15 on 24 on the Mac, 13.5 on 21 on the iPhone), its
+/// An agent's reply, as chat-a.html draws it (`.msg-agent`): flat text, no bubble, 15 on 22.5 on both, its
 /// Markdown as blocks. The blocks are kept between updates (`MarkdownCache`): as live text comes only the open tail is
 /// parsed again, and when the stored reply takes the live row's place the same view (and cache) draws it.
 struct ReplyBodyA: View {
@@ -40,7 +40,7 @@ struct ReplyBodyA: View {
     }
 }
 
-/// A live stream that is not reply text: the model thinking (a quiet line with the live dot), or a tool's input being
+/// A live stream that is not reply text: the model thinking (a quiet line with three dots), or a tool's input being
 /// written ("Writing Edit input… 3.2 KB", as a tool row).
 struct LiveStatusA: View {
     let row: LiveRow
@@ -51,12 +51,7 @@ struct LiveStatusA: View {
         case .tool:
             LiveToolRowA(row: row, phone: phone)
         case .thinking, .text:
-            HStack(spacing: 8) {
-                DotA(color: LookA.working, live: true)
-                Text("Thinking…")
-            }
-            .lookAText(phone ? 12.5 : 12, line: phone ? 17 : LookA.line(12)).foregroundStyle(LookA.muted)
-            .accessibilityElement(children: .combine)
+            ThinkingRowA(phone: phone)
         }
     }
 }

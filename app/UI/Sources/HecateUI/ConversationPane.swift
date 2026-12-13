@@ -180,7 +180,7 @@
                         // posted here as a reply), and the tasks and steps for each request.
                         ForEach(turns) { turn in
                             switch turn {
-                            case let .owner(m): UserBubbleA(text: m.text, time: m.at)
+                            case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
                             case let .suggestion(m): SuggestionMessageA(message: m)
                             case .reply, .live: TurnReplyA(turn: turn)
                             case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: .constant(.project(projectID)), showsInbox: false)

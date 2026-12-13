@@ -24,6 +24,9 @@ Which Juice generation each design file in `design/` came from. Checked by downl
 | `design/juice/orch-b.html` | gen_jUy8mUuVEYLu3kbHdi2wj0ha | A Mac app window for Hecate, a personal app for running several coding agents at once. | edited (56 changed lines; name swaps, with a few other changes not checked line by line) |
 | `design/juice/orch-c.html` | gen_Be6p6tRLIhHDIwkYPLsqqaGC | A Mac app window for Hecate, a personal app for running several coding agents at once. | edited (52 changed lines; name swaps, with a few other changes not checked line by line) |
 | `design/juice/setup-schedules-phone.html` | gen_Rqo6BqquR0aq_OnjbjGHPaJc | More screens for Hecate (Mac and iPhone app where AI agents do coding tasks), in the same look as the references (look A). | edited (8 changed lines, all names) |
+| `design/juice/chat-a.html` | gen_S3sZCDVM_YJZ6VCfP4lnItrH | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
+| `design/juice/chat-b.html` | gen_FNnpzy3WYMqgfRuIm1nQ_NJn | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
+| `design/juice/chat-c.html` | gen_n7SXcCQujfB5d3Jab4vJ6aN7 | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
 
 Files a, b and c and the b1/b2 pair share a prompt with other generations, so the match is by text, not by prompt. The text match picks the closest generation only, and the match for a file with a few changed lines is not proof of origin.
 

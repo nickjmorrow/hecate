@@ -39,13 +39,16 @@ public enum ModelText {
 
         var body: some View {
             Button { open.toggle() } label: {
-                HStack(spacing: 4) {
+                // chat-a.html `.menu-chip`: a 32 pt capsule on the field colour with a hairline.
+                HStack(spacing: Space.xs) {
                     Text(label)
-                    Image(systemName: "chevron.down").font(LookA.icon(8, .bold))
+                    Image(systemName: "chevron.up.chevron.down").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.secondary)
                 }
-                .font(LookA.text(12)).foregroundStyle(LookA.secondary)
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .contentShape(Rectangle())
+                .font(LookA.text(12, .medium)).foregroundStyle(LookA.ink)
+                .padding(.horizontal, Space.m).frame(height: Space.xxl)
+                .background(ThemeColor.field, in: Capsule())
+                .overlay(Capsule().strokeBorder(ThemeColor.line))
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .help(title)

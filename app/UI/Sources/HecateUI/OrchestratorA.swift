@@ -97,7 +97,7 @@
                         ForEach(turns) { turn in
                             Group {
                                 switch turn {
-                                case let .owner(m): UserBubbleA(text: m.text, time: m.at)
+                                case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
                                 case let .suggestion(m): SuggestionMessageA(message: m)
                                 // A reply and its live row go through one view, so the stored reply takes the live one's place.
                                 case .reply, .live: TurnReplyA(turn: turn)
