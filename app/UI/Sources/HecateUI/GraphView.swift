@@ -74,7 +74,7 @@ struct WorkBody: View {
     var body: some View {
         PageBodyA(compact: compact) {
             if graph.isEmpty {
-                EmptyStateA("No work yet", systemImage: "point.3.connected.trianglepath.dotted",
+                EmptyStateA("No work yet", systemImage: AppSymbol.work,
                            message: "Ask the orchestrator for something and its tasks show up here as they run.") {}
                     .frame(maxWidth: .infinity)
                     .padding(.top, Space.xxl)
@@ -430,7 +430,7 @@ struct LoopStepperA: View {
         // A flow, not a row: at the large Dynamic Type sizes the tags wrap onto a second line instead of running off.
         FlowLine(spacing: compact ? 4 : 6) {
             ForEach(Array(Self.shown(stages).enumerated()), id: \.offset) { i, stage in
-                if i > 0, !compact { Text("→").textRole(.caption).foregroundStyle(PageA.arrow) }
+                if i > 0, !compact { Image(systemName: "arrow.right").font(LookA.icon(9)).foregroundStyle(PageA.arrow) }
                 step(stage, last: i == stages.count - 1)
             }
         }
