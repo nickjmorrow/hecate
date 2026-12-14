@@ -224,8 +224,13 @@ struct ProjectCardA: View {
             if compact {
                 if let task = retry { retryButton(task).padding(.top, 4) }
             } else {
-                Rectangle().fill(PageA.rowRule).frame(height: 1).padding(.top, 1)
-                foot
+                // The foot (Retry and the cost) stays at the card's bottom when a taller card in the row stretches it,
+                // where the overlaid Retry is drawn.
+                VStack(alignment: .leading, spacing: 10) {
+                    Rectangle().fill(PageA.rowRule).frame(height: 1).padding(.top, 1)
+                    foot
+                }
+                .frame(maxHeight: .infinity, alignment: .bottom)
             }
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
