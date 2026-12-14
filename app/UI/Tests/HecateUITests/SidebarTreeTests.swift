@@ -201,7 +201,7 @@
         /// The usage footer went; the month's spend is in the Board's subtitle, and the bar on Costs.
         @Test func theBoardSubtitleCarriesQuestionsWorkAndTheMonthsSpend() throws {
             let board = try sidebarBoard()
-            #expect(BoardSubtitle.text(board) == "2 open questions · 1 working · $4.12 this month")
+            #expect(BoardSubtitle.text(board) == "2 open questions · 1 working · API key $4.12 this month")
             let one = try sidebarBoard(questions: 1)
             #expect(BoardSubtitle.text(one).hasPrefix("1 open question · "))
             #expect(UsageFooter.fill(board.spend) == 4.12 / 25)

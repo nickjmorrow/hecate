@@ -68,10 +68,13 @@ public enum UsageFooter {
     /// "This month: 1.2M tokens · 34 sessions (subscription)", or nil when nothing was measured.
     public static func measured(_ m: Board.PlanMonth?) -> String? {
         guard let m, m.tokens > 0 || m.sessions > 0 else { return nil }
-        let tokens: String =
-            m.tokens >= 1_000_000 ? String(format: "%.1fM", Double(m.tokens) / 1_000_000)
+        return "This month: \(tokens(m)) tokens · \(m.sessions) \(m.sessions == 1 ? "session" : "sessions") (subscription)"
+    }
+
+    /// "1.2M", "34k" or "900": the month's measured tokens.
+    private static func tokens(_ m: Board.PlanMonth) -> String {
+        m.tokens >= 1_000_000 ? String(format: "%.1fM", Double(m.tokens) / 1_000_000)
             : m.tokens >= 1000 ? String(format: "%.0fk", Double(m.tokens) / 1000) : "\(m.tokens)"
-        return "This month: \(tokens) tokens · \(m.sessions) \(m.sessions == 1 ? "session" : "sessions") (subscription)"
     }
 
     /// "API key $1.20 / $25.00", only when API-key spend this month is above zero.
@@ -90,11 +93,15 @@ public enum UsageFooter {
         return all.isEmpty ? nil : all.joined(separator: " · ")
     }
 
-    /// The Board's word on spend, short enough for its toolbar subtitle: "$4.12 this month" while the API key has paid,
-    /// else the plan's windows. The hub sends no day's total (its recent list holds only the latest sessions), so the
-    /// month's figure stands in for the design's "today".
+    /// The Board's word on spend, short enough for its toolbar subtitle and labelled as Costs labels its bar: "API key
+    /// $4.12 this month" while the API key has paid, else the plan's windows, else the month's measured use ("Plan 1.2M
+    /// tokens this month"); nil only when nothing was measured. The hub sends no day's total (its recent list holds only
+    /// the latest sessions), so the month's figure stands in for the design's "today".
     public static func short(_ s: Board.Spend) -> String? {
-        s.monthUsd > 0 ? "\(Money.usd(s.monthUsd)) this month" : plan(s.plan)
+        if s.monthUsd > 0 { return "API key \(Money.usd(s.monthUsd)) this month" }
+        if let p = plan(s.plan) { return p }
+        guard let m = s.planMonth, m.tokens > 0 || m.sessions > 0 else { return nil }
+        return "Plan \(tokens(m)) tokens this month"
     }
 
     /// How full the usage bar is: the API key's cap while it has paid, else the plan's 5-hour window; nil when neither is known.
@@ -104,7 +111,7 @@ public enum UsageFooter {
     }
 }
 
-/// The Board's toolbar subtitle (window-b.html): "4 open questions · 2 working · $4.12 this month".
+/// The Board's toolbar subtitle (window-b.html): "4 open questions · 2 working · API key $4.12 this month".
 public enum BoardSubtitle {
     public static func text(_ board: Board) -> String {
         let questions = board.questions?.count ?? 0
