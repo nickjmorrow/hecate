@@ -35,6 +35,19 @@ enum StatusTable {
         }
     }
 
+    /// A worker chat's mark: working blue, waiting (held, or on him) yellow with the raised hand, done neutral grey.
+    static func mark(_ state: AgentState) -> StatusMark {
+        switch state {
+        case .working: mark(ProjectState.working)
+        case .waiting: mark(ProjectState.waiting)
+        case .done: mark(ProjectState.done)
+        }
+    }
+
+    static func mark(_ agent: ChatAgent) -> StatusMark {
+        agent.workerState == .waiting ? mark(ProjectState.waiting) : mark(agent.state)
+    }
+
     /// The status he (or a rule) set on a project.
     static func mark(_ status: ProjectStatus) -> StatusMark {
         switch status {

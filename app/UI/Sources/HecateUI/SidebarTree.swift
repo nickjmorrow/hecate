@@ -12,16 +12,10 @@
         static let connectorX: CGFloat = 13
 
         /// The mark of an agent: blue while it works (pulsing once a runner has it), amber waiting on him, green done.
-        static func color(_ s: AgentState) -> ThemeExtra {
-            switch s {
-            case .working: LookA.working
-            case .waiting: LookA.waiting
-            case .done: LookA.done
-            }
-        }
+        static func color(_ s: AgentState) -> Color { StatusTable.mark(s).color }
 
         /// A worker held behind another reads amber like one waiting on him; the rest by their state.
-        static func color(_ agent: ChatAgent) -> ThemeExtra { WorkerLook.color(agent) }
+        static func color(_ agent: ChatAgent) -> Color { WorkerLook.color(agent) }
     }
 
     /// The row's background: selected (picked on the multi-select) is the design's blue fill with its outline; open (the one

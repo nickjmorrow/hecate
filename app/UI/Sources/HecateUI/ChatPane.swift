@@ -54,13 +54,7 @@
             }
         }
 
-        private func color(_ c: Shown) -> ThemeExtra {
-            switch c.state {
-            case .working: LookA.working
-            case .waiting: LookA.waiting
-            case .done: LookA.done
-            }
-        }
+        private func color(_ c: Shown) -> Color { StatusTable.mark(c.state).color }
 
         private func transcript(_ c: Shown) -> some View {
             let items = Transcript.items(events)
@@ -116,7 +110,7 @@
         let title: String
         let crumb: String
         let state: AgentState
-        let dot: ThemeExtra
+        let dot: Color
         let live: Bool
         let context: ChatContext?
 

@@ -13,7 +13,7 @@ import SwiftUI
         /// screen, not in the bar: the bar gave the right-hand text a glass button that recoloured it, and let the
         /// transcript pass under the title.
         /// `icon` is the project the title names: its icon shows beside the name.
-        func phoneChatTitle(title: String, subtitle: String?, dot: ThemeExtra?, live: Bool, icon: ProjectRow? = nil, @ViewBuilder trailing: () -> some View) -> some View {
+        func phoneChatTitle(title: String, subtitle: String?, dot: StatusMark?, live: Bool, icon: ProjectRow? = nil, @ViewBuilder trailing: () -> some View) -> some View {
             let trailing = trailing()
             return navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(.hidden, for: .navigationBar)
@@ -26,7 +26,7 @@ import SwiftUI
     struct PhoneChatHeader<Trailing: View>: View {
         let title: String
         let subtitle: String?
-        let dot: ThemeExtra?
+        let dot: StatusMark?
         let live: Bool
         var icon: ProjectRow?
         @ViewBuilder var trailing: Trailing
@@ -34,7 +34,7 @@ import SwiftUI
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     HStack(spacing: 8) {
-                        if let dot { PhoneDot(color: dot, live: live) }
+                        if let dot { PhoneDot(mark: dot, live: live) }
                         if let icon { ProjectIconA(project: icon, scale: ProjectIconA.titleScale) }
                         VStack(alignment: .leading, spacing: 0) {
                             Text(title).lookAText(15, .semibold, line: 20).foregroundStyle(PhoneLook.ink).lineLimit(1)

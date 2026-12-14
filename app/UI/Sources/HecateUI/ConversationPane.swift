@@ -79,7 +79,7 @@
             // pill already says the word when it follows the task, so then the subtitle gives the rest.
             let working = p.state == .working || p.state == .checking
             let rest = [working ? p.stateAt.map { Self.elapsed($0) } : nil, working ? Money.usd(p.costUsd) : nil].compactMap { $0 }
-            let extra = [.stuck, .stopped, .capped].contains(p.state) ? p.state.label.lowercased() : nil
+            let extra = Self.extraWord(p)
             let subtitle = ([extra] + rest).compactMap { $0 }.joined(separator: " · ")
             return HeaderA(title: p.name, subtitle: subtitle.isEmpty ? nil : subtitle, live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p)),
                            icon: AnyView(ProjectIconA(project: p, scale: ProjectIconA.titleScale))) {
@@ -120,6 +120,14 @@
         static func clockStart(waiting: Bool, claimedAt: Date?, createdAt: Date, stateAt: Date?) -> Date {
             if waiting, let stateAt { return stateAt }
             return claimedAt ?? createdAt
+        }
+
+        /// The task's own word beside the pill ("stuck", "stopped", "capped"), only when the pill doesn't already say it: a
+        /// project that follows its tasks has the word in its pill, one with a kept status (done, paused...) does not.
+        static func extraWord(_ p: ProjectRow) -> String? {
+            guard [.stuck, .stopped, .capped].contains(p.state) else { return nil }
+            let word = p.state.label.lowercased()
+            return HeaderStatusPillA.word(p).lowercased().contains(word) ? nil : word
         }
 
         /// "3 min", then "1h 5m": how long it has been in its state.

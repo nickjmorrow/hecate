@@ -67,3 +67,57 @@ import Testing
     #expect(HubStore(board: board, inbox: [], live: false).unreachable)
     #expect(!HubStore(board: board, inbox: [], live: true).unreachable)
 }
+
+/// The iPhone's box and the Mac's share one rule for Send and for what the empty field says.
+@Test func bothMessageBoxesShareTheOfflineRule() {
+    #expect(MessageBox.canSend(empty: false, busy: false, offline: false))
+    #expect(!MessageBox.canSend(empty: false, busy: false, offline: true))
+    #expect(!MessageBox.canSend(empty: true, busy: false, offline: false))
+    #expect(!MessageBox.canSend(empty: false, busy: true, offline: false))
+    #expect(MessageBox.prompt("Ask for anything", offline: false) == "Ask for anything")
+    #expect(MessageBox.prompt("Ask for anything", offline: true).hasPrefix("Offline"))
+}
+
+/// A page that shows the hub error itself keeps the shell's notice away, so the error is said once.
+@Test func theShellNoticeStaysAwayFromAPageThatShowsTheError() {
+    #expect(OfflineShellA.showsNotice(offline: true, pageShowsError: false))
+    #expect(!OfflineShellA.showsNotice(offline: true, pageShowsError: true))
+    #expect(!OfflineShellA.showsNotice(offline: false, pageShowsError: false))
+}
+
+@MainActor @Test func ownErrorPagesAreCountedUntilEachLeaves() {
+    let pages = OwnErrorPages(), a = UUID(), b = UUID()
+    pages.set(a, shown: true); pages.set(b, shown: true)
+    pages.set(a, shown: false)
+    #expect(!pages.shown.isEmpty)
+    pages.set(b, shown: false)
+    #expect(pages.shown.isEmpty)
+}
+
+/// A worker chat reads the table too: working blue, waiting yellow, done neutral grey (not green).
+@Test func workerStatesReadTheSameTable() {
+    #expect(StatusTable.mark(AgentState.working).color == LookA.Fixed.working)
+    #expect(StatusTable.mark(AgentState.waiting).symbol == "hand.raised")
+    #expect(StatusTable.mark(AgentState.done).color == LookA.Fixed.muted)
+}
+
+#if os(macOS)
+    /// The word after the header pill is only what the pill does not already say.
+    @Test func theHeaderDoesNotRepeatTheStateTheRowsPillSays() throws {
+        func row(_ state: String, kept: String?) throws -> ProjectRow {
+            let keptJSON = kept.map { #","status":{"status":"\#($0)","by":"owner","at":"2026-12-06T04:26:38.977Z"}"# } ?? ""
+            let json = """
+            {"id":"p","name":"Sample","state":"\(state)","stateAt":"2026-12-06T04:26:38.977Z","doing":null,"lastDone":null,
+             "endReason":null,"needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0,"budgetUsd":null\(keptJSON)}
+            """
+            return try HubJSON.decoder.decode(ProjectRow.self, from: Data(json.utf8))
+        }
+        // Following its tasks: the pill says "Stuck", so nothing is added.
+        #expect(try ConversationPane.extraWord(row("stuck", kept: nil)) == nil)
+        #expect(try ConversationPane.extraWord(row("capped", kept: nil)) == nil)
+        // A kept status the pill shows instead of the task's state: the task's word still has to be said.
+        #expect(try ConversationPane.extraWord(row("stuck", kept: "archived")) == "stuck")
+        // A state that is never repeated has nothing to add.
+        #expect(try ConversationPane.extraWord(row("working", kept: nil)) == nil)
+    }
+#endif

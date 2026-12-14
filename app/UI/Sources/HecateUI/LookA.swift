@@ -494,10 +494,10 @@ struct ComposerA: View {
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// Whether Send works: something is written, nothing is being sent, and the hub can be reached.
-    static func canSend(empty: Bool, busy: Bool, offline: Bool) -> Bool { !empty && !busy && !offline }
+    static func canSend(empty: Bool, busy: Bool, offline: Bool) -> Bool { MessageBox.canSend(empty: empty, busy: busy, offline: offline) }
 
     /// What the field says while it is empty: the caller's words, or that nothing can be sent while the hub is out of reach.
-    static func prompt(_ placeholder: String, offline: Bool) -> String { offline ? "Offline: can't send until the hub is back" : placeholder }
+    static func prompt(_ placeholder: String, offline: Bool) -> String { MessageBox.prompt(placeholder, offline: offline) }
 
     private func pickFiles() {
         guard case let .files(files) = attach else { return }

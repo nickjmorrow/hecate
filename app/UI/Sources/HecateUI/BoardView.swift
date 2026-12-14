@@ -372,16 +372,25 @@ struct GoalCardA: View {
 struct LoadingOrError: View {
     @Environment(HubStore.self) private var store
     var loading = "Loading…"
+    @Environment(\.ownErrorPages) private var pages
+    @Environment(\.tabIsVisible) private var tabIsVisible
+    @State private var id = UUID()
 
     var body: some View {
-        if let error = store.lastError {
-            EmptyStateA("Can't reach the hub", systemImage: "wifi.slash", message: error) {
-                Button("Try again") { Task { await store.refresh() } }.buttonStyle(SmallButtonA(kind: .secondary))
+        Group {
+            if let error = store.lastError {
+                EmptyStateA("Can't reach the hub", systemImage: "wifi.slash", message: error) {
+                    Button("Try again") { Task { await store.refresh() } }.buttonStyle(SmallButtonA(kind: .secondary))
+                }
+            } else {
+                ProgressView(loading).controlSize(.regular).foregroundStyle(LookA.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        } else {
-            ProgressView(loading).controlSize(.regular).foregroundStyle(LookA.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        // The shell's notice would repeat this error, so while it is shown (in a visible tab) the shell keeps its own away.
+        .onAppear { pages.set(id, shown: store.lastError != nil && tabIsVisible) }
+        .onChange(of: store.lastError != nil && tabIsVisible) { _, on in pages.set(id, shown: on) }
+        .onDisappear { pages.set(id, shown: false) }
     }
 }
 

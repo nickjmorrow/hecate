@@ -109,38 +109,28 @@ extension HubStore {
         static let done = LookA.done
         static let failed = LookA.failed
 
-        /// A project's dot: working blue, waiting amber, done green, failed red, else grey.
-        static func color(_ state: ProjectState) -> ThemeExtra {
-            switch state {
-            case .working, .checking: working
-            case .waiting, .stuck, .capped: waiting
-            case .done: done
-            case .failed: failed
-            case .idle, .queued, .paused, .stopped: muted
-            }
-        }
+        /// A project's colour, from the one status table (StatusTable).
+        static func color(_ state: ProjectState) -> Color { StatusTable.mark(state).color }
     }
 
-    /// The drawing's status dot: 8 pt, pulsing while live.
+    /// A status mark on the phone: the table's symbol in its colour, 8 pt dot-sized slot grown to the symbol, pulsing while
+    /// live. The symbol is read as the word, so a status is never colour alone.
     struct PhoneDot: View {
-        let color: ThemeExtra
+        let mark: StatusMark
         var live = false
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         /// Set by the render tests: a still frame is drawn (a pulsing layer renders at the wrong place in a snapshot).
         @MainActor static var still = false
-        private var dot: some View { Circle().fill(color).frame(width: Look.dot, height: Look.dot) }
+        private var glyph: some View { StatusGlyphA(mark: mark, live: false, size: 11) }
 
         var body: some View {
-            Group {
-                if live && !reduceMotion && !Self.still {
-                    // The pulse changes the dot's opacity and nothing else: a repeating animation put on the view itself
-                    // also took the header's layout settling and left the dot drifting.
-                    dot.phaseAnimator([1.0, 0.45]) { content, phase in content.opacity(phase) } animation: { _ in .easeInOut(duration: 1.1) }
-                } else {
-                    dot
-                }
+            if live && !reduceMotion && !Self.still {
+                // The pulse changes the mark's opacity and nothing else: a repeating animation put on the view itself
+                // also took the header's layout settling and left the mark drifting.
+                glyph.phaseAnimator([1.0, 0.45]) { content, phase in content.opacity(phase) } animation: { _ in .easeInOut(duration: 1.1) }
+            } else {
+                glyph
             }
-                .accessibilityHidden(true)
         }
     }
 
@@ -172,7 +162,7 @@ extension HubStore {
             return NavigationStack(path: $path) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        row(.orchestrator, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy,
+                        row(.orchestrator, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), live: busy,
                             name: "Orchestrator", time: store.chat.last.map { PhoneChatLine.short($0.at) },
                             preview: PhoneChatLine.orchestratorPreview(store.chat), pinned: true,
                             plan: orchestrator?.plan.map { PhonePlanShown(title: "Orchestrator", plan: $0, strain: orchestrator?.strain) })
@@ -250,7 +240,7 @@ extension HubStore {
             let asking = store.inbox.first { $0.projectId == p.id }
             let agents = p.agents ?? []
             return VStack(alignment: .leading, spacing: 4) {
-                row(.project(p.id), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking,
+                row(.project(p.id), dot: StatusTable.mark(p.state), live: p.state == .working || p.state == .checking,
                     name: p.name, time: PhoneChatLine.time(p).map { PhoneChatLine.short($0) },
                     preview: PhoneChatLine.preview(p, asking: asking), pinned: false, project: p,
                     plan: p.plan.map { PhonePlanShown(title: p.name, plan: $0, strain: p.strain) })
@@ -262,12 +252,12 @@ extension HubStore {
             .opacity(dimmed ? 0.6 : 1)
         }
 
-        private func row(_ route: PhoneChatRoute, dot: ThemeExtra, live: Bool, name: String, time: String?, preview: String, pinned: Bool, project: ProjectRow? = nil, plan: PhonePlanShown? = nil) -> some View {
+        private func row(_ route: PhoneChatRoute, dot: StatusMark, live: Bool, name: String, time: String?, preview: String, pinned: Bool, project: ProjectRow? = nil, plan: PhonePlanShown? = nil) -> some View {
             NavigationLink(value: route) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         HStack(spacing: 8) {
-                            PhoneDot(color: dot, live: live)
+                            PhoneDot(mark: dot, live: live)
                             if let project { ProjectIconA(project: project) }
                             Text(name).lookARole(.secondary, .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
                         }
@@ -382,7 +372,7 @@ extension HubStore {
                 PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
                               busy: store.sending.contains("chat"), stop: nil, send: send, attachments: attachments)
             }
-            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: busy ? PhoneLook.working : PhoneLook.muted, live: busy) {
+            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), live: busy) {
                 PhoneModelMenu(label: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed),
                                title: "Model for the orchestrator", choice: store.models?.orchestrator ?? "auto",
                                note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
@@ -535,7 +525,7 @@ extension HubStore {
                 ForEach(store.inbox.filter { $0.projectId == projectID }) { InboxCard(item: $0) }
                 if p.state.isLive {
                     HStack(spacing: 8) {
-                        PhoneDot(color: PhoneLook.color(p.state), live: true)
+                        PhoneDot(mark: StatusTable.mark(p.state), live: true)
                         Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
                     }
                     .lookARole(.caption).foregroundStyle(PhoneLook.muted)
@@ -547,7 +537,7 @@ extension HubStore {
                               attachments: attachments,
                               warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
             }
-            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: PhoneLook.color(p.state), live: p.state == .working || p.state == .checking, icon: p) {
+            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: StatusTable.mark(p.state), live: p.state == .working || p.state == .checking, icon: p) {
                 HStack(spacing: 4) {
                     // The task's model and the Ship recipe are his asks after the designs; Connected tools is the Mac design's
                     // Project Settings list. Nothing else is drawn here.
@@ -693,8 +683,10 @@ extension HubStore {
         @FocusState private var focused: Bool
         @State private var picking = false
         @State private var attachError: String?
+        @Environment(\.hubOffline) private var offline
 
         private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        private var canSend: Bool { MessageBox.canSend(empty: empty, busy: busy, offline: offline) }
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: Radius.widget, style: .continuous)
@@ -710,7 +702,7 @@ extension HubStore {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Attach a file")
                     }
-                    TextField(fieldName, text: $draft, prompt: Text(placeholder).foregroundStyle(PhoneLook.placeholder), axis: .vertical)
+                    TextField(fieldName, text: $draft, prompt: Text(MessageBox.prompt(placeholder, offline: offline)).foregroundStyle(PhoneLook.placeholder), axis: .vertical)
                         .lookARole(.callout).foregroundStyle(PhoneLook.ink)
                         .lineLimit(1...6)
                         .focused($focused)
@@ -727,9 +719,9 @@ extension HubStore {
                     if stop == nil || !empty {
                         Button(action: send) { FeatherIcon(name: .sendArrow, size: 16, stroke: 2) }
                             .buttonStyle(ActionButtonA(kind: .send))
-                            .disabled(empty || busy)
+                            .disabled(!canSend)
                             .frame(height: Target.minimum)
-                            .tapTarget(enabled: !(empty || busy), action: send)
+                            .tapTarget(enabled: canSend, action: send)
                             .accessibilityLabel("Send")
                     }
                 }

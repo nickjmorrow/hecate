@@ -227,14 +227,14 @@ private struct TaskRowA: View {
         @State private var opened = false
     #endif
 
-    private var dot: (color: ThemeExtra, live: Bool) {
+    private var dot: (color: Color, live: Bool) {
         switch (task.current?.key, task.current?.status) {
-        case (_, .waiting?): (LookA.waiting, false)
-        case (.done?, .done?): (LookA.done, false)
-        case (_, .failed?): (LookA.failed, false)
-        case (_, .halted?): (LookA.stopped, false)
-        case (.check?, _), (.work?, .active?): (LookA.working, true)
-        default: (LookA.stopped, false)
+        case (_, .waiting?): (StatusTable.mark(ProjectState.waiting).color, false)
+        case (.done?, .done?): (StatusTable.mark(ProjectState.done).color, false)
+        case (_, .failed?): (StatusTable.mark(ProjectState.failed).color, false)
+        case (_, .halted?): (StatusTable.mark(ProjectState.stopped).color, false)
+        case (.check?, _), (.work?, .active?): (StatusTable.mark(ProjectState.working).color, true)
+        default: (StatusTable.mark(ProjectState.stopped).color, false)
         }
     }
 
