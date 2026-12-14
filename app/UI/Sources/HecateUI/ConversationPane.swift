@@ -24,6 +24,8 @@
         @State private var openLanding: LandingRef?
         /// The project's ship recipe, in a sheet.
         @State private var shipRecipe = false
+        /// The older messages above the latest few, shown.
+        @State private var showEarlier = false
         private static let shown = 300
 
         /// "← Back to Orchestrator" at the top of the page (orch-a.html's back link).
@@ -164,17 +166,18 @@
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         if let back { BackLinkA(action: back) }
-                        // Main's turns from before this project had its own orchestrator stay readable, folded.
-                        if !items.isEmpty {
-                            DisclosureGroup("Before the orchestrator (\(items.count))") {
-                                LazyVStack(alignment: .leading, spacing: 20) {
-                                    ForEach(items) { item in
-                                        TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding)
-                                    }
-                                }
-                                .padding(.top, 12)
+                        // Main's turns from before this project had its own orchestrator: the latest stay open, the rest
+                        // behind "Show earlier".
+                        let split = TranscriptFold.split(items, hasTurns: !turns.isEmpty)
+                        if !split.earlier.isEmpty {
+                            Button { showEarlier.toggle() } label: {
+                                Text(TranscriptFold.label(earlier: split.earlier.count, expanded: showEarlier))
+                                    .font(LookA.text(12)).foregroundStyle(LookA.muted)
                             }
-                            .font(LookA.text(12)).foregroundStyle(LookA.muted)
+                            .buttonStyle(.plain)
+                        }
+                        ForEach(showEarlier ? items : split.open) { item in
+                            TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding)
                         }
                         // The conversation with this project's own orchestrator: his messages, its replies (a quick edit's result is
                         // posted here as a reply), and the tasks and steps for each request.

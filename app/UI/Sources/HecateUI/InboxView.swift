@@ -327,7 +327,7 @@ struct InboxCard: View {
 
     private var shape: Shape {
         guard let command = item.command else { return .plain }
-        if command == item.title { return .titleOnly }
+        if ApprovalCommandText.shown(command: command, title: item.title) == nil { return .titleOnly }
         return command.count <= 40 && !command.contains(where: \.isNewline) ? .inline : .box
     }
 
@@ -505,7 +505,7 @@ struct InboxCardA: View {
     let source: String?
 
     var body: some View {
-        ApprovalCardA(title: item.title, source: source, command: item.command) {
+        ApprovalCardA(title: item.title, source: source, command: ApprovalCommandText.shown(command: item.command, title: item.title)) {
             InboxMediaA(item: item, showsDetail: false)
 } actions: {
             // When every answer has a picture, the pictures are the answers: no buttons repeating them.

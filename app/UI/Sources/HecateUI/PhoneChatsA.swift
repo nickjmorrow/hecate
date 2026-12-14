@@ -439,6 +439,8 @@ extension HubStore {
         @State private var feed: ConversationFeed
         /// The landing whose detail (every file, and Undo) is open, from a Landed row: the sheet is the conversation's own.
         @State private var openLanding: LandingRef?
+        /// The older messages above the latest few, shown.
+        @State private var showEarlier = false
         private var draft: Binding<String> {
             Binding(get: { store.drafts[projectID] ?? "" }, set: { text in
                 store.drafts[projectID] = text.isEmpty ? nil : text
@@ -506,16 +508,18 @@ extension HubStore {
                 if let suggestion = p.suggestion {
                     Text("Suggested status: \(suggestion.status.label). \(suggestion.why)").lookARole(.footnote).foregroundStyle(PhoneLook.secondary)
                 }
-                // Main's turns from before this project had its own orchestrator stay readable, folded.
-                if !items.isEmpty {
-                    DisclosureGroup("Before the orchestrator (\(items.count))") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(items) { item in row(item, project: p) }
-                        }
-                        .padding(.top, 8)
+                // Main's turns from before this project had its own orchestrator: the latest stay open, the rest
+                // behind "Show earlier".
+                let split = TranscriptFold.split(items, hasTurns: !turns.isEmpty)
+                if !split.earlier.isEmpty {
+                    Button { showEarlier.toggle() } label: {
+                        Text(TranscriptFold.label(earlier: split.earlier.count, expanded: showEarlier))
+                            .lookARole(.caption).foregroundStyle(PhoneLook.muted)
+                            .frame(minHeight: TapTargets.minimum, alignment: .leading)
                     }
-                    .lookARole(.caption).foregroundStyle(PhoneLook.muted)
+                    .buttonStyle(.plain)
                 }
+                ForEach(showEarlier ? items : split.open) { item in row(item, project: p) }
                 // Its conversation with this project's orchestrator; a quick edit's result is posted here as a reply.
                 ForEach(turns) { turn in
                     switch turn {

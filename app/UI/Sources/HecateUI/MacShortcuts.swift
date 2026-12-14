@@ -1,4 +1,5 @@
 #if os(macOS)
+    import SharedUI
     import SwiftUI
 
     /// The Mac's keyboard shortcuts, in one table: the menus and the shortcuts list (⌘/) are both drawn from it, and
@@ -430,7 +431,7 @@
                                         Text(p.state.label).font(LookA.text(12)).foregroundStyle(LookA.muted)
                                     }
                                     .padding(.horizontal, 14).padding(.vertical, 7)
-                                    .background(i == index ? AnyShapeStyle(LookA.activeRow) : LookA.none, in: RoundedRectangle(cornerRadius: LookA.rowRadius))
+                                    .background(i == index ? AnyShapeStyle(ThemeColor.accent.soft()) : LookA.none, in: RoundedRectangle(cornerRadius: LookA.rowRadius))
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
