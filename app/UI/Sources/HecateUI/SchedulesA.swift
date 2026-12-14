@@ -132,6 +132,24 @@ struct ScheduleDraft: Equatable {
         editing = s
     }
 
+    /// The time of day as the picker's date (today at that hour and minute); 09:00 when the text is not a time.
+    var timeDate: Date {
+        get { Self.date(fromTime: time) }
+        set { time = Self.timeText(newValue) }
+    }
+
+    static func date(fromTime text: String, calendar: Calendar = .current, on day: Date = .now) -> Date {
+        let parts = text.split(separator: ":").compactMap { Int($0) }
+        let (h, m) = parts.count == 2 && (0...23).contains(parts[0]) && (0...59).contains(parts[1]) ? (parts[0], parts[1]) : (9, 0)
+        return calendar.date(bySettingHour: h, minute: m, second: 0, of: day) ?? day
+    }
+
+    /// "HH:mm", the form the hub takes.
+    static func timeText(_ date: Date, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", c.hour ?? 9, c.minute ?? 0)
+    }
+
     var timeValid: Bool { time.range(of: #"^([01]\d|2[0-3]):[0-5]\d$"#, options: .regularExpression) != nil }
     var hoursValue: Int? { Int(hours.trimmingCharacters(in: .whitespaces)).flatMap { (1...168).contains($0) ? $0 : nil } }
 
@@ -217,18 +235,18 @@ struct SchedButtonStyle: ButtonStyle {
         let pressed = configuration.isPressed || forwardedPress
         let shape = RoundedRectangle(cornerRadius: SchedLook.buttonRadius, style: .continuous)
         let fill = switch kind {
-        case .primary: AnyShapeStyle(pressed ? SchedLook.white : SchedLook.ink)
+        case .primary: AnyShapeStyle(pressed ? ThemeColor.accentBright : ThemeColor.accent)
         case .secondary: AnyShapeStyle(pressed ? SchedLook.pressed : SchedLook.buttonFill)
         case .ghost: AnyShapeStyle(Color.clear)
         }
         let border = switch kind {
-        case .primary: AnyShapeStyle(SchedLook.ink)
+        case .primary: AnyShapeStyle(ThemeColor.accent)
         case .secondary: AnyShapeStyle(SchedLook.buttonBorder)
         case .ghost: AnyShapeStyle(SchedLook.fieldBorder)
         }
         configuration.label
             .schedText(12, kind == .primary ? .semibold : .medium)
-            .foregroundStyle(kind == .primary ? AnyShapeStyle(SchedLook.window) : AnyShapeStyle(kind == .ghost ? SchedLook.secondary : SchedLook.ink))
+            .foregroundStyle(kind == .primary ? AnyShapeStyle(Color.white) : AnyShapeStyle(kind == .ghost ? SchedLook.secondary : SchedLook.ink))
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(fill, in: shape)
             .overlay(shape.strokeBorder(border))
@@ -281,26 +299,33 @@ struct ScheduleCard: View {
 
     var body: some View {
         let result = ScheduleText.result(schedule, now: now)
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(ScheduleText.name(schedule.brief)).schedText(14, .medium).foregroundStyle(SchedLook.ink).lineLimit(2)
-                    meta.lookAText(12, line: 17)
-                }
-                Spacer(minLength: 0)
-                SchedSwitch(on: schedule.enabled, label: "Toggle \(ScheduleText.name(schedule.brief))", toggle: toggle)
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                Rectangle().fill(SchedLook.rule).frame(height: 1).padding(.bottom, 9)
-                HStack(spacing: 10) {
+        // One row: the name, when it runs and how it last ended on the left; Run now and the switch on the right.
+        // On the narrow phone Run now sits beside the result line instead.
+        let runButton = Button(running ? "Running…" : "Run now", action: run)
+            .buttonStyle(SchedButtonStyle(kind: .secondary))
+            .disabled(running)
+            .tapTarget(enabled: !running, action: run)
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(ScheduleText.name(schedule.brief)).schedText(14, .medium).foregroundStyle(SchedLook.ink).lineLimit(2)
+                meta.lookAText(12, line: 17)
+                if compact {
+                    HStack(spacing: 10) {
+                        resultLine(result)
+                        Spacer(minLength: 0)
+                        runButton
+                    }
+                    .padding(.top, 4)
+                } else {
                     resultLine(result)
-                    Spacer(minLength: 0)
-                    Button(running ? "Running…" : "Run now", action: run)
-                        .buttonStyle(SchedButtonStyle(kind: .secondary))
-                        .disabled(running)
-                        .tapTarget(enabled: !running, action: run)
                 }
             }
+            if !compact {
+                Spacer(minLength: 0)
+                runButton
+            }
+            SchedSwitch(on: schedule.enabled, label: "Toggle \(ScheduleText.name(schedule.brief))", toggle: toggle)
+                .frame(maxHeight: .infinity, alignment: compact ? .top : .center)
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 12 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -421,7 +446,6 @@ struct ScheduleForm: View {
                 Text(editing ? "Edit schedule" : "New schedule").schedText(14, .semibold).foregroundStyle(SchedLook.ink)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Button("Cancel", action: cancel).buttonStyle(.plain).schedText(12).foregroundStyle(SchedLook.muted).tapTarget(action: cancel)
             }
             .padding(.bottom, 12)
             .overlay(alignment: .bottom) { Rectangle().fill(SchedLook.cardBorder).frame(height: 1) }
@@ -452,8 +476,8 @@ struct ScheduleForm: View {
                             .textFieldStyle(.plain).schedText(13).foregroundStyle(SchedLook.ink).schedField()
                     default:
                         if drawsFields {
-                            TextField("Time", text: $draft.time, prompt: Text("09:00").foregroundStyle(SchedLook.placeholder))
-                                .textFieldStyle(.plain).schedText(13).foregroundStyle(draft.timeValid ? SchedLook.ink : SchedLook.failed).schedField()
+                            DatePicker("Time", selection: $draft.timeDate, displayedComponents: .hourAndMinute)
+                                .labelsHidden().schedText(13).schedField()
                         } else {
                             Text(draft.time).schedText(13).foregroundStyle(SchedLook.ink).schedField()
                         }
@@ -469,8 +493,9 @@ struct ScheduleForm: View {
                 Text(error).schedText(12).foregroundStyle(SchedLook.waiting).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                Spacer(minLength: 0)
                 Button(editing ? "Reset" : "Clear", action: clear).buttonStyle(SchedButtonStyle(kind: .ghost)).tapTarget(action: clear)
+                Spacer(minLength: 0)
+                Button("Cancel", action: cancel).buttonStyle(SchedButtonStyle(kind: .secondary)).tapTarget(action: cancel)
                 Button(editing ? "Save changes" : "Create schedule", action: submit)
                     .buttonStyle(SchedButtonStyle(kind: .primary))
                     .disabled(!draft.isValid || busy)

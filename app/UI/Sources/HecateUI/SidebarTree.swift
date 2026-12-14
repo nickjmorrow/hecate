@@ -4,6 +4,12 @@
 
     /// The parts of the dense, Linear-like tree sidebar (Juice direction B): the project row, an agent under it with its
     /// tree connector, a free-standing chat, and the small SF Symbol picker.
+    /// Words the sidebar's tags use.
+    enum SidebarText {
+        /// The Board row's tag: "1 question", "4 questions".
+        static func questionBadge(_ count: Int) -> String { count == 1 ? "1 question" : "\(count) questions" }
+    }
+
     enum TreeLook {
         static let rowRadius: CGFloat = 8
         static let selectedFill = StatusLook.color(.working).opacity(0.22)
