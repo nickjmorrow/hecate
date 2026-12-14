@@ -133,12 +133,12 @@ struct IdeasScreen: View {
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 16) {
                 if compact {
-                    Text("Ideas").schedText(15, .semibold).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
+                    Text("Ideas").textRole(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Ideas").schedText(16, .semibold).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
-                        Text(IdeasText.subtitle).schedText(12).foregroundStyle(SchedLook.header)
+                        Text("Ideas").textRole(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
+                        Text(IdeasText.subtitle).textRole(.callout).foregroundStyle(SchedLook.header)
                     }
                     Spacer(minLength: 0)
                     RunNowRow(compact: false)
@@ -159,18 +159,18 @@ struct IdeasScreen: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: compact ? 14 : 16) {
             if compact {
-                Text(IdeasText.subtitle).schedText(13).foregroundStyle(SchedLook.header).fixedSize(horizontal: false, vertical: true)
+                Text(IdeasText.subtitle).textRole(.body).foregroundStyle(SchedLook.header).fixedSize(horizontal: false, vertical: true)
             }
             if let note = store.ideaNote {
-                Text(note.text).schedText(12).foregroundStyle(note.failed ? AnyShapeStyle(SchedLook.waiting) : AnyShapeStyle(SchedLook.done))
+                Text(note.text).textRole(.callout).foregroundStyle(note.failed ? AnyShapeStyle(SchedLook.waiting) : AnyShapeStyle(SchedLook.done))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.updatesFrequently)
             }
             if store.ideasPaused {
-                Text(IdeasText.pausedLine).schedText(12).foregroundStyle(SchedLook.waiting).fixedSize(horizontal: false, vertical: true)
+                Text(IdeasText.pausedLine).textRole(.callout).foregroundStyle(SchedLook.waiting).fixedSize(horizontal: false, vertical: true)
             }
             if !store.ideasLoaded {
-                Text("Reading the ideas…").schedText(13).foregroundStyle(SchedLook.muted)
+                Text("Reading the ideas…").textRole(.body).foregroundStyle(SchedLook.muted)
             } else if all.isEmpty {
                 IdeasEmpty(compact: compact)
             } else {
@@ -197,7 +197,7 @@ struct IdeasScreen: View {
                 Button("All projects") { project = nil }
                 ForEach(projects, id: \.id) { p in Button(p.name) { project = p.id } }
             } label: {
-                Text("\(projects.first { $0.id == project }?.name ?? "All projects") ▾").schedText(12, .medium).foregroundStyle(SchedLook.secondary)
+                Text("\(projects.first { $0.id == project }?.name ?? "All projects") ▾").textRole(.callout, weight: .medium).foregroundStyle(SchedLook.secondary)
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     .overlay(Capsule(style: .circular).strokeBorder(SchedLook.fieldBorder))
                     .frame(minHeight: compact ? 44 : 0)
@@ -229,8 +229,8 @@ struct IdeasScreen: View {
 
     private func column(_ title: String, _ items: [Idea], empty: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(LookA.text(10, .bold)).tracking(0.4).foregroundStyle(SchedLook.muted).accessibilityAddTraits(.isHeader)
-            if items.isEmpty { Text(empty).schedText(12).foregroundStyle(SchedLook.muted) }
+            Text(title).textRole(.caption, weight: .bold).tracking(0.4).foregroundStyle(SchedLook.muted).accessibilityAddTraits(.isHeader)
+            if items.isEmpty { Text(empty).textRole(.callout).foregroundStyle(SchedLook.muted) }
             ForEach(items) { card($0) }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -242,7 +242,7 @@ struct IdeasScreen: View {
         HStack(spacing: 0) {
             ForEach(IdeasList.allCases) { l in
                 Button { list = l } label: {
-                    Text(l.title).schedText(13, list == l ? .semibold : .regular)
+                    Text(l.title).textRole(.body, weight: list == l ? .semibold : .regular)
                         .foregroundStyle(list == l ? SchedLook.ink : SchedLook.secondary)
                         .frame(maxWidth: .infinity, minHeight: 36)
                         .background(list == l ? AnyShapeStyle(LookA.input) : AnyShapeStyle(Color.clear), in: .rect(cornerRadius: Radius.small, style: .continuous))
@@ -261,7 +261,7 @@ struct IdeasScreen: View {
         let items = ideas(list.state)
         if items.isEmpty {
             Text(list == .suggested ? "Nothing is waiting for you." : list == .approved ? "Nothing approved yet." : "Nothing dismissed.")
-                .schedText(13).foregroundStyle(SchedLook.muted)
+                .textRole(.body).foregroundStyle(SchedLook.muted)
         }
         ForEach(items) { list == .dismissed ? AnyView(dismissedRow($0)) : AnyView(card($0)) }
     }
@@ -279,8 +279,8 @@ struct IdeasScreen: View {
 
     private func dismissedRow(_ idea: Idea) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: "\(idea.project ?? "Project") · \(IdeasText.role(idea))").schedText(12).foregroundStyle(SchedLook.muted)
-            Text(verbatim: idea.title).schedText(13).foregroundStyle(SchedLook.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: "\(idea.project ?? "Project") · \(IdeasText.role(idea))").textRole(.callout).foregroundStyle(SchedLook.muted)
+            Text(verbatim: idea.title).textRole(.body).foregroundStyle(SchedLook.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
@@ -291,7 +291,7 @@ struct IdeasScreen: View {
         if !dismissed.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Button { dismissedOpen.toggle() } label: {
-                    Text("Dismissed ideas \(dismissedOpen ? "⌄" : "›")").schedText(12).foregroundStyle(SchedLook.muted)
+                    Text("Dismissed ideas \(dismissedOpen ? "⌄" : "›")").textRole(.callout).foregroundStyle(SchedLook.muted)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -311,8 +311,8 @@ private struct IdeasEmpty: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(IdeasText.emptyTitle).schedText(15, .semibold).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
-            Text(IdeasText.emptyBody).schedText(13).foregroundStyle(SchedLook.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(IdeasText.emptyTitle).textRole(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
+            Text(IdeasText.emptyBody).textRole(.body).foregroundStyle(SchedLook.secondary).fixedSize(horizontal: false, vertical: true)
             if compact { RunNowRow(compact: true) }
         }
         .padding(16)
@@ -337,7 +337,7 @@ struct RunNowRow: View {
                             Button("Look at \(p.name)") { Task { await store.runRole(project: p, role: role) } }
                         }
                     } label: {
-                        Text("Run \(role == .pm ? "product manager" : "engineer") now").schedText(12, .medium).foregroundStyle(SchedLook.ink)
+                        Text("Run \(role == .pm ? "product manager" : "engineer") now").textRole(.callout, weight: .medium).foregroundStyle(SchedLook.ink)
                             .padding(.horizontal, 10).padding(.vertical, 5)
                             .frame(minHeight: compact ? 44 : 0)
                             .background(SchedLook.buttonFill, in: .rect(cornerRadius: SchedLook.buttonRadius, style: .continuous))
@@ -351,7 +351,7 @@ struct RunNowRow: View {
                     .accessibilityHint("Pick a project. \(IdeasText.runHelp)")
                 }
             }
-            if compact { Text(IdeasText.runHelp).schedText(12).foregroundStyle(SchedLook.muted).fixedSize(horizontal: false, vertical: true) }
+            if compact { Text(IdeasText.runHelp).textRole(.callout).foregroundStyle(SchedLook.muted).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }
@@ -364,7 +364,7 @@ private struct IdeaPill: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title).schedText(12, .medium).foregroundStyle(on ? SchedLook.ink : SchedLook.secondary)
+            Text(title).textRole(.callout, weight: .medium).foregroundStyle(on ? SchedLook.ink : SchedLook.secondary)
                 .padding(.horizontal, 12).padding(.vertical, 4)
                 .background(on ? AnyShapeStyle(LookA.input) : AnyShapeStyle(Color.clear), in: Capsule(style: .circular))
                 .overlay(Capsule(style: .circular).strokeBorder(SchedLook.fieldBorder))
@@ -384,11 +384,11 @@ private struct EvidenceRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(tag).schedText(11, .semibold).foregroundStyle(SchedLook.secondary)
+            Text(tag).textRole(.secondary, weight: .semibold).foregroundStyle(SchedLook.secondary)
                 .padding(.horizontal, 7).padding(.vertical, 1)
                 .background(ThemeExtra.well, in: Capsule(style: .circular))
                 .overlay(Capsule(style: .circular).strokeBorder(ThemeColor.line))
-            Text(verbatim: text).schedText(12).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: text).textRole(.callout).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -409,19 +409,19 @@ struct IdeaCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(verbatim: idea.project ?? "Project").schedText(13, .semibold).foregroundStyle(SchedLook.ink)
-                Text("·").schedText(13).foregroundStyle(SchedLook.muted)
-                Text(verbatim: IdeasText.role(idea)).schedText(13).foregroundStyle(SchedLook.muted)
-                Text("·").schedText(13).foregroundStyle(SchedLook.muted)
-                Text(IdeasText.age(idea.createdAt, now: now)).schedText(13).foregroundStyle(SchedLook.muted).lineLimit(1)
+                Text(verbatim: idea.project ?? "Project").textRole(.body, weight: .semibold).foregroundStyle(SchedLook.ink)
+                Text("·").textRole(.body).foregroundStyle(SchedLook.muted)
+                Text(verbatim: IdeasText.role(idea)).textRole(.body).foregroundStyle(SchedLook.muted)
+                Text("·").textRole(.body).foregroundStyle(SchedLook.muted)
+                Text(IdeasText.age(idea.createdAt, now: now)).textRole(.body).foregroundStyle(SchedLook.muted).lineLimit(1)
                 Spacer(minLength: 6)
-                Text(verbatim: IdeasText.sizeWord(idea.size)).schedText(11, .semibold).foregroundStyle(SchedLook.secondary)
+                Text(verbatim: IdeasText.sizeWord(idea.size)).textRole(.secondary, weight: .semibold).foregroundStyle(SchedLook.secondary)
                     .padding(.horizontal, 7).padding(.vertical, 1)
                     .overlay(Capsule(style: .circular).strokeBorder(SchedLook.fieldBorder))
                     .accessibilityHidden(true)
             }
-            Text(verbatim: idea.title).schedText(15, .semibold).foregroundStyle(SchedLook.ink).fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: idea.why).schedText(13).foregroundStyle(SchedLook.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: idea.title).textRole(.titleSmall).foregroundStyle(SchedLook.ink).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: idea.why).textRole(.body).foregroundStyle(SchedLook.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(idea.evidence.compactMap(IdeasText.evidence).enumerated()), id: \.offset) { _, e in
                     EvidenceRow(tag: e.tag, text: e.text)
@@ -444,7 +444,7 @@ struct IdeaCard: View {
             let inWork = started || idea.work == "in_work"
             HStack(spacing: 10) {
                 Text(IdeasText.progress(idea, started: started) ?? "On \(idea.project ?? "the project")'s Next list")
-                    .schedText(12).foregroundStyle(SchedLook.muted).fixedSize(horizontal: false, vertical: true)
+                    .textRole(.callout).foregroundStyle(SchedLook.muted).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 if !inWork && idea.work != "done" {
                     Button("Start", action: start).buttonStyle(SchedButtonStyle(kind: .primary)).disabled(starting)
@@ -459,7 +459,7 @@ struct IdeaCard: View {
                     .accessibilityLabel("Approve: \(idea.title)")
                 Spacer(minLength: 6)
                 Button(action: dismiss) {
-                    Text("Dismiss").schedText(12, .medium).foregroundStyle(SchedLook.muted).padding(.horizontal, 6).padding(.vertical, 5).contentShape(.rect)
+                    Text("Dismiss").textRole(.callout, weight: .medium).foregroundStyle(SchedLook.muted).padding(.horizontal, 6).padding(.vertical, 5).contentShape(.rect)
                 }
                 .buttonStyle(.plain).disabled(busy)
                 .tapTarget(enabled: !busy, action: dismiss)

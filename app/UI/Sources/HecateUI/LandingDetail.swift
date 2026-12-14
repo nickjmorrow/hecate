@@ -97,7 +97,7 @@ struct LandingLink: View {
     var body: some View {
         Button("See every file, and Undo") { selected = LandingRef(id: landingId) }
             .buttonStyle(.plain)
-            .lookARole(.caption, .medium)
+            .textRole(.caption, weight: .medium)
             .foregroundStyle(ThemeColor.accent)
             .accessibilityIdentifier("landing-link")
     }
@@ -115,20 +115,20 @@ struct LandingDetailSheetA: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(model?.heading ?? "Landing").lookARole(.callout, .medium).foregroundStyle(ThemeColor.text).lineLimit(2)
+                Text(model?.heading ?? "Landing").textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text).lineLimit(2)
                 Spacer(minLength: Space.s)
-                Button("Close") { dismiss() }.buttonStyle(.plain).lookARole(.callout).foregroundStyle(ThemeColor.dim)
+                Button("Close") { dismiss() }.buttonStyle(.plain).textRole(.callout).foregroundStyle(ThemeColor.dim)
             }
             .padding(Space.l)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.m) {
                     if let model {
-                        Text(model.summary).lookARole(.fine).foregroundStyle(ThemeColor.dim)
-                        if let line = model.noCheckLine { Text(line).lookARole(.fine, .medium).foregroundStyle(ThemeColor.warning) }
+                        Text(model.summary).textRole(.fine).foregroundStyle(ThemeColor.dim)
+                        if let line = model.noCheckLine { Text(line).textRole(.fine, weight: .medium).foregroundStyle(ThemeColor.warning) }
                         ForEach(Array(model.lines.enumerated()), id: \.offset) { _, l in
                             VStack(alignment: .leading, spacing: Space.xxs) {
-                                Text(l.file).lookARole(.callout, .medium).foregroundStyle(ThemeColor.text).textSelection(.enabled)
-                                Text(l.why).lookARole(.fine).foregroundStyle(ThemeColor.dim)
+                                Text(l.file).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text).textSelection(.enabled)
+                                Text(l.why).textRole(.fine).foregroundStyle(ThemeColor.dim)
                             }
                             .accessibilityElement(children: .combine)
                         }
@@ -140,9 +140,9 @@ struct LandingDetailSheetA: View {
                         .disabled(!model.canUndo)
                         .padding(.top, Space.s)
                     } else if let failed {
-                        Text(failed).lookARole(.fine).foregroundStyle(ThemeColor.danger)
+                        Text(failed).textRole(.fine).foregroundStyle(ThemeColor.danger)
                     } else {
-                        Text("Reading the landing from Hecate…").lookARole(.fine).foregroundStyle(ThemeColor.dim)
+                        Text("Reading the landing from Hecate…").textRole(.fine).foregroundStyle(ThemeColor.dim)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

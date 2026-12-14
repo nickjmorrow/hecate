@@ -74,13 +74,13 @@ struct LookATypeTests {
         #expect(a > 13 && a < 17)
     }
 
-    /// No look-A screen takes its type from SF: the SharedUI roles and system fonts are all behind LookAType.swift.
+    /// No look-A screen sets a system font by hand: type comes from SharedUI's text roles (`.textRole`) or LookAType.swift.
     /// Scans every Swift file of the UI package and both apps, comment lines aside.
     @Test func noSourceFileDrawsSystemFonts() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
         let roots = ["UI/Sources/HecateUI", "App/Mac", "App/iOS"].map { app.appendingPathComponent($0) }
-        let tokens = [".textRole(", ".font(.system(", "Font.system", ".font(.footnote", ".font(.caption", ".font(.caption2", ".font(.body",
+        let tokens = [".font(.system(", "Font.system", ".font(.footnote", ".font(.caption", ".font(.caption2", ".font(.body",
                       ".font(.callout", ".font(.title", ".font(.headline", ".font(.subheadline", ".font(.largeTitle", ".fontWeight(", ".bold()",
                       ".monospaced()", ".fontDesign"]
         let exempt = ["LookAType.swift", "LookAFonts.swift"]

@@ -46,7 +46,7 @@
         static func styled(_ line: String, sha: String, in environment: EnvironmentValues) -> Text {
             guard let r = line.range(of: sha) else { return Text(line) }
             var mono = AttributedString(sha)
-            mono.font = LookA.mono(12)
+            mono.font = RL.mono(.callout)
             mono.foregroundColor = ink.resolve(in: environment)
             mono.backgroundColor = shaBack.resolve(in: environment)
             return Text(String(line[..<r.lowerBound])) + Text(mono) + Text(String(line[r.upperBound...]))
@@ -67,37 +67,37 @@
                 HStack(spacing: 12) {
                     HStack(spacing: 9) {
                         Image(systemName: note.isWarning ? "arrow.counterclockwise" : "arrow.up")
-                            .font(LookA.icon(12, .semibold))
+                            .textRole(.callout, weight: .semibold)
                             .foregroundStyle(note.isWarning ? AnyShapeStyle(UpdatesLook.amber) : AnyShapeStyle(UpdatesLook.ink))
                             .frame(width: 24, height: 24)
                             .background(note.isWarning ? AnyShapeStyle(UpdatesLook.amber.soft()) : AnyShapeStyle(ThemeExtra.hover),
                                         in: RoundedRectangle(cornerRadius: UpdatesLook.r6, style: .continuous))
-                        Text(note.title).font(LookA.text(14, .medium)).foregroundStyle(UpdatesLook.ink)
+                        Text(note.title).textRole(.body, weight: .medium).foregroundStyle(UpdatesLook.ink)
                     }
                     Spacer(minLength: 0)
-                    Text(UpdatesLook.ago(note.at)).font(LookA.text(12)).foregroundStyle(UpdatesLook.time)
+                    Text(UpdatesLook.ago(note.at)).textRole(.callout).foregroundStyle(UpdatesLook.time)
                 }
                 if note.isWarning {
                     UpdatesLook.styled(note.items.joined(separator: " "), sha: note.shortTo, in: environment)
-                        .font(LookA.text(13)).foregroundStyle(UpdatesLook.line).padding(.leading, Self.indent)
+                        .textRole(.body).foregroundStyle(UpdatesLook.line).padding(.leading, Self.indent)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array((expanded ? note.items : Array(note.items.prefix(Self.shown))).enumerated()), id: \.offset) { _, line in
-                            Text(line).font(LookA.text(13)).foregroundStyle(UpdatesLook.line).fixedSize(horizontal: false, vertical: true)
+                            Text(line).textRole(.body).foregroundStyle(UpdatesLook.line).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.leading, Self.indent)
                     let folded = note.items.count - Self.shown + note.more
                     if folded > 0, !expanded {
                         Button("+\(folded) more") { expanded = true }
-                            .buttonStyle(.plain).font(LookA.text(12)).foregroundStyle(LookA.muted)
+                            .buttonStyle(.plain).textRole(.callout).foregroundStyle(LookA.muted)
                             .padding(.leading, Self.indent).padding(.top, -4)
                     }
                 }
                 Button("Got it") { Task { await store.gotIt(note) } }
                     .buttonStyle(.plain)
-                    .font(LookA.text(13, .medium)).foregroundStyle(LookA.ink)
+                    .textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
                     .padding(.horizontal, 13).padding(.vertical, 5)
                     .background(UpdatesLook.button, in: RoundedRectangle(cornerRadius: UpdatesLook.r6, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r6, style: .continuous).strokeBorder(UpdatesLook.buttonBorder))
@@ -125,7 +125,7 @@
                     ForEach(notes) { UpdateNoticeA(note: $0) }
                     if !store.inbox.isEmpty {
                         HStack(spacing: 10) {
-                            Text("Questions").font(LookA.text(12)).foregroundStyle(UpdatesLook.label)
+                            Text("Questions").textRole(.callout).foregroundStyle(UpdatesLook.label)
                             Rectangle().fill(UpdatesLook.divider).frame(height: 1)
                         }
                         .padding(.top, 6).padding(.bottom, 2)
@@ -143,7 +143,7 @@
             Button { openSettings() } label: {
                 HStack(spacing: 6) {
                     Text("Settings")
-                    Text("⌘,").font(LookA.text(11)).foregroundStyle(LookA.secondary)
+                    Text("⌘,").textRole(.secondary).foregroundStyle(LookA.secondary)
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(UpdatesLook.kbd, in: RoundedRectangle(cornerRadius: UpdatesLook.r4))
                         .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r4).strokeBorder(UpdatesLook.cardBorder))
@@ -167,9 +167,9 @@
                 section("Updates") {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Reload on its own when nothing is running").font(LookA.text(14, .medium)).foregroundStyle(LookA.ink)
+                            Text("Reload on its own when nothing is running").textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
                             Text("Hecate moves to a new version when no task is running and you're not typing. Off: it waits until you restart it.")
-                                .lookAText(12, line: 17).foregroundStyle(LookA.secondary)
+                                .textRole(.callout).foregroundStyle(LookA.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
@@ -185,18 +185,18 @@
                 section("Landing") {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(RiskyLandingText.title).font(LookA.text(14, .medium)).foregroundStyle(LookA.ink)
+                            Text(RiskyLandingText.title).textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
                             Text(store.riskyLandAuto.map { $0 ? RiskyLandingText.on : RiskyLandingText.off } ?? RiskyLandingText.loading)
-                                .lookAText(12, line: 17).foregroundStyle(LookA.secondary)
+                                .textRole(.callout).foregroundStyle(LookA.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                             if store.riskyLandAuto == true {
                                 Text(RiskyLandingText.help)
-                                    .lookAText(12, line: 17).foregroundStyle(LookA.muted)
+                                    .textRole(.callout).foregroundStyle(LookA.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             let waits = RiskyLandingText.alwaysWaits(store.riskyAlwaysWaits)
                             if !waits.isEmpty {
-                                Text(waits).lookAText(12, line: 17).foregroundStyle(LookA.muted)
+                                Text(waits).textRole(.callout).foregroundStyle(LookA.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -214,7 +214,7 @@
                 section("Recent updates") {
                     VStack(spacing: 0) {
                         if store.updates.isEmpty {
-                            Text("No updates yet.").font(LookA.text(12)).foregroundStyle(LookA.secondary)
+                            Text("No updates yet.").textRole(.callout).foregroundStyle(LookA.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
                         }
                         ForEach(Array(store.updates.prefix(5).enumerated()), id: \.element.id) { i, note in
@@ -240,9 +240,9 @@
         private func section(_ title: String, sub: String? = nil, @ViewBuilder _ content: () -> some View) -> some View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
-                    Text(title).font(LookA.text(12, .medium)).foregroundStyle(UpdatesLook.label).accessibilityAddTraits(.isHeader)
+                    Text(title).textRole(.callout, weight: .medium).foregroundStyle(UpdatesLook.label).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
-                    if let sub { Text(sub).font(LookA.text(12)).foregroundStyle(LookA.muted) }
+                    if let sub { Text(sub).textRole(.callout).foregroundStyle(LookA.muted) }
                 }
                 .padding(.horizontal, 2)
                 content()
@@ -257,18 +257,18 @@
         var body: some View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(note.title).font(LookA.text(13, .medium)).foregroundStyle(UpdatesLook.ink)
+                    Text(note.title).textRole(.body, weight: .medium).foregroundStyle(UpdatesLook.ink)
                     Spacer(minLength: 0)
-                    Text(UpdatesLook.ago(note.at)).font(LookA.text(11)).foregroundStyle(UpdatesLook.time)
+                    Text(UpdatesLook.ago(note.at)).textRole(.secondary).foregroundStyle(UpdatesLook.time)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(note.items.prefix(Self.shown).enumerated()), id: \.offset) { _, line in
-                        Text(line).font(LookA.text(12)).foregroundStyle(UpdatesLook.secondary)
+                        Text(line).textRole(.callout).foregroundStyle(UpdatesLook.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 let folded = note.items.count - Self.shown + note.more
-                if folded > 0 { Text("+\(folded) more").font(LookA.text(11)).foregroundStyle(LookA.muted) }
+                if folded > 0 { Text("+\(folded) more").textRole(.secondary).foregroundStyle(LookA.muted) }
             }
             .padding(.leading, note.isWarning ? 12 : 14).padding(.trailing, 14).padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
