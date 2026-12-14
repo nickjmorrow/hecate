@@ -2,89 +2,92 @@
     import SharedUI
     import SwiftUI
 
-    /// The parts of the dense, Linear-like tree sidebar (Juice direction B): the project row, an agent under it with its
-    /// tree connector, a free-standing chat, and the small SF Symbol picker.
-    /// Words the sidebar's tags use.
-    enum SidebarText {
-        /// The Board row's tag: "1 question", "4 questions".
-        static func questionBadge(_ count: Int) -> String { count == 1 ? "1 question" : "\(count) questions" }
+    // The rows of the sidebar list (design/juice/window-b.html): the project row, an agent under it with its tree connector,
+    // a free-standing chat, and the small SF Symbol picker.
+
+    /// The counts the sidebar's rows carry as the list's badges.
+    enum SidebarBadge {
+        /// The Board row's badge (window-b.html's "4"): the open questions; 0 (no badge) before the board has loaded.
+        static func board(_ board: Board?) -> Int { board?.questions?.count ?? 0 }
     }
 
     enum TreeLook {
-        static let rowRadius: CGFloat = 8
-        /// Picked rows: the theme's selection (the violet accent at 18%) with an accent edge, apart from working blue.
+        /// The icon picker's chosen symbol: the theme's selection (the violet accent at 18%).
         static let selectedFill = ThemeOverlay.selection
-        static let selectedEdge = ThemeColor.accent.soft(.edge)
         static let agentIndent: CGFloat = 22
-        static let connectorX: CGFloat = 13
+        /// The middle of the project row's status symbol, where the line down to its workers runs.
+        static let connectorX: CGFloat = 7
 
         /// The mark of an agent: blue while it works (pulsing once a runner has it), amber waiting on him, green done.
         static func color(_ s: AgentState) -> AnyShapeStyle { StatusTable.mark(s).color }
 
         /// A worker held behind another reads amber like one waiting on him; the rest by their state.
         static func color(_ agent: ChatAgent) -> AnyShapeStyle { WorkerLook.color(agent) }
-    }
 
-    /// The row's background: selected (picked on the multi-select) is the design's blue fill with its outline; open (the one
-    /// shown) is the design's quiet grey with no outline, so the two never look alike.
-    struct TreeRowBackground: ViewModifier {
-        let picked: Bool
-        let selected: Bool
-        let hovering: Bool
-        var radius: CGFloat = TreeLook.rowRadius
+        /// A row's title: on the list's accent fill (a selected row while the list has focus, which the list marks with
+        /// `backgroundProminence` `.increased`) the theme's ink for the accent, so it keeps its contrast; else the ink.
+        static func title(_ prominence: BackgroundProminence) -> ThemeColor { prominence == .increased ? ThemeColor.onAccent : LookA.ink }
 
-        func body(content: Content) -> some View {
-            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-            content
-                .background(selected ? AnyShapeStyle(TreeLook.selectedFill) : picked ? AnyShapeStyle(LookA.hoverRow) : hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: shape)
-                // The open row is the hover tint twice over: the design's quiet grey, one step above a hovered row.
-                .background(picked && !selected ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: shape)
-                .overlay { if selected { shape.strokeBorder(TreeLook.selectedEdge) } }
+        /// A row's supporting line: as the title on the accent fill; on a quieter selection `ThemeColor.text`, as SharedUI
+        /// asks of a selected row's supporting line; otherwise the quiet time colour.
+        static func supporting(selected: Bool, _ prominence: BackgroundProminence) -> ThemeColor {
+            prominence == .increased ? ThemeColor.onAccent : selected ? ThemeColor.text : LookA.time
         }
     }
 
-    /// A project in the sidebar: its icon, name, its orchestrator's plan as done/total (when it has one) and its status mark. A click opens it;
-    /// ⌘-click selects it and ⇧-click a range (no checkbox). The right-click menu sets its status and its icon.
+    /// A project in the sidebar list (window-b.html's two-line rows): its status symbol, its name, and under the name what it
+    /// is on ("Now: …", "Last: …") or else its status word; on the right its workers, its plan's done/total and a raised
+    /// hand when something of it waits on him. The list does the picking: a click opens it, ⌘-click and ⇧-click select
+    /// several, the arrow keys move. The right-click menu sets its status and its icon.
     struct ProjectRowA: View {
         @Environment(HubStore.self) private var store
         let project: ProjectRow
-        let picked: Bool
-        let selected: Bool
         /// Applied to: the selection when this row is in it, else this row.
         let targets: [String]
-        let open: () -> Void
-        let select: (_ range: Bool) -> Void
         /// Its other chats in one quiet line ("3 working · 1 waiting"), with a disclosure for them; nil when it has none.
         var workers: WorkerSummary?
         var expanded = false
         var toggle: () -> Void = {}
-        @State private var hovering = false
+        /// Selected in the list (its page shown, or among the projects picked together).
+        var selected = false
         @State private var choosingIcon = false
+        @Environment(\.backgroundProminence) private var prominence
 
         private var status: ProjectStatus { project.shownStatus }
 
-        /// What it is on, under its name ("Now: …", "Last: … · 2h", "No work yet"); none from an older hub, on a resting
-        /// project, or when its only worker, shown below (the row open), says the same.
+        /// What it is on ("Now: …", "Last: … · 2h", "No work yet"); none from an older hub, on a resting project, or when its
+        /// only worker, shown below (the row open), says the same.
         private var nowLine: String? { NowNextText.sidebar(project, workersShown: workers != nil && expanded) }
 
+        /// The row's second line: what it is on, else the status in words ("Waiting on you", "Idle", "Paused · 14d ago").
+        var secondLine: String {
+            if let nowLine { return nowLine }
+            if status.resting {
+                return status == .inactive ? "Inactive" + (project.status.map { " · \(Self.quiet($0.at))" } ?? "") : status.label
+            }
+            let word = project.sidebarMark.word
+            return word.prefix(1).uppercased() + word.dropFirst()
+        }
+
+        /// Something of it waits on him while its own mark says something else (a working project with a question open).
+        private var asksToo: Bool { project.needsYou && project.sidebarMark.symbol != StatusTable.mark(ProjectState.waiting).symbol }
+
         var body: some View {
-            VStack(alignment: .leading, spacing: 1) {
-                titleRow
-                if let nowLine {
-                    Text(nowLine).textRole(.secondary).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
-                        .padding(.leading, 22)
+            HStack(alignment: .top, spacing: 8) {
+                StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color,
+                           symbol: status.resting ? nil : project.sidebarMark.symbol, size: 9)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(project.name).textRole(.body).foregroundStyle(TreeLook.title(prominence)).lineLimit(1).truncationMode(.tail)
+                    Text(secondLine).textRole(.secondary).foregroundStyle(TreeLook.supporting(selected: selected, prominence))
+                        .lineLimit(1).truncationMode(.tail)
                 }
+                .layoutPriority(1)
+                Spacer(minLength: 6)
+                meta.padding(.top, 2)
             }
-            .padding(.horizontal, 7).padding(.vertical, 5)
-            .modifier(TreeRowBackground(picked: picked, selected: selected, hovering: hovering))
-            .opacity(status.resting ? (picked || hovering ? 0.9 : StatusLook.dimmed + 0.2) : 1)
-            .contentShape(.rect)
-            .onTapGesture {
-                let mods = NSEvent.modifierFlags
-                if mods.contains(.command) { select(false) } else if mods.contains(.shift) { select(true) } else { open() }
-            }
-            .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovering)
+            .padding(.vertical, 2)
+            .opacity(status.resting ? StatusLook.dimmed + 0.2 : 1)
             .contextMenu {
                 if targets.count > 1 { Text("\(targets.count) projects") }
                 StatusMenuItems(ids: targets, current: targets.count == 1 ? project.status?.status : nil)
@@ -97,28 +100,19 @@
             .popover(isPresented: $choosingIcon, arrowEdge: .trailing) { IconPickerA(project: project) { choosingIcon = false }.environment(store) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(project.name), \(status.resting ? status.label : project.sidebarMark.word)\(project.plan.map { ", \($0.spoken)" } ?? "")\(workers?.text.map { ", \($0)" } ?? "")\(nowLine.map { ". \($0)" } ?? "")")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAddTraits(picked || selected ? .isSelected : [])
-            .accessibilityAction { open() }
             .accessibilityAction(named: expanded ? "Hide workers" : "Show workers") { if workers != nil { toggle() } }
-            .accessibilityAction(named: selected ? "Deselect" : "Select") { select(false) }
             .accessibilityAction(named: "Set icon") { choosingIcon = true }
             .accessibilityAction(named: "Use default icon") { useDefaultIcon() }
         }
 
-        private var titleRow: some View {
+        private var meta: some View {
             HStack(spacing: 6) {
-                ProjectIconA(project: project)
-                Text(project.name).textRole(.body, weight: picked ? .medium : .regular).lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(picked || hovering || selected ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
-                    .layoutPriority(1)
-                Spacer(minLength: 6)
                 if let text = workers?.text {
                     // The name keeps its room first: the worker count gives way (the open tree names each worker).
-                    Text(text).textRole(.secondary).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
+                    Text(text).textRole(.secondary).foregroundStyle(TreeLook.supporting(selected: selected, prominence)).lineLimit(1).truncationMode(.tail)
                         .accessibilityHidden(true)
                     Button(action: toggle) {
-                        Image(systemName: "chevron.right").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
+                        Image(systemName: "chevron.right").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.secondary)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
                             .frame(width: 16, height: 16).contentShape(.rect)
                     }
@@ -130,12 +124,12 @@
                 // The quiet fresh-start mark where the row has room; the hover list says it too.
                 if workers?.text == nil || project.plan == nil { StrainMarkA(strain: project.strain) }
                 PlanCountA(plan: project.plan, title: project.name, strain: project.strain)
-                if status.resting {
-                    Text(status == .inactive ? (project.status.map { Self.quiet($0.at) } ?? "inactive") : status.label.lowercased())
-                        .textRole(.secondary).foregroundStyle(LookA.time)
+                if asksToo {
+                    let waiting = StatusTable.mark(ProjectState.waiting)
+                    Image(systemName: waiting.symbol).font(LookA.icon(11, .bold)).foregroundStyle(waiting.color)
+                        .help(project.openItems == 1 ? "1 item for you" : "\(project.openItems) items for you")
+                        .accessibilityHidden(true)
                 }
-                StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color,
-                           symbol: status.resting ? nil : project.sidebarMark.symbol, size: 6)
             }
         }
 
@@ -162,13 +156,14 @@
         }
     }
 
-    /// A project's other chat, indented under it with the tree connector (a 1 pt line at the project's icon, an elbow into the row).
+    /// A project's other chat, a list row indented under it with the tree connector (a 1 pt line at the project's status
+    /// symbol, an elbow into the row).
     struct AgentRowA: View {
         let agent: ChatAgent
-        let picked: Bool
         let last: Bool
-        let open: () -> Void
-        @State private var hovering = false
+        /// Its page shown.
+        var selected = false
+        @Environment(\.backgroundProminence) private var prominence
 
         @Environment(HubStore.self) private var store
         private var worker: WorkerState { agent.workerState }
@@ -183,8 +178,8 @@
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         // The title has the room it needs; the state word goes on the line below with the reason.
-                        Text(agent.title).textRole(.secondary, weight: picked ? .medium : .regular).lineLimit(1).truncationMode(.tail)
-                            .foregroundStyle(picked || hovering ? LookA.ink : LookA.secondary).layoutPriority(1)
+                        Text(agent.title).textRole(.secondary).lineLimit(1).truncationMode(.tail)
+                            .foregroundStyle(TreeLook.title(prominence)).layoutPriority(1)
                         Spacer(minLength: 6)
                         // Its plan's done/total, only when its worker set one.
                         PlanCountA(plan: agent.plan, title: agent.title)
@@ -197,25 +192,17 @@
                     }
                 }
             }
-            .padding(.leading, TreeLook.agentIndent).padding(.trailing, 7).padding(.vertical, 4)
-            .modifier(TreeRowBackground(picked: picked, selected: false, hovering: hovering))
+            .padding(.leading, TreeLook.agentIndent).padding(.vertical, 2)
             .overlay(alignment: .leading) { Connector(last: last).stroke(LookA.rule, lineWidth: 1).frame(width: TreeLook.agentIndent) }
-            .contentShape(.rect)
-            .onTapGesture(perform: open)
-            .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovering)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(agent.title), \(worker.word)\(agent.plan.map { ", \($0.spoken)" } ?? "")\(agent.workerNote(asking: asking).map { ". \($0)" } ?? "")")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAddTraits(picked ? .isSelected : [])
-            .accessibilityAction(.default, open)
         }
 
         /// The state word (not for working, the usual) then the reason, on the line under the title.
         private func stateLine(_ note: String?) -> some View {
             let tint = WorkerLook.wordColor(worker)
             let word = Text(worker != .working ? worker.word : "").foregroundStyle(tint)
-            let rest = Text((worker != .working && note != nil ? " · " : "") + (note ?? "")).foregroundStyle(LookA.time)
+            let rest = Text((worker != .working && note != nil ? " · " : "") + (note ?? "")).foregroundStyle(TreeLook.supporting(selected: selected, prominence))
             return Text("\(word)\(rest)").textRole(.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
         }
 
@@ -233,72 +220,22 @@
         }
     }
 
-    /// The CHATS section: one-off chats, a concept of their own (not projects). Its header carries the + that starts one; with
-    /// none yet it says so. Its rows have no Ship, Land or Undo, since a one-off chat has no project to ship from.
-    struct ChatsSectionA: View {
-        let chats: [FreeChat]
-        let filter: ProjectStatus?
-        let picked: String?
-        let creating: Bool
-        let onNew: () -> Void
-        let open: (String) -> Void
-
-        var body: some View {
-            let shown = chats.filter { SidebarOrder.keeps($0, filter: filter) }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text("CHATS").textRole(.label).foregroundStyle(LookA.muted).accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    Text("\(shown.count)").textRole(.figureSmall).foregroundStyle(LookA.muted)
-                    Button(action: onNew) {
-                        Image(systemName: "plus").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.muted)
-                            .frame(width: 18, height: 14).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(creating)
-                    .help("Start a new chat of its own, not tied to a project (⌘N)")
-                    .accessibilityLabel("New chat")
-                }
-                .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
-                if chats.isEmpty {
-                    Text("No chats yet. + starts one.").textRole(.secondary).foregroundStyle(LookA.muted)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                }
-                ForEach(shown, id: \.chatId) { c in
-                    FreeChatRowA(chat: c, picked: picked == c.chatId) { open(c.chatId) }
-                }
-            }
-        }
-    }
-
-    /// A one-off chat under CHATS: its title and its mark. No project, so no Ship, Land or Undo.
+    /// A one-off chat under CHATS, a list row: its symbol, its title and its mark. No project, so no Ship, Land or Undo.
     struct FreeChatRowA: View {
         let chat: FreeChat
-        let picked: Bool
-        let open: () -> Void
-        @State private var hovering = false
+        @Environment(\.backgroundProminence) private var prominence
 
         var body: some View {
             HStack(spacing: 6) {
-                Image(systemName: "bubble.left").font(LookA.icon(10)).foregroundStyle(LookA.muted).frame(width: 16)
-                    .accessibilityHidden(true)
-                Text(chat.title).textRole(.body, weight: picked ? .medium : .regular).lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
+                Label { Text(chat.title).textRole(.body).foregroundStyle(TreeLook.title(prominence)).lineLimit(1).truncationMode(.tail) } icon: {
+                    Image(systemName: AppSymbol.chat).foregroundStyle(LookA.secondary)
+                }
                 Spacer(minLength: 6)
                 DotA(color: TreeLook.color(chat.state), live: chat.state == .working && !chat.queued)
                     .frame(width: 6, height: 6)
             }
-            .padding(.horizontal, 7).padding(.vertical, 5)
-            .modifier(TreeRowBackground(picked: picked, selected: false, hovering: hovering))
-            .contentShape(.rect)
-            .onTapGesture(perform: open)
-            .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovering)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(chat.title), \(chat.state.word)")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAddTraits(picked ? .isSelected : [])
-            .accessibilityAction(.default, open)
         }
     }
 

@@ -2,54 +2,47 @@
     import SharedUI
     import SwiftUI
 
-    /// "Your rules and skills" in Settings, as setup-schedules-phone.html draws it: one card with the switch and the dry run's
-    /// counts under it. Under the card (his ask: keep them) are the plain statement that the filter is a heuristic and the
-    /// lists of what is copied and what is left out, so he sees them before turning it on.
-    struct OwnerSetupCardA: View {
+    /// What "Agents load your rules and skills" copies, as rows under its switch in Settings (his ask: keep them in
+    /// sight): the plain statement that the filter is a heuristic, then the lists of what is copied and what is left out,
+    /// so he sees them before turning it on. Each list shows its first few, then how many more.
+    struct OwnerSetupFilesA: View {
         @Environment(HubStore.self) private var store
-        private static let shown = 8
+        private static let shown = 5
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(ToolsText.rulesTitle).textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
-                        Text(ToolsText.rulesHelp(store.ownerSetupPreview)).textRole(.callout).foregroundStyle(LookA.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    SwitchA(on: store.ownerSetupOn, label: ToolsText.rulesTitle) {
-                        Task { await store.setOwnerSetup(!store.ownerSetupOn) }
-                    }
-                }
-                .padding(.horizontal, 15).padding(.vertical, 14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(UpdatesLook.card, in: RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous).strokeBorder(UpdatesLook.subtleBorder))
-                Text(OwnerSetupText.what)
-                    .textRole(.callout).foregroundStyle(LookA.secondary).lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(OwnerSetupText.filter)
-                    .textRole(.callout).foregroundStyle(LookA.secondary).lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let preview = store.ownerSetupPreview {
-                    list(OwnerSetupText.copiedHeading(preview, on: store.ownerSetupOn), preview.files.map { ($0, nil) })
-                    if !preview.skipped.isEmpty {
-                        list(OwnerSetupText.leftOutHeading(preview), preview.skipped.map { ($0.path, $0.reason) })
-                    }
+            Text(OwnerSetupText.what).textRole(.callout).foregroundStyle(ThemeColor.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .listRowBackground(ThemeColor.card.view)
+            Notice("The filter is a heuristic", message: OwnerSetupText.filter, tone: .warning)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            if let preview = store.ownerSetupPreview {
+                list(OwnerSetupText.copiedHeading(preview, on: store.ownerSetupOn), preview.files.map { ($0, nil) })
+                if !preview.skipped.isEmpty {
+                    list(OwnerSetupText.leftOutHeading(preview), preview.skipped.map { ($0.path, $0.reason) })
                 }
             }
         }
 
-        private func list(_ heading: String, _ rows: [(String, String?)]) -> some View {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(heading).textRole(.callout, weight: .medium).foregroundStyle(UpdatesLook.label)
-                ForEach(Array(rows.prefix(Self.shown).enumerated()), id: \.offset) { _, row in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(row.0).textRole(.callout).foregroundStyle(UpdatesLook.line).lineLimit(1).truncationMode(.middle)
-                        if let why = row.1 { Text(why).textRole(.secondary).foregroundStyle(LookA.muted).lineLimit(1) }
+        @ViewBuilder private func list(_ heading: String, _ rows: [(String, String?)]) -> some View {
+            Text(heading).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
+                .accessibilityAddTraits(.isHeader)
+                .listRowBackground(ThemeColor.card.view)
+            ForEach(Array(rows.prefix(Self.shown).enumerated()), id: \.offset) { _, row in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(row.0).textRole(.callout).foregroundStyle(ThemeColor.text).lineLimit(1).truncationMode(.middle)
+                    if let why = row.1 {
+                        Spacer(minLength: 0)
+                        Text(why).textRole(.secondary).foregroundStyle(ThemeColor.dim).lineLimit(1)
                     }
                 }
-                if rows.count > Self.shown { Text("+\(rows.count - Self.shown) more").textRole(.secondary).foregroundStyle(LookA.muted) }
+                .padding(.leading, 12)
+                .listRowBackground(ThemeColor.card.view)
+            }
+            if rows.count > Self.shown {
+                Text("+\(rows.count - Self.shown) more").textRole(.secondary).foregroundStyle(ThemeColor.dim)
+                    .padding(.leading, 12)
+                    .listRowBackground(ThemeColor.card.view)
             }
         }
     }

@@ -2,9 +2,26 @@
     import SharedUI
     import SwiftUI
 
-    /// The Mac app in look A (design/juice/orch-a.html): A's sidebar (the orchestrator, every project with its state,
-    /// Inbox, Work, Board and How it works, and the month's costs at the foot) and the picked screen beside it. The
-    /// window has no title bar; each screen draws A's header line.
+    /// New Chat (the Chats header's +, the Board's toolbar button and ⌘N): asks the hub once for a free-standing chat,
+    /// opens it and puts the keyboard in its box. While the hub is asked, a second press does nothing.
+    @MainActor @Observable final class NewChatStarter {
+        private(set) var making = false
+
+        func start(_ store: HubStore, open: @escaping (String) -> Void) {
+            guard !making else { return }
+            making = true
+            Task {
+                defer { making = false }
+                guard let id = await store.newChat() else { return }
+                open(id)
+                BoxFocus.shared.ask()
+            }
+        }
+    }
+
+    /// The Mac app (design/juice/window-b.html, direction B): a `NavigationSplitView` with the system's sidebar list (glass on
+    /// macOS 26; ⌃⌘S or the toolbar's button folds it; it resizes) and the picked page beside it. Each page puts its title,
+    /// subtitle and actions in the window's toolbar; look A's colours stay inside the panes.
     struct MacShell: View {
         @Environment(HubStore.self) private var store
         @Binding var tab: AppTab
@@ -15,37 +32,29 @@
         @State private var sheet: MacSheet?
         /// Projects selected in the sidebar, to change their status together.
         @State private var selection: Set<String> = []
+        /// The sidebar folded (⌃⌘S, or the toolbar's button), kept with the window across launches.
+        @SceneStorage("hecate.sidebarFolded") private var sidebarFolded = false
+        private var columns: Binding<NavigationSplitViewVisibility> {
+            Binding(get: { sidebarFolded ? .detailOnly : .all }, set: { sidebarFolded = $0 == .detailOnly })
+        }
         @Environment(\.undoManager) private var undoManager
         /// Set at once by New Chat, so a second press (or ⌘N held down) before the hub answers makes no second chat.
-        @State private var makingChat = false
+        @State private var starter = NewChatStarter()
 
         var body: some View {
-            HStack(spacing: 0) {
+            NavigationSplitView(columnVisibility: columns) {
                 SidebarA(pick: $pick, selection: $selection, onNew: newChat)
-                Group {
-                    switch pick {
-                    case .tab(.orchestrator): OrchestratorA(pick: $pick, draft: $draft)
-                    case let .project(id): ConversationPane(projectID: id, back: { pick = .tab(.orchestrator) }).id(id)
-                    case let .chat(id): ChatPane(chatID: id).id(id)
-                    case .tab(.graph): MacGraph()
-                    case .tab(.board): MacBoard(pick: $pick)
-                    case .tab(.inbox): MacInbox()
-                    case .tab(.ideas): IdeasScreen()
-                    case .tab(.schedules): SchedulesScreen()
-                    case .tab(.costs): MacCosts()
-                    case .tab(.how): MacHowItWorks()
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // While the hub can't be reached: one notice at the top, and Send off in every message box below it.
-                .offlineNotice()
-                .background(LookA.window)
-                // Above the message box where there is one (as Juice drew it), else at the foot.
-                .statusToastOverBox()
+                    .navigationSplitViewColumnWidth(min: LookA.sidebarMinWidth, ideal: LookA.sidebarWidth, max: LookA.sidebarMaxWidth)
+            } detail: {
+                page
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // While the hub can't be reached: one notice at the top, and Send off in every message box below it.
+                    .offlineNotice()
+                    .background(LookA.window)
+                    // Above the message box where there is one (as Juice drew it), else at the foot.
+                    .statusToastOverBox()
             }
             .offlineState()
-            .ignoresSafeArea()
-            .background(LookA.window)
             // A link to a screen (a notification, the inbox badge) moves the pick; a pick of a screen moves the tab.
             .onChange(of: tab, initial: true) {
                 // A project's page counts as Board: a link to Board leaves him on it, a link elsewhere moves him.
@@ -92,19 +101,28 @@
     }
 
     extension MacShell {
+        /// The picked page.
+        @ViewBuilder private var page: some View {
+            switch pick {
+            case .tab(.orchestrator): OrchestratorA(pick: $pick, draft: $draft)
+            case let .project(id): ConversationPane(projectID: id, back: { pick = .tab(.orchestrator) }).id(id)
+            case let .chat(id): ChatPane(chatID: id).id(id)
+            case .tab(.graph): MacGraph()
+            case .tab(.board): MacBoard(pick: $pick, newChat: newChat)
+            case .tab(.inbox): MacInbox()
+            case .tab(.ideas): IdeasScreen()
+            case .tab(.schedules): SchedulesScreen()
+            case .tab(.costs): MacCosts()
+            case .tab(.how): MacHowItWorks()
+            }
+        }
+
         private var hasBox: Bool { switch pick { case .tab(.orchestrator), .project, .chat: true; default: false } }
 
         /// New Chat (the sidebar's button and ⌘N): a free-standing chat of his own, opened with the keyboard in its box.
         /// The hub is asked once; while it is, a second press does nothing.
         func newChat() {
-            guard !makingChat else { return }
-            makingChat = true
-            Task {
-                defer { makingChat = false }
-                guard let id = await store.newChat() else { return }
-                pick = .chat(id)
-                BoxFocus.shared.ask()
-            }
+            starter.start(store) { pick = .chat($0) }
         }
 
         /// What a status shortcut acts on: the selected projects, else the one shown.
@@ -194,21 +212,29 @@
     private struct MacBoard: View {
         @Environment(HubStore.self) private var store
         @Binding var pick: MacPick
+        let newChat: () -> Void
 
         var body: some View {
-            VStack(spacing: 0) {
-                PageHeaderA(title: "Board", subtitle: "Goals and live status across your projects") { Text("Pick a project to open its chat") }
+            Group {
                 if let board = store.board {
                     ScrollView {
                         BoardSections(board: board, selection: Binding(get: { nil }, set: { if let id = $0 { pick = .project(id) } }), compact: false)
                     }
                     .overlay {
                         if BoardList.count(board.projects) == 0 {
-                            EmptyStateA("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
+                            EmptyStateA("No projects yet", systemImage: AppSymbol.board, message: "Projects appear here once the hub knows about them.") {}
                         }
                     }
                 } else {
                     LoadingOrError(loading: "Loading board…")
+                }
+            }
+            // window-b.html: "4 open questions · 2 working · $0.28 today" (the month's spend: the hub sends no day's).
+            .pageToolbar("Board", subtitle: store.board.map(BoardSubtitle.text)) {
+                ToolbarItem {
+                    Button(action: newChat) { Label("New Chat", systemImage: AppSymbol.new) }
+                        .disabled(store.sending.contains("new-chat"))
+                        .help("Start a new chat of its own, not tied to a project (⌘N)")
                 }
             }
         }
@@ -245,28 +271,26 @@
         }
 
         var body: some View {
-            VStack(spacing: 0) {
-                HeaderA(title: "Inbox", subtitle: subtitle) {
-                    HStack(spacing: 12) {
-                        if store.inbox.contains(where: { $0.kind == .question }) { UseAllSuggestions() }
-                        SettingsButtonA()
-                    }
+            ScrollViewReader { proxy in
+                Group {
+                    if scrolls { ScrollView { feed } } else { feed.frame(maxHeight: .infinity, alignment: .top) }
                 }
-                ScrollViewReader { proxy in
-                    Group {
-                        if scrolls { ScrollView { feed } } else { feed.frame(maxHeight: .infinity, alignment: .top) }
-                    }
-                        .onChange(of: marked) { if let marked { withAnimation { proxy.scrollTo(marked, anchor: .center) } } }
-                        // The mark stays on its item: one that arrives at the top doesn't take it over.
-                        .onChange(of: marked, initial: true) { if InboxCursor.shared.current != marked { InboxCursor.shared.current = marked } }
-                }
-                    .overlay {
-                        if store.inbox.isEmpty, store.notices.isEmpty, store.answered.isEmpty, store.unseenUpdates.isEmpty, store.board?.problems?.isEmpty ?? true,
-                           store.board != nil {
-                            EmptyStateA("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
-                        }
-                    }
+                    .onChange(of: marked) { if let marked { withAnimation { proxy.scrollTo(marked, anchor: .center) } } }
+                    // The mark stays on its item: one that arrives at the top doesn't take it over.
+                    .onChange(of: marked, initial: true) { if InboxCursor.shared.current != marked { InboxCursor.shared.current = marked } }
             }
+                .overlay {
+                    if store.inbox.isEmpty, store.notices.isEmpty, store.answered.isEmpty, store.unseenUpdates.isEmpty, store.board?.problems?.isEmpty ?? true,
+                       store.board != nil {
+                        EmptyStateA("Nothing waiting", systemImage: AppSymbol.inbox, message: "Questions and approvals from your agents show up here.") {}
+                    }
+                }
+                // Settings stays under ⌘, (the app menu), not in this toolbar.
+                .pageToolbar("Inbox", subtitle: subtitle) {
+                    if store.inbox.contains(where: { $0.kind == .question }) {
+                        ToolbarItem { UseAllSuggestions() }
+                    }
+                }
         }
     }
 
@@ -287,43 +311,64 @@
         }
 
         var body: some View {
-            VStack(spacing: 0) {
-                PageHeaderA(title: "Work", subtitle: "What you asked for, and the tasks the orchestrator started") { if let summary { Text(summary) } }
-                ScrollView { GraphContent(compact: false) }
-            }
+            ScrollView { GraphContent(compact: false) }
+                .pageToolbar("Work", subtitle: summary)
         }
     }
 
     /// The loop, the models and the harness rules (design/juice/work-board-costs.html, 04).
     private struct MacHowItWorks: View {
         var body: some View {
-            VStack(spacing: 0) {
-                PageHeaderA(title: "How it works", subtitle: "The loop every task goes round, your current settings, models, and harness rules") { EmptyView() }
-                ScrollView { HowItWorksContent(compact: false) }
-            }
+            ScrollView { HowItWorksContent(compact: false) }
+                .pageToolbar("How it works", subtitle: "The loop, models and harness rules")
         }
     }
 
-    /// Costs (design/juice/work-board-costs.html, 03): this month and who pays, then by project, goal and model.
+    /// Costs (design/juice/work-board-costs.html, 03): this month and who pays, then by project, goal and model. The toolbar
+    /// carries what the sidebar's usage footer said (the plan's windows, the API key's spend against its cap, with its bar)
+    /// and the all-time total.
     private struct MacCosts: View {
         @Environment(HubStore.self) private var store
 
         var body: some View {
-            VStack(spacing: 0) {
-                PageHeaderA(title: "Costs", subtitle: "Monthly spend, cap, and breakdown") {
-                    if let spend = store.board?.spend {
-                        HStack(spacing: 4) {
-                            Text("All time")
-                            Text(Money.usd(spend.totalUsd)).textRole(.figureCallout, weight: .medium).foregroundStyle(LookA.ink)
-                        }
-                    }
-                }
+            Group {
                 if let board = store.board {
                     ScrollView { CostsContent(board: board, compact: false) }
                 } else {
                     LoadingOrError(loading: "Loading costs…")
                 }
             }
+            .pageToolbar("Costs", subtitle: store.board.map { "All time \(Money.usd($0.spend.totalUsd))" }) {
+                if let spend = store.board?.spend, !UsageFooter.lines(spend).isEmpty {
+                    ToolbarItem { UsageMeterA(spend: spend) }
+                }
+            }
+        }
+    }
+
+    /// The month's usage as the sidebar's footer said it, now in the Costs toolbar: the plan's windows (else what was
+    /// measured this month), the API key's spend against its cap if it paid, and a thin bar (the cap while the API key
+    /// has paid, else the plan's 5-hour window).
+    struct UsageMeterA: View {
+        let spend: Board.Spend
+
+        var body: some View {
+            VStack(alignment: .trailing, spacing: 3) {
+                ForEach(UsageFooter.lines(spend), id: \.self) { line in
+                    Text(line).textRole(.figureSmall).foregroundStyle(LookA.secondary).lineLimit(1)
+                }
+                if let fill = UsageFooter.fill(spend) {
+                    ProgressLine(fill, tone: fill >= 1 ? .danger : fill >= 0.8 ? .warning : .done).frame(width: 140)
+                }
+                // While the plan is used up, it says the API key is paying.
+                if spend.billing?.plan == "limited" {
+                    Text("Plan limit: the API key pays\(spend.billing?.until.map { " until \($0.formatted(date: .omitted, time: .shortened))" } ?? "")")
+                        .textRole(.caption).foregroundStyle(LookA.waiting).lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 8)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Usage: \(UsageFooter.lines(spend).joined(separator: ", "))")
         }
     }
 #endif

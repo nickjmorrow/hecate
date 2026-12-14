@@ -154,8 +154,10 @@
             return text
         }
 
-        /// Keys that aren't in a menu: the message box's, holding to talk, and the project finder's.
+        /// Keys that aren't in Hecate's menus: the system's Toggle Sidebar, the message box's, holding to talk, and the
+        /// project finder's.
         public static let otherKeys: [(keys: String, what: String)] = [
+            ("⌃⌘S", "Show or hide the sidebar (View › Toggle Sidebar)"),
             ("Hold right ⌥", "Talk into the message box while the key is held"),
             ("↩", "Send the message"),
             ("⇧↩", "A new line in the message"),
@@ -171,7 +173,7 @@
             ("/", [.command, .shift]), ("e", [.command, .control]), (" ", [.command, .control]),
             ("f", .command), ("t", .command), ("k", .command), ("y", .command), ("q", [.command, .control]),
             ("3", [.command, .shift]), ("4", [.command, .shift]), ("5", [.command, .shift]), ("d", [.command, .option]),
-            ("d", [.command, .control]),
+            ("d", [.command, .control]), ("s", [.command, .control]),
         ]
     }
 

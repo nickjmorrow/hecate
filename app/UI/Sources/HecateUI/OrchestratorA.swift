@@ -23,16 +23,14 @@
             return all.filter { !$0.ended }.count
         }
 
+        /// The toolbar's subtitle: its open tasks, or that it is answering.
+        private var subtitle: String? {
+            if open > 0 { return open == 1 ? "1 active task" : "\(open) active tasks" }
+            return thinking ? "Answering…" : nil
+        }
+
         var body: some View {
             VStack(spacing: 0) {
-                HeaderA(title: "Orchestrator", subtitle: open == 0 ? nil : open == 1 ? "1 active task" : "\(open) active tasks",
-                        dot: thinking || open > 0 ? AnyShapeStyle(LookA.working) : AnyShapeStyle(LookA.stopped), live: thinking || open > 0) {
-                    HStack(spacing: 14) {
-                        SpeakerToggle()
-                        Text(ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed))
-                            .help(store.models?.orchestratorPicked.flatMap { p in p.why.map { "\($0), decided by \(p.engine ?? "the rules")" } } ?? "The model of its last turn")
-                    }
-                }
                 suggestions
                 transcript.clipped()
                 ComposerA(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
@@ -48,6 +46,15 @@
                           stopLabel: "Stop the orchestrator")
             }
             .background(LookA.window)
+            .pageToolbar("Orchestrator", subtitle: subtitle) {
+                ToolbarItem { SpeakerToggle() }
+                // The model of its last turn, as the old header showed it; the picker is in the message box.
+                ToolbarItem {
+                    Text(ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed))
+                        .textRole(.callout).foregroundStyle(LookA.secondary)
+                        .help(store.models?.orchestratorPicked.flatMap { p in p.why.map { "\($0), decided by \(p.engine ?? "the rules")" } } ?? "The model of its last turn")
+                }
+            }
             .task {
                 store.graphWatchers += 1
                 await store.loadGraph()

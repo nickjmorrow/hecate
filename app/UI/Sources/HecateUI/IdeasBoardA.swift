@@ -113,7 +113,8 @@ struct IdeasScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            // The Mac's header is the window's toolbar (window-b.html); the phone keeps its own.
+            if compact { header }
             if scrolls {
                 ScrollView { content }.scrollBounceBehavior(.basedOnSize)
             } else {
@@ -123,28 +124,29 @@ struct IdeasScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(SchedLook.window)
+        .pageToolbar("Ideas", subtitle: macSubtitle, on: !compact) {
+            ToolbarItem { RunNowMenus() }
+        }
         .watchesIdeas()
         .task { await store.loadIdeas() }
     }
 
     // MARK: Header
 
+    /// The Mac toolbar's subtitle: how many ideas wait on him and how many he approved.
+    private var macSubtitle: String? {
+        guard store.ideasLoaded else { return nil }
+        let waiting = all.filter { $0.state == "new" }.count, approved = all.filter { $0.state == "approved" }.count
+        return "\(waiting) suggested · \(approved) approved"
+    }
+
     private var header: some View {
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 16) {
-                if compact {
-                    Text("Ideas").textRole(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Ideas").textRole(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
-                        Text(IdeasText.subtitle).textRole(.callout).foregroundStyle(SchedLook.header)
-                    }
-                    Spacer(minLength: 0)
-                    RunNowRow(compact: false)
-                }
+                Text("Ideas").textRole(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, compact ? 16 : 26).padding(.top, compact ? 8 : 16).padding(.bottom, compact ? 12 : 16)
+            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
             Rectangle().fill(SchedLook.rule).frame(height: 1)
         }
     }
@@ -197,7 +199,12 @@ struct IdeasScreen: View {
                 Button("All projects") { project = nil }
                 ForEach(projects, id: \.id) { p in Button(p.name) { project = p.id } }
             } label: {
-                Text("\(projects.first { $0.id == project }?.name ?? "All projects") ▾").textRole(.callout, weight: .medium).foregroundStyle(SchedLook.secondary)
+                // The Mac's menus carry SF Symbol chevrons (polish D, finding 27); the phone keeps its drawn ▾ until batch E.
+                HStack(spacing: 4) {
+                    Text(projects.first { $0.id == project }?.name ?? "All projects")
+                    if compact { Text("▾") } else { Image(systemName: "chevron.down").font(LookA.icon(9, .semibold)) }
+                }
+                .textRole(.callout, weight: .medium).foregroundStyle(SchedLook.secondary)
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     .overlay(Capsule(style: .circular).strokeBorder(SchedLook.fieldBorder))
                     .frame(minHeight: compact ? 44 : 0)
@@ -291,8 +298,18 @@ struct IdeasScreen: View {
         if !dismissed.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Button { dismissedOpen.toggle() } label: {
-                    Text("Dismissed ideas \(dismissedOpen ? "⌄" : "›")").textRole(.callout).foregroundStyle(SchedLook.muted)
-                        .contentShape(.rect)
+                    Group {
+                        if compact {
+                            Text("Dismissed ideas \(dismissedOpen ? "⌄" : "›")")
+                        } else {
+                            HStack(spacing: 4) {
+                                Text("Dismissed ideas")
+                                Image(systemName: "chevron.right").font(LookA.icon(9, .semibold)).rotationEffect(.degrees(dismissedOpen ? 90 : 0))
+                            }
+                        }
+                    }
+                    .textRole(.callout).foregroundStyle(SchedLook.muted)
+                    .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismissed ideas, \(dismissed.count)")
@@ -319,6 +336,28 @@ private struct IdeasEmpty: View {
         .frame(maxWidth: compact ? .infinity : 520, alignment: .leading)
         .background(SchedLook.card, in: .rect(cornerRadius: SchedLook.cardRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: SchedLook.cardRadius, style: .continuous).strokeBorder(SchedLook.cardBorder))
+    }
+}
+
+/// The Mac toolbar's Run Now menu: a role, then a project, queues one look (the phone's two buttons in one menu).
+struct RunNowMenus: View {
+    @Environment(HubStore.self) private var store
+
+    var body: some View {
+        let projects = IdeasText.runnable(store.board?.projects ?? [])
+        Menu {
+            ForEach(RoleKind.allCases, id: \.self) { role in
+                Menu(role == .pm ? "Product Manager" : "Engineer") {
+                    ForEach(projects) { p in
+                        Button("Look at \(p.name)") { Task { await store.runRole(project: p, role: role) } }
+                    }
+                }
+            }
+        } label: {
+            Label("Run Now", systemImage: "play").labelStyle(.titleAndIcon)
+        }
+        .disabled(projects.isEmpty)
+        .help(IdeasText.runHelp)
     }
 }
 

@@ -188,6 +188,35 @@ struct ProjectCardA: View {
     }
 
     var body: some View {
+        if compact {
+            card
+                // The phone: the whole card opens the chat. A tap gesture, not a Button: Retry is a Button of its own
+                // inside, and takes its own tap first.
+                .contentShape(.rect)
+                .onTapGesture { open?() }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(spoken)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAddTraits(picked ? .isSelected : [])
+                .accessibilityAction { open?() }
+                .accessibilityAction(named: "Retry") { if let task = retry, !store.sending.contains("retry-\(task)") { Task { await store.retry(task: task) } } }
+        } else {
+            // The Mac (window-b.html): the card is a real button (Tab reaches it, Space opens it, it presses and lifts
+            // under the pointer), and Retry is a button of its own over the card's foot, not inside it.
+            Button { open?() } label: {
+                card.accessibilityElement(children: .ignore).accessibilityLabel(spoken)
+            }
+            .buttonStyle(.pressable)
+            .accessibilityAddTraits(picked ? .isSelected : [])
+            .overlay(alignment: .bottomLeading) {
+                if let task = retry { retryButton(task).padding(.horizontal, 16).padding(.vertical, 14) }
+            }
+            .hoverLift(hovering)
+            .onHover { hovering = $0 }
+        }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             top
             if let line { bodyLine(line, extra: compact ? (project.needsYou ? attention : nil) : nil) }
@@ -195,25 +224,20 @@ struct ProjectCardA: View {
             if compact {
                 if let task = retry { retryButton(task).padding(.top, 4) }
             } else {
-                Rectangle().fill(PageA.rowRule).frame(height: 1).padding(.top, 1)
-                foot
+                // The foot (Retry and the cost) stays at the card's bottom when a taller card in the row stretches it,
+                // where the overlaid Retry is drawn.
+                VStack(alignment: .leading, spacing: 10) {
+                    Rectangle().fill(PageA.rowRule).frame(height: 1).padding(.top, 1)
+                    foot
+                }
+                .frame(maxHeight: .infinity, alignment: .bottom)
             }
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
         .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity, alignment: .topLeading)
         .pageCard(border: picked ? AnyShapeStyle(LookA.denyBorder) : hovering ? AnyShapeStyle(ThemeExtra.lineStrong) : AnyShapeStyle(LookA.cardBorder))
         .pageEdge(edge)
-        .onHover { hovering = $0 }
-        // The whole card opens the chat. A tap gesture, not a Button: Retry is a Button of its own inside, and takes
-        // its own tap first.
         .contentShape(.rect)
-        .onTapGesture { open?() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAddTraits(picked ? .isSelected : [])
-        .accessibilityAction { open?() }
-        .accessibilityAction(named: "Retry") { if let task = retry, !store.sending.contains("retry-\(task)") { Task { await store.retry(task: task) } } }
     }
 
     private var top: some View {
@@ -254,7 +278,9 @@ struct ProjectCardA: View {
     private var foot: some View {
         HStack(spacing: 10) {
             if let task = retry {
-                retryButton(task)
+                // Room for Retry, which sits over the card as its own button (a button inside the card's button would
+                // open the chat as well).
+                retryButton(task).hidden().accessibilityHidden(true)
             } else if project.needsYou {
                 attention.textRole(.callout)
             } else if let liveWord {
@@ -267,7 +293,9 @@ struct ProjectCardA: View {
     }
 
     private func retryButton(_ task: String) -> some View {
-        Button("Retry") { Task { await store.retry(task: task) } }
+        Button { Task { await store.retry(task: task) } } label: {
+            if compact { Text("Retry") } else { Label("Retry", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon) }
+        }
             .buttonStyle(SmallButtonA(kind: .secondary))
             .disabled(store.sending.contains("retry-\(task)"))
             .tapTarget(enabled: !store.sending.contains("retry-\(task)")) { Task { await store.retry(task: task) } }
@@ -304,7 +332,28 @@ struct QuestionCardA: View {
         "Question from \(question.project ?? "a chat"): \(question.title). Answers: \(answers). Open \(DisplayFormat.ago(question.createdAt))."
     }
 
+    @State private var hovering = false
+
     var body: some View {
+        if compact || open == nil {
+            card
+                .onTapGesture { open?() }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(spoken)
+                .accessibilityAddTraits(open == nil ? [] : .isButton)
+                .accessibilityAction { open?() }
+        } else {
+            // The Mac: a real button that opens the project's chat, pressing and lifting under the pointer.
+            Button { open?() } label: {
+                card.accessibilityElement(children: .ignore).accessibilityLabel(spoken)
+            }
+            .buttonStyle(.pressable)
+            .hoverLift(hovering)
+            .onHover { hovering = $0 }
+        }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: compact ? 4 : 6) {
             Text(question.title).textRole(.body, weight: .semibold).foregroundStyle(LookA.ink).lineLimit(3)
             Text(meta).textRole(.callout).foregroundStyle(LookA.muted).lineLimit(1)
@@ -312,14 +361,25 @@ struct QuestionCardA: View {
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .pageCard(border: LookA.cardBorder)
+        .pageCard(border: hovering ? AnyShapeStyle(ThemeExtra.lineStrong) : AnyShapeStyle(LookA.cardBorder))
         .pageEdge(AnyShapeStyle(LookA.waiting))
         .contentShape(.rect)
-        .onTapGesture { open?() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
-        .accessibilityAddTraits(open == nil ? [] : .isButton)
-        .accessibilityAction { open?() }
+    }
+}
+
+extension View {
+    /// A card under the pointer rises a point (the Mac's Board cards, window-b.html); none under Reduce Motion.
+    func hoverLift(_ hovering: Bool) -> some View { modifier(HoverLift(hovering: hovering)) }
+}
+
+private struct HoverLift: ViewModifier {
+    let hovering: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: hovering && !reduceMotion ? -1 : 0)
+            .animation(Motion.resolved(Motion.press, reduceMotion: reduceMotion), value: hovering)
     }
 }
 

@@ -580,7 +580,8 @@ struct SchedulesScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            // The Mac's header is the window's toolbar (window-b.html); the phone keeps its own.
+            if compact { header }
             if scrolls {
                 ScrollView { list }.scrollBounceBehavior(.basedOnSize)
             } else {
@@ -590,6 +591,12 @@ struct SchedulesScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(SchedLook.window)
+        .pageToolbar("Schedules", subtitle: macSubtitle, on: !compact) {
+            ToolbarItem {
+                Button { editor = ScheduleEditor() } label: { Label("New Schedule", systemImage: AppSymbol.new).labelStyle(.titleAndIcon) }
+                    .help("A task an agent runs on its own, on the days and times you pick")
+            }
+        }
         .sheet(item: $editor) { ScheduleEditorSheet(editor: $0).environment(store) }
         .confirmationDialog("Delete this schedule?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { s in
             Button("Delete", role: .destructive) { Task { await store.deleteSchedule(s.id) } }
@@ -598,23 +605,21 @@ struct SchedulesScreen: View {
         }
     }
 
+    /// The Mac toolbar's subtitle: "4 schedules · 3 on".
+    private var macSubtitle: String {
+        let n = store.schedules.count, on = store.schedules.filter(\.enabled).count
+        return n == 0 ? "None yet" : "\(n) \(n == 1 ? "schedule" : "schedules") · \(on) on"
+    }
+
+    /// The phone's header (the Mac's is the window's toolbar).
     private var header: some View {
         VStack(spacing: 0) {
             HStack(spacing: 16) {
-                if compact {
-                    Text("Schedules").schedText(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                    Button("+ New") { editor = ScheduleEditor() }.buttonStyle(SchedButtonStyle(kind: .secondary)).tapTarget { editor = ScheduleEditor() }
-                } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Schedules").schedText(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
-                        Text("Recurring and one-off tasks run by your agents").schedText(.callout).foregroundStyle(SchedLook.header)
-                    }
-                    Spacer(minLength: 0)
-                    Button("+ New schedule") { editor = ScheduleEditor() }.buttonStyle(SchedButtonStyle(kind: .primary))
-                }
+                Text("Schedules").schedText(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button("+ New") { editor = ScheduleEditor() }.buttonStyle(SchedButtonStyle(kind: .secondary)).tapTarget { editor = ScheduleEditor() }
             }
-            .padding(.horizontal, compact ? 16 : 26).padding(.top, compact ? 8 : 16).padding(.bottom, compact ? 12 : 16)
+            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
             .tapTargets()
             Rectangle().fill(SchedLook.rule).frame(height: 1)
         }

@@ -200,7 +200,7 @@
             return HStack(spacing: 14) {
                 HStack(spacing: 10) {
                     // The hub has no icon for a server: one neutral glyph for all.
-                    FeatherIcon(name: .board, size: 14).foregroundStyle(RL.row)
+                    Image(systemName: "server.rack").font(LookA.icon(12)).foregroundStyle(LookA.secondary)
                         .frame(width: 28, height: 28)
                         .background(ThemeColor.field, in: RoundedRectangle(cornerRadius: RL.r7, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: RL.r7, style: .continuous).strokeBorder(ThemeColor.line))

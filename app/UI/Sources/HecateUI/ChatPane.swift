@@ -3,8 +3,8 @@
     import SwiftUI
 
     /// One chat's conversation (an agent of a project, or a free-standing chat): the sidebar's tree opens it. The same
-    /// header, transcript rows and message box as a project's page, but the events are this chat's own, and the header
-    /// carries the context used ("62% · 124k / 200k", from the runner's last report) in a pill.
+    /// toolbar header, transcript rows and message box as a project's page, but the events are this chat's own, and the
+    /// toolbar carries the context used ("62% · 124k / 200k", from the runner's last report) in a pill.
     struct ChatPane: View {
         @Environment(HubStore.self) private var store
         let chatID: String
@@ -36,7 +36,6 @@
         var body: some View {
             VStack(spacing: 0) {
                 if let c = chat {
-                    ChatHeaderA(title: c.title, crumb: c.crumb, state: c.state, dot: color(c), live: c.state == .working && !c.queued, context: c.context)
                     transcript(c)
                     let stop = store.stopTurn(state: c.state, task: c.taskId)
                     ComposerA(draft: $draft, placeholder: "Message \(c.title)…", fieldName: "Message to \(c.title)", model: nil,
@@ -48,6 +47,17 @@
                 }
             }
             .background(LookA.window)
+            // The title and "Project · Agent" in the window's toolbar, with the state's mark before them and the context
+            // pill among the actions (window-b.html): the page itself carries no second header.
+            .pageToolbar(chat?.title ?? "Chat", subtitle: chat?.crumb) {
+                if let c = chat {
+                    ToolbarItem(placement: .navigation) {
+                        DotA(color: color(c), live: c.state == .working && !c.queued).frame(width: 6, height: 6)
+                            .accessibilityLabel(c.state.word)
+                    }
+                    if let context = c.context { ToolbarItem { ContextPillA(context: context) } }
+                }
+            }
             .watchesLive(.chat(chatID), store: store)
             .task(id: "\(chatID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
                 if let client = store.client, let e = try? await client.chatEvents(chat: chatID) { events = e }
@@ -100,39 +110,6 @@
             case .working: "working"
             case .waiting: "waiting on you"
             case .done: "done"
-            }
-        }
-    }
-
-    /// A chat's header as the design draws it (gen2-B): "Project · Agent" over the title on the left, with the state's mark
-    /// before the crumb, and the context pill on the right.
-    struct ChatHeaderA: View {
-        let title: String
-        let crumb: String
-        let state: AgentState
-        let dot: AnyShapeStyle
-        let live: Bool
-        let context: ChatContext?
-
-        var body: some View {
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            DotA(color: dot, live: live).frame(width: 6, height: 6)
-                            Text(crumb).textRole(.caption).foregroundStyle(LookA.muted)
-                        }
-                        Text(title).textRole(.headline).foregroundStyle(LookA.white).lineLimit(1).truncationMode(.tail)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    Spacer(minLength: 14)
-                    if let context { ContextPillA(context: context) }
-                }
-                .padding(.horizontal, 28)
-                .frame(height: LookA.headerHeight)
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("\(title), \(crumb), \(state.word)")
-                Rectangle().fill(LookA.headerRule).frame(height: 1)
             }
         }
     }

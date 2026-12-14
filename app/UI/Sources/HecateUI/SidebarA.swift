@@ -18,6 +18,11 @@
             }
         }
 
+        /// The project it opens, if it is a project.
+        var projectID: String? {
+            if case let .project(id) = self { id } else { nil }
+        }
+
         /// What a window opens on: the place the last build kept as it reloaded, else where this copy of the app last
         /// was (a window that was closed and reopened), else the orchestrator (a fresh launch).
         static func start(reloaded: String?, lastSeen: String?) -> MacPick {
@@ -35,11 +40,78 @@
         }
     }
 
-    /// The Mac sidebar, a dense tree with status marks (Juice direction B, design/juice/gen2.html): the
-    /// orchestrator, Board (with its open questions), Inbox (with its count and a hover Clear), then PROJECTS (each with its
-    /// icon, its plan's done/total and status, its other chats indented under it as agents), the Archived fold, CHATS (with a small
-    /// + for a one-off chat), and the foot:
-    /// Schedules, Work and How it works, and the month's usage.
+    /// The sidebar list's selection, as the window's pick (the page shown) and the projects selected to change together.
+    /// The list itself is the system's: a click picks one row, ⌘-click and ⇧-click select several, the arrow keys move.
+    enum SidebarSelection {
+        /// What the list shows selected: the projects picked to change together, else the page shown.
+        static func shown(pick: MacPick, selection: Set<String>) -> Set<MacPick> {
+            selection.isEmpty ? [pick] : Set(selection.map { MacPick.project($0) })
+        }
+
+        /// After the list changed its selection from `old` to `new`: one row opens its page; two projects or more are
+        /// selected together and the page stays; a ⌘-click that adds a screen or a chat opens that row alone; a ⇧-click
+        /// range that adds several screens or chats opens the first of them in the list's `order` (the page stays when
+        /// none is in it); nothing selected (a click on empty space, or ⌘-click on the only row) keeps the page.
+        static func apply(_ new: Set<MacPick>, old: Set<MacPick>, pick: MacPick, order: [MacPick] = []) -> (pick: MacPick, selection: Set<String>) {
+            if new.count == 1, let only = new.first { return (only, []) }
+            guard !new.isEmpty else { return (pick, []) }
+            let projects = Set(new.compactMap(\.projectID))
+            if projects.count > 1 { return (pick, projects) }
+            let added = new.subtracting(old)
+            if added.count > 1 { return (order.first(where: added.contains) ?? pick, []) }
+            return (added.first ?? pick, [])
+        }
+    }
+
+    /// The PROJECTS header: its filter button (the symbol alone until a status is picked) opens the strip under it.
+    struct ProjectsHeaderA: View {
+        let filter: ProjectStatus?
+        @Binding var filterOpen: Bool
+        let canFilter: Bool
+
+        var body: some View {
+            HStack {
+                Text("Projects")
+                Spacer()
+                if canFilter {
+                    Button { filterOpen.toggle() } label: {
+                        Label(filter.map { "Filter: \($0.short)" } ?? "Filter", systemImage: AppSymbol.filter)
+                            .labelStyle(filter == nil ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
+                            .foregroundStyle(filter == nil && !filterOpen ? LookA.secondary : ThemeColor.accent)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show only the projects in one status")
+                    .accessibilityLabel(filter.map { "Filter, showing \($0.label)" } ?? "Filter projects by status")
+                }
+            }
+        }
+    }
+
+    /// The CHATS header: its + starts a one-off chat (⌘N does the same); off while one is being started.
+    struct ChatsHeaderA: View {
+        let sending: Bool
+        let onNew: () -> Void
+
+        var body: some View {
+            HStack {
+                Text("Chats")
+                Spacer()
+                Button(action: onNew) {
+                    Image(systemName: AppSymbol.new).foregroundStyle(LookA.secondary).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(sending)
+                .help("Start a new chat of its own, not tied to a project (⌘N)")
+                .accessibilityLabel("New chat")
+            }
+        }
+    }
+
+    /// The Mac sidebar (design/juice/window-b.html, direction B): the system's sidebar list, glass on macOS 26, that
+    /// collapses (⌃⌘S, or the toolbar's button) and resizes. Orchestrator, Board, Inbox and Ideas; PROJECTS, each with its
+    /// status symbol and what it is on under its name; CHATS (only its + while there are none); WORKSPACE: Schedules, Work,
+    /// Costs and How it works as rows. The month's usage moved to the Board's subtitle and the Costs page.
     struct SidebarA: View {
         @Environment(HubStore.self) private var store
         @Environment(\.hubOffline) private var offline
@@ -51,58 +123,97 @@
         @State private var filter: ProjectStatus?
         @State private var filterOpen = false
         @AppStorage("hecate.archivedOpen") private var archivedOpen = false
-        /// The row a ⇧-click range starts from.
-        @State private var anchor: String?
         /// What he chose for a project's chats (shown or folded); it stands. With no choice: shown when one waits, else folded.
         @State private var chosen: [String: Bool] = [:]
         @State private var hoverInbox = false
         @State private var confirmingInbox = false
 
+        /// `filterOpen` starts the sidebar with its filter strip open (tests and renders).
+        init(pick: Binding<MacPick>, selection: Binding<Set<String>>, onNew: @escaping () -> Void, filterOpen: Bool = false) {
+            _pick = pick
+            _selection = selection
+            self.onNew = onNew
+            _filterOpen = State(initialValue: filterOpen)
+        }
+
         var body: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                // The window has no title bar, so its three buttons sit over the sidebar's top: this is their room. The design
-                // has no brand line here.
-                Color.clear.frame(height: 20).padding(.bottom, 12).accessibilityHidden(true)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
+            ScrollViewReader { proxy in
+                List(selection: listSelection) {
+                    Section {
                         orchestratorRow
                         boardRow
                         inboxRow
                         ideasRow
-                        divider
-                        projectsHeader
-                        projects
-                        divider
-                        chatsSection
                     }
-                    .padding(.top, 8).padding(.bottom, 12)
+                    Section { projects } header: { projectsHeader }
+                    Section { chats } header: { chatsHeader }
+                    Section {
+                        navRow(.schedules, "Schedules", AppSymbol.schedules, badge: store.schedules.count)
+                        navRow(.graph, "Work", AppSymbol.work)
+                        navRow(.costs, "Costs", AppSymbol.costs)
+                        navRow(.how, "How it works", AppSymbol.how)
+                    } header: {
+                        Text("Workspace")
+                    }
                 }
-                .scrollIndicators(.never)
+                .listStyle(.sidebar)
+                // The selection's fill is the theme's accent, not the Mac's own accent colour.
+                .tint(ThemeColor.accent)
+                .sidebarScrollEdge()
                 .onExitCommand { selection = [] }
-                foot
+                .safeAreaInset(edge: .bottom, spacing: 0) { foot }
+                // The page shown keeps its row in sight: a window that reopens on a project far down the list (the kept
+                // place), or a page opened from elsewhere (⌘1–⌘9, a link). Again once the row is listed (a project's row
+                // comes with the board).
+                .onChange(of: "\(pick.saved)|\(rowOrder.contains(pick))", initial: true) {
+                    if rowOrder.contains(pick) { proxy.scrollTo(pick) }
+                }
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 16)
-            .frame(width: LookA.sidebarWidth)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .background(LookA.sidebar)
-            .overlay(alignment: .trailing) { Rectangle().fill(LookA.rule).frame(width: 1) }
         }
 
-        private var divider: some View {
-            Rectangle().fill(LookA.rule).frame(height: 1).padding(.horizontal, 8).padding(.vertical, 6)
+        private var listSelection: Binding<Set<MacPick>> {
+            Binding(get: { SidebarSelection.shown(pick: pick, selection: selection) }, set: { new in
+                let next = SidebarSelection.apply(new, old: SidebarSelection.shown(pick: pick, selection: selection), pick: pick, order: rowOrder)
+                if next.pick != pick { pick = next.pick }
+                if next.selection != selection { selection = next.selection }
+            })
+        }
+
+        /// The rows top to bottom, as the list draws them (a project's agents under it, whether or not they are folded).
+        private var rowOrder: [MacPick] {
+            let (shown, archived) = SidebarOrder.split(store.board?.projects ?? [], filter: filter)
+            let projects = (shown + archived).flatMap { p in [MacPick.project(p.id)] + (p.agents ?? []).map { MacPick.chat($0.chatId) } }
+            let chats = (store.board?.chats ?? []).map { MacPick.chat($0.chatId) }
+            let top: [MacPick] = [.tab(.orchestrator), .tab(.board), .tab(.inbox), .tab(.ideas)]
+            let bottom: [MacPick] = [.tab(.schedules), .tab(.graph), .tab(.costs), .tab(.how)]
+            return top + projects + chats + bottom
         }
 
         // MARK: Pinned
 
+        /// A screen's row: its symbol (one tint, the secondary grey) and its name, and what it says on the right.
+        /// The list's selection reads the tag, so it is the row's last modifier.
+        private func navRow(_ tab: AppTab, _ title: String, _ symbol: String, badge: Int = 0, onHover: @escaping (Bool) -> Void = { _ in },
+                            @ViewBuilder meta: () -> some View = { EmptyView() }) -> some View {
+            HStack(spacing: 6) {
+                Label { RowTitleA(title: title) } icon: {
+                    Image(systemName: symbol).foregroundStyle(LookA.secondary)
+                }
+                Spacer(minLength: 6)
+                meta()
+            }
+            .onHover(perform: onHover)
+            .accessibilityElement(children: .combine)
+            .badge(badge)
+            .id(MacPick.tab(tab))
+            .tag(MacPick.tab(tab))
+        }
+
         private var orchestratorRow: some View {
-            // Blue while it is answering or any task it started is open, as its header says (orch-a.html).
+            // Blue while it is answering or any task it started is open, as its toolbar says.
             let thinking = store.chat.awaitsReply
             let open = ((store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])).contains { !$0.ended }
-            return NavRowB(picked: pick == .tab(.orchestrator), action: { pick = .tab(.orchestrator) }, name: "Orchestrator") {
-                // The design's broadcast mark, in its purple.
-                Image(systemName: "wifi").font(LookA.icon(11)).foregroundStyle(StatusLook.orchestrator).frame(width: 16)
-            } meta: {
+            return navRow(.orchestrator, "Orchestrator", AppSymbol.orchestrator) {
                 // How far its plan for his work has got ("3/8"), only when it has one.
                 StrainMarkA(strain: store.board?.orchestrator?.strain)
                 PlanCountA(plan: store.board?.orchestrator?.plan, title: "Orchestrator", strain: store.board?.orchestrator?.strain)
@@ -110,61 +221,23 @@
             }
         }
 
-        private var boardRow: some View {
-            let questions = store.board?.questions?.count ?? 0
-            return NavRowB(picked: pick == .tab(.board), action: { pick = .tab(.board) }, name: "Board") {
-                Image(systemName: "square.grid.2x2").font(LookA.icon(11)).foregroundStyle(LookA.secondary).frame(width: 16)
-            } meta: {
-                if questions > 0 { PillTag(text: SidebarText.questionBadge(questions), color: LookA.waiting).accessibilityLabel("\(questions) open questions") }
-            }
-        }
+        private var boardRow: some View { navRow(.board, "Board", AppSymbol.board, badge: SidebarBadge.board(store.board)) }
 
         private var inboxRow: some View {
             let suggestible = store.inbox.contains { $0.suggestedAnswer != nil }
-            return NavRowB(picked: pick == .tab(.inbox), action: { pick = .tab(.inbox) }, name: "Inbox", onHover: { hoverInbox = $0 }) {
-                Image(systemName: "tray").font(LookA.icon(11)).foregroundStyle(LookA.secondary).frame(width: 16)
-            } meta: {
+            return navRow(.inbox, "Inbox", AppSymbol.inbox, badge: store.inbox.count, onHover: { hoverInbox = $0 }) {
                 if hoverInbox || confirmingInbox, suggestible { InboxClearA(confirming: $confirmingInbox) }
-                if !store.inbox.isEmpty {
-                    PillTag(text: "\(store.inbox.count)", color: ThemeColor.accent).accessibilityLabel("\(store.inbox.count) waiting")
-                }
             }
         }
 
         /// Ideas from the standing roles: no count and no badge (nothing here is waiting on a deadline).
-        private var ideasRow: some View {
-            NavRowB(picked: pick == .tab(.ideas), action: { pick = .tab(.ideas) }, name: "Ideas") {
-                Image(systemName: "lightbulb").font(LookA.icon(11)).foregroundStyle(LookA.secondary).frame(width: 16)
-            } meta: {
-                EmptyView()
-            }
-        }
+        private var ideasRow: some View { navRow(.ideas, "Ideas", AppSymbol.ideas) }
 
         // MARK: Projects
 
         private var projectsHeader: some View {
-            let all = store.board?.projects ?? []
-            return HStack {
-                Text("PROJECTS").textRole(.label).foregroundStyle(LookA.muted)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if !all.isEmpty || !(store.board?.chats ?? []).isEmpty {
-                    Button { filterOpen.toggle() } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "line.3.horizontal.decrease").font(LookA.icon(8, .semibold))
-                            Text(filter.map { "Filter: \($0.short)" } ?? "Filter").textRole(.caption, weight: .semibold)
-                        }
-                        .foregroundStyle(filter == nil ? LookA.muted : ThemeColor.accent)
-                        .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(filterOpen ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Show only the projects in one status")
-                    .accessibilityLabel(filter.map { "Filter, showing \($0.label)" } ?? "Filter projects by status")
-                }
-            }
-            .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
+            ProjectsHeaderA(filter: filter, filterOpen: $filterOpen,
+                            canFilter: !(store.board?.projects ?? []).isEmpty || !(store.board?.chats ?? []).isEmpty)
         }
 
         /// The filter strip, the projects with their agents (inactive ones dimmed at the end), the Archived fold and, with
@@ -173,15 +246,16 @@
             let all = store.board?.projects ?? []
             let chats = store.board?.chats ?? []
             let (shown, archived) = SidebarOrder.split(all, filter: filter)
-            if filterOpen, !all.isEmpty || !chats.isEmpty { StatusFilterStripA(filter: $filter, projects: all, chats: chats) }
+            if filterOpen, !all.isEmpty || !chats.isEmpty {
+                StatusFilterStripA(filter: $filter, projects: all, chats: chats).selectionDisabled()
+            }
             if !selection.isEmpty {
-                BulkBarA(ids: all.map(\.id).filter(selection.contains)) { selection = [] }.padding(.bottom, 4)
+                BulkBarA(ids: all.map(\.id).filter(selection.contains)) { selection = [] }.selectionDisabled()
             }
             ForEach(shown) { tree($0, order: shown + archived) }
             if !archived.isEmpty {
-                ArchivedFoldA(count: archived.count, open: $archivedOpen) {
-                    ForEach(archived) { tree($0, order: shown + archived) }
-                }
+                ArchivedFoldA(count: archived.count, open: $archivedOpen) { EmptyView() }.selectionDisabled()
+                if archivedOpen { ForEach(archived) { tree($0, order: shown + archived) } }
             }
         }
 
@@ -191,143 +265,84 @@
             // A quiet count and a disclosure; the chats show when one waits (or he opened them), and always while one is open.
             let summary = agents.isEmpty ? nil : WorkerSummary(agents)
             let open = summary?.isOpen(chosen: chosen[p.id], holdingPick: agents.contains { pick == .chat($0.chatId) }) ?? false
-            row(p, order: order, workers: summary, expanded: open)
+            let selected = selection.contains(p.id)
+            ProjectRowA(project: p, targets: selected && selection.count > 1 ? order.map(\.id).filter(selection.contains) : [p.id],
+                        workers: summary, expanded: open, toggle: { chosen[p.id] = !open },
+                        selected: selected || (selection.isEmpty && pick == .project(p.id)))
+                .id(MacPick.project(p.id))
+                .tag(MacPick.project(p.id))
             if open {
                 ForEach(Array(agents.enumerated()), id: \.element.chatId) { i, a in
-                    AgentRowA(agent: a, picked: pick == .chat(a.chatId), last: i == agents.count - 1) {
-                        selection = []
-                        pick = .chat(a.chatId)
-                    }
+                    AgentRowA(agent: a, last: i == agents.count - 1, selected: selection.isEmpty && pick == .chat(a.chatId))
+                        .id(MacPick.chat(a.chatId)).tag(MacPick.chat(a.chatId))
                 }
             }
         }
 
-        private func row(_ p: ProjectRow, order: [ProjectRow], workers: WorkerSummary?, expanded: Bool) -> some View {
-            let selected = selection.contains(p.id)
-            return ProjectRowA(project: p, picked: pick == .project(p.id), selected: selected,
-                               targets: selected && selection.count > 1 ? order.map(\.id).filter(selection.contains) : [p.id],
-                               open: {
-                                   selection = []
-                                   anchor = p.id
-                                   pick = .project(p.id)
-                               },
-                               select: { range in
-                                   let ids = order.map(\.id)
-                                   if range, let anchor, let a = ids.firstIndex(of: anchor), let b = ids.firstIndex(of: p.id) {
-                                       selection.formUnion(ids[min(a, b)...max(a, b)])
-                                   } else if selected {
-                                       selection.remove(p.id)
-                                   } else {
-                                       selection.insert(p.id)
-                                   }
-                                   anchor = p.id
-                               },
-                               workers: workers, expanded: expanded,
-                               toggle: { chosen[p.id] = !expanded })
-        }
-
         // MARK: Chats
 
-        private var chatsSection: some View {
-            ChatsSectionA(chats: store.board?.chats ?? [], filter: filter, picked: { if case let .chat(id) = pick { id } else { nil } }(),
-                          creating: store.sending.contains("new-chat"), onNew: onNew) { id in
-                selection = []
-                pick = .chat(id)
+        /// CHATS: one-off chats, a concept of their own (not projects). Its header carries the + that starts one; with none
+        /// yet the section shows only that.
+        private var chatsHeader: some View {
+            ChatsHeaderA(sending: store.sending.contains("new-chat"), onNew: onNew)
+        }
+
+        private var chats: some View {
+            ForEach((store.board?.chats ?? []).filter { SidebarOrder.keeps($0, filter: filter) }, id: \.chatId) { c in
+                FreeChatRowA(chat: c).id(MacPick.chat(c.chatId)).tag(MacPick.chat(c.chatId))
             }
         }
 
         // MARK: Foot
 
-        /// The foot: Schedules, Work and How it works (the design drops them; they stay one click away), then the month's
-        /// usage against the cap with a thin bar (opens Costs). While the hub can't be reached, a line says so above it.
-        private var foot: some View {
-            let spend = store.board?.spend
-            let summary = spend.map { UsageFooter.lines($0).joined(separator: ", ") }.flatMap { $0.isEmpty ? nil : $0 }
-            return VStack(alignment: .leading, spacing: 0) {
-                // Said once: the shell's notice takes over after the grace, so the line steps aside then.
-                if !store.live, !offline {
-                    HStack(spacing: 8) {
-                        DotA(color: LookA.waiting, live: true)
-                        Text("Reconnecting to the hub…").textRole(.caption).foregroundStyle(LookA.waiting)
-                    }
-                    .padding(.horizontal, 8).padding(.bottom, 8)
-                    .accessibilityElement(children: .combine)
-                }
-                if AppUpdate.shared.ready {
-                    Button { AppUpdate.shared.restartNow() } label: {
-                        Text(AppUpdate.line).textRole(.caption).foregroundStyle(LookA.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 8).padding(.bottom, 8)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Quits Hecate and opens the new version")
-                }
-                // The three links fit the 260 pt sidebar at the 11 pt floor (about 234 pt of the 244 inside the padding,
-                // with a two-digit badge and the semibold one picked); if a long badge still squeezes them, Work gives way first.
-                HStack(spacing: 0) {
-                    footLink(.schedules, "Schedules", "clock", badge: store.schedules.isEmpty ? nil : "\(store.schedules.count)").layoutPriority(1)
-                    footLink(.graph, "Work", "flowchart")
-                    footLink(.how, "How it works", "point.3.connected.trianglepath.dotted").layoutPriority(1)
-                }
-                .padding(.bottom, 8)
-                Button { pick = .tab(.costs) } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Usage").textRole(.caption).foregroundStyle(pick == .tab(.costs) ? LookA.ink : LookA.costs)
-                        if let spend {
-                            // The plan's windows (else what was measured this month), and the API key's dollars only if it paid.
-                            ForEach(UsageFooter.lines(spend), id: \.self) { line in
-                                Text(line).textRole(.figureSmall).foregroundStyle(LookA.secondary)
-                            }
-                            // The bar shows the API key's cap while it has paid; else the plan's 5-hour window.
-                            let fill = spend.monthUsd > 0 ? (spend.monthCapUsd > 0 ? spend.monthUsd / spend.monthCapUsd : 0) : (spend.plan?.fiveHourPct.map { $0 / 100 })
-                            if let fill {
-                                GeometryReader { g in
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(LookA.inputBorder)
-                                        Capsule().fill(LookA.done).frame(width: g.size.width * min(1, max(0, fill)))
-                                    }
-                                }
-                                .frame(height: 3)
-                            }
-                            // While the plan is used up, the sidebar says the API key is paying.
-                            if spend.billing?.plan == "limited" {
-                                Text("Plan limit: the API key pays\(spend.billing?.until.map { " until \($0.formatted(date: .omitted, time: .shortened))" } ?? "")")
-                                    .textRole(.caption).foregroundStyle(LookA.waiting)
-                            }
+        /// While the hub can't be reached, a line says so (until the shell's notice takes over); a new version waiting
+        /// says it restarts into it. Nothing else: B has no footer.
+        @ViewBuilder private var foot: some View {
+            let reconnecting = !store.live && !offline
+            if reconnecting || AppUpdate.shared.ready {
+                VStack(alignment: .leading, spacing: 8) {
+                    if reconnecting {
+                        HStack(spacing: 8) {
+                            DotA(color: LookA.waiting, live: true)
+                            Text("Reconnecting to the hub…").textRole(.caption).foregroundStyle(LookA.waiting)
                         }
+                        .accessibilityElement(children: .combine)
                     }
-                    .padding(.horizontal, 8).padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
+                    if AppUpdate.shared.ready {
+                        Button { AppUpdate.shared.restartNow() } label: {
+                            Text(AppUpdate.line).textRole(.caption).foregroundStyle(LookA.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Quits Hecate and opens the new version")
+                    }
                 }
-                .buttonStyle(.plain)
-                .overlay(alignment: .top) { Rectangle().fill(LookA.rule).frame(height: 1) }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(summary.map { "Usage: \($0)" } ?? "Usage")
-                .accessibilityAddTraits(.isButton)
+                .padding(.horizontal, 16).padding(.vertical, 10)
             }
-            .padding(.top, 4)
         }
+    }
 
-        private func footLink(_ tab: AppTab, _ title: String, _ symbol: String, badge: String? = nil) -> some View {
-            let on = pick == .tab(tab)
-            return Button { pick = .tab(tab) } label: {
-                HStack(spacing: 2) {
-                    Image(systemName: symbol).font(LookA.icon(10))
-                    Text(title).textRole(.caption, weight: on ? .semibold : .regular).lineLimit(1)
-                    if let badge { Text(badge).textRole(.figureSmall).foregroundStyle(LookA.time) }
-                }
-                .foregroundStyle(on ? LookA.ink : LookA.secondary)
-                .padding(.horizontal, 4).padding(.vertical, 4)
-                .background(on ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .help(title)
-            .accessibilityLabel(title)
-            .accessibilityAddTraits(on ? .isSelected : [])
+    private extension View {
+        /// The list fades under the window's bottom edge as it scrolls (macOS 26), so a long list at the smallest window
+        /// reads as cut by the edge, not by a hard line.
+        @ViewBuilder func sidebarScrollEdge() -> some View {
+            if #available(macOS 26, *) { scrollEdgeEffectStyle(.soft, for: .bottom) } else { self }
         }
+    }
+
+    /// A screen row's name, readable on the list's accent fill when the row is selected (TreeLook.title).
+    private struct RowTitleA: View {
+        let title: String
+        @Environment(\.backgroundProminence) private var prominence
+
+        var body: some View { Text(title).textRole(.body).foregroundStyle(TreeLook.title(prominence)).lineLimit(1) }
+    }
+
+    /// A label style chosen at run time (icon alone, or the title and icon).
+    struct AnyLabelStyle: LabelStyle {
+        private let make: (Configuration) -> AnyView
+        init(_ style: some LabelStyle) { make = { AnyView(style.makeBody(configuration: $0)) } }
+        func makeBody(configuration: Configuration) -> some View { make(configuration) }
     }
 
     extension InboxItem {
@@ -387,7 +402,7 @@
                     ForEach(items) { item in
                         HStack(spacing: 4) {
                             Text(item.title).foregroundStyle(LookA.row)
-                            Text("→").foregroundStyle(LookA.muted)
+                            Image(systemName: "arrow.right").foregroundStyle(LookA.secondary).accessibilityLabel("gets")
                             Text(AnswerLabel.shown(item.suggestedAnswer?.label ?? "", suggested: false)).textRole(.secondary, weight: .semibold).foregroundStyle(LookA.ink).layoutPriority(1)
                         }
                         .textRole(.secondary).lineLimit(1).truncationMode(.tail)
@@ -401,52 +416,6 @@
                 }
             }
             .padding(12).frame(width: 300)
-        }
-    }
-
-    /// A small tag in a row ("2 Q", "7"): the small figure role, bold, on a tint of its colour.
-    struct PillTag<Tint: ShapeStyle>: View {
-        let text: String
-        let color: Tint
-        var body: some View {
-            Text(text).textRole(.figureSmall, weight: .bold).foregroundStyle(color)
-                .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(color.opacity(SoftTint.chip.opacity), in: Capsule(style: .circular))
-        }
-    }
-
-    /// A pinned row of the tree sidebar: an icon, the name and a tag, body size, 8 pt corners, the selected look when picked.
-    struct NavRowB<Leading: View, Meta: View>: View {
-        let picked: Bool
-        let action: () -> Void
-        let name: String
-        var onHover: ((Bool) -> Void)?
-        @ViewBuilder var leading: Leading
-        @ViewBuilder var meta: Meta
-        @State private var hovering = false
-
-        var body: some View {
-            HStack(spacing: 6) {
-                leading
-                Text(name).textRole(.body, weight: picked ? .medium : .regular).lineLimit(1)
-                    .foregroundStyle(picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
-                Spacer(minLength: 6)
-                meta
-            }
-            .padding(.horizontal, 7).padding(.vertical, 5)
-            .modifier(TreeRowBackground(picked: picked, selected: false, hovering: hovering))
-            .contentShape(.rect)
-            .onTapGesture(perform: action)
-            .onHover {
-                hovering = $0
-                onHover?($0)
-            }
-            .animation(.easeOut(duration: 0.12), value: hovering)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(name)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAddTraits(picked ? .isSelected : [])
-            .accessibilityAction(.default, action)
         }
     }
 #endif

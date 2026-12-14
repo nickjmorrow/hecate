@@ -108,6 +108,6 @@
         let settings = fxStore(board: try fixtureBoard(), inbox: [])
         settings.ownerSetupPreview = preview
         settings.ownerSetupOn = true
-        try hosted(UpdatesSettingsA().background(LookA.window).environment(settings), CGSize(width: 440, height: 662), "rules-mac", dir)
+        try hosted(UpdatesSettingsA().environment(settings), UpdatesSettingsA.size, "rules-mac", dir)
     }
 #endif
