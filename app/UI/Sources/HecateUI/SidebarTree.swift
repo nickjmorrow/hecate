@@ -133,7 +133,8 @@
                     Text(status == .inactive ? (project.status.map { Self.quiet($0.at) } ?? "inactive") : status.label.lowercased())
                         .font(LookA.text(10)).foregroundStyle(LookA.time)
                 }
-                StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color, size: 6)
+                StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color,
+                           symbol: status.resting ? nil : project.sidebarMark.symbol, size: 6)
             }
         }
 

@@ -10,11 +10,14 @@ public struct CostsView: View {
     public init() {}
 
     public var body: some View {
-        ScrollView {
-            if let board = store.board { CostsContent(board: board, compact: true) }
+        Group {
+            if let board = store.board {
+                ScrollView { CostsContent(board: board, compact: true) }
+                    .scrollContentBackground(.hidden)
+            } else {
+                LoadingOrError(loading: "Loading costs…")
+            }
         }
-        .scrollContentBackground(.hidden)
-        .overlay { if store.board == nil { LoadingOrError() } }
         .pageChromeA(title: "Costs", fact: store.board.map { "All time \(Money.usd($0.spend.totalUsd))" })
         .refreshable { await store.refresh() }
     }
@@ -69,7 +72,7 @@ struct CostsContent: View {
         var cards: [BreakdownCardA] = []
         if !projects.isEmpty {
             cards.append(BreakdownCardA(title: "By project", compact: compact, rows: projects.map {
-                CostLine(id: $0.id, title: $0.name, dot: LookA.color($0.state), value: Money.usd($0.costUsd), meta: $0.budgetUsd.map { "of \(Money.usd($0)) cap" })
+                CostLine(id: $0.id, title: $0.name, dot: StatusTable.mark($0.state), value: Money.usd($0.costUsd), meta: $0.budgetUsd.map { "of \(Money.usd($0)) cap" })
             }))
         }
         if !compact, !board.goals.isEmpty {
@@ -176,8 +179,8 @@ enum Tokens {
 struct CostLine: Identifiable {
     let id: String
     let title: String
-    /// A state dot before the title.
-    let dot: ThemeExtra?
+    /// A status mark (symbol in its colour) before the title.
+    let dot: StatusMark?
     let value: String
     /// A line under the title (a cap, the sessions and tokens).
     let meta: String?
@@ -201,7 +204,7 @@ struct BreakdownCardA: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 10) {
                         HStack(spacing: 7) {
-                            if let dot = row.dot { DotA(color: dot) }
+                            if let dot = row.dot { StatusGlyphA(mark: dot, size: 10) }
                             Text(row.title).lookAText(compact ? 12.5 : 13, line: LookA.line(compact ? 12.5 : 13)).foregroundStyle(LookA.row)
                         }
                         Spacer(minLength: 10)

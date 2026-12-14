@@ -9,17 +9,10 @@
     /// suggestion line under a project's header and the suggestions card. Its values are copied 1:1 from that file's
     /// CSS. One deliberate difference: project rows keep look A's 14 pt (orch-a.html), as the sidebar's other rows do.
     enum StatusLook {
-        static func color(_ s: ProjectStatus) -> Color {
-            switch s {
-            case .working: RGB(0x0098D6).color
-            case .waiting: RGB(0xD4A72C).color
-            case .checking: RGB(0x9B72CF).color
-            case .done: RGB(0x00875A).color
-            case .paused: RGB(0x777777).color
-            case .inactive: RGB(0x525453).color
-            case .archived: RGB(0x404241).color
-            }
-        }
+        /// A status's colour, from the one table (StatusTable.swift).
+        static func color(_ s: ProjectStatus) -> Color { StatusTable.mark(s).color }
+        /// The orchestrator's mark in the sidebar (status.html's purple), which no status uses.
+        static let orchestrator = RGB(0x9B72CF).color
 
         static let pill = RGB(0x161818).color
         static let pillBorder = RGB(0x262827).color
@@ -58,15 +51,19 @@
         static let r10: CGFloat = 10
     }
 
-    /// The 7-pt status mark.
+    /// The status mark: its SF Symbol in its colour (never a colour alone), a little larger than the dot it replaces.
     struct StatusDotA: View {
         let status: ProjectStatus
         /// The sidebar's mark for a project whose status just follows its tasks (see `ProjectRow.sidebarMark`).
         var color: Color?
+        /// The symbol of a project whose status follows its tasks; the status's own when nil.
+        var symbol: String?
         /// 8 pt in orch-a.html's rows, 7 pt beside status.html's checkbox.
         var size: CGFloat = 7
         var body: some View {
-            Circle().fill(color ?? StatusLook.color(status)).frame(width: size, height: size).accessibilityHidden(true)
+            let mark = StatusTable.mark(status)
+            Image(systemName: symbol ?? mark.symbol).font(LookA.icon(size + 3, .bold)).foregroundStyle(color ?? mark.color)
+                .frame(width: size + 5, height: size + 5).accessibilityHidden(true)
         }
     }
 
@@ -75,19 +72,10 @@
         /// with the mark to match), the status's colour and name when he or a rule has set it somewhere else.
         /// A kept status that a task state maps to (failed and waiting are both "Waiting on you", queued and working both
         /// "Working") is still that state's row.
-        var sidebarMark: (word: String, color: Color) {
+        var sidebarMark: (word: String, color: Color, symbol: String) {
             let follows = status.map { $0.status == ProjectStatus.from(state) } ?? true
-            guard follows else { return (shownStatus.label.lowercased(), StatusLook.color(shownStatus)) }
-            switch state {
-            case .queued: return ("queued", StatusLook.color(.paused))
-            case .waiting: return ("waiting", StatusLook.color(.waiting))
-            case .failed: return ("failed", RGB(0xD63039).color)
-            case .capped: return ("hit a limit", StatusLook.color(.waiting))
-            case .working, .stuck: return ("working", StatusLook.color(.working))
-            case .checking: return ("checking", StatusLook.color(.checking))
-            case .done, .idle: return ("done", StatusLook.color(.done))
-            case .paused, .stopped: return (shownStatus.label.lowercased(), StatusLook.color(shownStatus))
-            }
+            let m = follows ? StatusTable.mark(state) : StatusTable.mark(shownStatus)
+            return (m.word.lowercased(), m.color, m.symbol)
         }
     }
 
@@ -285,7 +273,9 @@
 
         /// What the pill says: the status when it was set, the sidebar's word when the project follows its tasks.
         static func word(_ project: ProjectRow) -> String {
-            project.shownStatus.resting ? project.shownStatus.label : project.sidebarMark.word.capitalized
+            if project.shownStatus.resting { return project.shownStatus.label }
+            let word = project.sidebarMark.word
+            return word.prefix(1).uppercased() + word.dropFirst()
         }
 
         var body: some View {
@@ -298,14 +288,14 @@
                 if let why = project.status?.why { Divider(); Text(why) }
             } label: {
                 HStack(spacing: 6) {
-                    StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color)
+                    StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color, symbol: status.resting ? nil : project.sidebarMark.symbol)
                     Text([word, who].compactMap { $0 }.joined(separator: " · ")).lookAText(12, line: LookA.line(12)).lineLimit(1)
                     Image(systemName: "chevron.down").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
                 }
                 .foregroundStyle(hovering ? LookA.white : LookA.row)
                 .padding(.horizontal, 10).padding(.vertical, 3)
-                .background(hovering ? RGB(0x1D201F).color : StatusLook.headerPill, in: Capsule())
-                .overlay(Capsule().strokeBorder(hovering ? RGB(0x363938).color : StatusLook.headerPillBorder))
+                .background(hovering ? RGB(0x1D201F).color : StatusLook.headerPill, in: Capsule(style: .circular))
+                .overlay(Capsule(style: .circular).strokeBorder(hovering ? RGB(0x363938).color : StatusLook.headerPillBorder))
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .onHover { hovering = $0 }
@@ -427,8 +417,8 @@
                         Text(s.status.label).lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.row)
                     }
                     .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(StatusLook.pillActive, in: Capsule())
-                    .overlay(Capsule().strokeBorder(StatusLook.suggestionPillBorder))
+                    .background(StatusLook.pillActive, in: Capsule(style: .circular))
+                    .overlay(Capsule(style: .circular).strokeBorder(StatusLook.suggestionPillBorder))
                     Button("Accept") { Task { await store.decideSuggestions([s.id], accept: true) } }.buttonStyle(InlineButtonA())
                     Button("Skip") { Task { await store.decideSuggestions([s.id], accept: false) } }.buttonStyle(InlineButtonA(ghost: true))
                 }
