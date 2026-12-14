@@ -1,0 +1,134 @@
+import Foundation
+import SwiftUI
+import Testing
+@testable import HecateUI
+
+/// The one status table: every project state has one word, one colour and one symbol, and stuck is told apart from waiting.
+@Test func everyStateHasAWordASymbolAndAColour() {
+    for state in ProjectState.allCases {
+        let m = StatusTable.mark(state)
+        #expect(!m.word.isEmpty && !m.symbol.isEmpty)
+    }
+    // No two states that need different handling share a symbol.
+    let symbols = ProjectState.allCases.map { StatusTable.mark($0).symbol }
+    #expect(Set(symbols).count == symbols.count)
+}
+
+@Test func stuckIsOrangeAndWaitingIsYellowAndTheyLookDifferent() {
+    let stuck = StatusTable.mark(ProjectState.stuck), waiting = StatusTable.mark(ProjectState.waiting)
+    #expect(stuck.word == "Stuck" && stuck.symbol == "exclamationmark" && stuck.color == LookA.Fixed.stuck)
+    #expect(waiting.word == "Waiting on you" && waiting.symbol == "hand.raised" && waiting.color == LookA.Fixed.waiting)
+    #expect(stuck.color != waiting.color && stuck.symbol != waiting.symbol)
+    #expect(stuck.color != StatusTable.mark(ProjectState.working).color)
+}
+
+@Test func workingIsBlueFailedIsRedAndIdleAndDoneAreGreyNotGreen() {
+    #expect(StatusTable.mark(ProjectState.working).color == LookA.Fixed.working)
+    #expect(StatusTable.mark(ProjectState.checking).color == LookA.Fixed.working)
+    #expect(StatusTable.mark(ProjectState.failed).color == LookA.Fixed.failed)
+    for state in [ProjectState.idle, .done, .queued, .paused, .stopped] { #expect(StatusTable.mark(state).color == LookA.Fixed.muted) }
+    #expect(StatusTable.mark(ProjectState.done).color != LookA.Fixed.done)
+}
+
+@Test func theSidebarTheBoardAndCostsReadTheSameTable() {
+    for state in ProjectState.allCases {
+        let m = StatusTable.mark(state)
+        #expect(LookA.color(state) == m.color)
+        // The Board's pill takes the table's colour family: neutral states are grey, stuck is its own orange.
+        let tone = PageTone.of(state)
+        #expect((tone == .neutral) == (m.color == LookA.Fixed.muted))
+        #expect((tone == .stuck) == (m.color == LookA.Fixed.stuck))
+    }
+}
+
+@Test func aStatusHeSetUsesTheSameColoursAsAState() {
+    #expect(StatusTable.mark(ProjectStatus.working).color == StatusTable.mark(ProjectState.working).color)
+    #expect(StatusTable.mark(ProjectStatus.waiting).symbol == StatusTable.mark(ProjectState.waiting).symbol)
+    #expect(StatusTable.mark(ProjectStatus.done).color == StatusTable.mark(ProjectState.done).color)
+}
+
+/// Send is off while the hub can't be reached, and the field says so.
+@Test func sendIsOffWhileTheHubCannotBeReached() {
+    #if os(macOS)
+        #expect(ComposerA.canSend(empty: false, busy: false, offline: false))
+        #expect(!ComposerA.canSend(empty: false, busy: false, offline: true))
+        #expect(!ComposerA.canSend(empty: true, busy: false, offline: false))
+        #expect(!ComposerA.canSend(empty: false, busy: true, offline: false))
+        #expect(ComposerA.prompt("Ask for anything", offline: false) == "Ask for anything")
+        #expect(ComposerA.prompt("Ask for anything", offline: true).hasPrefix("Offline"))
+    #endif
+}
+
+@MainActor @Test func theHubIsUnreachableOnlyAfterTheAppHasHeardFromIt() throws {
+    let board = try HubJSON.decoder.decode(Board.self, from: Data(boardJSON.utf8))
+    // Still loading: no board yet and no failure.
+    #expect(!HubStore(board: nil, inbox: []).unreachable)
+    // Heard from the hub, then the stream dropped.
+    #expect(HubStore(board: board, inbox: [], live: false).unreachable)
+    #expect(!HubStore(board: board, inbox: [], live: true).unreachable)
+}
+
+/// A refused action (a 409) is not an outage: only a failed read or a dropped stream makes the hub unreachable.
+@MainActor @Test func aRefusedActionDoesNotMakeTheHubUnreachable() throws {
+    let board = try HubJSON.decoder.decode(Board.self, from: Data(boardJSON.utf8))
+    let store = HubStore(board: board, inbox: [], live: true)
+    #expect(!store.unreachable)
+    store.readError = "Could not connect"
+    #expect(store.unreachable)
+    store.readError = nil
+    #expect(!store.unreachable)
+}
+
+/// The iPhone's box and the Mac's share one rule for Send and for what the empty field says.
+@Test func bothMessageBoxesShareTheOfflineRule() {
+    #expect(MessageBox.canSend(empty: false, busy: false, offline: false))
+    #expect(!MessageBox.canSend(empty: false, busy: false, offline: true))
+    #expect(!MessageBox.canSend(empty: true, busy: false, offline: false))
+    #expect(!MessageBox.canSend(empty: false, busy: true, offline: false))
+    #expect(MessageBox.prompt("Ask for anything", offline: false) == "Ask for anything")
+    #expect(MessageBox.prompt("Ask for anything", offline: true).hasPrefix("Offline"))
+}
+
+/// A page that shows the hub error itself keeps the shell's notice away, so the error is said once.
+@Test func theShellNoticeStaysAwayFromAPageThatShowsTheError() {
+    #expect(OfflineShellA.showsNotice(offline: true, pageShowsError: false))
+    #expect(!OfflineShellA.showsNotice(offline: true, pageShowsError: true))
+    #expect(!OfflineShellA.showsNotice(offline: false, pageShowsError: false))
+}
+
+@MainActor @Test func ownErrorPagesAreCountedUntilEachLeaves() {
+    let pages = OwnErrorPages(), a = UUID(), b = UUID()
+    pages.set(a, shown: true); pages.set(b, shown: true)
+    pages.set(a, shown: false)
+    #expect(!pages.shown.isEmpty)
+    pages.set(b, shown: false)
+    #expect(pages.shown.isEmpty)
+}
+
+/// A worker chat reads the table too: working blue, waiting yellow, done neutral grey (not green).
+@Test func workerStatesReadTheSameTable() {
+    #expect(StatusTable.mark(AgentState.working).color == LookA.Fixed.working)
+    #expect(StatusTable.mark(AgentState.waiting).symbol == "hand.raised")
+    #expect(StatusTable.mark(AgentState.done).color == LookA.Fixed.muted)
+}
+
+#if os(macOS)
+    /// The word after the header pill is only what the pill does not already say.
+    @Test func theHeaderDoesNotRepeatTheStateTheRowsPillSays() throws {
+        func row(_ state: String, kept: String?) throws -> ProjectRow {
+            let keptJSON = kept.map { #","status":{"status":"\#($0)","by":"owner","at":"2026-12-06T04:26:38.977Z"}"# } ?? ""
+            let json = """
+            {"id":"p","name":"Sample","state":"\(state)","stateAt":"2026-12-06T04:26:38.977Z","doing":null,"lastDone":null,
+             "endReason":null,"needsYou":false,"openItems":0,"costUsd":0,"monthCostUsd":0,"budgetUsd":null\(keptJSON)}
+            """
+            return try HubJSON.decoder.decode(ProjectRow.self, from: Data(json.utf8))
+        }
+        // Following its tasks: the pill says "Stuck", so nothing is added.
+        #expect(try ConversationPane.extraWord(row("stuck", kept: nil)) == nil)
+        #expect(try ConversationPane.extraWord(row("capped", kept: nil)) == nil)
+        // A kept status the pill shows instead of the task's state: the task's word still has to be said.
+        #expect(try ConversationPane.extraWord(row("stuck", kept: "archived")) == "stuck")
+        // A state that is never repeated has nothing to add.
+        #expect(try ConversationPane.extraWord(row("working", kept: nil)) == nil)
+    }
+#endif

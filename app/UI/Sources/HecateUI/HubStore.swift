@@ -53,6 +53,9 @@ public final class HubStore {
     public var openResult: ResultTarget?
     public private(set) var live = false
     public private(set) var lastError: String?
+    /// Why the last read of everything failed; nil once one succeeds. Unlike `lastError`, an action the hub refused
+    /// (a 409) never sets it, so it alone says the hub can't be reached.
+    public internal(set) var readError: String?
     public private(set) var sending: Set<String> = []
     /// Unsent messages already put back in a message box, so each comes back once.
     var returnedUnsent: Set<Int> = []
@@ -372,6 +375,7 @@ public final class HubStore {
             let recent = Array(answered.prefix(20))
             if recent != self.answered { self.answered = recent }
             lastError = nil
+            readError = nil
             if let s = try? await client.schedules(), s != schedules { schedules = s }
             await refreshUpdates(client)
             if ideasWatchers > 0 { await loadIdeas() }
@@ -380,6 +384,7 @@ public final class HubStore {
             return true
         } catch {
             lastError = error.localizedDescription
+            readError = error.localizedDescription
             return false
         }
     }

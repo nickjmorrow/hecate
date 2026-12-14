@@ -11,18 +11,21 @@ public struct BoardView: View {
     public init(open: ((String) -> Void)? = nil) { self.open = open }
 
     public var body: some View {
-        ScrollView {
+        // Until the board has come: loading, or the error in place of the page (full width, not over an empty scroll view).
+        Group {
             if let board = store.board {
-                PhoneBoardSections(board: board, open: open)
-                    .tapTargets()
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .overlay {
-            if store.board.map({ BoardList.count($0.projects) == 0 }) ?? false {
-                EmptyStateA("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
-            } else if store.board == nil {
-                LoadingOrError()
+                ScrollView {
+                    PhoneBoardSections(board: board, open: open)
+                        .tapTargets()
+                }
+                .scrollContentBackground(.hidden)
+                .overlay {
+                    if BoardList.count(board.projects) == 0 {
+                        EmptyStateA("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
+                    }
+                }
+            } else {
+                LoadingOrError(loading: "Loading board…")
             }
         }
         .pageChromeA(title: "Board", fact: fact)
@@ -113,7 +116,8 @@ struct ProjectCardA: View {
     private var tone: PageTone { PageTone.of(project.state) }
     private var showsNow: Bool { project.doing != nil && (project.state.isLive || project.state == .queued) }
     private var edge: Color? {
-        project.state == .failed ? LookA.Fixed.failed : project.needsYou || project.state == .waiting ? LookA.Fixed.waiting : nil
+        project.state == .failed ? LookA.Fixed.failed : project.state == .stuck ? LookA.Fixed.stuck
+            : project.needsYou || project.state == .waiting ? LookA.Fixed.waiting : nil
     }
 
     /// "Now" or "Last", and the words after it.
@@ -164,7 +168,7 @@ struct ProjectCardA: View {
     }
 
     /// "Working", "Waiting on you"...: the state word, which the pill or the dot carries on screen.
-    private var stateWord: String { project.state.label.lowercased() }
+    private var stateWord: String { StatusTable.mark(project.state).word.lowercased() }
 
     /// What a live card says it is doing, in its state's colour (the old card's "Running" / "Checking").
     private var liveWord: Text? {
@@ -211,19 +215,21 @@ struct ProjectCardA: View {
     }
 
     private var top: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                DotA(color: LookA.color(project.state), live: project.state == .working || project.state == .checking)
-                Text(project.name).lookAText(compact ? 13.5 : 14, .semibold, line: LookA.line(compact ? 13.5 : 14)).foregroundStyle(LookA.ink).lineLimit(2).layoutPriority(1)
-            }
-            Spacer(minLength: 10)
-            if compact {
-                if tone == .neutral { PillA(text: stateWord) }
-                // The drawing's queued card has the pill and no cost.
-                if project.costUsd > 0 { cost.font(LookA.mono(11.5)) }
-            } else {
+        // The whole row (glyph, name, the word, cost) when it fits; else the glyph and the name with room for it, the
+        // glyph alone carrying the status. The name is never squeezed to a letter.
+        let glyph = StatusGlyphA(mark: StatusTable.mark(project.state), live: project.state == .working || project.state == .checking)
+        let name = Text(project.name).lookAText(compact ? 13.5 : 14, .semibold, line: LookA.line(compact ? 13.5 : 14)).foregroundStyle(LookA.ink)
+            .lineLimit(1).truncationMode(.tail)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) { glyph; name }
+                Spacer(minLength: 10)
+                // The word as well as the symbol, when there is room for it.
                 PillA(text: stateWord, tone: tone)
+                // The drawing's queued card has the pill and no cost.
+                if compact, project.costUsd > 0 { cost.font(LookA.mono(11.5)) }
             }
+            HStack(spacing: 8) { glyph; name; Spacer(minLength: 0) }
         }
     }
 
@@ -363,17 +369,30 @@ struct GoalCardA: View {
     }
 }
 
+/// What a screen shows in place of its page until the board has come: the error after a read has really failed, else
+/// "Loading ...". It fills the page, so the error gets the full width.
 struct LoadingOrError: View {
     @Environment(HubStore.self) private var store
+    var loading = "Loading…"
+    @Environment(\.ownErrorPages) private var pages
+    @Environment(\.tabIsVisible) private var tabIsVisible
+    @State private var id = UUID()
 
     var body: some View {
-        if let error = store.lastError {
-            EmptyStateA("Can't reach the hub", systemImage: "wifi.slash", message: error) {
-                Button("Try again") { Task { await store.refresh() } }.buttonStyle(SmallButtonA(kind: .secondary))
+        Group {
+            if let error = store.readError {
+                EmptyStateA("Can't reach the hub", systemImage: "wifi.slash", message: error) {
+                    Button("Try again") { Task { await store.refresh() } }.buttonStyle(SmallButtonA(kind: .secondary))
+                }
+            } else {
+                ProgressView(loading).controlSize(.regular).foregroundStyle(LookA.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        } else {
-            ProgressView()
         }
+        // The shell's notice would repeat this error, so while it is shown (in a visible tab) the shell keeps its own away.
+        .onAppear { pages.set(id, shown: store.readError != nil && tabIsVisible) }
+        .onChange(of: store.readError != nil && tabIsVisible) { _, on in pages.set(id, shown: on) }
+        .onDisappear { pages.set(id, shown: false) }
     }
 }
 
@@ -396,7 +415,7 @@ struct ProjectDetailView: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(.isHeader)
                     }
-                    ToolbarItem { PillA(text: p.state.label, tone: PageTone.of(p.state)) }
+                    ToolbarItem { PillA(text: StatusTable.mark(p.state).word, tone: PageTone.of(p.state)) }
                 }
             }
     }

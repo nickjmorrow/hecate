@@ -327,7 +327,7 @@ struct InboxCard: View {
 
     private var shape: Shape {
         guard let command = item.command else { return .plain }
-        if command == item.title { return .titleOnly }
+        if ApprovalCommandText.shown(command: command, title: item.title) == nil { return .titleOnly }
         return command.count <= 40 && !command.contains(where: \.isNewline) ? .inline : .box
     }
 
@@ -375,7 +375,7 @@ struct InboxCard: View {
     private var head: some View {
         HStack(spacing: 8) {
             HStack(spacing: compact ? 6 : 8) {
-                DotA(color: LookA.waiting)
+                StatusGlyphA(mark: StatusTable.mark(ProjectState.waiting))
                 Text(name).lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(compact ? LookA.ink : LookA.waiting)
             }
             Spacer(minLength: 8)
@@ -505,7 +505,7 @@ struct InboxCardA: View {
     let source: String?
 
     var body: some View {
-        ApprovalCardA(title: item.title, source: source, command: item.command) {
+        ApprovalCardA(title: item.title, source: source, command: ApprovalCommandText.shown(command: item.command, title: item.title)) {
             InboxMediaA(item: item, showsDetail: false)
 } actions: {
             // When every answer has a picture, the pictures are the answers: no buttons repeating them.

@@ -81,6 +81,8 @@ enum LookA {
         static let waiting = RGB(0xD4A72C).color
         static let done = RGB(0x00875A).color
         static let failed = RGB(0xD63039).color
+        /// Stuck: orange, apart from the waiting yellow and the failed red (StatusTable).
+        static let stuck = RGB(0xE8833A).color
     }
 
     static let sidebarWidth: CGFloat = 260
@@ -95,21 +97,13 @@ enum LookA {
     static let smallRadius: CGFloat = 6
     static let dot: CGFloat = 8
 
-    /// A project's dot colour (A's status palette: working blue, waiting amber, done green, failed red, else grey).
-    static func color(_ state: ProjectState) -> ThemeExtra {
-        switch state {
-        case .working, .checking: working
-        case .waiting, .stuck, .capped: waiting
-        case .done: done
-        case .failed: failed
-        case .idle, .queued, .paused, .stopped: stopped
-        }
-    }
+    /// A project's status colour, from the one table (StatusTable).
+    static func color(_ state: ProjectState) -> Color { StatusTable.mark(state).color }
 }
 
 /// A's status dot: 8 pt, pulsing (opacity 1 → 0.45 over 2.2 s) while live.
-struct DotA: View {
-    let color: ThemeExtra
+struct DotA<Style: ShapeStyle>: View {
+    let color: Style
     var live = false
     @State private var dim = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -175,8 +169,8 @@ struct FileChipA: View {
             }
         }
         .padding(.leading, Space.m).padding(.trailing, remove == nil ? Space.m : Space.s).padding(.vertical, Space.xs)
-        .background(ThemeColor.field, in: Capsule())
-        .overlay(Capsule().strokeBorder(ThemeColor.line))
+        .background(ThemeColor.field, in: Capsule(style: .circular))
+        .overlay(Capsule(style: .circular).strokeBorder(ThemeColor.line))
     }
 }
 
@@ -428,17 +422,21 @@ struct ActionButtonA: ButtonStyle {
     /// Stop as a circle the size of Send, for the iPhone's one-line box.
     var round = false
     @Environment(\.isEnabled) private var isEnabled
+    /// While the hub can't be reached Send looks off and takes no taps, wherever the box is drawn.
+    @Environment(\.hubOffline) private var offline
 
     static let size: CGFloat = 36
 
     func makeBody(configuration: Configuration) -> some View {
         switch kind {
         case .send:
+            let on = isEnabled && !offline
             configuration.label
-                .foregroundStyle(isEnabled ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(ThemeColor.faint))
+                .foregroundStyle(on ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(ThemeColor.faint))
                 .frame(width: Self.size, height: Self.size)
-                .background(isEnabled ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent) : AnyShapeStyle(ThemeColor.field), in: Circle())
+                .background(on ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent) : AnyShapeStyle(ThemeColor.field), in: Circle())
                 .contentShape(Circle())
+                .allowsHitTesting(!offline)
         case .stop:
             let shape = RoundedRectangle(cornerRadius: round ? Self.size / 2 : Radius.control, style: .continuous)
             configuration.label
@@ -448,6 +446,8 @@ struct ActionButtonA: ButtonStyle {
                 .frame(width: round ? Self.size : nil, height: Self.size)
                 .background(configuration.isPressed ? AnyShapeStyle(LookA.stopPressed) : AnyShapeStyle(ThemeColor.raised), in: shape)
                 .overlay(shape.strokeBorder(LookA.stopBorder))
+                // Clipped to its own shape: the round Stop shows no square corners outside its circle.
+                .clipShape(shape)
                 .contentShape(shape)
         }
     }
@@ -489,7 +489,15 @@ struct ComposerA: View {
     /// This box's hold on an automatic reload while it has words in it or is listening.
     @State private var holdKey = "box-\(UUID().uuidString)"
 
+    @Environment(\.hubOffline) private var offline
+
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// Whether Send works: something is written, nothing is being sent, and the hub can be reached.
+    static func canSend(empty: Bool, busy: Bool, offline: Bool) -> Bool { MessageBox.canSend(empty: empty, busy: busy, offline: offline) }
+
+    /// What the field says while it is empty: the caller's words, or that nothing can be sent while the hub is out of reach.
+    static func prompt(_ placeholder: String, offline: Bool) -> String { MessageBox.prompt(placeholder, offline: offline) }
 
     private func pickFiles() {
         guard case let .files(files) = attach else { return }
@@ -507,7 +515,7 @@ struct ComposerA: View {
         return VStack(alignment: .leading, spacing: Space.s) {
             VStack(alignment: .leading, spacing: Space.m) {
                 if case let .files(files) = attach, !files.wrappedValue.isEmpty { AttachmentStripA(files: files) }
-                TextField(fieldName, text: $draft, prompt: Text(placeholder).foregroundStyle(LookA.placeholder), axis: .vertical)
+                TextField(fieldName, text: $draft, prompt: Text(Self.prompt(placeholder, offline: offline)).foregroundStyle(LookA.placeholder), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(LookA.text(15))
                     .foregroundStyle(LookA.ink)
@@ -517,7 +525,7 @@ struct ComposerA: View {
                     .focused($focused)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) { return .ignored }
-                        if !empty, !busy { send() }
+                        if Self.canSend(empty: empty, busy: busy, offline: offline) { send() }
                         return .handled
                     }
                     .onExitCommand { onEscape?() }
@@ -540,7 +548,7 @@ struct ComposerA: View {
                         if stop == nil || !empty {
                             Button(action: send) { FeatherIcon(name: .sendArrow, size: 16, stroke: 2) }
                                 .buttonStyle(ActionButtonA(kind: .send))
-                                .disabled(empty || busy)
+                                .disabled(!Self.canSend(empty: empty, busy: busy, offline: offline))
                                 .help("Send")
                                 .accessibilityLabel("Send")
                         }

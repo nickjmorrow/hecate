@@ -38,8 +38,7 @@ public struct RootView: View {
                     tabs.task { store.start() }
                 #endif
             } else {
-                EmptyStateA("Pair with your hub", systemImage: "link",
-                            message: store.pairError ?? "On the Mac that runs the hub, run `bin/hecate pair <device name>` and open the hecate:// link it prints on this device.") {}
+                PairScreenA(problem: store.pairError)
             }
         }
         .preferredColorScheme(.dark) // design B is a dark design (Look.swift)
@@ -74,7 +73,10 @@ public struct RootView: View {
                     keptAlive(.chats) { PhoneChatsTab(path: $chatsPath) }
                     keptAlive(.more) { PhoneMoreTab(path: $morePath) }
                 }
+                // While the hub can't be reached: one notice at the top, and Send off in every message box below it.
+                .offlineNotice()
             }
+            .offlineState()
             // A deep link can change the tab with a composer focused; its keyboard must not stay up over the new tab.
             .onChange(of: phoneTab) { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in setKeyboard(true) }

@@ -24,6 +24,8 @@
         @State private var openLanding: LandingRef?
         /// The project's ship recipe, in a sheet.
         @State private var shipRecipe = false
+        /// The older messages above the latest few, shown.
+        @State private var showEarlier = false
         private static let shown = 300
 
         /// "← Back to Orchestrator" at the top of the page (orch-a.html's back link).
@@ -77,7 +79,7 @@
             // pill already says the word when it follows the task, so then the subtitle gives the rest.
             let working = p.state == .working || p.state == .checking
             let rest = [working ? p.stateAt.map { Self.elapsed($0) } : nil, working ? Money.usd(p.costUsd) : nil].compactMap { $0 }
-            let extra = [.stuck, .stopped, .capped].contains(p.state) ? p.state.label.lowercased() : nil
+            let extra = Self.extraWord(p)
             let subtitle = ([extra] + rest).compactMap { $0 }.joined(separator: " · ")
             return HeaderA(title: p.name, subtitle: subtitle.isEmpty ? nil : subtitle, live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p)),
                            icon: AnyView(ProjectIconA(project: p, scale: ProjectIconA.titleScale))) {
@@ -118,6 +120,14 @@
         static func clockStart(waiting: Bool, claimedAt: Date?, createdAt: Date, stateAt: Date?) -> Date {
             if waiting, let stateAt { return stateAt }
             return claimedAt ?? createdAt
+        }
+
+        /// The task's own word beside the pill ("stuck", "stopped", "capped"), only when the pill doesn't already say it: a
+        /// project that follows its tasks has the word in its pill, one with a kept status (done, paused...) does not.
+        static func extraWord(_ p: ProjectRow) -> String? {
+            guard [.stuck, .stopped, .capped].contains(p.state) else { return nil }
+            let word = p.state.label.lowercased()
+            return HeaderStatusPillA.word(p).lowercased().contains(word) ? nil : word
         }
 
         /// "3 min", then "1h 5m": how long it has been in its state.
@@ -164,17 +174,18 @@
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         if let back { BackLinkA(action: back) }
-                        // Main's turns from before this project had its own orchestrator stay readable, folded.
-                        if !items.isEmpty {
-                            DisclosureGroup("Before the orchestrator (\(items.count))") {
-                                LazyVStack(alignment: .leading, spacing: 20) {
-                                    ForEach(items) { item in
-                                        TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding)
-                                    }
-                                }
-                                .padding(.top, 12)
+                        // Main's turns from before this project had its own orchestrator: the latest stay open, the rest
+                        // behind "Show earlier".
+                        let split = TranscriptFold.split(items, hasTurns: !turns.isEmpty)
+                        if !split.earlier.isEmpty {
+                            Button { showEarlier.toggle() } label: {
+                                Text(TranscriptFold.label(earlier: split.earlier.count, expanded: showEarlier))
+                                    .font(LookA.text(12)).foregroundStyle(LookA.muted)
                             }
-                            .font(LookA.text(12)).foregroundStyle(LookA.muted)
+                            .buttonStyle(.plain)
+                        }
+                        ForEach(showEarlier ? items : split.open) { item in
+                            TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding)
                         }
                         // The conversation with this project's own orchestrator: his messages, its replies (a quick edit's result is
                         // posted here as a reply), and the tasks and steps for each request.
@@ -189,7 +200,7 @@
                         ForEach(store.inbox.filter { $0.projectId == projectID }) { InboxCardA(item: $0, source: p.name) }
                         if p.state.isLive {
                             HStack(spacing: 8) {
-                                DotA(color: LookA.color(p.state), live: true)
+                                StatusGlyphA(mark: StatusTable.mark(p.state), live: true)
                                 Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
                             }
                             .font(LookA.text(12)).foregroundStyle(LookA.muted)

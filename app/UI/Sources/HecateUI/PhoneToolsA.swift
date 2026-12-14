@@ -136,7 +136,7 @@ enum PhoneToolsText {
             .phoneChatTitle(title: "Project Settings", subtitle: nil, dot: nil, live: false) {
                 if let project {
                     HStack(spacing: 6) {
-                        PhoneDot(color: PhoneLook.color(project.state))
+                        PhoneDot(mark: StatusTable.mark(project.state))
                         Text(project.name).lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
                     }
                     .accessibilityElement(children: .combine)
