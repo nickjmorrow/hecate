@@ -23,6 +23,16 @@
 
         /// A worker held behind another reads amber like one waiting on him; the rest by their state.
         static func color(_ agent: ChatAgent) -> AnyShapeStyle { WorkerLook.color(agent) }
+
+        /// A row's title: on the list's accent fill (a selected row while the list has focus, which the list marks with
+        /// `backgroundProminence` `.increased`) the theme's ink for the accent, so it keeps its contrast; else the ink.
+        static func title(_ prominence: BackgroundProminence) -> ThemeColor { prominence == .increased ? ThemeColor.onAccent : LookA.ink }
+
+        /// A row's supporting line: as the title on the accent fill; on a quieter selection `ThemeColor.text`, as SharedUI
+        /// asks of a selected row's supporting line; otherwise the quiet time colour.
+        static func supporting(selected: Bool, _ prominence: BackgroundProminence) -> ThemeColor {
+            prominence == .increased ? ThemeColor.onAccent : selected ? ThemeColor.text : LookA.time
+        }
     }
 
     /// A project in the sidebar list (window-b.html's two-line rows): its status symbol, its name, and under the name what it
@@ -38,7 +48,10 @@
         var workers: WorkerSummary?
         var expanded = false
         var toggle: () -> Void = {}
+        /// Selected in the list (its page shown, or among the projects picked together).
+        var selected = false
         @State private var choosingIcon = false
+        @Environment(\.backgroundProminence) private var prominence
 
         private var status: ProjectStatus { project.shownStatus }
 
@@ -65,8 +78,9 @@
                            symbol: status.resting ? nil : project.sidebarMark.symbol, size: 9)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(project.name).textRole(.body).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.tail)
-                    Text(secondLine).textRole(.secondary).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
+                    Text(project.name).textRole(.body).foregroundStyle(TreeLook.title(prominence)).lineLimit(1).truncationMode(.tail)
+                    Text(secondLine).textRole(.secondary).foregroundStyle(TreeLook.supporting(selected: selected, prominence))
+                        .lineLimit(1).truncationMode(.tail)
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 6)
@@ -95,7 +109,7 @@
             HStack(spacing: 6) {
                 if let text = workers?.text {
                     // The name keeps its room first: the worker count gives way (the open tree names each worker).
-                    Text(text).textRole(.secondary).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
+                    Text(text).textRole(.secondary).foregroundStyle(TreeLook.supporting(selected: selected, prominence)).lineLimit(1).truncationMode(.tail)
                         .accessibilityHidden(true)
                     Button(action: toggle) {
                         Image(systemName: "chevron.right").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.secondary)
@@ -147,6 +161,9 @@
     struct AgentRowA: View {
         let agent: ChatAgent
         let last: Bool
+        /// Its page shown.
+        var selected = false
+        @Environment(\.backgroundProminence) private var prominence
 
         @Environment(HubStore.self) private var store
         private var worker: WorkerState { agent.workerState }
@@ -162,7 +179,7 @@
                     HStack(spacing: 6) {
                         // The title has the room it needs; the state word goes on the line below with the reason.
                         Text(agent.title).textRole(.secondary).lineLimit(1).truncationMode(.tail)
-                            .foregroundStyle(LookA.ink).layoutPriority(1)
+                            .foregroundStyle(TreeLook.title(prominence)).layoutPriority(1)
                         Spacer(minLength: 6)
                         // Its plan's done/total, only when its worker set one.
                         PlanCountA(plan: agent.plan, title: agent.title)
@@ -185,7 +202,7 @@
         private func stateLine(_ note: String?) -> some View {
             let tint = WorkerLook.wordColor(worker)
             let word = Text(worker != .working ? worker.word : "").foregroundStyle(tint)
-            let rest = Text((worker != .working && note != nil ? " · " : "") + (note ?? "")).foregroundStyle(LookA.time)
+            let rest = Text((worker != .working && note != nil ? " · " : "") + (note ?? "")).foregroundStyle(TreeLook.supporting(selected: selected, prominence))
             return Text("\(word)\(rest)").textRole(.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
         }
 
@@ -206,10 +223,11 @@
     /// A one-off chat under CHATS, a list row: its symbol, its title and its mark. No project, so no Ship, Land or Undo.
     struct FreeChatRowA: View {
         let chat: FreeChat
+        @Environment(\.backgroundProminence) private var prominence
 
         var body: some View {
             HStack(spacing: 6) {
-                Label { Text(chat.title).textRole(.body).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.tail) } icon: {
+                Label { Text(chat.title).textRole(.body).foregroundStyle(TreeLook.title(prominence)).lineLimit(1).truncationMode(.tail) } icon: {
                     Image(systemName: AppSymbol.chat).foregroundStyle(LookA.secondary)
                 }
                 Spacer(minLength: 6)

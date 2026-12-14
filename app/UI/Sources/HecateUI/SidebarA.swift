@@ -157,6 +157,8 @@
                     }
                 }
                 .listStyle(.sidebar)
+                // The selection's fill is the theme's accent, not the Mac's own accent colour.
+                .tint(ThemeColor.accent)
                 .sidebarScrollEdge()
                 .onExitCommand { selection = [] }
                 .safeAreaInset(edge: .bottom, spacing: 0) { foot }
@@ -194,7 +196,7 @@
         private func navRow(_ tab: AppTab, _ title: String, _ symbol: String, badge: Int = 0, onHover: @escaping (Bool) -> Void = { _ in },
                             @ViewBuilder meta: () -> some View = { EmptyView() }) -> some View {
             HStack(spacing: 6) {
-                Label { Text(title).textRole(.body).foregroundStyle(LookA.ink).lineLimit(1) } icon: {
+                Label { RowTitleA(title: title) } icon: {
                     Image(systemName: symbol).foregroundStyle(LookA.secondary)
                 }
                 Spacer(minLength: 6)
@@ -265,12 +267,14 @@
             let open = summary?.isOpen(chosen: chosen[p.id], holdingPick: agents.contains { pick == .chat($0.chatId) }) ?? false
             let selected = selection.contains(p.id)
             ProjectRowA(project: p, targets: selected && selection.count > 1 ? order.map(\.id).filter(selection.contains) : [p.id],
-                        workers: summary, expanded: open, toggle: { chosen[p.id] = !open })
+                        workers: summary, expanded: open, toggle: { chosen[p.id] = !open },
+                        selected: selected || (selection.isEmpty && pick == .project(p.id)))
                 .id(MacPick.project(p.id))
                 .tag(MacPick.project(p.id))
             if open {
                 ForEach(Array(agents.enumerated()), id: \.element.chatId) { i, a in
-                    AgentRowA(agent: a, last: i == agents.count - 1).id(MacPick.chat(a.chatId)).tag(MacPick.chat(a.chatId))
+                    AgentRowA(agent: a, last: i == agents.count - 1, selected: selection.isEmpty && pick == .chat(a.chatId))
+                        .id(MacPick.chat(a.chatId)).tag(MacPick.chat(a.chatId))
                 }
             }
         }
@@ -324,6 +328,14 @@
         @ViewBuilder func sidebarScrollEdge() -> some View {
             if #available(macOS 26, *) { scrollEdgeEffectStyle(.soft, for: .bottom) } else { self }
         }
+    }
+
+    /// A screen row's name, readable on the list's accent fill when the row is selected (TreeLook.title).
+    private struct RowTitleA: View {
+        let title: String
+        @Environment(\.backgroundProminence) private var prominence
+
+        var body: some View { Text(title).textRole(.body).foregroundStyle(TreeLook.title(prominence)).lineLimit(1) }
     }
 
     /// A label style chosen at run time (icon alone, or the title and icon).
