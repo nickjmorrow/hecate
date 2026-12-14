@@ -68,6 +68,17 @@ import Testing
     #expect(!HubStore(board: board, inbox: [], live: true).unreachable)
 }
 
+/// A refused action (a 409) is not an outage: only a failed read or a dropped stream makes the hub unreachable.
+@MainActor @Test func aRefusedActionDoesNotMakeTheHubUnreachable() throws {
+    let board = try HubJSON.decoder.decode(Board.self, from: Data(boardJSON.utf8))
+    let store = HubStore(board: board, inbox: [], live: true)
+    #expect(!store.unreachable)
+    store.readError = "Could not connect"
+    #expect(store.unreachable)
+    store.readError = nil
+    #expect(!store.unreachable)
+}
+
 /// The iPhone's box and the Mac's share one rule for Send and for what the empty field says.
 @Test func bothMessageBoxesShareTheOfflineRule() {
     #expect(MessageBox.canSend(empty: false, busy: false, offline: false))

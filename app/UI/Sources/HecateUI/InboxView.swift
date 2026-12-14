@@ -375,7 +375,7 @@ struct InboxCard: View {
     private var head: some View {
         HStack(spacing: 8) {
             HStack(spacing: compact ? 6 : 8) {
-                DotA(color: LookA.waiting)
+                StatusGlyphA(mark: StatusTable.mark(ProjectState.waiting))
                 Text(name).lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(compact ? LookA.ink : LookA.waiting)
             }
             Spacer(minLength: 8)

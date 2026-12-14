@@ -42,6 +42,7 @@
     /// Schedules, Work and How it works, and the month's usage.
     struct SidebarA: View {
         @Environment(HubStore.self) private var store
+        @Environment(\.hubOffline) private var offline
         @Binding var pick: MacPick
         /// Projects selected for a change of status together (⌘-click or ⇧-click).
         @Binding var selection: Set<String>
@@ -243,7 +244,8 @@
             let spend = store.board?.spend
             let summary = spend.map { UsageFooter.lines($0).joined(separator: ", ") }.flatMap { $0.isEmpty ? nil : $0 }
             return VStack(alignment: .leading, spacing: 0) {
-                if !store.live {
+                // Said once: the shell's notice takes over after the grace, so the line steps aside then.
+                if !store.live, !offline {
                     HStack(spacing: 8) {
                         DotA(color: LookA.waiting, live: true)
                         Text("Reconnecting to the hub…").font(LookA.text(10)).foregroundStyle(LookA.waiting)

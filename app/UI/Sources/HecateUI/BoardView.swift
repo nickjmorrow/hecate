@@ -215,19 +215,21 @@ struct ProjectCardA: View {
     }
 
     private var top: some View {
-        HStack(spacing: 10) {
-            // The name keeps its room first: the pill gives way, never the name down to a letter a line.
-            HStack(spacing: 8) {
-                StatusGlyphA(mark: StatusTable.mark(project.state), live: project.state == .working || project.state == .checking)
-                Text(project.name).lookAText(compact ? 13.5 : 14, .semibold, line: LookA.line(compact ? 13.5 : 14)).foregroundStyle(LookA.ink)
-                    .lineLimit(1).truncationMode(.tail)
+        // The whole row (glyph, name, the word, cost) when it fits; else the glyph and the name with room for it, the
+        // glyph alone carrying the status. The name is never squeezed to a letter.
+        let glyph = StatusGlyphA(mark: StatusTable.mark(project.state), live: project.state == .working || project.state == .checking)
+        let name = Text(project.name).lookAText(compact ? 13.5 : 14, .semibold, line: LookA.line(compact ? 13.5 : 14)).foregroundStyle(LookA.ink)
+            .lineLimit(1).truncationMode(.tail)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) { glyph; name }
+                Spacer(minLength: 10)
+                // The word as well as the symbol, when there is room for it.
+                PillA(text: stateWord, tone: tone)
+                // The drawing's queued card has the pill and no cost.
+                if compact, project.costUsd > 0 { cost.font(LookA.mono(11.5)) }
             }
-            .layoutPriority(2)
-            Spacer(minLength: 10)
-            // The word as well as the symbol on every card, on the phone too.
-            PillA(text: stateWord, tone: tone).layoutPriority(0)
-            // The drawing's queued card has the pill and no cost.
-            if compact, project.costUsd > 0 { cost.font(LookA.mono(11.5)) }
+            HStack(spacing: 8) { glyph; name; Spacer(minLength: 0) }
         }
     }
 
@@ -378,7 +380,7 @@ struct LoadingOrError: View {
 
     var body: some View {
         Group {
-            if let error = store.lastError {
+            if let error = store.readError {
                 EmptyStateA("Can't reach the hub", systemImage: "wifi.slash", message: error) {
                     Button("Try again") { Task { await store.refresh() } }.buttonStyle(SmallButtonA(kind: .secondary))
                 }
@@ -388,8 +390,8 @@ struct LoadingOrError: View {
             }
         }
         // The shell's notice would repeat this error, so while it is shown (in a visible tab) the shell keeps its own away.
-        .onAppear { pages.set(id, shown: store.lastError != nil && tabIsVisible) }
-        .onChange(of: store.lastError != nil && tabIsVisible) { _, on in pages.set(id, shown: on) }
+        .onAppear { pages.set(id, shown: store.readError != nil && tabIsVisible) }
+        .onChange(of: store.readError != nil && tabIsVisible) { _, on in pages.set(id, shown: on) }
         .onDisappear { pages.set(id, shown: false) }
     }
 }

@@ -17,31 +17,59 @@ enum MessageBox {
 
 extension HubStore {
     /// Whether the hub can't be reached: a read failed, or the stream dropped after the app had heard from it once.
-    /// Before the first answer the app is only loading, which is not offline.
-    var unreachable: Bool { lastError != nil || (board != nil && !live) }
+    /// Before the first answer the app is only loading, which is not offline. A refused action (`lastError`) is not an
+    /// outage: only a failed read (`readError`) or a dropped stream counts.
+    var unreachable: Bool { readError != nil || (board != nil && !live) }
 }
 
-/// The one notice at the top of the shell's content while the hub can't be reached, and the environment that turns
-/// Send off in every message box under it.
-struct OfflineShellA: ViewModifier {
+/// How long the hub must stay out of reach before the app says so: a reconnect or the app coming to the front is not an outage.
+enum OfflineGrace {
+    static let seconds = 2.0
+}
+
+/// Works out whether to call the hub offline (after the grace), and passes it down: Send turns off in every message
+/// box, and the pages that show the error themselves register so the notice says it once. Apply it above the sidebar
+/// and the content both.
+struct OfflineStateA: ViewModifier {
     @Environment(HubStore.self) private var store
     @State private var pages = OwnErrorPages()
+    @State private var settled = false
+
+    func body(content: Content) -> some View {
+        let down = store.unreachable
+        content
+            .environment(\.hubOffline, down && settled)
+            .environment(\.ownErrorPages, pages)
+            .task(id: down) {
+                guard down else { settled = false; return }
+                try? await Task.sleep(for: .seconds(OfflineGrace.seconds))
+                if !Task.isCancelled { settled = true }
+            }
+    }
+}
+
+/// The one notice at the top of the shell's content while the hub is offline (see `OfflineStateA`).
+struct OfflineShellA: ViewModifier {
+    @Environment(HubStore.self) private var store
+    @Environment(\.hubOffline) private var offline
+    @Environment(\.ownErrorPages) private var pages
 
     /// The notice shows while the hub can't be reached, unless the page on screen already says so across its full width.
     static func showsNotice(offline: Bool, pageShowsError: Bool) -> Bool { offline && !pageShowsError }
 
     func body(content: Content) -> some View {
-        let offline = store.unreachable
         VStack(spacing: 0) {
             if Self.showsNotice(offline: offline, pageShowsError: !pages.shown.isEmpty) {
                 Notice("Can't reach the hub", message: "Messages can't be sent until it is back.", tone: .warning, systemImage: "wifi.slash",
-                       actionTitle: "Try again") { Task { await store.refresh() } }
+                       actionTitle: "Try again", action: {
+                           // Connect the stream again as well as reading: Send comes back as soon as the hub answers.
+                           store.start()
+                           Task { await store.refresh() }
+                       })
                     .padding(.horizontal, Space.m).padding(.vertical, Space.s)
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .environment(\.hubOffline, offline)
-        .environment(\.ownErrorPages, pages)
     }
 }
 
@@ -59,6 +87,9 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// The offline notice above this content, and Send off beneath it while the hub can't be reached.
+    /// Decides whether the app is offline and tells everything below (Send, the notice, the sidebar's line).
+    func offlineState() -> some View { modifier(OfflineStateA()) }
+
+    /// The offline notice above this content (under `offlineState()`).
     func offlineNotice() -> some View { modifier(OfflineShellA()) }
 }

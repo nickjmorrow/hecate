@@ -76,6 +76,7 @@ public struct RootView: View {
                 // While the hub can't be reached: one notice at the top, and Send off in every message box below it.
                 .offlineNotice()
             }
+            .offlineState()
             // A deep link can change the tab with a composer focused; its keyboard must not stay up over the new tab.
             .onChange(of: phoneTab) { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in setKeyboard(true) }

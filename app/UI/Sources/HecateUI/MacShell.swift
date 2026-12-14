@@ -43,6 +43,7 @@
                 // Above the message box where there is one (as Juice drew it), else at the foot.
                 .statusToastOverBox()
             }
+            .offlineState()
             .ignoresSafeArea()
             .background(LookA.window)
             .preferredColorScheme(.dark)

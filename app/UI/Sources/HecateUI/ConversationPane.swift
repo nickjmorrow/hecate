@@ -200,7 +200,7 @@
                         ForEach(store.inbox.filter { $0.projectId == projectID }) { InboxCardA(item: $0, source: p.name) }
                         if p.state.isLive {
                             HStack(spacing: 8) {
-                                DotA(color: LookA.color(p.state), live: true)
+                                StatusGlyphA(mark: StatusTable.mark(p.state), live: true)
                                 Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
                             }
                             .font(LookA.text(12)).foregroundStyle(LookA.muted)

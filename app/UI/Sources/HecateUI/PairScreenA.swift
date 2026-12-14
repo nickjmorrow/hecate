@@ -21,10 +21,11 @@ struct PairScreenA: View {
             Image(systemName: "link").font(LookA.glyph(30)).foregroundStyle(LookA.muted).padding(.bottom, 6).accessibilityHidden(true)
             Text("Pair with your hub").lookAText(15, .semibold, line: 22).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
             if let problem {
-                Text(problem).lookAText(13, line: 19).foregroundStyle(LookA.failed).multilineTextAlignment(.center)
+                Text(problem).lookAText(13, line: 19).foregroundStyle(LookA.failed).multilineTextAlignment(.center).frame(maxWidth: 420)
             }
             Text("On the Mac that runs the hub, run this command, then open the hecate:// link it prints on this device.")
                 .lookAText(13, line: 19).foregroundStyle(LookA.secondary).multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
             HStack(spacing: 10) {
                 Text(Self.command).font(LookA.mono(12.5)).foregroundStyle(LookA.ink).textSelection(.enabled).lineLimit(2)
                 Spacer(minLength: 0)
