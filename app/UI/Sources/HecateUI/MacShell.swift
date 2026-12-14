@@ -32,14 +32,17 @@
         @State private var sheet: MacSheet?
         /// Projects selected in the sidebar, to change their status together.
         @State private var selection: Set<String> = []
-        /// The sidebar shown or folded (⌃⌘S, or the toolbar's button).
-        @State private var columns: NavigationSplitViewVisibility = .all
+        /// The sidebar folded (⌃⌘S, or the toolbar's button), kept with the window across launches.
+        @SceneStorage("hecate.sidebarFolded") private var sidebarFolded = false
+        private var columns: Binding<NavigationSplitViewVisibility> {
+            Binding(get: { sidebarFolded ? .detailOnly : .all }, set: { sidebarFolded = $0 == .detailOnly })
+        }
         @Environment(\.undoManager) private var undoManager
         /// Set at once by New Chat, so a second press (or ⌘N held down) before the hub answers makes no second chat.
         @State private var starter = NewChatStarter()
 
         var body: some View {
-            NavigationSplitView(columnVisibility: $columns) {
+            NavigationSplitView(columnVisibility: columns) {
                 SidebarA(pick: $pick, selection: $selection, onNew: newChat)
                     .navigationSplitViewColumnWidth(min: LookA.sidebarMinWidth, ideal: LookA.sidebarWidth, max: LookA.sidebarMaxWidth)
             } detail: {

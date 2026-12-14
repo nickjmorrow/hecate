@@ -137,28 +137,36 @@
         }
 
         var body: some View {
-            List(selection: listSelection) {
-                Section {
-                    orchestratorRow
-                    boardRow
-                    inboxRow
-                    ideasRow
+            ScrollViewReader { proxy in
+                List(selection: listSelection) {
+                    Section {
+                        orchestratorRow
+                        boardRow
+                        inboxRow
+                        ideasRow
+                    }
+                    Section { projects } header: { projectsHeader }
+                    Section { chats } header: { chatsHeader }
+                    Section {
+                        navRow(.schedules, "Schedules", AppSymbol.schedules, badge: store.schedules.count)
+                        navRow(.graph, "Work", AppSymbol.work)
+                        navRow(.costs, "Costs", AppSymbol.costs)
+                        navRow(.how, "How it works", AppSymbol.how)
+                    } header: {
+                        Text("Workspace")
+                    }
                 }
-                Section { projects } header: { projectsHeader }
-                Section { chats } header: { chatsHeader }
-                Section {
-                    navRow(.schedules, "Schedules", AppSymbol.schedules, badge: store.schedules.count)
-                    navRow(.graph, "Work", AppSymbol.work)
-                    navRow(.costs, "Costs", AppSymbol.costs)
-                    navRow(.how, "How it works", AppSymbol.how)
-                } header: {
-                    Text("Workspace")
+                .listStyle(.sidebar)
+                .sidebarScrollEdge()
+                .onExitCommand { selection = [] }
+                .safeAreaInset(edge: .bottom, spacing: 0) { foot }
+                // The page shown keeps its row in sight: a window that reopens on a project far down the list (the kept
+                // place), or a page opened from elsewhere (⌘1–⌘9, a link). Again once the row is listed (a project's row
+                // comes with the board).
+                .onChange(of: "\(pick.saved)|\(rowOrder.contains(pick))", initial: true) {
+                    if rowOrder.contains(pick) { proxy.scrollTo(pick) }
                 }
             }
-            .listStyle(.sidebar)
-            .sidebarScrollEdge()
-            .onExitCommand { selection = [] }
-            .safeAreaInset(edge: .bottom, spacing: 0) { foot }
         }
 
         private var listSelection: Binding<Set<MacPick>> {
@@ -195,6 +203,7 @@
             .onHover(perform: onHover)
             .accessibilityElement(children: .combine)
             .badge(badge)
+            .id(MacPick.tab(tab))
             .tag(MacPick.tab(tab))
         }
 
@@ -257,10 +266,11 @@
             let selected = selection.contains(p.id)
             ProjectRowA(project: p, targets: selected && selection.count > 1 ? order.map(\.id).filter(selection.contains) : [p.id],
                         workers: summary, expanded: open, toggle: { chosen[p.id] = !open })
+                .id(MacPick.project(p.id))
                 .tag(MacPick.project(p.id))
             if open {
                 ForEach(Array(agents.enumerated()), id: \.element.chatId) { i, a in
-                    AgentRowA(agent: a, last: i == agents.count - 1).tag(MacPick.chat(a.chatId))
+                    AgentRowA(agent: a, last: i == agents.count - 1).id(MacPick.chat(a.chatId)).tag(MacPick.chat(a.chatId))
                 }
             }
         }
@@ -275,7 +285,7 @@
 
         private var chats: some View {
             ForEach((store.board?.chats ?? []).filter { SidebarOrder.keeps($0, filter: filter) }, id: \.chatId) { c in
-                FreeChatRowA(chat: c).tag(MacPick.chat(c.chatId))
+                FreeChatRowA(chat: c).id(MacPick.chat(c.chatId)).tag(MacPick.chat(c.chatId))
             }
         }
 
