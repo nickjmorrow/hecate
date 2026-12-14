@@ -329,7 +329,7 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
 
         // Settings (⌘,): the automatic reload switch and the recent updates.
         let settings = fxStore(board: board, inbox: [], updates: notes)
-        try hosted(UpdatesSettingsA().background(LookA.window).environment(settings), CGSize(width: 440, height: 520), "settings-mac", dir)
+        try hosted(UpdatesSettingsA().environment(settings), UpdatesSettingsA.size, "settings-mac", dir)
 
         // Updates: the notes at the top of the Inbox, above the questions.
         let withNotes = fxStore(board: board, inbox: [try question("q1", "kiln", "Which parser should the importer use?", "Found both tree-sitter and the lexer.")], updates: notes)

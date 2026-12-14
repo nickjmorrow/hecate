@@ -162,118 +162,102 @@
 
         public init() {}
 
+        /// The window's size: a Form scrolls, so the window is fixed (Settings windows on the Mac don't resize).
+        public static let size = CGSize(width: 520, height: 640)
+
         public var body: some View {
-            VStack(alignment: .leading, spacing: 22) {
-                section("Updates") {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Reload on its own when nothing is running").textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
-                            Text("Hecate moves to a new version when no task is running and you're not typing. Off: it waits until you restart it.")
-                                .textRole(.callout).foregroundStyle(LookA.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                        SwitchA(on: store.autoReload, label: "Reload on its own when nothing is running") {
-                            Task { await store.setAutoReload(!store.autoReload) }
-                        }
-                        .padding(.top, 2)
+            NavigationStack {
+                Form {
+                    Section("Updates") {
+                        ToggleRow("Reload on its own when nothing is running",
+                                  subtitle: "Hecate moves to a new version when no task is running and you're not typing. Off: it waits until you restart it.",
+                                  isOn: Binding(get: { store.autoReload }, set: { on in Task { await store.setAutoReload(on) } }))
+                            .listRowBackground(ThemeColor.card.view)
                     }
-                    .padding(.horizontal, 15).padding(.vertical, 14)
-                    .background(UpdatesLook.card, in: RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous).strokeBorder(UpdatesLook.subtleBorder))
-                }
-                section("Landing") {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(RiskyLandingText.title).textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
-                            Text(store.riskyLandAuto.map { $0 ? RiskyLandingText.on : RiskyLandingText.off } ?? RiskyLandingText.loading)
-                                .textRole(.callout).foregroundStyle(LookA.secondary)
+                    Section("Landing") {
+                        ToggleRow(RiskyLandingText.title,
+                                  subtitle: store.riskyLandAuto.map { $0 ? RiskyLandingText.on : RiskyLandingText.off } ?? RiskyLandingText.loading,
+                                  isOn: Binding(get: { store.riskyLandAuto ?? false }, set: { on in Task { await store.setRiskyLanding(auto: on) } }))
+                            .disabled(store.riskyLandAuto == nil)
+                            .accessibilityLabel(RiskyLandingText.label)
+                            .listRowBackground(ThemeColor.card.view)
+                        if store.riskyLandAuto == true {
+                            Notice("Only the verifier checks these files", message: RiskyLandingText.help, tone: .warning)
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color.clear)
+                        }
+                        let waits = RiskyLandingText.alwaysWaits(store.riskyAlwaysWaits)
+                        if !waits.isEmpty {
+                            Text(waits).textRole(.callout).foregroundStyle(ThemeColor.dim)
                                 .fixedSize(horizontal: false, vertical: true)
-                            if store.riskyLandAuto == true {
-                                Text(RiskyLandingText.help)
-                                    .textRole(.callout).foregroundStyle(LookA.muted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            let waits = RiskyLandingText.alwaysWaits(store.riskyAlwaysWaits)
-                            if !waits.isEmpty {
-                                Text(waits).textRole(.callout).foregroundStyle(LookA.muted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                                .listRowBackground(ThemeColor.card.view)
                         }
-                        Spacer(minLength: 0)
-                        SwitchA(on: store.riskyLandAuto ?? false, label: RiskyLandingText.label, enabled: store.riskyLandAuto != nil) {
-                            Task { await store.setRiskyLanding(auto: !(store.riskyLandAuto ?? false)) }
-                        }
-                        .padding(.top, 2)
                     }
-                    .padding(.horizontal, 15).padding(.vertical, 14)
-                    .background(UpdatesLook.card, in: RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous).strokeBorder(UpdatesLook.subtleBorder))
-                }
-                section("Your rules and skills", sub: "~/.claude") { OwnerSetupCardA() }
-                section("Recent updates") {
-                    VStack(spacing: 0) {
+                    Section {
+                        ToggleRow(ToolsText.rulesTitle, subtitle: ToolsText.rulesHelp(store.ownerSetupPreview),
+                                  isOn: Binding(get: { store.ownerSetupOn }, set: { on in Task { await store.setOwnerSetup(on) } }))
+                            .listRowBackground(ThemeColor.card.view)
+                        NavigationLink {
+                            OwnerSetupFilesA()
+                        } label: {
+                            LabeledContent("What is copied") {
+                                Text(store.ownerSetupPreview.map { "\($0.files.count) \($0.files.count == 1 ? "file" : "files")" } ?? "")
+                                    .foregroundStyle(ThemeColor.dim)
+                            }
+                            .textRole(.body)
+                        }
+                        .listRowBackground(ThemeColor.card.view)
+                    } header: {
+                        Text("Your rules and skills")
+                    } footer: {
+                        Text("From ~/.claude")
+                    }
+                    Section("Recent updates") {
                         if store.updates.isEmpty {
-                            Text("No updates yet.").textRole(.callout).foregroundStyle(LookA.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
+                            Text("No updates yet.").textRole(.callout).foregroundStyle(ThemeColor.dim)
+                                .listRowBackground(ThemeColor.card.view)
                         }
-                        ForEach(Array(store.updates.prefix(5).enumerated()), id: \.element.id) { i, note in
-                            if i > 0 { Rectangle().fill(UpdatesLook.rowRule).frame(height: 1) }
-                            RecentUpdateRow(note: note)
+                        ForEach(store.updates.prefix(5)) { note in
+                            RecentUpdateRow(note: note).listRowBackground(ThemeColor.card.view)
                         }
                     }
-                    .background(UpdatesLook.card)
-                    .clipShape(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r10, style: .continuous).strokeBorder(UpdatesLook.subtleBorder))
                 }
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+                .listSurface()
+                .rowsInList()
+                .navigationTitle("Settings")
             }
-            .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 22)
-            .frame(width: 440, alignment: .topLeading)
-            .background(LookA.window)
+            .frame(width: Self.size.width, height: Self.size.height)
             .task {
                 await store.refresh()
                 await store.loadOwnerSetup()
                 await store.loadRiskyLanding()
             }
         }
-
-        private func section(_ title: String, sub: String? = nil, @ViewBuilder _ content: () -> some View) -> some View {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    Text(title).textRole(.callout, weight: .medium).foregroundStyle(UpdatesLook.label).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                    if let sub { Text(sub).textRole(.callout).foregroundStyle(LookA.muted) }
-                }
-                .padding(.horizontal, 2)
-                content()
-            }
-        }
     }
 
+    /// One recent note, tight: its title, when, and the first line of what changed.
     private struct RecentUpdateRow: View {
         let note: UpdateNote
-        private static let shown = 3
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(note.title).textRole(.body, weight: .medium).foregroundStyle(UpdatesLook.ink)
-                    Spacer(minLength: 0)
-                    Text(UpdatesLook.ago(note.at)).textRole(.secondary).foregroundStyle(UpdatesLook.time)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(note.items.prefix(Self.shown).enumerated()), id: \.offset) { _, line in
-                        Text(line).textRole(.callout).foregroundStyle(UpdatesLook.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if note.isWarning {
+                        Image(systemName: "arrow.counterclockwise").textRole(.callout).foregroundStyle(ThemeColor.warning)
+                            .accessibilityLabel("Went back")
                     }
+                    Text(note.title).textRole(.body, weight: .medium).foregroundStyle(ThemeColor.text).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(UpdatesLook.ago(note.at)).textRole(.secondary).foregroundStyle(ThemeColor.dim)
                 }
-                let folded = note.items.count - Self.shown + note.more
-                if folded > 0 { Text("+\(folded) more").textRole(.secondary).foregroundStyle(LookA.muted) }
+                if let first = note.items.first {
+                    let folded = note.items.count - 1 + note.more
+                    Text(folded > 0 ? "\(first) (+\(folded) more)" : first)
+                        .textRole(.callout).foregroundStyle(ThemeColor.dim).lineLimit(2)
+                }
             }
-            .padding(.leading, note.isWarning ? 12 : 14).padding(.trailing, 14).padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(note.isWarning ? AnyShapeStyle(UpdatesLook.amber.soft()) : LookA.none)
-            .overlay(alignment: .leading) { if note.isWarning { Rectangle().fill(UpdatesLook.amber).frame(width: 2) } }
         }
     }
 
