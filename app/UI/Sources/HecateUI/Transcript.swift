@@ -25,6 +25,13 @@ public enum Transcript {
     /// approval: the call ends there and resumes with his answer.
     static let parkedMarker = "Hecate has put this to the owner"
 
+    /// The tool a parked call's reply names, from "PreToolUse:<Name> hook error: …".
+    static func parkedTool(_ text: String) -> String? {
+        guard let start = text.range(of: "PreToolUse:"), let end = text.range(of: " hook", range: start.upperBound..<text.endIndex) else { return nil }
+        let name = String(text[start.upperBound..<end.lowerBound])
+        return name.isEmpty ? nil : name
+    }
+
     /// The open inbox items the conversation does not already show as a card among `shown`: a question the transcript
     /// carries as its own row is not listed again below it.
     static func unlisted(_ inbox: [InboxItem], shown: [TranscriptItem]) -> [InboxItem] {
@@ -59,8 +66,12 @@ public enum Transcript {
             case "tool_result" where !verifier:
                 // The result belongs to the oldest call still without one.
                 guard !pending.isEmpty else { continue }
-                let call = pending.removeFirst()
-                if d["text"]?.string?.contains(parkedMarker) == true {
+                let text = d["text"]?.string ?? ""
+                // A parked call's reply names its tool ("PreToolUse:<Name> hook error: …"): pair it with that call, so an
+                // earlier call left without a result doesn't take it.
+                let named = text.contains(parkedMarker) ? parkedTool(text).flatMap { name in pending.firstIndex { $0.name == name } } : nil
+                let call = pending.remove(at: named ?? 0)
+                if text.contains(parkedMarker) {
                     // The hook's reply to a call put to the owner (a question or an approval) is not an error to show.
                     hidden.insert(call.index)
                     parkedNames.insert(call.name)
