@@ -263,10 +263,12 @@
                     .buttonStyle(.plain)
                     .help("Quits Hecate and opens the new version")
                 }
-                HStack(spacing: 2) {
-                    footLink(.schedules, "Schedules", "clock", badge: store.schedules.isEmpty ? nil : "\(store.schedules.count)")
+                // The three links fit the 260 pt sidebar at the 11 pt floor (about 234 pt of the 244 inside the padding,
+                // with a two-digit badge and the semibold one picked); if a long badge still squeezes them, Work gives way first.
+                HStack(spacing: 0) {
+                    footLink(.schedules, "Schedules", "clock", badge: store.schedules.isEmpty ? nil : "\(store.schedules.count)").layoutPriority(1)
                     footLink(.graph, "Work", "flowchart")
-                    footLink(.how, "How it works", "point.3.connected.trianglepath.dotted")
+                    footLink(.how, "How it works", "point.3.connected.trianglepath.dotted").layoutPriority(1)
                 }
                 .padding(.bottom, 8)
                 Button { pick = .tab(.costs) } label: {
@@ -311,13 +313,13 @@
         private func footLink(_ tab: AppTab, _ title: String, _ symbol: String, badge: String? = nil) -> some View {
             let on = pick == .tab(tab)
             return Button { pick = .tab(tab) } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 2) {
                     Image(systemName: symbol).font(LookA.icon(10))
                     Text(title).textRole(.caption, weight: on ? .semibold : .regular).lineLimit(1)
                     if let badge { Text(badge).textRole(.figureSmall).foregroundStyle(LookA.time) }
                 }
                 .foregroundStyle(on ? LookA.ink : LookA.secondary)
-                .padding(.horizontal, 6).padding(.vertical, 4)
+                .padding(.horizontal, 4).padding(.vertical, 4)
                 .background(on ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                 .contentShape(.rect)
             }
