@@ -113,7 +113,7 @@
             case .talk: ("t", [.command, .shift])
             case .modelPicker: ("m", [.command, .shift])
             case .readAloud: ("r", [.command, .shift])
-            case .stopTask: (".", [.command, .option])
+            case .stopTask: (".", .command)
             case .retryTask: ("r", .command)
             case .nextWaiting: ("]", .command)
             case .previousWaiting: ("[", .command)
@@ -159,7 +159,7 @@
             ("Hold right ⌥", "Talk into the message box while the key is held"),
             ("↩", "Send the message"),
             ("⇧↩", "A new line in the message"),
-            ("Esc", "In a project's box: stop its task; in the orchestrator's: stop reading a reply aloud"),
+            ("Esc", "In a message box: leave it (in the orchestrator's, also stop reading a reply aloud); it never stops a task"),
             ("↑ ↓ ↩", "In the project finder: pick a project and open it"),
         ]
 
@@ -168,7 +168,7 @@
             ("q", .command), ("w", .command), ("h", .command), ("m", .command), (",", .command), ("h", [.command, .option]),
             ("w", [.command, .option]), ("f", [.command, .control]), ("c", .command), ("v", .command), ("x", .command),
             ("a", .command), ("z", .command), ("z", [.command, .shift]), ("`", .command), ("?", [.command, .shift]),
-            ("/", [.command, .shift]), ("e", [.command, .control]), (" ", [.command, .control]), (".", .command),
+            ("/", [.command, .shift]), ("e", [.command, .control]), (" ", [.command, .control]),
             ("f", .command), ("t", .command), ("k", .command), ("y", .command), ("q", [.command, .control]),
             ("3", [.command, .shift]), ("4", [.command, .shift]), ("5", [.command, .shift]), ("d", [.command, .option]),
             ("d", [.command, .control]),

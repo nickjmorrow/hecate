@@ -109,27 +109,28 @@ struct ResultButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed || forwardedPress
         let shape = RoundedRectangle(cornerRadius: RL.r7, style: .continuous)
-        let fill: Color = switch kind {
-        case .primary: pressed ? .white : RL.ink
-        case .secondary: pressed ? RGB(0x252827).color : RL.buttonFill
-        case .ghost: .clear
-        case .locked: RL.lockedFill
+        let fill = switch kind {
+        case .primary: AnyShapeStyle(pressed ? ThemeColor.accentBright : ThemeColor.accent)
+        case .secondary: AnyShapeStyle(pressed ? RGB(0x252827).color : RL.buttonFill)
+        case .ghost: AnyShapeStyle(Color.clear)
+        case .locked: AnyShapeStyle(RL.lockedFill)
         }
         let line: Color = switch kind {
-        case .primary: RL.ink
+        case .primary: .clear
         case .secondary: RL.buttonBorder
         case .ghost: RL.inputBorder
         case .locked: RL.lockedBorder
         }
         configuration.label
             .font(RL.text(small ? 12 : 13, kind == .primary ? .semibold : .medium))
-            .foregroundStyle(kind == .primary ? RL.window : kind == .secondary ? RL.ink : RL.secondary)
+            .foregroundStyle(kind == .primary ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(kind == .secondary ? RL.ink : RL.secondary))
             .padding(.horizontal, small ? 10 : wide ? 12 : 14).padding(.vertical, small ? 5 : wide ? 9 : 7)
             .frame(maxWidth: wide ? .infinity : nil)
             .background(fill, in: shape)
             .overlay(shape.strokeBorder(line))
             .opacity(isEnabled ? 1 : 0.52)
             .contentShape(shape)
+            .pressScaleA(pressed)
     }
 }
 

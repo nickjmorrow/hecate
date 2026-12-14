@@ -164,20 +164,20 @@ struct SmallButtonA: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed || forwardedPress
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
-        let fill: Color = switch kind {
-        case .primary: LookA.Fixed.ink
-        case .secondary: PageA.buttonFill
-        case .danger: .clear
+        let fill = switch kind {
+        case .primary: AnyShapeStyle(pressed ? ThemeColor.accentBright : ThemeColor.accent)
+        case .secondary: AnyShapeStyle(PageA.buttonFill)
+        case .danger: AnyShapeStyle(Color.clear)
         }
         let line: Color = switch kind {
-        case .primary: LookA.Fixed.ink
+        case .primary: .clear
         case .secondary: PageA.buttonBorder
         case .danger: LookA.Fixed.failed.opacity(0.3)
         }
-        let text: Color = switch kind {
-        case .primary: LookA.Fixed.window
-        case .secondary: LookA.Fixed.ink
-        case .danger: PageA.failedText
+        let text = switch kind {
+        case .primary: AnyShapeStyle(ThemeColor.onAccent)
+        case .secondary: AnyShapeStyle(LookA.Fixed.ink)
+        case .danger: AnyShapeStyle(PageA.failedText)
         }
         configuration.label
             .font(LookA.text(12, kind == .primary ? .semibold : .medium)).lineLimit(1)
@@ -186,12 +186,28 @@ struct SmallButtonA: ButtonStyle {
             .frame(maxWidth: wide ? .infinity : nil)
             .background(fill, in: shape)
             .overlay(shape.strokeBorder(line))
-            .opacity(isEnabled ? (pressed ? 0.75 : 1) : 0.4)
+            .opacity(isEnabled ? (pressed && kind != .primary ? 0.75 : 1) : 0.4)
             .contentShape(shape)
+            .pressScaleA(pressed)
+    }
+}
+
+/// The press feel every button of look A shares with SharedUI's styles: scale to `Motion.pressScale`, none under Reduce Motion.
+private struct PressScaleA: ViewModifier {
+    var pressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pressed && !reduceMotion ? Motion.pressScale : 1)
+            .animation(Motion.press, value: pressed)
     }
 }
 
 extension View {
+    /// Shrinks to SharedUI's press scale while `pressed`: the last step of a hand-made button style.
+    func pressScaleA(_ pressed: Bool) -> some View { modifier(PressScaleA(pressed: pressed)) }
+
     /// A drawing card: dark fill, a hairline edge, radius 10.
     func pageCard(fill: Color = LookA.Fixed.card, border: Color = LookA.Fixed.inputBorder, radius: CGFloat = LookA.inputRadius) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)

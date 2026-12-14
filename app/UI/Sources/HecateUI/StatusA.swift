@@ -361,6 +361,7 @@
                 .overlay(RoundedRectangle(cornerRadius: StatusLook.r5, style: .continuous).strokeBorder(ghost ? .clear : (hovering ? RGB(0x424544).color : StatusLook.inlineBorder)))
                 .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.5)
                 .contentShape(.rect)
+                .pressScaleA(configuration.isPressed)
                 .onHover { hovering = $0 }
         }
     }
