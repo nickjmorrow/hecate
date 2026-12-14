@@ -223,6 +223,20 @@
             #expect(SidebarSelection.apply([], old: [kiln], pick: kiln) == (kiln, []))
         }
 
+        /// The status filter narrows the projects to that status; the archived ones stay apart, under their fold, whatever
+        /// the filter.
+        @Test func theFilterNarrowsTheProjectsToOneStatus() throws {
+            let projects = try sidebarBoard().projects
+            let all = SidebarOrder.split(projects, filter: nil)
+            #expect(Set(all.shown.map(\.id)) == ["kiln", "orchard", "meadow", "tide"])
+            #expect(all.archived.map(\.id) == ["demo"])
+            #expect(SidebarOrder.split(projects, filter: .working).shown.map(\.id) == ["kiln"])
+            #expect(SidebarOrder.split(projects, filter: .waiting).shown.map(\.id) == ["orchard"])
+            #expect(SidebarOrder.split(projects, filter: .paused).shown.map(\.id) == ["tide"])
+            #expect(SidebarOrder.split(projects, filter: .inactive).shown.isEmpty)
+            #expect(SidebarOrder.split(projects, filter: .working).archived.map(\.id) == ["demo"])
+        }
+
         /// A ⇧-click range over the screen rows never opens a page at random (a Set has no order): the first added row in
         /// the list's order opens, and with no order known the page stays.
         @Test func aShiftClickRangeOverScreensOpensTheFirstInListOrder() {

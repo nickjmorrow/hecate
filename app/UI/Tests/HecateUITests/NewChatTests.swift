@@ -133,6 +133,36 @@
             #expect(store.board?.chats?.map(\.chatId) == ["c-new"])
         }
 
+        /// The shell's +, the Board's button and ⌘N all reach its one `newChat`, which runs the starter it holds. A test
+        /// window is never key, so neither the list's header + nor a menu key can be pressed in it (and its accessibility
+        /// tree is not built); the wiring is read from the shell's source, the closest seam, and the starter and ⌘N's
+        /// action are run in the tests beside this one.
+        @Test func theShellsPlusBoardButtonAndCommandNReachItsNewChatStarter() throws {
+            let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Sources/HecateUI/MacShell.swift")
+            let source = try String(contentsOf: file, encoding: .utf8)
+            #expect(source.contains("SidebarA(pick: $pick, selection: $selection, onNew: newChat)"), "the sidebar's + is the shell's newChat")
+            #expect(source.contains("MacBoard(pick: $pick, newChat: newChat)"), "the Board's button is the shell's newChat")
+            #expect(source.contains("newRequest: newChat,"), "⌘N's action is the shell's newChat")
+            #expect(source.contains("starter.start(store) { pick = .chat($0) }"), "newChat runs the starter and opens the chat")
+        }
+
+        /// ⌘N is New Chat, and the menu item runs the shell's newRequest (MacShell sets it to the same newChat as its +).
+        @Test func commandNRunsTheShellsNewChat() {
+            #expect(MacShortcut.newRequest.key.0 == "n" && MacShortcut.newRequest.key.1 == .command)
+            var news = 0
+            let actions = ShellActions(projects: [], go: { _ in }, newRequest: { news += 1 }, jumpToProject: {}, showShortcuts: {})
+            actions.action(.newRequest)?()
+            #expect(news == 1)
+        }
+
+        /// A one-off chat belongs to no project: its type has no project to ship from and no in-place flag.
+        @Test func aOneOffChatHasNoProjectAndNoInPlaceFlag() throws {
+            let chat = try #require(sidebarBoard().chats?.first)
+            let fields = Mirror(reflecting: chat).children.compactMap(\.label)
+            #expect(!fields.contains("projectId") && !fields.contains("inPlace"))
+        }
+
         @Test func aSecondPressWhileTheHubIsAskedMakesNoSecondChat() async throws {
             let (_, _, store) = try await shell()
             let starter = NewChatStarter()
