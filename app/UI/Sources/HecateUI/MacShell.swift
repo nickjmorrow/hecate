@@ -103,7 +103,7 @@
             switch pick {
             case .tab(.orchestrator): OrchestratorA(pick: $pick, draft: $draft)
             case let .project(id): ConversationPane(projectID: id, back: { pick = .tab(.orchestrator) }).id(id)
-            case let .chat(id): ChatPane(chatID: id).id(id).pageToolbar(chatTitle(id).title, subtitle: chatTitle(id).crumb)
+            case let .chat(id): ChatPane(chatID: id).id(id)
             case .tab(.graph): MacGraph()
             case .tab(.board): MacBoard(pick: $pick, newChat: newChat)
             case .tab(.inbox): MacInbox()
@@ -112,13 +112,6 @@
             case .tab(.costs): MacCosts()
             case .tab(.how): MacHowItWorks()
             }
-        }
-
-        /// A chat's title and what it belongs to, for the toolbar.
-        private func chatTitle(_ id: String) -> (title: String, crumb: String) {
-            if let f = store.freeChat(id) { return (f.title, "Chat") }
-            if let c = store.chat(id) { return (c.title, store.project(c.projectId).map { "\($0.name) · Agent" } ?? "Chat") }
-            return ("Chat", "")
         }
 
         private var hasBox: Bool { switch pick { case .tab(.orchestrator), .project, .chat: true; default: false } }
