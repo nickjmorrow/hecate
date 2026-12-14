@@ -197,16 +197,8 @@
                         ToggleRow(ToolsText.rulesTitle, subtitle: ToolsText.rulesHelp(store.ownerSetupPreview),
                                   isOn: Binding(get: { store.ownerSetupOn }, set: { on in Task { await store.setOwnerSetup(on) } }))
                             .listRowBackground(ThemeColor.card.view)
-                        NavigationLink {
-                            OwnerSetupFilesA()
-                        } label: {
-                            LabeledContent("What is copied") {
-                                Text(store.ownerSetupPreview.map { "\($0.files.count) \($0.files.count == 1 ? "file" : "files")" } ?? "")
-                                    .foregroundStyle(ThemeColor.dim)
-                            }
-                            .textRole(.body)
-                        }
-                        .listRowBackground(ThemeColor.card.view)
+                        // In sight under the switch, not behind a link: the heuristic note and what is copied or left out.
+                        OwnerSetupFilesA()
                     } header: {
                         Text("Your rules and skills")
                     } footer: {
