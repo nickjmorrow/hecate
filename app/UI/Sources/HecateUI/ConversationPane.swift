@@ -197,7 +197,7 @@
                             case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: .constant(.project(projectID)), showsInbox: false)
                             }
                         }
-                        ForEach(store.inbox.filter { $0.projectId == projectID }) { InboxCardA(item: $0, source: p.name) }
+                        ForEach(Transcript.unlisted(store.inbox.filter { $0.projectId == projectID }, shown: showEarlier ? items : split.open)) { InboxCardA(item: $0, source: p.name) }
                         if p.state.isLive {
                             HStack(spacing: 8) {
                                 StatusGlyphA(mark: StatusTable.mark(p.state), live: true)

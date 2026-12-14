@@ -115,7 +115,8 @@ public enum EventText {
         case "inbox_answered", "tool_use", "assistant_text", "session_started": .info
         case "verdict": e.data["result"]?.string == "pass" ? .done : .danger
         case "task_done", "ship_done", "landed": .done
-        case "task_failed", "tool_denied", "ship_failed", "ship_refused": .danger
+        case "tool_denied": e.data["name"]?.string == Transcript.askTool ? .warning : .danger
+        case "task_failed", "ship_failed", "ship_refused": .danger
         case "ship_started": .accent
         case "user_message": .info
         case "verify_started": .accent
@@ -162,7 +163,7 @@ public enum EventText {
         case "tool_use": return ("\(role) used \(d["name"]?.string ?? "a tool")", d["summary"]?.string)
         case "inbox_opened": return (d["kind"]?.string == "approval" ? "Asked for approval" : "Asked you", d["title"]?.string)
         case "inbox_answered": return ((d["usedDefault"] == .bool(true)) ? "Answered with the suggestion" : "You answered", d["answer"]?.string)
-        case "tool_denied": return ("Refused \(d["name"]?.string ?? "a tool")", nil)
+        case "tool_denied": return d["name"]?.string == Transcript.askTool ? ("Asked you a question", nil) : ("Refused \(d["name"]?.string ?? "a tool")", nil)
         case "session_result":
             let cost = d["costUsd"]?.number.map { Money.usd($0) }
             return ("\(role) session ended", [d["subtype"]?.string, cost].compactMap { $0 }.joined(separator: " · "))

@@ -153,9 +153,9 @@ struct PillA: View {
 }
 
 /// The drawing's small button (`.btn .btn-sm`): 12 pt, 5 by 10, radius 6. Primary is the light fill (Ship), secondary
-/// the dark one (Result, Retry, Change the plan), danger an outlined red (Stop).
+/// the dark one (Result, Retry, Change the plan).
 struct SmallButtonA: ButtonStyle {
-    enum Kind { case primary, secondary, danger }
+    enum Kind { case primary, secondary }
     var kind: Kind
     var wide = false
     @Environment(\.isEnabled) private var isEnabled
@@ -167,17 +167,14 @@ struct SmallButtonA: ButtonStyle {
         let fill = switch kind {
         case .primary: AnyShapeStyle(pressed ? ThemeColor.accentBright : ThemeColor.accent)
         case .secondary: AnyShapeStyle(PageA.buttonFill)
-        case .danger: AnyShapeStyle(Color.clear)
         }
         let line: Color = switch kind {
         case .primary: .clear
         case .secondary: PageA.buttonBorder
-        case .danger: LookA.Fixed.failed.opacity(0.3)
         }
         let text = switch kind {
         case .primary: AnyShapeStyle(ThemeColor.onAccent)
         case .secondary: AnyShapeStyle(LookA.Fixed.ink)
-        case .danger: AnyShapeStyle(PageA.failedText)
         }
         configuration.label
             .font(LookA.text(12, kind == .primary ? .semibold : .medium)).lineLimit(1)

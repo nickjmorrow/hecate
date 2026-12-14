@@ -224,7 +224,7 @@ extension View {
     }
 }
 
-/// The drawing's buttons: primary (light fill), secondary (dark fill, outline) and ghost (outline only), small (28 pt).
+/// The drawing's buttons: primary (the violet accent, one per decision), secondary (dark fill, outline) and ghost (outline only), small (28 pt).
 struct SchedButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary, ghost }
     var kind: Kind
@@ -246,12 +246,13 @@ struct SchedButtonStyle: ButtonStyle {
         }
         configuration.label
             .schedText(12, kind == .primary ? .semibold : .medium)
-            .foregroundStyle(kind == .primary ? AnyShapeStyle(Color.white) : AnyShapeStyle(kind == .ghost ? SchedLook.secondary : SchedLook.ink))
+            .foregroundStyle(kind == .primary ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(kind == .ghost ? SchedLook.secondary : SchedLook.ink))
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(fill, in: shape)
             .overlay(shape.strokeBorder(border))
             .opacity(isEnabled ? 1 : 0.5)
             .contentShape(shape)
+            .pressScaleA(pressed)
     }
 }
 

@@ -395,7 +395,7 @@
                 HStack {
                     Spacer()
                     Button("Cancel", action: cancel).buttonStyle(SchedButtonStyle(kind: .secondary))
-                    Button("Answer \(items.count)", action: confirm).buttonStyle(SchedButtonStyle(kind: .secondary))
+                    Button("Answer \(items.count)", action: confirm).buttonStyle(SchedButtonStyle(kind: .primary))
                 }
             }
             .padding(12).frame(width: 300)

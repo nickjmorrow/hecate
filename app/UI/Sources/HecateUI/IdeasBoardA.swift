@@ -446,14 +446,14 @@ struct IdeaCard: View {
                     .schedText(12).foregroundStyle(SchedLook.muted).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 if !inWork && idea.work != "done" {
-                    Button("Start", action: start).buttonStyle(SchedButtonStyle(kind: .secondary)).disabled(starting)
+                    Button("Start", action: start).buttonStyle(SchedButtonStyle(kind: .primary)).disabled(starting)
                         .tapTarget(enabled: !starting, action: start)
                         .accessibilityLabel("Start: \(idea.title)")
                 }
             }
         } else if idea.state == "new" {
             HStack(spacing: 10) {
-                Button("Approve", action: approve).buttonStyle(SchedButtonStyle(kind: .secondary)).disabled(busy)
+                Button("Approve", action: approve).buttonStyle(SchedButtonStyle(kind: .primary)).disabled(busy)
                     .tapTarget(enabled: !busy, action: approve)
                     .accessibilityLabel("Approve: \(idea.title)")
                 Spacer(minLength: 6)

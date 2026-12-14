@@ -181,6 +181,16 @@ struct UseAllSuggestions: View {
 }
 
 /// How long ago, in the drawings' words: "14 min ago" on the Mac, "2m" or "14m ago" on the phone.
+/// An answer's label as shown. The agent writes "(Recommended)" on the one it prefers; the app marks the suggested answer
+/// itself, so the agent's mark is dropped and the answer reads "Hello (suggested)", not "Hello (Recommended) (suggested)".
+enum AnswerLabel {
+    static func shown(_ label: String, suggested: Bool) -> String {
+        let plain = label.replacingOccurrences(of: "(Recommended)", with: "").split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        let base = plain.isEmpty ? label : plain
+        return suggested ? "\(base) (suggested)" : base
+    }
+}
+
 enum InboxAgo {
     static func text(_ date: Date, compact: Bool, suffix: Bool = true, now: Date = .now) -> String {
         let s = max(0, now.timeIntervalSince(date))
@@ -214,7 +224,7 @@ struct AnsweredRow: View {
     private var answer: String {
         let text = item.answer ?? ""
         let said = item.kind == .question ? "Answered: \(text)" : text
-        return item.usedDefault ? "\(said) (suggested)" : said
+        return AnswerLabel.shown(said, suggested: item.usedDefault)
     }
 
     var body: some View {
@@ -513,7 +523,7 @@ struct InboxCardA: View {
             ForEach(item.options.allSatisfy { $0.image != nil } ? [] : ordered, id: \.label) { option in
                 // The usual answer is primary; a risky item has none. Deny is a plain button like any other.
                 let usual = item.isUsual(option)
-                Button(usual && item.kind == .question ? "\(option.label) (suggested)" : option.label) {
+                Button(AnswerLabel.shown(option.label, suggested: usual && item.kind == .question)) {
                     Task { await store.answer(item, with: option.label) }
                 }
                 .buttonStyle(ApprovalButtonA(suggested: usual))
@@ -538,7 +548,7 @@ struct PictureTileA: View {
                 if let image = option.image {
                     PictureView(id: image, maxHeight: 160, radius: LookA.smallRadius, label: "Picture of \(option.label)")
                 }
-                Text(suggested ? "\(option.label) (suggested)" : option.label)
+                Text(AnswerLabel.shown(option.label, suggested: suggested))
                     .font(LookA.text(12, .medium)).foregroundStyle(suggested ? LookA.ink : LookA.secondary)
             }
             .padding(8)

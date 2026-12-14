@@ -21,9 +21,20 @@ public enum TranscriptItem: Equatable, Identifiable, Sendable {
 }
 
 public enum Transcript {
+    /// The tool an agent uses to put a question to him.
+    static let askTool = "AskUserQuestion"
+
+    /// The open inbox items the conversation does not already show as a card among `shown`: a question the transcript
+    /// carries as its own row is not listed again below it.
+    static func unlisted(_ inbox: [InboxItem], shown: [TranscriptItem]) -> [InboxItem] {
+        let ids = Set(shown.compactMap { item -> String? in if case let .asked(_, itemId, _, _, nil) = item { itemId } else { nil } })
+        return inbox.filter { !ids.contains($0.id) }
+    }
+
     public static func items(_ events: [HubEvent]) -> [TranscriptItem] {
         var out: [TranscriptItem] = []
         var asked: [String: Int] = [:] // inbox item id -> its index in `out`
+        var hiddenCalls = 0 // AskUserQuestion calls whose result has not come yet
         for e in events {
             let d = e.data
             let verifier = d["role"]?.string == "verifier"
@@ -35,6 +46,13 @@ public enum Transcript {
                 if let text = d["text"]?.string { out.append(.owner(id: e.seq, text: text)) }
             case "assistant_text" where !verifier:
                 if let text = d["text"]?.string { out.append(.agent(id: e.seq, text: text)) }
+            case "tool_use" where !verifier && d["name"]?.string == askTool:
+                // Putting a question to him is normal: the "Asked you" row says it, so the call and the hook's reply stay out.
+                hiddenCalls += 1
+            case "tool_result" where !verifier && hiddenCalls > 0:
+                hiddenCalls -= 1
+            case "tool_denied" where d["name"]?.string == askTool:
+                continue
             case "tool_use" where !verifier:
                 out.append(.tool(id: e.seq, title: d["summary"]?.string ?? d["name"]?.string ?? "Tool", result: nil, failed: false))
             case "tool_result" where !verifier:
