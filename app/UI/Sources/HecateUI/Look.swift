@@ -72,24 +72,24 @@ struct TimelineRow: View {
 
 // MARK: - Look A page parts (design/juice/work-board-costs.html)
 
-/// The drawing's own greys and tints that look A's tokens don't name: copied from the CSS (#141716 header fill, #191b1a
-/// row rule, and so on). The pages draw dark whatever the theme says, as the result page does.
+/// The drawing's parts that look A's names don't cover (the CSS's header fill, row rule and so on), each on the
+/// .hecate theme's role or extra nearest the drawing's value.
 enum PageA {
-    static let headFill = RGB(0x141716).color
-    static let footFill = RGB(0x0E1110).color
-    static let rowRule = RGB(0x191B1A).color
-    static let track = RGB(0x1E2120).color
-    static let stepFill = RGB(0x161817).color
-    static let stepPassedFill = RGB(0x161A18).color
-    static let arrow = RGB(0x3F4341).color
-    static let buttonFill = RGB(0x1C1E1D).color
-    static let buttonBorder = RGB(0x353837).color
-    static let pillFill = RGB(0x171918).color
-    static let metaSep = RGB(0x444746).color
-    static let workingText = RGB(0x38BDF8).color
-    static let doneText = RGB(0x4ADE80).color
-    static let failedText = RGB(0xF87171).color
-    static let noteFill = RGB(0x111312).color
+    static let headFill = ThemeColor.card
+    static let footFill = ThemeColor.background
+    static let rowRule = ThemeExtra.rule
+    static let track = ThemeColor.field
+    static let stepFill = ThemeExtra.well
+    static let stepPassedFill = ThemeExtra.well
+    static let arrow = ThemeExtra.lineStrong
+    static let buttonFill = ThemeColor.field
+    static let buttonBorder = ThemeExtra.lineStrong
+    static let pillFill = ThemeExtra.well
+    static let metaSep = ThemeColor.faint
+    static let workingText = ThemeExtra.working
+    static let doneText = ThemeColor.done
+    static let failedText = ThemeColor.danger
+    static let noteFill = ThemeColor.card
     /// 7 pt: the drawing's field radius, between A's 6 and 8.
     static let r7: CGFloat = 7
     static let edge: CGFloat = 2
@@ -99,30 +99,42 @@ enum PageA {
 enum PageTone {
     case neutral, working, done, waiting, stuck, failed
 
-    var text: Color {
+    var text: AnyShapeStyle {
         switch self {
-        case .neutral: LookA.Fixed.row
-        case .working: PageA.workingText
-        case .done: PageA.doneText
-        case .waiting: LookA.Fixed.waiting
-        case .stuck: LookA.Fixed.stuck
-        case .failed: PageA.failedText
+        case .neutral: AnyShapeStyle(LookA.row)
+        case .working: AnyShapeStyle(PageA.workingText)
+        case .done: AnyShapeStyle(PageA.doneText)
+        case .waiting: AnyShapeStyle(LookA.waiting)
+        case .stuck: AnyShapeStyle(LookA.stuck)
+        case .failed: AnyShapeStyle(PageA.failedText)
         }
     }
 
-    private var base: Color? {
+    /// The tone's colour at a soft strength: the pill's fill (`.callout`) or its edge (`.edge`).
+    private func tint(_ strength: SoftTint) -> AnyShapeStyle? {
         switch self {
         case .neutral: nil
-        case .working: LookA.Fixed.working
-        case .done: LookA.Fixed.done
-        case .waiting: LookA.Fixed.waiting
-        case .stuck: LookA.Fixed.stuck
-        case .failed: LookA.Fixed.failed
+        case .working: AnyShapeStyle(LookA.working.soft(strength))
+        case .done: AnyShapeStyle(LookA.done.soft(strength))
+        case .waiting: AnyShapeStyle(LookA.waiting.soft(strength))
+        case .stuck: AnyShapeStyle(LookA.stuck.soft(strength))
+        case .failed: AnyShapeStyle(LookA.failed.soft(strength))
         }
     }
 
-    var fill: Color { base.map { $0.opacity(self == .done ? 0.14 : 0.12) } ?? PageA.pillFill }
-    var border: Color { base.map { $0.opacity(self == .done ? 0.32 : 0.3) } ?? LookA.Fixed.inputBorder }
+    var fill: AnyShapeStyle { tint(.callout) ?? AnyShapeStyle(PageA.pillFill) }
+    var border: AnyShapeStyle { tint(.edge) ?? AnyShapeStyle(LookA.inputBorder) }
+
+    /// The 2 pt edge of a card in this tone: none for neutral and working.
+    var edge: AnyShapeStyle? {
+        switch self {
+        case .failed: AnyShapeStyle(LookA.failed)
+        case .stuck: AnyShapeStyle(LookA.stuck)
+        case .done: AnyShapeStyle(LookA.done)
+        case .waiting: AnyShapeStyle(LookA.waiting)
+        case .neutral, .working: nil
+        }
+    }
 
     /// A project's state as a pill, by the one status table: done and idle are the neutral grey, not green.
     static func of(_ state: ProjectState) -> PageTone {
@@ -145,7 +157,7 @@ struct PillA: View {
 
     var body: some View {
         Text(text).font(LookA.text(11, .medium)).lineLimit(1).fixedSize()
-            .foregroundStyle(quiet ? LookA.Fixed.secondary : tone.text)
+            .foregroundStyle(quiet ? AnyShapeStyle(LookA.secondary) : tone.text)
             .padding(.horizontal, 8).padding(.vertical, 1)
             .background(tone.fill, in: Capsule(style: .circular))
             .overlay(Capsule(style: .circular).strokeBorder(tone.border))
@@ -168,13 +180,13 @@ struct SmallButtonA: ButtonStyle {
         case .primary: AnyShapeStyle(pressed ? ThemeColor.accentBright : ThemeColor.accent)
         case .secondary: AnyShapeStyle(PageA.buttonFill)
         }
-        let line: Color = switch kind {
-        case .primary: .clear
-        case .secondary: PageA.buttonBorder
+        let line = switch kind {
+        case .primary: LookA.none
+        case .secondary: AnyShapeStyle(PageA.buttonBorder)
         }
         let text = switch kind {
         case .primary: AnyShapeStyle(ThemeColor.onAccent)
-        case .secondary: AnyShapeStyle(LookA.Fixed.ink)
+        case .secondary: AnyShapeStyle(LookA.ink)
         }
         configuration.label
             .font(LookA.text(12, kind == .primary ? .semibold : .medium)).lineLimit(1)
@@ -206,13 +218,13 @@ extension View {
     func pressScaleA(_ pressed: Bool) -> some View { modifier(PressScaleA(pressed: pressed)) }
 
     /// A drawing card: dark fill, a hairline edge, radius 10.
-    func pageCard(fill: Color = LookA.Fixed.card, border: Color = LookA.Fixed.inputBorder, radius: CGFloat = LookA.inputRadius) -> some View {
+    func pageCard(fill: some ShapeStyle = LookA.card, border: some ShapeStyle = LookA.inputBorder, radius: CGFloat = LookA.inputRadius) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return background(fill, in: shape).clipShape(shape).overlay(shape.strokeBorder(border))
     }
 
     /// The 2 pt coloured left edge of a card that waits on him (amber) or failed (red).
-    func pageEdge(_ color: Color?, radius: CGFloat = LookA.inputRadius) -> some View {
+    func pageEdge(_ color: AnyShapeStyle?, radius: CGFloat = LookA.inputRadius) -> some View {
         overlay(alignment: .leading) {
             if let color {
                 UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: radius).fill(color).frame(width: PageA.edge)
@@ -294,19 +306,14 @@ struct NoteA: View {
     var tone: PageTone = .waiting
 
     var body: some View {
-        let edge: Color = switch tone {
-        case .failed: LookA.Fixed.failed
-        case .stuck: LookA.Fixed.stuck
-        case .done: LookA.Fixed.done
-        default: LookA.Fixed.waiting
-        }
+        let edge = tone.edge ?? AnyShapeStyle(LookA.waiting)
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(LookA.text(13, .medium)).foregroundStyle(LookA.ink)
             Text(message).font(LookA.text(12)).foregroundStyle(LookA.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .pageCard(border: LookA.Fixed.cardBorder)
+        .pageCard(border: LookA.cardBorder)
         .pageEdge(edge)
         .accessibilityElement(children: .combine)
     }

@@ -29,7 +29,7 @@
                     .font(LookA.text(12)).foregroundStyle(LookA.secondary).lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(OwnerSetupText.filter)
-                    .font(LookA.text(12)).foregroundStyle(UpdatesLook.amberLine).lineSpacing(3)
+                    .font(LookA.text(12)).foregroundStyle(LookA.secondary).lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
                 if let preview = store.ownerSetupPreview {
                     list(OwnerSetupText.copiedHeading(preview, on: store.ownerSetupOn), preview.files.map { ($0, nil) })

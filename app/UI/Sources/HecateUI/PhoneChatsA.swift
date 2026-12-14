@@ -110,7 +110,7 @@ extension HubStore {
         static let failed = LookA.failed
 
         /// A project's colour, from the one status table (StatusTable).
-        static func color(_ state: ProjectState) -> Color { StatusTable.mark(state).color }
+        static func color(_ state: ProjectState) -> AnyShapeStyle { StatusTable.mark(state).color }
     }
 
     /// A status mark on the phone: the table's symbol in its colour, 8 pt dot-sized slot grown to the symbol, pulsing while
@@ -266,7 +266,7 @@ extension HubStore {
                 }
                 .padding(.horizontal, 12).padding(.vertical, 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(pinned ? PhoneLook.pinned : PhoneLook.card, in: .rect(cornerRadius: Radius.control, style: .continuous))
+                .background(pinned ? AnyShapeStyle(PhoneLook.pinned) : AnyShapeStyle(PhoneLook.card), in: .rect(cornerRadius: Radius.control, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(pinned ? PhoneLook.pinnedBorder : PhoneLook.cardBorder))
                 .contentShape(.rect)
             }

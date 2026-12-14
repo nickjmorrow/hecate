@@ -69,7 +69,7 @@ struct HowItWorksBody: View {
                             LoopRowA(card: card)
                         }
                     }
-                    .pageCard(border: LookA.Fixed.cardBorder)
+                    .pageCard(border: LookA.cardBorder)
                 } else {
                     WeightedRow(weights: [1, 1, 1, 1], spacing: 10) {
                         ForEach(cards) { LoopCardA(card: $0) }
@@ -104,7 +104,7 @@ struct HowItWorksBody: View {
                     }
                 }
             }
-            .pageCard(border: LookA.Fixed.cardBorder)
+            .pageCard(border: LookA.cardBorder)
         }
     }
 
@@ -117,7 +117,7 @@ struct HowItWorksBody: View {
                     RuleRowA(rule: rule, compact: compact)
                 }
             }
-            .pageCard(border: LookA.Fixed.cardBorder)
+            .pageCard(border: LookA.cardBorder)
         }
     }
 }
@@ -143,7 +143,7 @@ struct LoopCardA: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .pageCard(border: LookA.Fixed.cardBorder)
+        .pageCard(border: LookA.cardBorder)
         .accessibilityElement(children: .combine)
     }
 

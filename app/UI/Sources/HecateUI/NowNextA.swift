@@ -392,7 +392,7 @@ struct SuggestionMessageA: View {
                 Button { start() } label: {
                     Text("Start").lookARole(.caption, .semibold).foregroundStyle(PhoneLook.working)
                         .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(LookA.Fixed.working.opacity(0.14), in: Capsule())
+                        .background(LookA.working.soft(.chip), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .tapTarget(enabled: !busy) { start() }

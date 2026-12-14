@@ -122,11 +122,11 @@
         private var inboxRow: some View {
             let suggestible = store.inbox.contains { $0.suggestedAnswer != nil }
             return NavRowB(picked: pick == .tab(.inbox), action: { pick = .tab(.inbox) }, name: "Inbox", onHover: { hoverInbox = $0 }) {
-                Image(systemName: "tray").font(LookA.icon(11)).foregroundStyle(LookA.working).frame(width: 16)
+                Image(systemName: "tray").font(LookA.icon(11)).foregroundStyle(LookA.secondary).frame(width: 16)
             } meta: {
                 if hoverInbox || confirmingInbox, suggestible { InboxClearA(confirming: $confirmingInbox) }
                 if !store.inbox.isEmpty {
-                    PillTag(text: "\(store.inbox.count)", color: LookA.working).accessibilityLabel("\(store.inbox.count) waiting")
+                    PillTag(text: "\(store.inbox.count)", color: ThemeColor.accent).accessibilityLabel("\(store.inbox.count) waiting")
                 }
             }
         }
@@ -154,7 +154,7 @@
                             Image(systemName: "line.3.horizontal.decrease").font(LookA.icon(8, .semibold))
                             Text(filter.map { "Filter: \($0.short)" } ?? "Filter").font(LookA.text(10, .semibold))
                         }
-                        .foregroundStyle(filter == nil ? LookA.muted : LookA.working)
+                        .foregroundStyle(filter == nil ? LookA.muted : ThemeColor.accent)
                         .padding(.horizontal, 5).padding(.vertical, 2)
                         .background(filterOpen ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
                         .contentShape(.rect)
@@ -403,13 +403,13 @@
     }
 
     /// A small tag in a row ("2 Q", "7"): 9 pt bold on a tint of its colour.
-    struct PillTag: View {
+    struct PillTag<Tint: ShapeStyle>: View {
         let text: String
-        let color: ThemeExtra
+        let color: Tint
         var body: some View {
             Text(text).font(LookA.text(9, .bold)).monospacedDigit().foregroundStyle(color)
                 .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(color.opacity(0.16), in: Capsule(style: .circular))
+                .background(color.opacity(SoftTint.chip.opacity), in: Capsule(style: .circular))
         }
     }
 
@@ -427,7 +427,7 @@
             HStack(spacing: 6) {
                 leading
                 Text(name).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1)
-                    .foregroundStyle(picked || hovering ? LookA.ink : LookA.row)
+                    .foregroundStyle(picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
                 Spacer(minLength: 6)
                 meta
             }

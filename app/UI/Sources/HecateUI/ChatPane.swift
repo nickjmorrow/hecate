@@ -54,7 +54,7 @@
             }
         }
 
-        private func color(_ c: Shown) -> Color { StatusTable.mark(c.state).color }
+        private func color(_ c: Shown) -> AnyShapeStyle { StatusTable.mark(c.state).color }
 
         private func transcript(_ c: Shown) -> some View {
             let items = Transcript.items(events)
@@ -110,7 +110,7 @@
         let title: String
         let crumb: String
         let state: AgentState
-        let dot: Color
+        let dot: AnyShapeStyle
         let live: Bool
         let context: ChatContext?
 

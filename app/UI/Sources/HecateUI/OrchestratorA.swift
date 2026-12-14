@@ -26,7 +26,7 @@
         var body: some View {
             VStack(spacing: 0) {
                 HeaderA(title: "Orchestrator", subtitle: open == 0 ? nil : open == 1 ? "1 active task" : "\(open) active tasks",
-                        dot: thinking || open > 0 ? LookA.working : LookA.stopped, live: thinking || open > 0) {
+                        dot: thinking || open > 0 ? AnyShapeStyle(LookA.working) : AnyShapeStyle(LookA.stopped), live: thinking || open > 0) {
                     HStack(spacing: 14) {
                         SpeakerToggle()
                         Text(ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed))
@@ -215,14 +215,14 @@
 
         private func row(_ t: GraphTask) -> TaskListA.Row {
             let stage = t.current
-            let (word, color, live): (String, ThemeExtra, Bool) = switch (stage?.key, stage?.status) {
-            case (_, .waiting?): ("waiting on you", LookA.waiting, false)
-            case (.done?, .done?): ("done", LookA.stopped, false) // done is the neutral grey, as in StatusTable
-            case (_, .failed?): ("failed", LookA.failed, false)
-            case (_, .halted?): ("stopped", LookA.stopped, false)
-            case (.check?, _): ("checking", LookA.working, true)
-            case (.work?, .active?): ("working", LookA.working, true)
-            default: ("queued", LookA.stopped, false)
+            let (word, color, live): (String, AnyShapeStyle, Bool) = switch (stage?.key, stage?.status) {
+            case (_, .waiting?): ("waiting on you", AnyShapeStyle(LookA.waiting), false)
+            case (.done?, .done?): ("done", AnyShapeStyle(LookA.stopped), false) // done is the neutral grey, as in StatusTable
+            case (_, .failed?): ("failed", AnyShapeStyle(LookA.failed), false)
+            case (_, .halted?): ("stopped", AnyShapeStyle(LookA.stopped), false)
+            case (.check?, _): ("checking", AnyShapeStyle(LookA.working), true)
+            case (.work?, .active?): ("working", AnyShapeStyle(LookA.working), true)
+            default: ("queued", AnyShapeStyle(LookA.stopped), false)
             }
             // orch-a.html: "working · 3 min · $0.31" and "queued" (a queued task has no cost yet).
             var meta = [word]

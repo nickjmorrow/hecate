@@ -25,12 +25,12 @@ struct ShipSection: View {
     }
 }
 
-private func shipColor(_ state: String) -> Color {
+private func shipColor(_ state: String) -> AnyShapeStyle {
     switch state {
-    case "passed": RL.done
-    case "failed", "refused": RL.failed
-    case "running": RL.working
-    default: RL.muted
+    case "passed": AnyShapeStyle(RL.done)
+    case "failed", "refused": AnyShapeStyle(RL.failed)
+    case "running": AnyShapeStyle(RL.working)
+    default: AnyShapeStyle(RL.muted)
     }
 }
 
@@ -69,15 +69,15 @@ private struct ShipCard: View {
     /// The steps that ran, then the plan's later commands that have not: waiting while the ship goes on, not run after.
     private var rows: [FoldRow] {
         var out = ship.steps.map { step in
-            let (word, color): (String, Color) = switch step.passed {
-            case true: ("passed", RL.okInk)
-            case false: ("failed", RL.badInk)
-            default: ("not run", RL.muted)
+            let (word, color): (String, AnyShapeStyle) = switch step.passed {
+            case true: ("passed", AnyShapeStyle(RL.okInk))
+            case false: ("failed", AnyShapeStyle(RL.badInk))
+            default: ("not run", AnyShapeStyle(RL.muted))
             }
             return FoldRow(title: step.run, mono: true, pill: word, pillColor: color, time: ShipText.duration(ms: step.ms), output: step.tail, compact: compact, bare: true)
         }
         for command in ship.plan.dropFirst(ship.steps.count) {
-            out.append(FoldRow(title: command, mono: true, pill: ship.isActive ? "waiting" : "not run", pillColor: RL.muted, output: "", compact: compact, bare: true))
+            out.append(FoldRow(title: command, mono: true, pill: ship.isActive ? "waiting" : "not run", pillColor: AnyShapeStyle(RL.muted), output: "", compact: compact, bare: true))
         }
         return out
     }
@@ -176,8 +176,8 @@ private struct RefusedCard: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RL.failed.opacity(0.05), in: shape)
-        .overlay(shape.strokeBorder(RL.failed.opacity(0.24)))
+        .background(RL.failed.soft(), in: shape)
+        .overlay(shape.strokeBorder(RL.failed.soft(.edge)))
         .overlay(alignment: .leading) { UnevenRoundedRectangle(topLeadingRadius: RL.r8, bottomLeadingRadius: RL.r8).fill(RL.failed).frame(width: 2) }
         .accessibilityElement(children: .combine)
     }
@@ -251,12 +251,12 @@ struct ShipRecipeView: View {
             HStack(alignment: .top, spacing: 9) {
                 Image(systemName: "shield").font(LookA.icon(12)).foregroundStyle(RL.waiting).frame(width: 15).padding(.top, 1)
                 Text(ShipText.gateCovers)
-                    .lookAText(12, line: 18).foregroundStyle(RGB(0xD8C89C).color).fixedSize(horizontal: false, vertical: true)
+                    .lookAText(12, line: 18).foregroundStyle(RL.row).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RL.waiting.opacity(0.05), in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.waiting.opacity(0.2)))
+            .background(RL.waiting.soft(), in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.waiting.soft(.edge)))
             HStack(spacing: 12) {
                 if let problem {
                     Text(problem).font(RL.text(12)).foregroundStyle(RL.badInk).fixedSize(horizontal: false, vertical: true)
@@ -288,7 +288,7 @@ struct ShipRecipeView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
             }
             ForEach(Array(steps.enumerated()), id: \.element.id) { i, _ in
-                if i > 0 { Rectangle().fill(RGB(0x1A1C1B).color).frame(height: 1) }
+                if i > 0 { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
                 HStack(spacing: 8) {
                     Text("\(i + 1)").font(RL.mono(11)).foregroundStyle(RL.muted).frame(width: 18)
                     TextField("Command", text: $steps[i].text)
@@ -342,7 +342,7 @@ struct ShipRecipeView: View {
             #if os(macOS)
                 SwitchA(on: auto, label: "Ship on its own after a task passes") { auto.toggle() }.padding(.top, 2)
             #else
-                Toggle("Ship on its own after a task passes", isOn: $auto).labelsHidden().tint(RL.working)
+                Toggle("Ship on its own after a task passes", isOn: $auto).labelsHidden().tint(ThemeColor.accent)
             #endif
         }
         .padding(.horizontal, 15).padding(.vertical, 14)
@@ -456,24 +456,26 @@ private extension View {
 }
 
 #if os(macOS)
-    /// The design's three window dots (11 pt, #2C2E2F, a faint edge). The sheet has no window controls of its own, so
-    /// the first one closes it (the others are only drawn, as the design draws them); Esc closes it too.
+    /// The design's three window dots (11 pt, grey, a faint edge; red, amber and green tints on hover). The sheet has no
+    /// window controls of its own, so the first one closes it (the others are only drawn, as the design draws them); Esc
+    /// closes it too.
     struct TrafficDots: View {
         let close: () -> Void
         @State private var hover = false
 
         var body: some View {
             HStack(spacing: 8) {
-                Button(action: close) { dot(hover ? RGB(0x5A3434).color : RGB(0x2C2E2F).color) }
+                Button(action: close) { dot(ThemeColor.danger) }
                     .buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityLabel("Close")
-                dot(hover ? RGB(0x594E32).color : RGB(0x2C2E2F).color).accessibilityHidden(true)
-                dot(hover ? RGB(0x2D4C3B).color : RGB(0x2C2E2F).color).accessibilityHidden(true)
+                dot(ThemeColor.warning).accessibilityHidden(true)
+                dot(ThemeColor.done).accessibilityHidden(true)
             }
             .onHover { hover = $0 }
         }
 
-        private func dot(_ fill: Color) -> some View {
-            Circle().fill(fill).frame(width: 11, height: 11).overlay(Circle().strokeBorder(Color.white.opacity(0.06)))
+        private func dot(_ tint: ThemeColor) -> some View {
+            Circle().fill(hover ? AnyShapeStyle(tint.soft(.mark)) : AnyShapeStyle(ThemeExtra.lineStrong)).frame(width: 11, height: 11)
+                .overlay(Circle().strokeBorder(ThemeExtra.hover))
         }
     }
 
@@ -499,8 +501,8 @@ private extension View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .padding(.horizontal, 16).frame(height: 48)
-                .background(RGB(0x1B1D1E).color)
-                .overlay(alignment: .bottom) { Rectangle().fill(RGB(0x242424).color).frame(height: 1) }
+                .background(ThemeColor.bar)
+                .overlay(alignment: .bottom) { Rectangle().fill(ThemeColor.line).frame(height: 1) }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         // Connected tools first, as the design draws it; saved on each change. Not drawn with no hub to ask.

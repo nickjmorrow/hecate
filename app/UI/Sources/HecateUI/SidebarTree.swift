@@ -12,16 +12,17 @@
 
     enum TreeLook {
         static let rowRadius: CGFloat = 8
-        static let selectedFill = StatusLook.color(.working).opacity(0.22)
-        static let selectedEdge = StatusLook.color(.working).opacity(0.45)
+        /// Picked rows: the theme's selection (the violet accent at 18%) with an accent edge, apart from working blue.
+        static let selectedFill = ThemeOverlay.selection
+        static let selectedEdge = ThemeColor.accent.soft(.edge)
         static let agentIndent: CGFloat = 22
         static let connectorX: CGFloat = 13
 
         /// The mark of an agent: blue while it works (pulsing once a runner has it), amber waiting on him, green done.
-        static func color(_ s: AgentState) -> Color { StatusTable.mark(s).color }
+        static func color(_ s: AgentState) -> AnyShapeStyle { StatusTable.mark(s).color }
 
         /// A worker held behind another reads amber like one waiting on him; the rest by their state.
-        static func color(_ agent: ChatAgent) -> Color { WorkerLook.color(agent) }
+        static func color(_ agent: ChatAgent) -> AnyShapeStyle { WorkerLook.color(agent) }
     }
 
     /// The row's background: selected (picked on the multi-select) is the design's blue fill with its outline; open (the one
@@ -109,7 +110,7 @@
             HStack(spacing: 6) {
                 ProjectIconA(project: project)
                 Text(project.name).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(picked || hovering || selected ? LookA.ink : LookA.row)
+                    .foregroundStyle(picked || hovering || selected ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
                     .layoutPriority(1)
                 Spacer(minLength: 6)
                 if let text = workers?.text {
@@ -212,7 +213,7 @@
 
         /// The state word (not for working, the usual) then the reason, on the line under the title.
         private func stateLine(_ note: String?) -> some View {
-            let tint: ThemeExtra = worker == .needsYou ? LookA.waiting : LookA.time
+            let tint = WorkerLook.wordColor(worker)
             let word = Text(worker != .working ? worker.word : "").foregroundStyle(tint)
             let rest = Text((worker != .working && note != nil ? " · " : "") + (note ?? "")).foregroundStyle(LookA.time)
             return Text("\(word)\(rest)").font(LookA.text(10)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
@@ -282,7 +283,7 @@
                 Image(systemName: "bubble.left").font(LookA.icon(10)).foregroundStyle(LookA.muted).frame(width: 16)
                     .accessibilityHidden(true)
                 Text(chat.title).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(picked || hovering ? LookA.ink : LookA.row)
+                    .foregroundStyle(picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
                 Spacer(minLength: 6)
                 DotA(color: TreeLook.color(chat.state), live: chat.state == .working && !chat.queued)
                     .frame(width: 6, height: 6)
@@ -321,7 +322,7 @@
                     ForEach(Self.symbols, id: \.self) { name in
                         Button { set(name) } label: {
                             Image(systemName: name).font(LookA.icon(13))
-                                .foregroundStyle(project.icon == name ? LookA.white : LookA.row)
+                                .foregroundStyle(project.icon == name ? AnyShapeStyle(LookA.white) : AnyShapeStyle(LookA.row))
                                 .frame(width: 30, height: 28)
                                 .background(project.icon == name ? AnyShapeStyle(TreeLook.selectedFill) : LookA.none, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                                 .contentShape(.rect)

@@ -6,17 +6,28 @@ import SwiftUI
 struct StatusMark: Equatable {
     let word: String
     let symbol: String
-    let color: Color
+    let color: AnyShapeStyle
+
+    init(word: String, symbol: String, color: some ShapeStyle) {
+        self.word = word
+        self.symbol = symbol
+        self.color = AnyShapeStyle(color)
+    }
+
+    /// The word and symbol name a mark; its colour follows from them in the table.
+    static func == (a: StatusMark, b: StatusMark) -> Bool { a.word == b.word && a.symbol == b.symbol }
 }
 
 /// The one table behind every status mark. Working is look A's blue; waiting on him is yellow with a raised hand;
 /// stuck is orange with an exclamation mark; failed is red; idle, done, queued, paused and stopped are neutral grey.
+/// Each is a theme role or extra (the .hecate theme in SharedUI).
 enum StatusTable {
-    static let working = LookA.Fixed.working
-    static let waiting = LookA.Fixed.waiting
-    static let stuck = LookA.Fixed.stuck
-    static let failed = LookA.Fixed.failed
-    static let neutral = LookA.Fixed.muted
+    static let working = ThemeExtra.working
+    static let waiting = ThemeExtra.waiting
+    static let stuck = ThemeColor.warning
+    static let failed = ThemeColor.danger
+    /// The quiet grey of a status that needs nothing: a mark beside its word or symbol, never text alone.
+    static let neutral = ThemeColor.faint
 
     /// A project's task state.
     static func mark(_ state: ProjectState) -> StatusMark {
@@ -56,8 +67,8 @@ enum StatusTable {
         case .waiting: StatusMark(word: status.label, symbol: "hand.raised", color: waiting)
         case .done: StatusMark(word: status.label, symbol: "checkmark.circle", color: neutral)
         case .paused: StatusMark(word: status.label, symbol: "pause.circle", color: neutral)
-        case .inactive: StatusMark(word: status.label, symbol: "moon.zzz", color: RGB(0x525453).color)
-        case .archived: StatusMark(word: status.label, symbol: "archivebox", color: RGB(0x404241).color)
+        case .inactive: StatusMark(word: status.label, symbol: "moon.zzz", color: neutral)
+        case .archived: StatusMark(word: status.label, symbol: "archivebox", color: neutral)
         }
     }
 }

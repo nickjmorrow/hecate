@@ -8,42 +8,42 @@ import SwiftUI
 /// the design's fixed sizes (LookA's type); the iPhone keeps them as text styles so they follow Dynamic Type.
 /// Left out for a later batch: the comment on a screenshot or a diff line.
 enum RL {
-    static let window = LookA.Fixed.window
-    static let card = LookA.Fixed.card
-    static let border = LookA.Fixed.cardBorder
-    static let inputBorder = LookA.Fixed.inputBorder
-    static let ink = LookA.Fixed.ink
-    static let row = LookA.Fixed.row
-    static let secondary = LookA.Fixed.secondary
-    static let label = LookA.Fixed.label
-    static let header = LookA.Fixed.header
-    static let time = LookA.Fixed.time
-    static let muted = LookA.Fixed.muted
-    static let sep = RGB(0x444746).color
-    static let done = LookA.Fixed.done
-    static let failed = LookA.Fixed.failed
-    static let waiting = LookA.Fixed.waiting
-    static let working = LookA.Fixed.working
-    static let okInk = RGB(0x4ADE80).color
-    static let badInk = RGB(0xF87171).color
-    static let addInk = RGB(0x6EE7B7).color
-    static let delInk = RGB(0xFCA5A5).color
-    static let refusedInk = RGB(0xF4C2C4).color
-    static let chip = RGB(0x171918).color
-    static let headRule = LookA.Fixed.headerRule
-    static let rowRule = RGB(0x191B1A).color
-    static let fileBar = RGB(0x161817).color
-    static let hunk = RGB(0x141817).color
-    static let output = RGB(0x090B0A).color
-    static let buttonFill = LookA.Fixed.input
-    static let buttonBorder = RGB(0x353837).color
+    static let window = LookA.window
+    static let card = LookA.card
+    static let border = LookA.cardBorder
+    static let inputBorder = LookA.inputBorder
+    static let ink = LookA.ink
+    static let row = LookA.row
+    static let secondary = LookA.secondary
+    static let label = LookA.label
+    static let header = LookA.header
+    static let time = LookA.time
+    static let muted = LookA.muted
+    static let sep = ThemeColor.faint
+    static let done = LookA.done
+    static let failed = LookA.failed
+    static let waiting = LookA.waiting
+    static let working = LookA.working
+    static let okInk = ThemeColor.done
+    static let badInk = ThemeColor.danger
+    static let addInk = ThemeColor.done
+    static let delInk = ThemeColor.danger
+    static let refusedInk = ThemeColor.danger
+    static let chip = ThemeExtra.well
+    static let headRule = LookA.headerRule
+    static let rowRule = ThemeExtra.rule
+    static let fileBar = ThemeExtra.well
+    static let hunk = ThemeColor.card
+    static let output = ThemeColor.background
+    static let buttonFill = LookA.input
+    static let buttonBorder = ThemeExtra.lineStrong
     /// The "Sent back" button after sending: dimmer than a secondary one, as the design draws it.
-    static let lockedFill = RGB(0x151716).color
-    static let lockedBorder = RGB(0x262928).color
-    static let sentEdge = RGB(0x4F5452).color
-    static let subtleRule = RGB(0x1E201F).color
-    static let sendBox = RGB(0x141615).color
-    static let linkRule = RGB(0x3F4341).color
+    static let lockedFill = ThemeColor.card
+    static let lockedBorder = ThemeColor.line
+    static let sentEdge = ThemeExtra.lineStrong
+    static let subtleRule = ThemeColor.line
+    static let sendBox = ThemeColor.card
+    static let linkRule = ThemeExtra.lineStrong
     /// Under the file list: Hecate does not tell the owner's edits during a task from the agent's.
     static let editsNote = "Edits you make in this project while a task runs are included here and aren't marked."
     static let r4: CGFloat = 4
@@ -58,13 +58,13 @@ enum RL {
     static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { LookA.text(size, weight) }
     static func mono(_ size: CGFloat) -> Font { LookA.mono(size) }
 
-    static func stateColor(_ state: String) -> Color {
+    static func stateColor(_ state: String) -> AnyShapeStyle {
         switch state {
-        case "passed": done
-        case "failed": failed
-        case "running": working
-        case "waiting", "stuck", "capped": waiting
-        default: muted
+        case "passed": AnyShapeStyle(done)
+        case "failed": AnyShapeStyle(failed)
+        case "running": AnyShapeStyle(working)
+        case "waiting", "stuck", "capped": AnyShapeStyle(waiting)
+        default: AnyShapeStyle(muted)
         }
     }
 }
@@ -91,8 +91,8 @@ enum ResultEsc {
 }
 
 /// A flat 8-pt dot, as the design's status dot.
-struct ResultDot: View {
-    let color: Color
+struct ResultDot<Tint: ShapeStyle>: View {
+    let color: Tint
     var body: some View { Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true) }
 }
 
@@ -111,15 +111,15 @@ struct ResultButtonStyle: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: RL.r7, style: .continuous)
         let fill = switch kind {
         case .primary: AnyShapeStyle(pressed ? ThemeColor.accentBright : ThemeColor.accent)
-        case .secondary: AnyShapeStyle(pressed ? RGB(0x252827).color : RL.buttonFill)
+        case .secondary: AnyShapeStyle(pressed ? LookA.pressed : RL.buttonFill)
         case .ghost: AnyShapeStyle(Color.clear)
         case .locked: AnyShapeStyle(RL.lockedFill)
         }
-        let line: Color = switch kind {
-        case .primary: .clear
-        case .secondary: RL.buttonBorder
-        case .ghost: RL.inputBorder
-        case .locked: RL.lockedBorder
+        let line = switch kind {
+        case .primary: LookA.none
+        case .secondary: AnyShapeStyle(RL.buttonBorder)
+        case .ghost: AnyShapeStyle(RL.inputBorder)
+        case .locked: AnyShapeStyle(RL.lockedBorder)
         }
         configuration.label
             .font(RL.text(small ? 12 : 13, kind == .primary ? .semibold : .medium))
@@ -170,7 +170,7 @@ struct ResultSection<Content: View>: View {
 
 /// A card with the design's hairline edge.
 extension View {
-    func resultCard(radius: CGFloat = RL.r8, fill: Color = RL.card) -> some View {
+    func resultCard(radius: CGFloat = RL.r8, fill: some ShapeStyle = RL.card) -> some View {
         background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(RL.border))
@@ -190,11 +190,11 @@ struct ShaChip: View {
 
 /// A folded row: a dot and a title, a pill and a time on the right, and the output (mono) when opened.
 struct FoldRow: View {
-    var dot: Color?
+    var dot: AnyShapeStyle?
     let title: String
     var mono = false
     let pill: String
-    let pillColor: Color
+    let pillColor: AnyShapeStyle
     var time: String?
     let output: String
     var compact = false
@@ -433,8 +433,8 @@ struct TaskResultPage: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 18)
         .tapTargets()
-        .background(RL.window.opacity(0.94))
-        .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1) }
+        .background(ThemeColor.bar)
+        .overlay(alignment: .top) { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
     }
 
     // MARK: Sections
@@ -469,8 +469,8 @@ struct TaskResultPage: View {
         return ResultSection(title: compact ? "Checks" : "Checks that ran", sub: compact ? nil : sub) {
             VStack(spacing: 6) {
                 ForEach(list) { c in
-                    FoldRow(dot: c.passed ? RL.done : RL.failed, title: compact && c.name == "acceptance" ? c.command : c.label, mono: c.isCommand,
-                            pill: c.passed ? "passed" : "failed", pillColor: c.passed ? RL.okInk : RL.badInk, time: c.ms.map(ShipText.duration), output: c.tail, compact: compact)
+                    FoldRow(dot: AnyShapeStyle(c.passed ? RL.done : RL.failed), title: compact && c.name == "acceptance" ? c.command : c.label, mono: c.isCommand,
+                            pill: c.passed ? "passed" : "failed", pillColor: AnyShapeStyle(c.passed ? RL.okInk : RL.badInk), time: c.ms.map(ShipText.duration), output: c.tail, compact: compact)
                 }
             }
         }
@@ -596,8 +596,8 @@ private struct VerdictCard: View {
         }
         .foregroundStyle(pass ? RL.okInk : RL.badInk)
         .padding(.horizontal, 9).padding(.vertical, 2)
-        .background((pass ? RL.done : RL.failed).opacity(0.16), in: Capsule(style: .circular))
-        .overlay(Capsule(style: .circular).strokeBorder((pass ? RL.done : RL.failed).opacity(0.35)))
+        .background((pass ? RL.done : RL.failed).soft(.chip), in: Capsule(style: .circular))
+        .overlay(Capsule(style: .circular).strokeBorder((pass ? RL.done : RL.failed).soft(.edge)))
         .accessibilityElement(children: .combine)
     }
 
@@ -643,7 +643,7 @@ private struct FileRow: View {
         }
         .padding(.horizontal, compact ? 10 : 14).padding(.vertical, compact ? 7 : 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(flagged ? RL.waiting.opacity(0.04) : .clear)
+        .background(flagged ? AnyShapeStyle(RL.waiting.soft()) : LookA.none)
         .overlay(alignment: .leading) { if flagged { Rectangle().fill(RL.waiting).frame(width: 2) } }
         .accessibilityElement(children: .combine)
     }
@@ -651,8 +651,8 @@ private struct FileRow: View {
     private func flag(_ text: String) -> some View {
         Text(text).font(RL.text(compact ? 10 : 11, .medium)).foregroundStyle(RL.waiting)
             .padding(.horizontal, 7)
-            .background(RL.waiting.opacity(0.12), in: Capsule(style: .circular))
-            .overlay(Capsule(style: .circular).strokeBorder(RL.waiting.opacity(0.28)))
+            .background(RL.waiting.soft(), in: Capsule(style: .circular))
+            .overlay(Capsule(style: .circular).strokeBorder(RL.waiting.soft(.edge)))
             .fixedSize()
     }
 }

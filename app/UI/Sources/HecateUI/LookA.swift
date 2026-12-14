@@ -20,70 +20,50 @@ import SwiftUI
 /// file chip, tool rows, thinking line and box are drawn here from that file's CSS, on the theme's roles and look A's
 /// extras. What differs from the drawing is listed in design/README.md.
 enum LookA {
-    static let window = ThemeExtra("aWindow")
-    static let sidebar = ThemeExtra("aSidebar")
-    static let newButton = ThemeExtra("aNewButton")
-    static let bubble = ThemeExtra("aBubble")
-    static let input = ThemeExtra("aInput")
-    static let tool = ThemeExtra("aSidebar")
-    static let activeRow = ThemeExtra("aActiveRow")
-    static let hoverRow = ThemeExtra("aHoverRow")
-    static let toolbarRule = ThemeExtra("aHoverRow")
-    static let card = ThemeExtra("aTaskCard")
-    static let cardBorder = ThemeExtra("aTaskCardBorder")
-    static let headerRule = ThemeExtra("aHeaderRule")
+    // Grounds and fills: the .hecate theme's roles and extras (SharedUI's looks/standard.json). Hecate is dark only.
+    static let window = ThemeColor.background
+    static let sidebar = ThemeColor.bar
+    static let newButton = ThemeExtra.well
+    static let bubble = ThemeColor.field
+    static let input = ThemeColor.field
+    static let tool = ThemeColor.bar
+    static let activeRow = ThemeOverlay.selection
+    static let hoverRow = ThemeExtra.hover
+    static let toolbarRule = ThemeExtra.rule
+    static let card = ThemeColor.card
+    static let cardBorder = ThemeColor.line
+    static let headerRule = ThemeExtra.rule
 
-    static let rule = ThemeExtra("aRule")
-    static let inputBorder = ThemeExtra("aInputBorder")
-    static let inputFocus = ThemeExtra("aInputFocus")
-    static let denyBorder = ThemeExtra("aDenyBorder")
-    static let stopBorder = ThemeExtra("aStopBorder")
-    static let pressed = ThemeExtra("aPressed")
-    static let stopPressed = ThemeExtra("aStopPressed")
+    // Lines and edges.
+    static let rule = ThemeColor.line
+    static let inputBorder = ThemeColor.line
+    static let inputFocus = ThemeExtra.lineStrong
+    static let denyBorder = ThemeExtra.lineStrong
+    static let stopBorder = ThemeColor.line
+    static let pressed = ThemeColor.raised
+    static let stopPressed = ThemeExtra.lineStrong
     /// Nothing drawn: a row that isn't picked or hovered.
     static let none = AnyShapeStyle(Color.clear)
 
-    static let ink = ThemeExtra("aInk")
-    static let white = ThemeExtra("aWhite")
-    static let row = ThemeExtra("aRowText")
-    static let secondary = ThemeExtra("aSecondary")
-    static let label = ThemeExtra("aLabel")
-    static let header = ThemeExtra("aHeader")
-    static let costs = ThemeExtra("aCosts")
-    static let placeholder = ThemeExtra("aPlaceholder")
-    static let time = ThemeExtra("aTime")
-    static let muted = ThemeExtra("aMuted")
+    // Text: one readable grey (dim) for every supporting line, so each reads at 4.5:1 on a card.
+    static let ink = ThemeColor.text
+    static let white = ThemeColor.text
+    static let row = ThemeExtra.rowText
+    static let secondary = ThemeColor.dim
+    static let label = ThemeColor.dim
+    static let header = ThemeColor.dim
+    static let costs = ThemeColor.dim
+    static let placeholder = ThemeColor.dim
+    static let time = ThemeColor.dim
+    static let muted = ThemeColor.dim
 
-    static let working = ThemeExtra("aWorking")
-    static let waiting = ThemeExtra("aWaiting")
-    static let done = ThemeExtra("aDone")
-    static let failed = ThemeExtra("aFailed")
-    static let stopped = ThemeExtra("aMuted")
-
-    /// The same dark values as plain colors, for the pages that draw dark whatever the theme says (the result page, the
-    /// update notes). These are the .hecate theme's look A extras (SharedUI's Themes.swift) as their dark RGB.
-    enum Fixed {
-        static let window = RGB(0x0B0E0D).color
-        static let card = RGB(0x111312).color
-        static let cardBorder = RGB(0x1E201F).color
-        static let headerRule = RGB(0x161817).color
-        static let input = RGB(0x1C1E1D).color
-        static let inputBorder = RGB(0x242625).color
-        static let denyBorder = RGB(0x3A3D3C).color
-        static let ink = RGB(0xEEEEEE).color
-        static let row = RGB(0xC4C4C4).color
-        static let secondary = RGB(0x999999).color
-        static let label = RGB(0x929292).color
-        static let header = RGB(0x8E8E8E).color
-        static let time = RGB(0x7B7B7B).color
-        static let muted = RGB(0x777777).color
-        static let working = RGB(0x0098D6).color
-        static let waiting = RGB(0xD4A72C).color
-        static let done = RGB(0x00875A).color
-        static let failed = RGB(0xD63039).color
-        /// Stuck: orange, apart from the waiting yellow and the failed red (StatusTable).
-        static let stuck = RGB(0xE8833A).color
-    }
+    // Status (StatusTable): working blue, waiting yellow, stuck orange, failed red, the rest grey.
+    static let working = ThemeExtra.working
+    static let waiting = ThemeExtra.waiting
+    static let stuck = ThemeColor.warning
+    static let done = ThemeColor.done
+    static let failed = ThemeColor.danger
+    static let stopped = ThemeColor.faint
 
     static let sidebarWidth: CGFloat = 260
     static let headerHeight: CGFloat = 52
@@ -98,7 +78,25 @@ enum LookA {
     static let dot: CGFloat = 8
 
     /// A project's status colour, from the one table (StatusTable).
-    static func color(_ state: ProjectState) -> Color { StatusTable.mark(state).color }
+    static func color(_ state: ProjectState) -> AnyShapeStyle { StatusTable.mark(state).color }
+}
+
+/// Hecate's own colours beyond the roles: the .hecate theme's extras (SharedUI's looks/standard.json).
+extension ThemeExtra {
+    /// Look A's working blue: a running task, a working project.
+    static let working = ThemeExtra("working")
+    /// Waiting on him: yellow, always with the raised hand.
+    static let waiting = ThemeExtra("waiting")
+    /// A row's resting text; it brightens to `ThemeColor.text` when picked.
+    static let rowText = ThemeExtra("rowText")
+    /// A hovered row: white at 4%.
+    static let hover = ThemeExtra("hover")
+    /// A chip, pill, key cap or step: a fill a step below the field.
+    static let well = ThemeExtra("well")
+    /// A hairline between rows and under headers, quieter than `ThemeColor.line`.
+    static let rule = ThemeExtra("rule")
+    /// A button's or focused field's edge, stronger than `ThemeColor.line`.
+    static let lineStrong = ThemeExtra("lineStrong")
 }
 
 /// A's status dot: 8 pt, pulsing (opacity 1 → 0.45 over 2.2 s) while live.
@@ -123,7 +121,7 @@ struct DotA<Style: ShapeStyle>: View {
 struct HeaderA<Trailing: View>: View {
     let title: String
     var subtitle: String?
-    var dot: ThemeExtra?
+    var dot: AnyShapeStyle?
     var live = false
     /// Beside the title: a project's status pill (status.html).
     var pill: AnyView?
@@ -230,7 +228,7 @@ struct ThinkingRowA: View {
 struct TaskListA: View {
     struct Row: Identifiable {
         let id: String
-        let dot: ThemeExtra
+        let dot: AnyShapeStyle
         let live: Bool
         let project: String
         let what: String
@@ -263,7 +261,7 @@ struct TaskListA: View {
                         DotA(color: r.dot, live: r.live)
                         Text(r.project).lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(r.quiet ? LookA.secondary : LookA.ink)
                         Text("—").lookAText(14, line: LookA.line(14)).foregroundStyle(LookA.muted)
-                        Text(r.what).lookAText(14, line: LookA.line(14)).foregroundStyle(r.quiet ? LookA.muted : LookA.row).lineLimit(1).truncationMode(.tail)
+                        Text(r.what).lookAText(14, line: LookA.line(14)).foregroundStyle(r.quiet ? AnyShapeStyle(LookA.muted) : AnyShapeStyle(LookA.row)).lineLimit(1).truncationMode(.tail)
                     }
                     Spacer(minLength: 12)
                     Text(r.meta).lookAText(12, line: LookA.line(12)).monospacedDigit().foregroundStyle(LookA.time).lineLimit(1).fixedSize()
@@ -348,13 +346,14 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
     /// Pictures under the title (a question's picture, its answers' pictures).
     @ViewBuilder var media: Media
     @ViewBuilder var actions: Actions
+    @Environment(\.self) private var environment
 
     /// The title, with an inline command after it as a mono chip (11.5 on a dark fill).
     private var titleText: Text {
         guard inlineCommand, let command else { return Text(title) }
         var chip = AttributedString(" \(command) ")
         chip.font = LookA.mono(11.5)
-        chip.backgroundColor = RGB(0x171918).color
+        chip.backgroundColor = ThemeExtra.well.resolve(in: environment)
         return Text(title + " ") + Text(chip)
     }
 
@@ -384,7 +383,7 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
         .overlay(shape.strokeBorder(marked ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(LookA.inputBorder), lineWidth: marked ? 1.5 : 1))
         .overlay(alignment: .leading) {
             UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: radius)
-                .fill(resolved ? LookA.rule : LookA.waiting).frame(width: 2)
+                .fill(resolved ? AnyShapeStyle(LookA.rule) : AnyShapeStyle(LookA.waiting)).frame(width: 2)
         }
         .opacity(resolved ? 0.78 : 1)
     }

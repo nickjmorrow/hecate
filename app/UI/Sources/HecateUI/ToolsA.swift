@@ -202,8 +202,8 @@
                     // The hub has no icon for a server: one neutral glyph for all.
                     FeatherIcon(name: .board, size: 14).foregroundStyle(RL.row)
                         .frame(width: 28, height: 28)
-                        .background(RGB(0x191C1B).color, in: RoundedRectangle(cornerRadius: RL.r7, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: RL.r7, style: .continuous).strokeBorder(RGB(0x2A2D2C).color))
+                        .background(ThemeColor.field, in: RoundedRectangle(cornerRadius: RL.r7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: RL.r7, style: .continuous).strokeBorder(ThemeColor.line))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(server.name).lookAText(14, .medium, line: 19).foregroundStyle(RL.ink).lineLimit(1)
                         Text(ToolsText.kind(server.type)).lookAText(12, line: 16).foregroundStyle(RL.muted)
@@ -227,11 +227,11 @@
                 HStack(spacing: 0) {
                     Text(ToolsText.mode(current)).lookAText(12, line: 16).foregroundStyle(RL.row).lineLimit(1)
                     Spacer(minLength: 4)
-                    Image(systemName: "chevron.down").font(LookA.icon(9)).foregroundStyle(RGB(0x858585).color)
+                    Image(systemName: "chevron.down").font(LookA.icon(9)).foregroundStyle(LookA.placeholder)
                 }
                 .padding(.leading, 10).padding(.trailing, 9).padding(.vertical, 5)
                 .frame(width: 154)
-                .background(RGB(0x171918).color, in: RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
+                .background(ThemeExtra.well, in: RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(RL.inputBorder))
                 .contentShape(Rectangle())
             }

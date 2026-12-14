@@ -10,37 +10,37 @@
     /// CSS. One deliberate difference: project rows keep look A's 14 pt (orch-a.html), as the sidebar's other rows do.
     enum StatusLook {
         /// A status's colour, from the one table (StatusTable.swift).
-        static func color(_ s: ProjectStatus) -> Color { StatusTable.mark(s).color }
-        /// The orchestrator's mark in the sidebar (status.html's purple), which no status uses.
-        static let orchestrator = RGB(0x9B72CF).color
+        static func color(_ s: ProjectStatus) -> AnyShapeStyle { StatusTable.mark(s).color }
+        /// The orchestrator's mark in the sidebar: the accent, which no status uses.
+        static let orchestrator = ThemeColor.accent
 
-        static let pill = RGB(0x161818).color
-        static let pillBorder = RGB(0x262827).color
-        static let pillHover = RGB(0x222524).color
-        static let pillActive = RGB(0x0B0E0D).color
-        static let pillActiveBorder = RGB(0x3D403F).color
-        static let selected = RGB(0x0098D6).color.opacity(0.12)
-        static let check = RGB(0x3C3F3E).color
-        static let control = RGB(0x252827).color
-        static let controlBorder = RGB(0x343736).color
-        static let bulk = RGB(0x121413).color
-        static let bulkBorder = RGB(0x2C2F2E).color
-        static let bulkButton = RGB(0x1F2221).color
-        static let bulkButtonBorder = RGB(0x303332).color
-        static let headerPill = RGB(0x161817).color
-        static let headerPillBorder = RGB(0x262928).color
-        static let banner = RGB(0x131514).color
-        static let bannerRule = RGB(0x1D201F).color
-        static let card = RGB(0x111312).color
-        static let cardBorder = RGB(0x222524).color
-        static let suggestionRow = RGB(0x161817).color
-        static let suggestionRowBorder = RGB(0x1F2221).color
-        static let suggestionPillBorder = RGB(0x282B2A).color
-        static let inline = RGB(0x1D201F).color
-        static let inlineBorder = RGB(0x2E3130).color
-        static let toast = RGB(0x191B1A).color
-        static let toastBorder = RGB(0x2C2F2E).color
-        static let undo = RGB(0x0098D6).color
+        static let pill = ThemeExtra.well
+        static let pillBorder = ThemeColor.line
+        static let pillHover = ThemeColor.raised
+        static let pillActive = ThemeColor.background
+        static let pillActiveBorder = ThemeExtra.lineStrong
+        static let selected = ThemeExtra.working.soft(.callout)
+        static let check = ThemeExtra.lineStrong
+        static let control = ThemeColor.raised
+        static let controlBorder = ThemeExtra.lineStrong
+        static let bulk = ThemeColor.card
+        static let bulkBorder = ThemeColor.line
+        static let bulkButton = ThemeColor.field
+        static let bulkButtonBorder = ThemeExtra.lineStrong
+        static let headerPill = ThemeExtra.well
+        static let headerPillBorder = ThemeColor.line
+        static let banner = ThemeColor.card
+        static let bannerRule = ThemeExtra.rule
+        static let card = ThemeColor.card
+        static let cardBorder = ThemeColor.line
+        static let suggestionRow = ThemeExtra.well
+        static let suggestionRowBorder = ThemeColor.line
+        static let suggestionPillBorder = ThemeColor.line
+        static let inline = ThemeColor.field
+        static let inlineBorder = ThemeColor.line
+        static let toast = ThemeExtra.well
+        static let toastBorder = ThemeColor.line
+        static let undo = ThemeExtra.working
         static let dimmed = 0.52
         static let r3: CGFloat = 3
         static let r4: CGFloat = 4
@@ -55,7 +55,7 @@
     struct StatusDotA: View {
         let status: ProjectStatus
         /// The sidebar's mark for a project whose status just follows its tasks (see `ProjectRow.sidebarMark`).
-        var color: Color?
+        var color: AnyShapeStyle?
         /// The symbol of a project whose status follows its tasks; the status's own when nil.
         var symbol: String?
         /// 8 pt in orch-a.html's rows, 7 pt beside status.html's checkbox.
@@ -72,7 +72,7 @@
         /// with the mark to match), the status's colour and name when he or a rule has set it somewhere else.
         /// A kept status that a task state maps to (failed and waiting are both "Waiting on you", queued and working both
         /// "Working") is still that state's row.
-        var sidebarMark: (word: String, color: Color, symbol: String) {
+        var sidebarMark: (word: String, color: AnyShapeStyle, symbol: String) {
             let follows = status.map { $0.status == ProjectStatus.from(state) } ?? true
             let m = follows ? StatusTable.mark(state) : StatusTable.mark(shownStatus)
             return (m.word.lowercased(), m.color, m.symbol)
@@ -137,8 +137,10 @@
                     Text("\(count)").lookAText(11, line: LookA.line(11)).monospacedDigit().foregroundStyle(on ? LookA.secondary : LookA.muted)
                 }
                 .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(on ? StatusLook.pillActive : hovering ? StatusLook.pillHover : StatusLook.pill, in: RoundedRectangle(cornerRadius: StatusLook.r5, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: StatusLook.r5, style: .continuous).strokeBorder(on ? StatusLook.pillActiveBorder : StatusLook.pillBorder))
+                .background(on ? AnyShapeStyle(StatusLook.pillActive) : hovering ? AnyShapeStyle(StatusLook.pillHover) : AnyShapeStyle(StatusLook.pill),
+                            in: RoundedRectangle(cornerRadius: StatusLook.r5, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: StatusLook.r5, style: .continuous)
+                    .strokeBorder(on ? AnyShapeStyle(StatusLook.pillActiveBorder) : AnyShapeStyle(StatusLook.pillBorder)))
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -170,7 +172,7 @@
                         Text("\(count)").monospacedDigit()
                     }
                     .font(LookA.text(12))
-                    .foregroundStyle(hovering ? LookA.row : LookA.muted)
+                    .foregroundStyle(hovering ? AnyShapeStyle(LookA.row) : AnyShapeStyle(LookA.muted))
                     .padding(.horizontal, 8).padding(.vertical, 5)
                     .background(hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous))
                     .contentShape(.rect)
@@ -227,9 +229,9 @@
         @State private var hovering = false
         func body(content: Content) -> some View {
             content.font(LookA.text(11)).lineLimit(1).fixedSize()
-                .foregroundStyle(hovering ? LookA.white : LookA.row)
+                .foregroundStyle(hovering ? AnyShapeStyle(LookA.white) : AnyShapeStyle(LookA.row))
                 .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(hovering ? RGB(0x2A2D2C).color : StatusLook.bulkButton, in: RoundedRectangle(cornerRadius: StatusLook.r4, style: .continuous))
+                .background(hovering ? StatusLook.control : StatusLook.bulkButton, in: RoundedRectangle(cornerRadius: StatusLook.r4, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: StatusLook.r4, style: .continuous).strokeBorder(StatusLook.bulkButtonBorder))
                 .onHover { hovering = $0 }
         }
@@ -255,7 +257,7 @@
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(StatusLook.toast, in: RoundedRectangle(cornerRadius: StatusLook.r8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: StatusLook.r8, style: .continuous).strokeBorder(StatusLook.toastBorder))
-                .shadow(color: .black.opacity(0.45), radius: 10, y: 8)
+                .shadow(color: ThemeOverlay.shadowColor, radius: 10, y: 8)
                 .transition(.opacity)
                 .task(id: undo.id) {
                     try? await Task.sleep(for: Self.shownFor)
@@ -292,10 +294,10 @@
                     Text([word, who].compactMap { $0 }.joined(separator: " · ")).lookAText(12, line: LookA.line(12)).lineLimit(1)
                     Image(systemName: "chevron.down").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
                 }
-                .foregroundStyle(hovering ? LookA.white : LookA.row)
+                .foregroundStyle(hovering ? AnyShapeStyle(LookA.white) : AnyShapeStyle(LookA.row))
                 .padding(.horizontal, 10).padding(.vertical, 3)
-                .background(hovering ? RGB(0x1D201F).color : StatusLook.headerPill, in: Capsule(style: .circular))
-                .overlay(Capsule(style: .circular).strokeBorder(hovering ? RGB(0x363938).color : StatusLook.headerPillBorder))
+                .background(hovering ? AnyShapeStyle(ThemeColor.field) : AnyShapeStyle(StatusLook.headerPill), in: Capsule(style: .circular))
+                .overlay(Capsule(style: .circular).strokeBorder(hovering ? AnyShapeStyle(ThemeExtra.lineStrong) : AnyShapeStyle(StatusLook.headerPillBorder)))
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .onHover { hovering = $0 }
@@ -356,9 +358,10 @@
                 .font(LookA.text(11, .medium)).lineLimit(1).fixedSize()
                 .foregroundStyle(ghost ? (hovering ? AnyShapeStyle(LookA.row) : AnyShapeStyle(LookA.muted)) : AnyShapeStyle(LookA.ink))
                 .padding(.horizontal, 9).padding(.vertical, 3)
-                .background(ghost ? (hovering ? Color.white.opacity(0.04) : .clear) : (hovering ? RGB(0x272A29).color : StatusLook.inline),
+                .background(ghost ? (hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none) : AnyShapeStyle(hovering ? ThemeColor.raised : StatusLook.inline),
                             in: RoundedRectangle(cornerRadius: StatusLook.r5, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: StatusLook.r5, style: .continuous).strokeBorder(ghost ? .clear : (hovering ? RGB(0x424544).color : StatusLook.inlineBorder)))
+                .overlay(RoundedRectangle(cornerRadius: StatusLook.r5, style: .continuous)
+                    .strokeBorder(ghost ? LookA.none : (hovering ? AnyShapeStyle(ThemeExtra.lineStrong) : AnyShapeStyle(StatusLook.inlineBorder))))
                 .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.5)
                 .contentShape(.rect)
                 .pressScaleA(configuration.isPressed)

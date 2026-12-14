@@ -145,7 +145,7 @@ extension HubClient {
                     Text(AgoA.text(chat.lastActivity))
                     if let status = ChatText.status(chat) {
                         Text("·")
-                        Text(status).foregroundStyle(chat.busy != nil ? LookA.waiting : LookA.secondary)
+                        Text(status).foregroundStyle(chat.busy != nil ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(LookA.secondary))
                     }
                 }
                 .font(LookA.text(11)).foregroundStyle(LookA.muted)

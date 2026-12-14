@@ -6,27 +6,24 @@
     /// the Inbox for each note he hasn't said "Got it" to, and a Settings window (⌘,) with the switch for automatic
     /// reload and the last few notes.
     enum UpdatesLook {
-        static let card = LookA.Fixed.card
-        static let ink = LookA.Fixed.ink
-        static let secondary = LookA.Fixed.secondary
-        static let cardBorder = LookA.Fixed.inputBorder
-        static let subtleBorder = LookA.Fixed.cardBorder
-        static let amber = LookA.Fixed.waiting
-        static let amberTitle = RGB(0xF3DFB0).color
-        static let amberListTitle = RGB(0xF0D797).color
-        static let amberLine = RGB(0xB8AA86).color
-        static let line = LookA.Fixed.row
-        static let time = LookA.Fixed.time
-        static let label = LookA.Fixed.label
-        static let button = LookA.Fixed.input
-        static let buttonBorder = LookA.Fixed.denyBorder
-        static let shaBack = RGB(0x181A19).color
-        static let kbd = RGB(0x171918).color
-        static let divider = RGB(0x191B1A).color
-        static let rowRule = RGB(0x1A1C1B).color
-        static let switchOff = RGB(0x2B2E2D).color
-        static let switchOffBorder = RGB(0x383B3A).color
-        static let switchOn = LookA.Fixed.working
+        static let card = LookA.card
+        static let ink = LookA.ink
+        static let secondary = LookA.secondary
+        static let cardBorder = LookA.inputBorder
+        static let subtleBorder = LookA.cardBorder
+        static let amber = LookA.waiting
+        static let line = LookA.row
+        static let time = LookA.time
+        static let label = LookA.label
+        static let button = LookA.input
+        static let buttonBorder = LookA.denyBorder
+        static let shaBack = ThemeExtra.well
+        static let kbd = ThemeExtra.well
+        static let divider = ThemeExtra.rule
+        static let rowRule = ThemeExtra.rule
+        static let switchOff = ThemeColor.raised
+        static let switchOffBorder = ThemeExtra.lineStrong
+        static let switchOn = ThemeColor.accent
         static let r4: CGFloat = 4
         static let r6: CGFloat = 6
         static let r10: CGFloat = 10
@@ -46,12 +43,12 @@
         }
 
         /// A line with the failed version's short sha set in mono, as the design shows it.
-        static func styled(_ line: String, sha: String) -> Text {
+        static func styled(_ line: String, sha: String, in environment: EnvironmentValues) -> Text {
             guard let r = line.range(of: sha) else { return Text(line) }
             var mono = AttributedString(sha)
             mono.font = LookA.mono(12)
-            mono.foregroundColor = ink
-            mono.backgroundColor = shaBack
+            mono.foregroundColor = ink.resolve(in: environment)
+            mono.backgroundColor = shaBack.resolve(in: environment)
             return Text(String(line[..<r.lowerBound])) + Text(mono) + Text(String(line[r.upperBound...]))
         }
     }
@@ -61,6 +58,7 @@
         @Environment(HubStore.self) private var store
         let note: UpdateNote
         @State private var expanded = false
+        @Environment(\.self) private var environment
         private static let shown = 3
         private static let indent: CGFloat = 33
 
@@ -70,17 +68,17 @@
                     HStack(spacing: 9) {
                         Image(systemName: note.isWarning ? "arrow.counterclockwise" : "arrow.up")
                             .font(LookA.icon(12, .semibold))
-                            .foregroundStyle(note.isWarning ? UpdatesLook.amber : UpdatesLook.ink)
+                            .foregroundStyle(note.isWarning ? AnyShapeStyle(UpdatesLook.amber) : AnyShapeStyle(UpdatesLook.ink))
                             .frame(width: 24, height: 24)
-                            .background(note.isWarning ? UpdatesLook.amber.opacity(0.12) : Color.white.opacity(0.05),
+                            .background(note.isWarning ? AnyShapeStyle(UpdatesLook.amber.soft()) : AnyShapeStyle(ThemeExtra.hover),
                                         in: RoundedRectangle(cornerRadius: UpdatesLook.r6, style: .continuous))
-                        Text(note.title).font(LookA.text(14, .medium)).foregroundStyle(note.isWarning ? UpdatesLook.amberTitle : UpdatesLook.ink)
+                        Text(note.title).font(LookA.text(14, .medium)).foregroundStyle(UpdatesLook.ink)
                     }
                     Spacer(minLength: 0)
                     Text(UpdatesLook.ago(note.at)).font(LookA.text(12)).foregroundStyle(UpdatesLook.time)
                 }
                 if note.isWarning {
-                    UpdatesLook.styled(note.items.joined(separator: " "), sha: note.shortTo)
+                    UpdatesLook.styled(note.items.joined(separator: " "), sha: note.shortTo, in: environment)
                         .font(LookA.text(13)).foregroundStyle(UpdatesLook.line).padding(.leading, Self.indent)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -260,13 +258,13 @@
         var body: some View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(note.title).font(LookA.text(13, .medium)).foregroundStyle(note.isWarning ? UpdatesLook.amberListTitle : UpdatesLook.ink)
+                    Text(note.title).font(LookA.text(13, .medium)).foregroundStyle(UpdatesLook.ink)
                     Spacer(minLength: 0)
                     Text(UpdatesLook.ago(note.at)).font(LookA.text(11)).foregroundStyle(UpdatesLook.time)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(note.items.prefix(Self.shown).enumerated()), id: \.offset) { _, line in
-                        Text(line).font(LookA.text(12)).foregroundStyle(note.isWarning ? UpdatesLook.amberLine : UpdatesLook.secondary)
+                        Text(line).font(LookA.text(12)).foregroundStyle(UpdatesLook.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -275,7 +273,7 @@
             }
             .padding(.leading, note.isWarning ? 12 : 14).padding(.trailing, 14).padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(note.isWarning ? UpdatesLook.amber.opacity(0.035) : .clear)
+            .background(note.isWarning ? AnyShapeStyle(UpdatesLook.amber.soft()) : LookA.none)
             .overlay(alignment: .leading) { if note.isWarning { Rectangle().fill(UpdatesLook.amber).frame(width: 2) } }
         }
     }
@@ -292,8 +290,8 @@
             Button(action: toggle) {
                 ZStack(alignment: on ? .trailing : .leading) {
                     Capsule().fill(on ? UpdatesLook.switchOn : UpdatesLook.switchOff)
-                    Capsule().strokeBorder(on ? UpdatesLook.switchOn : UpdatesLook.switchOffBorder)
-                    Circle().fill(.white).frame(width: 14, height: 14).shadow(color: .black.opacity(0.45), radius: 1, y: 1).padding(2)
+                    Capsule().strokeBorder(on ? AnyShapeStyle(UpdatesLook.switchOn) : AnyShapeStyle(UpdatesLook.switchOffBorder))
+                    Circle().fill(.white).frame(width: 14, height: 14).shadow(color: ThemeOverlay.shadowColor, radius: 1, y: 1).padding(2)
                 }
                 .frame(width: 36, height: 20)
                 .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.16), value: on)

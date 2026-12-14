@@ -116,9 +116,9 @@ struct ProjectCardA: View {
 
     private var tone: PageTone { PageTone.of(project.state) }
     private var showsNow: Bool { project.doing != nil && (project.state.isLive || project.state == .queued) }
-    private var edge: Color? {
-        project.state == .failed ? LookA.Fixed.failed : project.state == .stuck ? LookA.Fixed.stuck
-            : project.needsYou || project.state == .waiting ? LookA.Fixed.waiting : nil
+    private var edge: AnyShapeStyle? {
+        project.state == .failed ? AnyShapeStyle(LookA.failed) : project.state == .stuck ? AnyShapeStyle(LookA.stuck)
+            : project.needsYou || project.state == .waiting ? AnyShapeStyle(LookA.waiting) : nil
     }
 
     /// "Now" or "Last", and the words after it.
@@ -201,7 +201,7 @@ struct ProjectCardA: View {
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
         .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity, alignment: .topLeading)
-        .pageCard(border: picked ? LookA.Fixed.denyBorder : hovering ? LookA.Fixed.secondary.opacity(0.5) : LookA.Fixed.cardBorder)
+        .pageCard(border: picked ? AnyShapeStyle(LookA.denyBorder) : hovering ? AnyShapeStyle(ThemeExtra.lineStrong) : AnyShapeStyle(LookA.cardBorder))
         .pageEdge(edge)
         .onHover { hovering = $0 }
         // The whole card opens the chat. A tap gesture, not a Button: Retry is a Button of its own inside, and takes
@@ -312,8 +312,8 @@ struct QuestionCardA: View {
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .pageCard(border: LookA.Fixed.cardBorder)
-        .pageEdge(LookA.Fixed.waiting)
+        .pageCard(border: LookA.cardBorder)
+        .pageEdge(AnyShapeStyle(LookA.waiting))
         .contentShape(.rect)
         .onTapGesture { open?() }
         .accessibilityElement(children: .ignore)
@@ -354,7 +354,7 @@ struct GoalCardA: View {
         }
         .padding(.horizontal, compact ? 13 : 18).padding(.vertical, compact ? 12 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .pageCard(border: LookA.Fixed.inputBorder)
+        .pageCard(border: LookA.inputBorder)
         .accessibilityElement(children: .combine)
     }
 

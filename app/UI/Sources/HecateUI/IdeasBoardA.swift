@@ -162,7 +162,7 @@ struct IdeasScreen: View {
                 Text(IdeasText.subtitle).schedText(13).foregroundStyle(SchedLook.header).fixedSize(horizontal: false, vertical: true)
             }
             if let note = store.ideaNote {
-                Text(note.text).schedText(12).foregroundStyle(note.failed ? SchedLook.waiting : SchedLook.done)
+                Text(note.text).schedText(12).foregroundStyle(note.failed ? AnyShapeStyle(SchedLook.waiting) : AnyShapeStyle(SchedLook.done))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.updatesFrequently)
             }

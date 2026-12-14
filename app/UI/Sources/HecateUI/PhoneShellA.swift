@@ -275,8 +275,8 @@ struct PhoneTabBarA: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabs")
         .padding(.horizontal, 8)
-        .background(LookA.window.opacity(0.96), ignoresSafeAreaEdges: .bottom)
-        .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1).allowsHitTesting(false) }
+        .background(ThemeColor.bar, ignoresSafeAreaEdges: .bottom)
+        .overlay(alignment: .top) { Rectangle().fill(ThemeExtra.rule).frame(height: 1).allowsHitTesting(false) }
     }
 }
 
@@ -422,7 +422,7 @@ struct PhoneMoreScreen: View {
     }
 
     /// Drawn over the last point of the row above, so the rows can be 44 pt tall and the list the height it was.
-    private var divider: some View { Rectangle().fill(RGB(0x191B1A).color).frame(height: 1).frame(height: 0, alignment: .bottom).allowsHitTesting(false) }
+    private var divider: some View { Rectangle().fill(ThemeExtra.rule).frame(height: 1).frame(height: 0, alignment: .bottom).allowsHitTesting(false) }
 
     private func row(_ tab: AppTab, _ title: String, _ icon: FeatherIcon.Name, _ detail: String?, mono: Bool = false) -> some View {
         NavigationLink(value: tab) {
@@ -497,7 +497,7 @@ struct PhoneMoreScreen: View {
     }
 }
 
-/// The drawing's switch: 36 x 20, grey off, working-blue on, a 14 pt white knob. Its frame is 44 x 44 (the tap target):
+/// The drawing's switch: 36 x 20, grey off, the violet accent on, a 14 pt white knob. Its frame is 44 x 44 (the tap target):
 /// where it sits, the parent gives up the same room in its padding and spacing.
 struct PhoneSwitchA: View {
     @Binding var isOn: Bool
@@ -505,11 +505,11 @@ struct PhoneSwitchA: View {
 
     var body: some View {
         Button { isOn.toggle() } label: {
-            Capsule(style: .circular).fill(isOn ? AnyShapeStyle(LookA.working) : AnyShapeStyle(RGB(0x2B2E2D).color))
-                .overlay(Capsule(style: .circular).strokeBorder(isOn ? AnyShapeStyle(LookA.working) : AnyShapeStyle(RGB(0x383B3A).color)))
+            Capsule(style: .circular).fill(isOn ? ThemeColor.accent : ThemeColor.raised)
+                .overlay(Capsule(style: .circular).strokeBorder(isOn ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(ThemeExtra.lineStrong)))
                 .overlay(alignment: .leading) {
                     Circle().fill(Color.white).frame(width: 14, height: 14)
-                        .shadow(color: .black.opacity(0.45), radius: 1, y: 1)
+                        .shadow(color: ThemeOverlay.shadowColor, radius: 1, y: 1)
                         .padding(.leading, 3).offset(x: isOn ? 16 : 0)
                 }
                 .frame(width: 36, height: 20)

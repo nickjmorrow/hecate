@@ -151,7 +151,7 @@ enum PhoneToolsText {
         private func list(_ all: [ConnectedTool], narrow: Bool) -> some View {
             VStack(spacing: 0) {
                 ForEach(Array(all.enumerated()), id: \.element.id) { i, tool in
-                    if i > 0 { Rectangle().fill(RGB(0x1A1C1B).color).frame(height: 1) }
+                    if i > 0 { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
                     row(tool, narrow: narrow)
                 }
             }
@@ -191,8 +191,8 @@ enum PhoneToolsText {
                 // The design draws an icon per tool; the hub has none, so every row gets the same neutral glyph.
                 Image(systemName: "wrench.and.screwdriver").font(LookA.icon(14)).foregroundStyle(PhoneLook.row)
                     .frame(width: 28, height: 28)
-                    .background(RGB(0x191C1B).color, in: .rect(cornerRadius: PageA.r7, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(RGB(0x2A2D2C).color))
+                    .background(ThemeColor.field, in: .rect(cornerRadius: PageA.r7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(ThemeColor.line))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(tool.name).lookAText(14, .medium, line: 19).foregroundStyle(PhoneLook.ink).lineLimit(1)

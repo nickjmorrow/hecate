@@ -119,9 +119,9 @@ private struct RequestCardA: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             head
-            Rectangle().fill(LookA.Fixed.cardBorder).frame(height: 1)
+            Rectangle().fill(LookA.cardBorder).frame(height: 1)
             TaskRowsA(tasks: request.tasks, compact: compact)
-            Rectangle().fill(LookA.Fixed.cardBorder).frame(height: 1)
+            Rectangle().fill(LookA.cardBorder).frame(height: 1)
             foot
         }
         .pageCard()
@@ -148,8 +148,8 @@ private struct RequestCardA: View {
                     TextField("Change the plan", text: $change, prompt: Text("Tell the orchestrator how to adjust this plan…").foregroundStyle(LookA.placeholder))
                         .textFieldStyle(.plain).font(LookA.text(13)).foregroundStyle(LookA.ink)
                         .padding(.horizontal, 10).padding(.vertical, 7)
-                        .background(LookA.Fixed.card, in: RoundedRectangle(cornerRadius: PageA.r7, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(LookA.Fixed.inputBorder))
+                        .background(LookA.card, in: RoundedRectangle(cornerRadius: PageA.r7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(LookA.inputBorder))
                         .onSubmit(send)
                     Button("Update", action: send).buttonStyle(SmallButtonA(kind: .primary))
                         .disabled(change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -228,7 +228,7 @@ private struct TaskRowA: View {
         @State private var opened = false
     #endif
 
-    private var dot: (color: Color, live: Bool) {
+    private var dot: (color: AnyShapeStyle, live: Bool) {
         switch (task.current?.key, task.current?.status) {
         case (_, .waiting?): (StatusTable.mark(ProjectState.waiting).color, false)
         case (.done?, .done?): (StatusTable.mark(ProjectState.done).color, false)
@@ -362,10 +362,10 @@ private struct QuietStopStyle: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
             .font(LookA.text(12, .medium)).lineLimit(1)
-            .foregroundStyle(hot ? PageA.failedText : LookA.Fixed.secondary)
+            .foregroundStyle(hot ? PageA.failedText : LookA.secondary)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(hot ? LookA.Fixed.failed.opacity(0.1) : PageA.buttonFill, in: shape)
-            .overlay(shape.strokeBorder(hot ? LookA.Fixed.failed.opacity(0.4) : PageA.buttonBorder))
+            .background(hot ? AnyShapeStyle(LookA.failed.soft()) : AnyShapeStyle(PageA.buttonFill), in: shape)
+            .overlay(shape.strokeBorder(hot ? AnyShapeStyle(LookA.failed.soft(.edge)) : AnyShapeStyle(PageA.buttonBorder)))
             .opacity(isEnabled ? 1 : 0.4)
             .contentShape(shape)
             .onHover { hovering = $0 }
@@ -448,15 +448,16 @@ struct LoopStepperA: View {
             .overlay(shape.strokeBorder(look.border))
     }
 
-    private static func look(_ status: GraphTask.Stage.Status, last: Bool) -> (text: Color, fill: Color, border: Color, bold: Bool) {
-        switch status {
-        case .pending: (LookA.Fixed.muted, PageA.stepFill, .clear, false)
-        case .active: (Color.white, LookA.Fixed.working.opacity(0.14), LookA.Fixed.working.opacity(0.42), true)
-        case .waiting: (LookA.Fixed.waiting, LookA.Fixed.waiting.opacity(0.14), LookA.Fixed.waiting.opacity(0.4), true)
-        case .done where last: (PageA.doneText, LookA.Fixed.done.opacity(0.14), LookA.Fixed.done.opacity(0.35), true)
-        case .done: (LookA.Fixed.secondary, PageA.stepPassedFill, LookA.Fixed.done.opacity(0.22), false)
-        case .failed: (PageA.failedText, LookA.Fixed.failed.opacity(0.14), LookA.Fixed.failed.opacity(0.38), true)
-        case .halted: (LookA.Fixed.secondary, PageA.stepFill, LookA.Fixed.inputBorder, false)
+    private static func look(_ status: GraphTask.Stage.Status, last: Bool) -> (text: AnyShapeStyle, fill: AnyShapeStyle, border: AnyShapeStyle, bold: Bool) {
+        func a(_ s: some ShapeStyle) -> AnyShapeStyle { AnyShapeStyle(s) }
+        return switch status {
+        case .pending: (a(LookA.muted), a(PageA.stepFill), LookA.none, false)
+        case .active: (a(LookA.ink), a(LookA.working.soft(.chip)), a(LookA.working.soft(.edge)), true)
+        case .waiting: (a(LookA.waiting), a(LookA.waiting.soft(.chip)), a(LookA.waiting.soft(.edge)), true)
+        case .done where last: (a(PageA.doneText), a(LookA.done.soft(.chip)), a(LookA.done.soft(.edge)), true)
+        case .done: (a(LookA.secondary), a(PageA.stepPassedFill), a(LookA.done.soft(.chip)), false)
+        case .failed: (a(PageA.failedText), a(LookA.failed.soft(.chip)), a(LookA.failed.soft(.edge)), true)
+        case .halted: (a(LookA.secondary), a(PageA.stepFill), a(LookA.inputBorder), false)
         }
     }
 

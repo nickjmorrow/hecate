@@ -93,14 +93,14 @@ private struct DiffLineView: View, Equatable {
             }
             .frame(maxWidth: .infinity, minHeight: compact ? 18 : 20, alignment: .leading)
             .background(fill)
-            .background(Color.white.opacity(hover ? 0.03 : 0))
+            .background(hover ? AnyShapeStyle(LookA.hoverRow) : LookA.none)
             .overlay(alignment: .trailing) {
                 if let key, hover || composing {
                     Button("Comment") { model.toggleComposer(key) }
                         .buttonStyle(.plain).font(RL.text(11)).foregroundStyle(RL.ink)
                         .padding(.horizontal, 8).padding(.vertical, 1)
                         .background(RL.buttonFill, in: RoundedRectangle(cornerRadius: RL.r4, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: RL.r4, style: .continuous).strokeBorder(RGB(0x3A3D3C).color))
+                        .overlay(RoundedRectangle(cornerRadius: RL.r4, style: .continuous).strokeBorder(LookA.denyBorder))
                         .padding(.trailing, 10)
                 }
             }
@@ -122,7 +122,7 @@ private struct DiffLineView: View, Equatable {
                     .frame(maxWidth: visibleWidth > 0 ? max(visibleWidth - number * 2 - 26, 120) : .infinity, alignment: .leading)
                     .padding(.leading, number * 2 + 12).padding(.trailing, 14).padding(.top, 8).padding(.bottom, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RGB(0x0D100F).color)
+                    .background(ThemeColor.background)
                     .overlay(alignment: .top) { Rectangle().fill(RL.border).frame(height: 1) }
                     .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
                 }
@@ -136,23 +136,23 @@ private struct DiffLineView: View, Equatable {
             .lineLimit(1).minimumScaleFactor(0.7)
             .padding(.horizontal, compact ? 4 : 8)
             .frame(width: width, alignment: .trailing)
-            .overlay(alignment: .trailing) { Rectangle().fill(Color.white.opacity(0.04)).frame(width: 1) }
+            .overlay(alignment: .trailing) { Rectangle().fill(ThemeExtra.rule).frame(width: 1) }
             .accessibilityHidden(true)
     }
 
-    private var fill: Color {
+    private var fill: AnyShapeStyle {
         switch line.kind {
-        case .add: RL.done.opacity(0.14)
-        case .del: RL.failed.opacity(0.14)
-        case .context: .clear
+        case .add: AnyShapeStyle(RL.done.soft(.chip))
+        case .del: AnyShapeStyle(RL.failed.soft(.chip))
+        case .context: LookA.none
         }
     }
 
-    private var ink: Color {
+    private var ink: AnyShapeStyle {
         switch line.kind {
-        case .add: RL.addInk
-        case .del: RL.delInk
-        case .context: RL.row
+        case .add: AnyShapeStyle(RL.addInk)
+        case .del: AnyShapeStyle(RL.delInk)
+        case .context: AnyShapeStyle(RL.row)
         }
     }
 }
@@ -168,8 +168,8 @@ private struct LineComposer: View {
                 .textFieldStyle(.plain).font(RL.text(13)).foregroundStyle(RL.ink)
                 .focused($focused)
                 .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(RGB(0x171A19).color, in: RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(RGB(0x2F3231).color))
+                .background(ThemeExtra.well, in: RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(ThemeColor.line))
                 .onSubmit { model.commitComposer() }
                 .onAppear {
                     guard model.composerWantsFocus else { return }
@@ -221,7 +221,7 @@ struct CommentCard: View {
                         Text(detail)
                     }
                 }
-                .font(RL.text(11, isSent ? .regular : .medium)).foregroundStyle(isSent ? RL.muted : RL.waiting)
+                .font(RL.text(11, isSent ? .regular : .medium)).foregroundStyle(isSent ? AnyShapeStyle(RL.muted) : AnyShapeStyle(RL.waiting))
                 if let remove {
                     Button(action: remove) {
                         Image(systemName: "xmark").font(LookA.icon(10, .semibold)).frame(width: 18, height: 18).contentShape(.rect)
@@ -235,8 +235,8 @@ struct CommentCard: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .frame(maxWidth: 520, alignment: .leading)
-        .background(RGB(0x171A19).color, in: shape)
-        .overlay(shape.strokeBorder(RGB(0x2B2E2D).color))
+        .background(ThemeExtra.well, in: shape)
+        .overlay(shape.strokeBorder(ThemeColor.line))
         .overlay(alignment: .leading) {
             UnevenRoundedRectangle(topLeadingRadius: RL.r6, bottomLeadingRadius: RL.r6).fill(isSent ? RL.sentEdge : RL.waiting).frame(width: 2)
         }
@@ -363,9 +363,9 @@ struct SendBackNote: View {
         .padding(16)
         .tapTargets()
         .frame(maxWidth: .infinity, alignment: .leading)
-        // The design's dialog: the column's width, a 12-pt corner and a hairline edge (#2D302F); no shadow, because the offscreen renders draw a blur as magenta and on this dark page it would barely show.
+        // The design's dialog: the column's width, a 12-pt corner and a hairline edge; no shadow, because the offscreen renders draw a blur as magenta and on this dark page it would barely show.
         .background(RL.sendBox, in: RoundedRectangle(cornerRadius: RL.r12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: RL.r12, style: .continuous).strokeBorder(RGB(0x2D302F).color))
+        .overlay(RoundedRectangle(cornerRadius: RL.r12, style: .continuous).strokeBorder(ThemeColor.line))
         .preferredColorScheme(.dark)
     }
 }
@@ -386,7 +386,7 @@ struct ShotImage: View {
 
     var body: some View {
         ZStack {
-            RL.output
+            RL.output.view
             if let image {
                 image.resizable().scaledToFill()
             } else if failed {
@@ -428,8 +428,8 @@ struct ShotSheet: View {
             }
             .padding(.horizontal, 18).padding(.vertical, 13)
             .tapTargets()
-            .background(RGB(0x1B1D1E).color)
-            .overlay(alignment: .bottom) { Rectangle().fill(RGB(0x242424).color).frame(height: 1) }
+            .background(ThemeColor.bar)
+            .overlay(alignment: .bottom) { Rectangle().fill(ThemeColor.line).frame(height: 1) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     PictureView(id: target.id, maxHeight: 520, radius: 10, label: target.title)
@@ -440,7 +440,7 @@ struct ShotSheet: View {
                             .textFieldStyle(.plain).font(RL.text(13)).lineLimit(3...8).foregroundStyle(RL.ink)
                             .padding(.horizontal, 12).padding(.vertical, 10)
                             .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
-                            .background(RGB(0x1C1E1D).color, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
+                            .background(ThemeColor.field, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.inputBorder))
                         HStack(spacing: 10) {
                             Text(status).font(RL.text(12)).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)

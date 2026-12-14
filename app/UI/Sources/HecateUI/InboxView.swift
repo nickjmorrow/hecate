@@ -117,7 +117,7 @@ struct InboxList: View {
                     if !compact, item.id == firstQuestion {
                         HStack(spacing: 10) {
                             Text("Questions").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
-                            Rectangle().fill(RGB(0x191B1A).color).frame(height: 1)
+                            Rectangle().fill(ThemeExtra.rule).frame(height: 1)
                         }
                     }
                     InboxCard(item: item, isMarked: item.id == marked, compact: compact, now: now).id(item.id)
@@ -129,7 +129,7 @@ struct InboxList: View {
                 HStack(spacing: 10) {
                     Text("For your information").lookAText(12, compact ? .medium : .regular, line: LookA.line(12)).foregroundStyle(LookA.label)
                         .accessibilityAddTraits(.isHeader)
-                    if !compact { Rectangle().fill(RGB(0x191B1A).color).frame(height: 1) }
+                    if !compact { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
                 }
                 .padding(.top, 4)
                 VStack(spacing: 8) {
@@ -142,7 +142,7 @@ struct InboxList: View {
                 HStack(spacing: 10) {
                     Text("Reported by agents").lookAText(12, compact ? .medium : .regular, line: LookA.line(12)).foregroundStyle(LookA.label)
                         .accessibilityAddTraits(.isHeader)
-                    if !compact { Rectangle().fill(RGB(0x191B1A).color).frame(height: 1) }
+                    if !compact { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
                 }
                 .padding(.top, 4)
                 VStack(spacing: 8) {
@@ -156,7 +156,7 @@ struct InboxList: View {
                 } else {
                     HStack(spacing: 10) {
                         Text("Recently answered").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
-                        Rectangle().fill(RGB(0x191B1A).color).frame(height: 1)
+                        Rectangle().fill(ThemeExtra.rule).frame(height: 1)
                     }
                     .padding(.top, 4)
                 }
@@ -241,7 +241,7 @@ struct AnsweredRow: View {
         }
         .padding(.horizontal, 11).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RGB(0x0E100F).color, in: shape)
+        .background(ThemeColor.background, in: shape)
         .overlay(shape.strokeBorder(LookA.cardBorder))
         .accessibilityElement(children: .combine)
     }
@@ -267,7 +267,7 @@ struct ProblemRow: View {
         }
         .padding(.horizontal, 11).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RGB(0x0E100F).color, in: shape)
+        .background(ThemeColor.background, in: shape)
         .overlay(shape.strokeBorder(LookA.cardBorder))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Reported by an agent: \(problem.heading). \(problem.text)")
@@ -306,7 +306,7 @@ struct NoticeRow: View {
         }
         .padding(.horizontal, 11).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RGB(0x0E100F).color, in: shape)
+        .background(ThemeColor.background, in: shape)
         .overlay(shape.strokeBorder(LookA.cardBorder))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Information: \(item.title)")
@@ -386,7 +386,7 @@ struct InboxCard: View {
         HStack(spacing: 8) {
             HStack(spacing: compact ? 6 : 8) {
                 StatusGlyphA(mark: StatusTable.mark(ProjectState.waiting))
-                Text(name).lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(compact ? LookA.ink : LookA.waiting)
+                Text(name).lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(compact ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.waiting))
             }
             Spacer(minLength: 8)
             Text(compact ? "\(item.kind == .question ? "Question" : "Approval") · \(InboxAgo.text(item.createdAt, compact: true, suffix: false, now: now))"
@@ -443,7 +443,7 @@ struct SnoozeButtonA: View {
             Text("Snooze 1h").lookAText(12, line: LookA.line(12))
                 .foregroundStyle(hovering ? LookA.ink : LookA.muted)
                 .padding(.horizontal, 6).padding(.vertical, 4)
-                .background(hovering ? Color.white.opacity(0.04) : .clear, in: RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous))
+                .background(hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)

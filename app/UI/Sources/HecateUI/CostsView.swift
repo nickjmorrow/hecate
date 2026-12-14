@@ -92,7 +92,7 @@ struct CostsContent: View {
 
     /// The month's spend against the cap: the figure, a bar (grey, amber from 80%, red at the cap), what is left.
     private var month: some View {
-        let bar: Color = used >= 1 ? LookA.Fixed.failed : used >= 0.8 ? LookA.Fixed.waiting : LookA.Fixed.secondary
+        let bar = used >= 1 ? AnyShapeStyle(LookA.failed) : used >= 0.8 ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(LookA.secondary)
         return VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             SectionHeadA(title: "This month", sub: String(format: "%.1f%% used", used * 100))
             (Text(Money.usd(spend.monthUsd)).font(LookA.text(compact ? 21 : 24, .semibold)).foregroundStyle(LookA.white)
@@ -150,7 +150,7 @@ struct CostsContent: View {
         }
         .padding(.horizontal, compact ? 13 : 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .pageCard(fill: PageA.noteFill, border: LookA.Fixed.cardBorder, radius: LookA.buttonRadius)
+        .pageCard(fill: PageA.noteFill, border: LookA.cardBorder, radius: LookA.buttonRadius)
         .accessibilityElement(children: .combine)
     }
 
@@ -200,7 +200,7 @@ struct BreakdownCardA: View {
                 .background(PageA.headFill)
                 .accessibilityAddTraits(.isHeader)
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                Rectangle().fill(index == 0 ? LookA.Fixed.cardBorder : PageA.rowRule).frame(height: 1)
+                Rectangle().fill(index == 0 ? AnyShapeStyle(LookA.cardBorder) : AnyShapeStyle(PageA.rowRule)).frame(height: 1)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 10) {
                         HStack(spacing: 7) {
@@ -219,6 +219,6 @@ struct BreakdownCardA: View {
             Spacer(minLength: 0)
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .pageCard(border: LookA.Fixed.cardBorder)
+        .pageCard(border: LookA.cardBorder)
     }
 }
