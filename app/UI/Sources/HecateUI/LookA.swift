@@ -21,6 +21,11 @@ import SwiftUI
 /// file chip, tool rows, thinking line and box are drawn here from that file's CSS, on the theme's roles and look A's
 /// extras. What differs from the drawing is listed in design/README.md.
 enum LookA {
+    /// JetBrains Mono for code, paths and hashes at a text role's size (never under the theme's 11 pt floor).
+    static func monoRole(_ role: TextRole, _ weight: Font.Weight = .regular) -> Font {
+        mono(max(role.baseSize, 11), weight)
+    }
+
     // Grounds and fills: the .hecate theme's roles and extras (SharedUI's looks/standard.json). Hecate is dark only.
     static let window = ThemeColor.background
     static let sidebar = ThemeColor.bar
@@ -135,11 +140,11 @@ struct HeaderA<Trailing: View>: View {
             HStack(spacing: 9) {
                 if let dot { DotA(color: dot, live: live) }
                 if let icon { icon }
-                Text(title).lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                Text(title).textRole(.body, weight: .medium).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                 if let pill { pill }
-                if let subtitle { Text(subtitle).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.header) }
+                if let subtitle { Text(subtitle).textRole(.callout).foregroundStyle(LookA.header) }
                 Spacer(minLength: 14)
-                trailing.font(LookA.text(12)).foregroundStyle(LookA.muted)
+                trailing.textRole(.callout).foregroundStyle(LookA.muted)
             }
             .padding(.horizontal, 28)
             .frame(height: LookA.headerHeight)
@@ -157,7 +162,7 @@ struct FileChipA: View {
     var body: some View {
         HStack(spacing: Space.xs) {
             FeatherIcon(name: .file, size: 13).foregroundStyle(LookA.secondary)
-            Text(name).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.middle)
+            Text(name).textRole(.callout).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.middle)
             if let remove {
                 Button(action: remove) {
                     FeatherIcon(name: .x, size: 12, stroke: 2).foregroundStyle(LookA.secondary)
@@ -184,14 +189,14 @@ struct UserBubbleA: View {
         VStack(alignment: .trailing, spacing: Space.xs) {
             VStack(alignment: .leading, spacing: Space.s) {
                 ForEach(Array(files.enumerated()), id: \.offset) { _, name in FileChipA(name: name) }
-                Text(text).lookAText(15, line: 22).foregroundStyle(LookA.ink).textSelection(.enabled)
+                Text(text).textRole(.body).lineSpacing(3).foregroundStyle(LookA.ink).textSelection(.enabled)
             }
             .padding(.horizontal, Space.l).padding(.vertical, Space.m)
             .background(LookA.bubble, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(LookA.inputBorder))
             .frame(maxWidth: LookA.bubbleWidth, alignment: .trailing)
             if let time {
-                Text(time.formatted(date: .omitted, time: .shortened)).lookAText(11, line: LookA.line(11)).monospacedDigit()
+                Text(time.formatted(date: .omitted, time: .shortened)).textRole(.figureSmall)
                     .foregroundStyle(LookA.secondary).padding(.trailing, Space.xs)
             }
         }
@@ -208,7 +213,7 @@ struct ThinkingRowA: View {
 
     var body: some View {
         HStack(spacing: Space.s) {
-            Text("Thinking…").lookAText(13, line: LookA.line(13))
+            Text("Thinking…").textRole(.body)
             TimelineView(.periodic(from: .now, by: 0.35)) { context in
                 let lit = reduceMotion ? -1 : Int(context.date.timeIntervalSinceReferenceDate / 0.35) % 4
                 HStack(spacing: 3) {
@@ -260,12 +265,12 @@ struct TaskListA: View {
                 HStack(spacing: 12) {
                     HStack(spacing: 9) {
                         DotA(color: r.dot, live: r.live)
-                        Text(r.project).lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(r.quiet ? LookA.secondary : LookA.ink)
-                        Text("—").lookAText(14, line: LookA.line(14)).foregroundStyle(LookA.muted)
-                        Text(r.what).lookAText(14, line: LookA.line(14)).foregroundStyle(r.quiet ? AnyShapeStyle(LookA.muted) : AnyShapeStyle(LookA.row)).lineLimit(1).truncationMode(.tail)
+                        Text(r.project).textRole(.body, weight: .medium).foregroundStyle(r.quiet ? LookA.secondary : LookA.ink)
+                        Text("—").textRole(.body).foregroundStyle(LookA.muted)
+                        Text(r.what).textRole(.body).foregroundStyle(r.quiet ? AnyShapeStyle(LookA.muted) : AnyShapeStyle(LookA.row)).lineLimit(1).truncationMode(.tail)
                     }
                     Spacer(minLength: 12)
-                    Text(r.meta).lookAText(12, line: LookA.line(12)).monospacedDigit().foregroundStyle(LookA.time).lineLimit(1).fixedSize()
+                    Text(r.meta).textRole(.figureCallout).foregroundStyle(LookA.time).lineLimit(1).fixedSize()
                 }
                 .contentShape(.rect)
                 .accessibilityElement(children: .combine)
@@ -300,7 +305,7 @@ struct ToolRowA: View {
                         if let feather { FeatherIcon(name: feather, size: 15) } else { Image(systemName: symbol).font(LookA.icon(12)) }
                     }
                     .foregroundStyle(LookA.secondary).frame(width: Space.l)
-                    Text(title).lookAText(13, line: LookA.line(13)).foregroundStyle(LookA.ink).lineLimit(open ? nil : 1)
+                    Text(title).textRole(.body).foregroundStyle(LookA.ink).lineLimit(open ? nil : 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if detail != nil {
                         FeatherIcon(name: .chevron, size: 14).foregroundStyle(ThemeColor.faint)
@@ -315,7 +320,7 @@ struct ToolRowA: View {
             .accessibilityHint(detail == nil ? "" : open ? "Hides the detail" : "Shows the detail")
             if open, let detail {
                 Rectangle().fill(LookA.headerRule).frame(height: 1)
-                Text(detail).lookAMono(12, line: 18).foregroundStyle(LookA.secondary).textSelection(.enabled)
+                Text(detail).font(LookA.monoRole(.callout)).lineSpacing(3).foregroundStyle(LookA.secondary).textSelection(.enabled)
                     .padding(.leading, 36).padding(.trailing, Space.m).padding(.top, Space.s).padding(.bottom, Space.m)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -336,9 +341,8 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
     var resolved = false
     /// The Inbox's first line (dot, project, kind and time); the title then has no source beside it.
     var header: AnyView?
-    var titleSize: CGFloat = 14
+    var titleRole: TextRole = .body
     var titleWeight: Font.Weight = .medium
-    var titleLine: CGFloat = 20
     var inset = EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16)
     var radius = LookA.buttonRadius
     var marked = false
@@ -349,11 +353,11 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
     @ViewBuilder var actions: Actions
     @Environment(\.self) private var environment
 
-    /// The title, with an inline command after it as a mono chip (11.5 on a dark fill).
+    /// The title, with an inline command after it as a mono chip (secondary size, on a dark fill).
     private var titleText: Text {
         guard inlineCommand, let command else { return Text(title) }
         var chip = AttributedString(" \(command) ")
-        chip.font = LookA.mono(11.5)
+        chip.font = LookA.monoRole(.secondary)
         chip.backgroundColor = ThemeExtra.well.resolve(in: environment)
         return Text(title + " ") + Text(chip)
     }
@@ -363,14 +367,14 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             if let header { header }
             HStack(spacing: 8) {
-                titleText.lookAText(titleSize, titleWeight, line: titleLine).foregroundStyle(LookA.ink)
+                titleText.textRole(titleRole, weight: titleWeight).foregroundStyle(LookA.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                if header == nil, let source { Text(source).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.waiting) }
+                if header == nil, let source { Text(source).textRole(.callout).foregroundStyle(LookA.waiting) }
             }
             media
             if let command, !inlineCommand {
-                Text(command).font(LookA.mono(13)).foregroundStyle(LookA.ink).textSelection(.enabled)
+                Text(command).font(LookA.monoRole(.body)).foregroundStyle(LookA.ink).textSelection(.enabled)
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(LookA.window, in: RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous))
@@ -404,7 +408,7 @@ struct ApprovalButtonA: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
-            .font(LookA.text(13, suggested ? .semibold : .medium))
+            .textRole(.body, weight: suggested ? .semibold : .medium)
             .foregroundStyle(suggested ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(configuration.isPressed ? LookA.ink : LookA.secondary))
             .padding(.horizontal, 14).padding(.vertical, 6)
             .background(suggested ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent) : LookA.none, in: shape)
@@ -442,7 +446,7 @@ struct ActionButtonA: ButtonStyle {
         case .stop:
             let shape = RoundedRectangle(cornerRadius: round ? Self.size / 2 : Radius.control, style: .continuous)
             configuration.label
-                .font(LookA.text(13, .medium))
+                .textRole(.body, weight: .medium)
                 .foregroundStyle(LookA.ink)
                 .padding(.horizontal, round ? 0 : Space.m)
                 .frame(width: round ? Self.size : nil, height: Self.size)
@@ -524,7 +528,7 @@ struct ComposerA: View {
                 if case let .files(files) = attach, !files.wrappedValue.isEmpty { AttachmentStripA(files: files) }
                 TextField(fieldName, text: $draft, prompt: Text(Self.prompt(placeholder, offline: offline)).foregroundStyle(LookA.placeholder), axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(LookA.text(15))
+                    .textRole(.body)
                     .foregroundStyle(LookA.ink)
                     .lineLimit(2...7)
                     .frame(minHeight: Target.minimum, alignment: .topLeading)
@@ -569,10 +573,10 @@ struct ComposerA: View {
             .overlay(shape.strokeBorder(focused || dictation.isActive ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(LookA.inputBorder)))
             .animate(Motion.press, value: focused)
             if let warning {
-                Label(warning, systemImage: "arrow.uturn.backward.circle").font(LookA.text(12)).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
+                Label(warning, systemImage: "arrow.uturn.backward.circle").textRole(.callout).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
             }
             if let problem {
-                Label(problem, systemImage: "exclamationmark.circle").font(LookA.text(12)).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
+                Label(problem, systemImage: "exclamationmark.circle").textRole(.callout).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
             }
             DictationStatus(dictation: dictation).padding(.horizontal, Space.xs)
             HStack {
@@ -580,7 +584,7 @@ struct ComposerA: View {
                 Spacer(minLength: Space.l)
                 Text("Enter to send")
             }
-            .font(LookA.text(11)).foregroundStyle(LookA.secondary).padding(.horizontal, Space.xs)
+            .textRole(.caption).foregroundStyle(LookA.secondary).padding(.horizontal, Space.xs)
         }
         .frame(maxWidth: LookA.column)
         .padding(.horizontal, 28).padding(.bottom, 22)

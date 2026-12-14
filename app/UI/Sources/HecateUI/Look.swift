@@ -59,11 +59,11 @@ struct TimelineRow: View {
                 .padding(.top, Space.xs + Space.xxs)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(title).lookARole(.callout, .medium).foregroundStyle(ThemeColor.text)
-                if let detail, !detail.isEmpty { Text(detail).lookARole(.fine).foregroundStyle(ThemeColor.dim).lineLimit(4).help(detail) }
+                Text(title).textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
+                if let detail, !detail.isEmpty { Text(detail).textRole(.secondary).foregroundStyle(ThemeColor.dim).lineLimit(4).help(detail) }
             }
             Spacer(minLength: Space.s)
-            Text(time).lookARole(.fine).monospacedDigit().foregroundStyle(ThemeColor.dim)
+            Text(time).textRole(.figureSecondary).foregroundStyle(ThemeColor.dim)
         }
         .padding(.horizontal, Space.l)
         .padding(.vertical, Space.s + Space.xxs)
@@ -157,7 +157,7 @@ struct PillA: View {
     var quiet = false
 
     var body: some View {
-        Text(text).font(LookA.text(11, .medium)).lineLimit(1).fixedSize()
+        Text(text).textRole(.caption, weight: .medium).lineLimit(1).fixedSize()
             .foregroundStyle(quiet ? AnyShapeStyle(LookA.secondary) : tone.text)
             .padding(.horizontal, 8).padding(.vertical, 1)
             .background(tone.fill, in: Capsule(style: .circular))
@@ -190,7 +190,7 @@ struct SmallButtonA: ButtonStyle {
         case .secondary: AnyShapeStyle(LookA.ink)
         }
         configuration.label
-            .font(LookA.text(12, kind == .primary ? .semibold : .medium)).lineLimit(1)
+            .textRole(.callout, weight: kind == .primary ? .semibold : .medium).lineLimit(1)
             .foregroundStyle(text)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .frame(maxWidth: wide ? .infinity : nil)
@@ -244,11 +244,11 @@ struct PageHeaderA<Trailing: View>: View {
         VStack(spacing: 0) {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(LookA.text(16, .semibold)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
-                    Text(subtitle).font(LookA.text(12)).foregroundStyle(LookA.header)
+                    Text(title).textRole(.titleSmall).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                    Text(subtitle).textRole(.callout).foregroundStyle(LookA.header)
                 }
                 Spacer(minLength: 16)
-                trailing.font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.muted)
+                trailing.textRole(.figureCallout).foregroundStyle(LookA.muted)
             }
             .padding(.horizontal, 28).padding(.vertical, 16)
             Rectangle().fill(LookA.headerRule).frame(height: 1)
@@ -263,9 +263,9 @@ struct SectionHeadA: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(title).font(LookA.text(12, .medium)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+            Text(title).textRole(.callout, weight: .medium).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            if let sub { Text(sub).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.muted) }
+            if let sub { Text(sub).textRole(.figureCallout).foregroundStyle(LookA.muted) }
         }
     }
 }
@@ -288,9 +288,9 @@ struct EmptyStateA<Actions: View>: View {
     var body: some View {
         VStack(spacing: 6) {
             Image(systemName: systemImage).font(LookA.glyph(30)).foregroundStyle(LookA.muted).padding(.bottom, 6).accessibilityHidden(true)
-            Text(title).lookAText(15, .semibold, line: 22).foregroundStyle(LookA.ink)
+            Text(title).textRole(.titleSmall).foregroundStyle(LookA.ink)
             if let message {
-                Text(message).lookAText(13, line: 19).foregroundStyle(LookA.secondary).multilineTextAlignment(.center)
+                Text(message).textRole(.body).foregroundStyle(LookA.secondary).multilineTextAlignment(.center)
             }
             actions.padding(.top, 8)
         }
@@ -309,8 +309,8 @@ struct NoteA: View {
     var body: some View {
         let edge = tone.edge ?? AnyShapeStyle(LookA.waiting)
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(LookA.text(13, .medium)).foregroundStyle(LookA.ink)
-            Text(message).font(LookA.text(12)).foregroundStyle(LookA.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(title).textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
+            Text(message).textRole(.callout).foregroundStyle(LookA.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -386,9 +386,9 @@ extension View {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         HStack(spacing: 10) {
-                            Text(title).lookAText(15, .semibold, line: LookA.line(15)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                            Text(title).textRole(.titleSmall).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                             Spacer(minLength: 0)
-                            if let fact { Text(fact).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.header) }
+                            if let fact { Text(fact).textRole(.callout).foregroundStyle(LookA.header) }
                         }
                         .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
                         Rectangle().fill(LookA.headerRule).frame(height: 1)

@@ -132,10 +132,11 @@
         var body: some View {
             Button(action: action) {
                 HStack(spacing: 4) {
-                    Text(title).lookAText(11, on ? .medium : .regular, line: LookA.line(11))
+                    Text(title).textRole(.caption, weight: on ? .medium : .regular)
                         .foregroundStyle(on ? AnyShapeStyle(LookA.white) : hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.secondary))
-                    Text("\(count)").lookAText(11, line: LookA.line(11)).monospacedDigit().foregroundStyle(on ? LookA.secondary : LookA.muted)
+                    Text("\(count)").textRole(.figureSmall).foregroundStyle(on ? LookA.secondary : LookA.muted)
                 }
+                .frame(minHeight: 16)
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background(on ? AnyShapeStyle(StatusLook.pillActive) : hovering ? AnyShapeStyle(StatusLook.pillHover) : AnyShapeStyle(StatusLook.pill),
                             in: RoundedRectangle(cornerRadius: StatusLook.r5, style: .continuous))
@@ -171,7 +172,7 @@
                         Spacer()
                         Text("\(count)").monospacedDigit()
                     }
-                    .font(LookA.text(12))
+                    .textRole(.callout)
                     .foregroundStyle(hovering ? AnyShapeStyle(LookA.row) : AnyShapeStyle(LookA.muted))
                     .padding(.horizontal, 8).padding(.vertical, 5)
                     .background(hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous))
@@ -200,7 +201,7 @@
             // The design's bar runs past the sidebar and cuts "Set status…" off; here the buttons wrap onto a second line, so
             // none is lost and the bar stays as wide as the sidebar.
             FlowLayout(spacing: 6, itemSpacing: 4) {
-                Text("\(ids.count) selected").lookAText(11, .medium, line: LookA.line(11)).foregroundStyle(LookA.ink).fixedSize()
+                Text("\(ids.count) selected").textRole(.caption, weight: .medium).foregroundStyle(LookA.ink).fixedSize()
                     .padding(.trailing, 2)
                 button("Clear", clear)
                 button("Archive") { Task { await store.setStatus(ids, .archived); clear() } }
@@ -228,7 +229,7 @@
     private struct BulkButtonLook: ViewModifier {
         @State private var hovering = false
         func body(content: Content) -> some View {
-            content.font(LookA.text(11)).lineLimit(1).fixedSize()
+            content.textRole(.caption).lineLimit(1).fixedSize()
                 .foregroundStyle(hovering ? AnyShapeStyle(LookA.white) : AnyShapeStyle(LookA.row))
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background(hovering ? StatusLook.control : StatusLook.bulkButton, in: RoundedRectangle(cornerRadius: StatusLook.r4, style: .continuous))
@@ -249,9 +250,9 @@
         var body: some View {
             if let undo = store.statusUndo, undo.id != expired {
                 HStack(spacing: 12) {
-                    Text(undo.text).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.ink).lineLimit(1)
+                    Text(undo.text).textRole(.callout).foregroundStyle(LookA.ink).lineLimit(1)
                     Button("Undo") { Task { await store.undoStatus(undo.id) } }
-                        .buttonStyle(.plain).font(LookA.text(12, .medium)).foregroundStyle(StatusLook.undo)
+                        .buttonStyle(.plain).textRole(.callout, weight: .medium).foregroundStyle(StatusLook.undo)
                         .help("Put back what it was (⌘Z)")
                 }
                 .padding(.horizontal, 12).padding(.vertical, 7)
@@ -291,7 +292,7 @@
             } label: {
                 HStack(spacing: 6) {
                     StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color, symbol: status.resting ? nil : project.sidebarMark.symbol)
-                    Text([word, who].compactMap { $0 }.joined(separator: " · ")).lookAText(12, line: LookA.line(12)).lineLimit(1)
+                    Text([word, who].compactMap { $0 }.joined(separator: " · ")).textRole(.callout).lineLimit(1)
                     Image(systemName: "chevron.down").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
                 }
                 .foregroundStyle(hovering ? AnyShapeStyle(LookA.white) : AnyShapeStyle(LookA.row))
@@ -316,7 +317,7 @@
         var body: some View {
             let (yes, no) = Self.buttons(suggestion, current: project.status?.status)
             HStack(spacing: 12) {
-                Text(Self.text(suggestion, name: project.name)).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary).lineLimit(2)
+                Text(Self.text(suggestion, name: project.name)).textRole(.callout).foregroundStyle(LookA.secondary).lineLimit(2)
                 Spacer(minLength: 12)
                 HStack(spacing: 8) {
                     Button(yes) { Task { await store.decideSuggestions([suggestion.id], accept: true) } }.buttonStyle(InlineButtonA())
@@ -355,7 +356,7 @@
 
         var body: some View {
             configuration.label
-                .font(LookA.text(11, .medium)).lineLimit(1).fixedSize()
+                .textRole(.caption, weight: .medium).lineLimit(1).fixedSize()
                 .foregroundStyle(ghost ? (hovering ? AnyShapeStyle(LookA.row) : AnyShapeStyle(LookA.muted)) : AnyShapeStyle(LookA.ink))
                 .padding(.horizontal, 9).padding(.vertical, 3)
                 .background(ghost ? (hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none) : AnyShapeStyle(hovering ? ThemeColor.raised : StatusLook.inline),
@@ -380,9 +381,9 @@
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
                     Text(rows.count == 1 ? "Suggested status for 1 project, from recent activity" : "Suggested statuses for \(rows.count) projects, from recent activity")
-                        .font(LookA.text(13, .medium)).foregroundStyle(LookA.ink)
+                        .textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
                     Spacer(minLength: 0)
-                    Text("Nothing is archived without you").lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.muted)
+                    Text("Nothing is archived without you").textRole(.caption).foregroundStyle(LookA.muted)
                 }
                 // As tall as its rows, up to six, then it scrolls. (A bare ScrollView fills the height it is capped at, which left
                 // an empty gap under two rows.) The height is measured from the rows.
@@ -411,14 +412,14 @@
         private func row(_ p: ProjectRow, _ s: StatusSuggestion) -> some View {
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
-                    Text(p.name).lookAText(13, .medium, line: LookA.line(13)).foregroundStyle(LookA.ink).lineLimit(1)
-                    Text(s.why).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.muted).lineLimit(1).truncationMode(.tail)
+                    Text(p.name).textRole(.body, weight: .medium).foregroundStyle(LookA.ink).lineLimit(1)
+                    Text(s.why).textRole(.callout).foregroundStyle(LookA.muted).lineLimit(1).truncationMode(.tail)
                 }
                 Spacer(minLength: 10)
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
                         StatusDotA(status: s.status)
-                        Text(s.status.label).lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.row)
+                        Text(s.status.label).textRole(.caption).foregroundStyle(LookA.row)
                     }
                     .padding(.horizontal, 8).padding(.vertical, 2)
                     .background(StatusLook.pillActive, in: Capsule(style: .circular))

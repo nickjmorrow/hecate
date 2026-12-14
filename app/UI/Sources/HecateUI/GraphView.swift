@@ -129,11 +129,11 @@ private struct RequestCardA: View {
 
     private var head: some View {
         HStack(alignment: .top, spacing: 16) {
-            Text("\"\(request.text)\"").lookAText(compact ? 13 : 14.5, .medium, line: compact ? 19 : 21)
+            Text("\"\(request.text)\"").textRole(.body, weight: .medium)
                 .foregroundStyle(LookA.ink).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if !compact {
-                Text(AgoA.text(request.at)).font(LookA.text(12)).foregroundStyle(LookA.time).padding(.top, 2)
+                Text(AgoA.text(request.at)).textRole(.callout).foregroundStyle(LookA.time).padding(.top, 2)
             }
         }
         .padding(.horizontal, compact ? 13 : 18).padding(.vertical, compact ? 12 : 16)
@@ -146,7 +146,7 @@ private struct RequestCardA: View {
             if changing {
                 HStack(spacing: 8) {
                     TextField("Change the plan", text: $change, prompt: Text("Tell the orchestrator how to adjust this plan…").foregroundStyle(LookA.placeholder))
-                        .textFieldStyle(.plain).font(LookA.text(13)).foregroundStyle(LookA.ink)
+                        .textFieldStyle(.plain).textRole(.body).foregroundStyle(LookA.ink)
                         .padding(.horizontal, 10).padding(.vertical, 7)
                         .background(LookA.card, in: RoundedRectangle(cornerRadius: PageA.r7, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(LookA.inputBorder))
@@ -279,12 +279,12 @@ private struct TaskRowA: View {
                     if let verdict { verdictPill(verdict) }
                     cost
                 }
-                Text(task.objective).font(LookA.text(13)).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
+                Text(task.objective).textRole(.body).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
             } else {
                 // The drawing's one line of project, objective, model and cost, wrapping when the window is narrow.
                 FlowLine(spacing: 8) {
                     project
-                    Text(task.objective).font(LookA.text(14)).foregroundStyle(LookA.row)
+                    Text(task.objective).textRole(.body).foregroundStyle(LookA.row)
                     if task.round > 1 { PillA(text: "Round \(task.round)", tone: .waiting) }
                     if let modelLabel { PillA(text: modelLabel) }
                     if let verdict { verdictPill(verdict) }
@@ -293,7 +293,7 @@ private struct TaskRowA: View {
             }
             if !compact || !task.ended { LoopStepperA(stages: task.stages, compact: compact) }
             if let note = task.current?.note {
-                Text(note).font(LookA.text(12)).foregroundStyle(LookA.muted).lineLimit(2)
+                Text(note).textRole(.callout).foregroundStyle(LookA.muted).lineLimit(2)
             }
         }
         .accessibilityElement(children: .combine)
@@ -306,12 +306,12 @@ private struct TaskRowA: View {
     private var project: some View {
         HStack(spacing: 7) {
             DotA(color: dot.color, live: dot.live)
-            Text(task.project).font(LookA.text(13, .semibold)).foregroundStyle(LookA.ink)
+            Text(task.project).textRole(.body, weight: .semibold).foregroundStyle(LookA.ink)
         }
     }
 
     private var cost: some View {
-        Text(Money.usd(task.costUsd)).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.secondary)
+        Text(Money.usd(task.costUsd)).textRole(.figureCallout).foregroundStyle(LookA.secondary)
     }
 
     private var verdict: GraphTask.Verdict? { task.verdict }
@@ -361,7 +361,7 @@ private struct QuietStopStyle: ButtonStyle {
         let hot = hovering || configuration.isPressed || forwardedPress
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
-            .font(LookA.text(12, .medium)).lineLimit(1)
+            .textRole(.callout, weight: .medium).lineLimit(1)
             .foregroundStyle(hot ? PageA.failedText : LookA.secondary)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(hot ? AnyShapeStyle(LookA.failed.soft()) : AnyShapeStyle(PageA.buttonFill), in: shape)
@@ -430,7 +430,7 @@ struct LoopStepperA: View {
         // A flow, not a row: at the large Dynamic Type sizes the tags wrap onto a second line instead of running off.
         FlowLine(spacing: compact ? 4 : 6) {
             ForEach(Array(Self.shown(stages).enumerated()), id: \.offset) { i, stage in
-                if i > 0, !compact { Text("→").font(LookA.text(11)).foregroundStyle(PageA.arrow) }
+                if i > 0, !compact { Text("→").textRole(.caption).foregroundStyle(PageA.arrow) }
                 step(stage, last: i == stages.count - 1)
             }
         }
@@ -441,7 +441,7 @@ struct LoopStepperA: View {
     private func step(_ stage: GraphTask.Stage, last: Bool) -> some View {
         let look = Self.look(stage.status, last: last)
         let shape = RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous)
-        return Text(Self.title(stage.key)).font(LookA.text(compact ? 11 : 11.5, look.bold ? .medium : .regular))
+        return Text(Self.title(stage.key)).textRole(.caption, weight: look.bold ? .medium : .regular)
             .foregroundStyle(look.text)
             .padding(.horizontal, compact ? 6 : 8).padding(.vertical, compact ? 1 : 2)
             .background(look.fill, in: shape)

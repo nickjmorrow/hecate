@@ -95,9 +95,10 @@ struct CostsContent: View {
         let bar = used >= 1 ? AnyShapeStyle(LookA.failed) : used >= 0.8 ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(LookA.secondary)
         return VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             SectionHeadA(title: "This month", sub: String(format: "%.1f%% used", used * 100))
-            (Text(Money.usd(spend.monthUsd)).font(LookA.text(compact ? 21 : 24, .semibold)).foregroundStyle(LookA.white)
-                + Text(" of \(Money.usd(spend.monthCapUsd))").font(LookA.text(14)).foregroundStyle(LookA.secondary))
-                .monospacedDigit()
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(Money.usd(spend.monthUsd)).textRole(.figureLarge).foregroundStyle(LookA.white)
+                Text(" of \(Money.usd(spend.monthCapUsd))").textRole(.figure).foregroundStyle(LookA.secondary)
+            }
             Capsule().fill(PageA.track).frame(height: 5)
                 .overlay(alignment: .leading) { GeometryReader { g in Capsule().fill(bar).frame(width: g.size.width * used) } }
                 .accessibilityElement().accessibilityLabel("Monthly cap used").accessibilityValue(String(format: "%.1f%%", used * 100))
@@ -106,7 +107,7 @@ struct CostsContent: View {
                 Spacer()
                 Text(compact ? (spend.billing?.plan == "ready" ? "Plan pays first" : "API key") : "Cap enforced by runner")
             }
-            .font(LookA.text(compact ? 12 : 12.5)).monospacedDigit().foregroundStyle(LookA.secondary)
+            .textRole(.figureCallout).foregroundStyle(LookA.secondary)
         }
         .padding(.horizontal, compact ? 14 : 18).padding(.vertical, compact ? 13 : 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -118,20 +119,20 @@ struct CostsContent: View {
     private var whoPays: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             HStack {
-                Text("Who pays").lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.label)
+                Text("Who pays").textRole(.callout, weight: .medium).foregroundStyle(LookA.label)
                 Spacer(minLength: 8)
                 if pays.limited { PillA(text: "API key", tone: .waiting) }
             }
-            if pays.limited { Text(pays.title).lookAText(compact ? 12.5 : 13, .medium, line: LookA.line(compact ? 12.5 : 13)).foregroundStyle(LookA.ink) }
-            Text(pays.detail).lookAText(compact ? 12 : 13, line: compact ? 17 : 19).foregroundStyle(LookA.ink)
+            if pays.limited { Text(pays.title).textRole(compact ? .callout : .body, weight: .medium).foregroundStyle(LookA.ink) }
+            Text(pays.detail).textRole(compact ? .callout : .body).lineSpacing(2).foregroundStyle(LookA.ink)
                 .fixedSize(horizontal: false, vertical: true)
             if !compact {
                 Spacer(minLength: 0)
                 Rectangle().fill(PageA.rowRule).frame(height: 1)
                 HStack {
-                    Text("All time").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
+                    Text("All time").textRole(.callout).foregroundStyle(LookA.secondary)
                     Spacer()
-                    Text(Money.usd(spend.totalUsd)).font(LookA.text(12, .medium)).monospacedDigit().foregroundStyle(LookA.ink)
+                    Text(Money.usd(spend.totalUsd)).textRole(.figureCallout, weight: .medium).foregroundStyle(LookA.ink)
                 }
             }
         }
@@ -145,7 +146,7 @@ struct CostsContent: View {
         HStack(alignment: .center, spacing: 8) {
             if !compact { Image(systemName: "info.circle").font(LookA.icon(12)).foregroundStyle(LookA.muted).accessibilityHidden(true) }
             Text("Estimates from the Agent SDK, not your bill. The runner enforces the cap on the API key's spend.")
-                .lookAText(compact ? 11.5 : 12, line: compact ? 16 : 18).foregroundStyle(LookA.secondary)
+                .textRole(compact ? .caption : .callout).foregroundStyle(LookA.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, compact ? 13 : 12).padding(.vertical, 10)
@@ -194,7 +195,7 @@ struct BreakdownCardA: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title).lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.label)
+            Text(title).textRole(.callout, weight: .medium).foregroundStyle(LookA.label)
                 .padding(.horizontal, compact ? 12 : 14).padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(PageA.headFill)
@@ -205,12 +206,12 @@ struct BreakdownCardA: View {
                     HStack(spacing: 10) {
                         HStack(spacing: 7) {
                             if let dot = row.dot { StatusGlyphA(mark: dot, size: 10) }
-                            Text(row.title).lookAText(compact ? 12.5 : 13, line: LookA.line(compact ? 12.5 : 13)).foregroundStyle(LookA.row)
+                            Text(row.title).textRole(compact ? .callout : .body).foregroundStyle(LookA.row)
                         }
                         Spacer(minLength: 10)
-                        Text(row.value).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.ink)
+                        Text(row.value).textRole(.figureCallout).foregroundStyle(LookA.ink)
                     }
-                    if let meta = row.meta { Text(meta).lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.muted) }
+                    if let meta = row.meta { Text(meta).textRole(.caption).foregroundStyle(LookA.muted) }
                 }
                 .padding(.horizontal, compact ? 12 : 14).padding(.vertical, compact ? 8 : 9)
                 .frame(maxWidth: .infinity, alignment: .leading)

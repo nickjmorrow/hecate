@@ -44,7 +44,7 @@ public enum ModelText {
                     Text(label)
                     Image(systemName: "chevron.up.chevron.down").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.secondary)
                 }
-                .font(LookA.text(12, .medium)).foregroundStyle(LookA.ink)
+                .textRole(.callout, weight: .medium).foregroundStyle(LookA.ink)
                 .padding(.horizontal, Space.m).frame(height: Space.xxl)
                 .background(ThemeColor.field, in: Capsule())
                 .overlay(Capsule().strokeBorder(ThemeColor.line))
@@ -60,21 +60,21 @@ public enum ModelText {
 
         private var list: some View {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(LookA.text(12, .medium)).foregroundStyle(LookA.muted).padding(.horizontal, 10).padding(.bottom, 4)
+                Text(title).textRole(.callout, weight: .medium).foregroundStyle(LookA.muted).padding(.horizontal, 10).padding(.bottom, 4)
                 row("auto", "Automatic", "Hecate picks per task from the kind and size of the work")
                 ForEach(store.models?.models ?? []) { m in row(m.value, m.displayName, m.description) }
                 if store.models?.models.isEmpty ?? true {
                     Text("The list of models comes from Claude Code once the runner is up.")
-                        .font(LookA.text(11)).foregroundStyle(LookA.muted).padding(.horizontal, 10).padding(.top, 4)
+                        .textRole(.caption).foregroundStyle(LookA.muted).padding(.horizontal, 10).padding(.top, 4)
                 }
-                if let note { Text(note).font(LookA.text(11)).foregroundStyle(LookA.muted).padding(.horizontal, 10).padding(.top, 6) }
+                if let note { Text(note).textRole(.caption).foregroundStyle(LookA.muted).padding(.horizontal, 10).padding(.top, 6) }
                 if let extra {
                     Divider().padding(.vertical, 4)
                     Button {
                         open = false
                         extra.action()
                     } label: {
-                        Text(extra.title).font(LookA.text(12, .medium)).foregroundStyle(LookA.ink)
+                        Text(extra.title).textRole(.callout, weight: .medium).foregroundStyle(LookA.ink)
                             .padding(.horizontal, 10).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -93,8 +93,8 @@ public enum ModelText {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "checkmark").font(LookA.icon(10, .bold)).opacity(on ? 1 : 0)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(name).font(LookA.text(13, .medium)).foregroundStyle(LookA.ink)
-                        Text(about).font(LookA.text(11)).foregroundStyle(LookA.muted).fixedSize(horizontal: false, vertical: true)
+                        Text(name).textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
+                        Text(about).textRole(.caption).foregroundStyle(LookA.muted).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                 }
