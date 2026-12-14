@@ -254,7 +254,7 @@ struct PhoneTabBarA: View {
                 Button { select(tab) } label: {
                     VStack(spacing: 3) {
                         FeatherIcon(name: tab.icon, size: 17, stroke: 1.8)
-                        Text(tab.title).lookAText(10.5, line: LookA.line(10.5))
+                        Text(tab.title).textRole(.fine)
                     }
                     .foregroundStyle(tab == selection ? LookA.ink : LookA.muted)
                     .overlay(alignment: .top) {
@@ -364,10 +364,10 @@ struct PhoneMoreScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Text("More").lookAText(15, .semibold, line: LookA.line(15)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                Text("More").textRole(.headline).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 10)
                 if let header = summary.header {
-                    Text(header).lookAText(12, line: LookA.line(12)).monospacedDigit().foregroundStyle(LookA.header)
+                    Text(header).textRole(.figureSmall).foregroundStyle(LookA.header)
                 }
             }
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
@@ -400,7 +400,7 @@ struct PhoneMoreScreen: View {
             switchCard
             if let riskyAuto {
                 HStack {
-                    Text("Landing").lookAText(12, .medium, line: 16).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                    Text("Landing").textRole(.caption, weight: .medium).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 8)
                 }
                 .padding(.horizontal, 2).padding(.top, 6)
@@ -408,13 +408,13 @@ struct PhoneMoreScreen: View {
             }
             if let rules {
                 HStack {
-                    Text("Your rules and skills").lookAText(12, .medium, line: 16).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                    Text("Your rules and skills").textRole(.caption, weight: .medium).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 8)
-                    Text("~/.claude").lookAText(12, line: 16).foregroundStyle(LookA.muted)
+                    Text("~/.claude").textRole(.caption).foregroundStyle(LookA.muted)
                 }
                 .padding(.horizontal, 2).padding(.top, 6)
                 rulesCard(rules)
-                Text(OwnerSetupText.phoneWarning).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.waiting)
+                Text(OwnerSetupText.phoneWarning).textRole(.caption).foregroundStyle(LookA.waiting)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 2)
             }
         }
@@ -429,11 +429,11 @@ struct PhoneMoreScreen: View {
             HStack(spacing: 12) {
                 HStack(spacing: 10) {
                     FeatherIcon(name: icon, size: 15).foregroundStyle(LookA.secondary)
-                    Text(title).lookAText(14, line: LookA.line(14)).foregroundStyle(LookA.ink)
+                    Text(title).textRole(.secondary).foregroundStyle(LookA.ink)
                 }
                 Spacer(minLength: 12)
                 HStack(spacing: 6) {
-                    if let detail { Text(detail).font(digits ? LookA.text(12).monospacedDigit() : LookA.text(12)).foregroundStyle(LookA.muted) }
+                    if let detail { Text(detail).textRole(digits ? .figureSmall : .caption).foregroundStyle(LookA.muted) }
                     FeatherIcon(name: .chevron, size: 14, stroke: 1.8).foregroundStyle(LookA.muted)
                 }
             }
@@ -448,10 +448,10 @@ struct PhoneMoreScreen: View {
     private func riskyCard(_ on: Binding<Bool>) -> some View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(RiskyLandingText.title).lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
-                Text(!riskyLoaded ? RiskyLandingText.loading : on.wrappedValue ? RiskyLandingText.on : RiskyLandingText.off).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
-                if riskyLoaded, on.wrappedValue { Text(RiskyLandingText.help).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.muted) }
-                if !riskyWaits.isEmpty { Text(riskyWaits).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.muted) }
+                Text(RiskyLandingText.title).textRole(.secondary, weight: .medium).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
+                Text(!riskyLoaded ? RiskyLandingText.loading : on.wrappedValue ? RiskyLandingText.on : RiskyLandingText.off).textRole(.caption).foregroundStyle(LookA.secondary)
+                if riskyLoaded, on.wrappedValue { Text(RiskyLandingText.help).textRole(.caption).foregroundStyle(LookA.muted) }
+                if !riskyWaits.isEmpty { Text(riskyWaits).textRole(.caption).foregroundStyle(LookA.muted) }
             }
             .padding(.top, 12)
             Spacer(minLength: 0)
@@ -467,8 +467,8 @@ struct PhoneMoreScreen: View {
     private func rulesCard(_ rules: Binding<Bool>) -> some View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Agents load your rules and skills").lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
-                Text(rulesHelp).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
+                Text("Agents load your rules and skills").textRole(.secondary, weight: .medium).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
+                Text(rulesHelp).textRole(.caption).foregroundStyle(LookA.secondary)
             }
             .padding(.top, 12)
             Spacer(minLength: 0)
@@ -483,8 +483,8 @@ struct PhoneMoreScreen: View {
     private var switchCard: some View {
         HStack(alignment: .top, spacing: 8) { // 12 less the 4 pt the switch's 44 pt frame takes
             VStack(alignment: .leading, spacing: 2) {
-                Text("Notifications").lookAText(14, .medium, line: LookA.line(14)).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
-                Text(note ?? "Notify me when an agent asks or finishes").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
+                Text("Notifications").textRole(.secondary, weight: .medium).foregroundStyle(LookA.ink).padding(.vertical, 2.5)
+                Text(note ?? "Notify me when an agent asks or finishes").textRole(.caption).foregroundStyle(LookA.secondary)
             }
             .padding(.top, 12) // the card's top padding the switch's frame takes
             Spacer(minLength: 0)

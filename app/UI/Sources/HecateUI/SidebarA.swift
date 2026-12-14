@@ -145,14 +145,14 @@
         private var projectsHeader: some View {
             let all = store.board?.projects ?? []
             return HStack {
-                Text("PROJECTS").font(LookA.text(10, .bold)).tracking(0.4).foregroundStyle(LookA.muted)
+                Text("PROJECTS").textRole(.label).foregroundStyle(LookA.muted)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !all.isEmpty || !(store.board?.chats ?? []).isEmpty {
                     Button { filterOpen.toggle() } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "line.3.horizontal.decrease").font(LookA.icon(8, .semibold))
-                            Text(filter.map { "Filter: \($0.short)" } ?? "Filter").font(LookA.text(10, .semibold))
+                            Text(filter.map { "Filter: \($0.short)" } ?? "Filter").textRole(.caption, weight: .semibold)
                         }
                         .foregroundStyle(filter == nil ? LookA.muted : ThemeColor.accent)
                         .padding(.horizontal, 5).padding(.vertical, 2)
@@ -248,14 +248,14 @@
                 if !store.live, !offline {
                     HStack(spacing: 8) {
                         DotA(color: LookA.waiting, live: true)
-                        Text("Reconnecting to the hub…").font(LookA.text(10)).foregroundStyle(LookA.waiting)
+                        Text("Reconnecting to the hub…").textRole(.caption).foregroundStyle(LookA.waiting)
                     }
                     .padding(.horizontal, 8).padding(.bottom, 8)
                     .accessibilityElement(children: .combine)
                 }
                 if AppUpdate.shared.ready {
                     Button { AppUpdate.shared.restartNow() } label: {
-                        Text(AppUpdate.line).font(LookA.text(10)).foregroundStyle(LookA.secondary)
+                        Text(AppUpdate.line).textRole(.caption).foregroundStyle(LookA.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 8).padding(.bottom, 8)
                             .contentShape(.rect)
@@ -271,11 +271,11 @@
                 .padding(.bottom, 8)
                 Button { pick = .tab(.costs) } label: {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("Usage").font(LookA.text(10)).foregroundStyle(pick == .tab(.costs) ? LookA.ink : LookA.costs)
+                        Text("Usage").textRole(.caption).foregroundStyle(pick == .tab(.costs) ? LookA.ink : LookA.costs)
                         if let spend {
                             // The plan's windows (else what was measured this month), and the API key's dollars only if it paid.
                             ForEach(UsageFooter.lines(spend), id: \.self) { line in
-                                Text(line).font(LookA.text(10)).monospacedDigit().foregroundStyle(LookA.secondary)
+                                Text(line).textRole(.figureSmall).foregroundStyle(LookA.secondary)
                             }
                             // The bar shows the API key's cap while it has paid; else the plan's 5-hour window.
                             let fill = spend.monthUsd > 0 ? (spend.monthCapUsd > 0 ? spend.monthUsd / spend.monthCapUsd : 0) : (spend.plan?.fiveHourPct.map { $0 / 100 })
@@ -291,7 +291,7 @@
                             // While the plan is used up, the sidebar says the API key is paying.
                             if spend.billing?.plan == "limited" {
                                 Text("Plan limit: the API key pays\(spend.billing?.until.map { " until \($0.formatted(date: .omitted, time: .shortened))" } ?? "")")
-                                    .font(LookA.text(10)).foregroundStyle(LookA.waiting)
+                                    .textRole(.caption).foregroundStyle(LookA.waiting)
                             }
                         }
                     }
@@ -313,8 +313,8 @@
             return Button { pick = .tab(tab) } label: {
                 HStack(spacing: 4) {
                     Image(systemName: symbol).font(LookA.icon(10))
-                    Text(title).font(LookA.text(10, on ? .semibold : .regular)).lineLimit(1)
-                    if let badge { Text(badge).font(LookA.text(10)).monospacedDigit().foregroundStyle(LookA.time) }
+                    Text(title).textRole(.caption, weight: on ? .semibold : .regular).lineLimit(1)
+                    if let badge { Text(badge).textRole(.figureSmall).foregroundStyle(LookA.time) }
                 }
                 .foregroundStyle(on ? LookA.ink : LookA.secondary)
                 .padding(.horizontal, 6).padding(.vertical, 4)
@@ -355,7 +355,7 @@
         var body: some View {
             let items = store.inbox.filter { $0.suggestedAnswer != nil }
             Button { confirming = true } label: {
-                Text("Use suggested answers").font(LookA.text(10, .semibold)).foregroundStyle(LookA.ink)
+                Text("Use suggested answers").textRole(.caption, weight: .semibold).foregroundStyle(LookA.ink)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(StatusLook.control, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
                     .contentShape(.rect)
@@ -380,15 +380,15 @@
 
         var body: some View {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Answer \(items.count) with the suggestion").font(LookA.text(11, .semibold)).foregroundStyle(LookA.ink)
+                Text("Answer \(items.count) with the suggestion").textRole(.secondary, weight: .semibold).foregroundStyle(LookA.ink)
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(items) { item in
                         HStack(spacing: 4) {
                             Text(item.title).foregroundStyle(LookA.row)
                             Text("→").foregroundStyle(LookA.muted)
-                            Text(AnswerLabel.shown(item.suggestedAnswer?.label ?? "", suggested: false)).font(LookA.text(11, .semibold)).foregroundStyle(LookA.ink).layoutPriority(1)
+                            Text(AnswerLabel.shown(item.suggestedAnswer?.label ?? "", suggested: false)).textRole(.secondary, weight: .semibold).foregroundStyle(LookA.ink).layoutPriority(1)
                         }
-                        .font(LookA.text(11)).lineLimit(1).truncationMode(.tail)
+                        .textRole(.secondary).lineLimit(1).truncationMode(.tail)
                         .accessibilityElement(children: .combine)
                     }
                 }
@@ -402,18 +402,18 @@
         }
     }
 
-    /// A small tag in a row ("2 Q", "7"): 9 pt bold on a tint of its colour.
+    /// A small tag in a row ("2 Q", "7"): the small figure role, bold, on a tint of its colour.
     struct PillTag<Tint: ShapeStyle>: View {
         let text: String
         let color: Tint
         var body: some View {
-            Text(text).font(LookA.text(9, .bold)).monospacedDigit().foregroundStyle(color)
+            Text(text).textRole(.figureSmall, weight: .bold).foregroundStyle(color)
                 .padding(.horizontal, 6).padding(.vertical, 1)
                 .background(color.opacity(SoftTint.chip.opacity), in: Capsule(style: .circular))
         }
     }
 
-    /// A pinned row of the tree sidebar: an icon, the name and a tag, 12 pt, 8 pt corners, the selected look when picked.
+    /// A pinned row of the tree sidebar: an icon, the name and a tag, body size, 8 pt corners, the selected look when picked.
     struct NavRowB<Leading: View, Meta: View>: View {
         let picked: Bool
         let action: () -> Void
@@ -426,7 +426,7 @@
         var body: some View {
             HStack(spacing: 6) {
                 leading
-                Text(name).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1)
+                Text(name).textRole(.body, weight: picked ? .medium : .regular).lineLimit(1)
                     .foregroundStyle(picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
                 Spacer(minLength: 6)
                 meta

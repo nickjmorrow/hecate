@@ -166,7 +166,7 @@ extension HubStore {
                             name: "Orchestrator", time: store.chat.last.map { PhoneChatLine.short($0.at) },
                             preview: PhoneChatLine.orchestratorPreview(store.chat), pinned: true,
                             plan: orchestrator?.plan.map { PhonePlanShown(title: "Orchestrator", plan: $0, strain: orchestrator?.strain) })
-                        Text("Projects").lookARole(.footnote).foregroundStyle(PhoneLook.label)
+                        Text("Projects").textRole(.footnote).foregroundStyle(PhoneLook.label)
                             .padding(.horizontal, 2).padding(.top, 4)
                             .accessibilityAddTraits(.isHeader)
                         let (shown, archived) = SidebarOrder.split(store.board?.projects ?? [], filter: nil)
@@ -177,7 +177,7 @@ extension HubStore {
                                 HStack(spacing: 6) {
                                     Image(systemName: "chevron.right").font(LookA.icon(11, .semibold))
                                         .rotationEffect(.degrees(archivedOpen ? 90 : 0))
-                                    Text("Archived (\(archived.count))").lookARole(.footnote)
+                                    Text("Archived (\(archived.count))").textRole(.footnote)
                                     Spacer(minLength: 0)
                                 }
                                 .foregroundStyle(PhoneLook.label)
@@ -216,12 +216,12 @@ extension HubStore {
         private var header: some View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    Text("Hecate").lookARole(.secondary, .semibold)
+                    Text("Hecate").textRole(.secondary, weight: .semibold)
                         .foregroundStyle(PhoneLook.ink)
                     Spacer(minLength: 10)
                     if let line = store.board.flatMap({ UsageFooter.headline($0.spend) }) {
                         Text(line)
-                            .lookARole(.caption).monospacedDigit().foregroundStyle(PhoneLook.header)
+                            .textRole(.figureSmall).foregroundStyle(PhoneLook.header)
                             .lineLimit(1).minimumScaleFactor(0.7)
                             .accessibilityLabel("Usage: \(line)")
                     }
@@ -255,14 +255,14 @@ extension HubStore {
                         HStack(spacing: 8) {
                             PhoneDot(mark: dot, live: live)
                             if let project { ProjectIconA(project: project) }
-                            Text(name).lookARole(.secondary, .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                            Text(name).textRole(.secondary, weight: .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
                         }
                         Spacer(minLength: 8)
                         // Its plan's done/total, only when it has one: a tap shows the steps.
                         if let plan { PhonePlanCount(shown: plan) { shownPlan = plan } }
-                        if let time { Text(time).lookARole(.fine).foregroundStyle(PhoneLook.time) }
+                        if let time { Text(time).textRole(.fine).foregroundStyle(PhoneLook.time) }
                     }
-                    Text(preview).lookAText(12.5, line: 17).foregroundStyle(PhoneLook.secondary).lineLimit(1).truncationMode(.tail)
+                    Text(preview).textRole(.footnote).foregroundStyle(PhoneLook.secondary).lineLimit(1).truncationMode(.tail)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -362,7 +362,7 @@ extension HubStore {
                 if thinking, store.liveRows(.orchestrator).isEmpty {
                     Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
                           systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
-                        .lookARole(.caption).foregroundStyle(PhoneLook.muted)
+                        .textRole(.caption).foregroundStyle(PhoneLook.muted)
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
@@ -492,7 +492,7 @@ extension HubStore {
                                    // What it is on (or did last), and its next steps only when there are any (src/hub/nownext.ts).
                                    top: nowNext ? AnyView(PhoneNowNextCard(project: p)) : nil) {
                 if let suggestion = p.suggestion {
-                    Text("Suggested status: \(suggestion.status.label). \(suggestion.why)").lookARole(.footnote).foregroundStyle(PhoneLook.secondary)
+                    Text("Suggested status: \(suggestion.status.label). \(suggestion.why)").textRole(.footnote).foregroundStyle(PhoneLook.secondary)
                 }
                 // Main's turns from before this project had its own orchestrator: the latest stay open, the rest
                 // behind "Show earlier".
@@ -500,7 +500,7 @@ extension HubStore {
                 if !split.earlier.isEmpty {
                     Button { showEarlier.toggle() } label: {
                         Text(TranscriptFold.label(earlier: split.earlier.count, expanded: showEarlier))
-                            .lookARole(.caption).foregroundStyle(PhoneLook.muted)
+                            .textRole(.caption).foregroundStyle(PhoneLook.muted)
                             .frame(minHeight: TapTargets.minimum, alignment: .leading)
                     }
                     .buttonStyle(.plain)
@@ -524,7 +524,7 @@ extension HubStore {
                         PhoneDot(mark: StatusTable.mark(p.state), live: true)
                         Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
                     }
-                    .lookARole(.caption).foregroundStyle(PhoneLook.muted)
+                    .textRole(.caption).foregroundStyle(PhoneLook.muted)
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask \(p.name)'s orchestrator…",
@@ -537,7 +537,7 @@ extension HubStore {
                 HStack(spacing: 4) {
                     // The task's model and the Ship recipe are his asks after the designs; Connected tools is the Mac design's
                     // Project Settings list. Nothing else is drawn here.
-                    if let m = model(p) { Text(m).lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1) }
+                    if let m = model(p) { Text(m).textRole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1) }
                     Menu {
                         NavigationLink { ShipRecipePage(projectId: p.id) } label: { Label("Ship recipe", systemImage: "shippingbox") }
                         NavigationLink { PhoneConnectedTools(projectID: p.id) } label: { Label("Connected tools", systemImage: "wrench.and.screwdriver") }
@@ -586,7 +586,7 @@ extension HubStore {
         }
 
         private func openResult(_ task: String) -> some View {
-            ResultLink(taskId: task, title: "Open result").lookARole(.caption, .medium).foregroundStyle(PhoneLook.working).padding(.leading, 10)
+            ResultLink(taskId: task, title: "Open result").textRole(.caption, weight: .medium).foregroundStyle(PhoneLook.working).padding(.leading, 10)
         }
 
         private static func noteSymbol(_ kind: String) -> String {
@@ -687,7 +687,7 @@ extension HubStore {
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: Radius.widget, style: .continuous)
             VStack(alignment: .leading, spacing: Space.s) {
-                if let warning = attachError ?? warning { Text(warning).lookARole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, Space.xs) }
+                if let warning = attachError ?? warning { Text(warning).textRole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, Space.xs) }
                 if let files = attachments?.wrappedValue, !files.isEmpty { chips(files) }
                 HStack(alignment: .bottom, spacing: Space.xs) {
                     if attachments != nil {
@@ -699,7 +699,7 @@ extension HubStore {
                         .accessibilityLabel("Attach a file")
                     }
                     TextField(fieldName, text: $draft, prompt: Text(MessageBox.prompt(placeholder, offline: offline)).foregroundStyle(PhoneLook.placeholder), axis: .vertical)
-                        .lookARole(.callout).foregroundStyle(PhoneLook.ink)
+                        .textRole(.callout).foregroundStyle(PhoneLook.ink)
                         .lineLimit(1...6)
                         .focused($focused)
                         .submitLabel(.send)

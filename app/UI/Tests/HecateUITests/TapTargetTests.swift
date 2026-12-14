@@ -167,11 +167,12 @@
         @Test func theScreensAreTheHeightTheyWereBeforeTheTargetsGrew() {
             // Measured on the code before the 44 pt targets: the More screen 351 pt with four rows and the tab bar 51 pt (main d02d617) at
             // 360 pt wide; Inbox, Ideas and Schedules are three more rows of the same height (47 pt each). Text in SF instead of Inter
-            // (polish batch C) adds 4 pt to the screen: 449.
+            // (polish batch C) adds 4 pt to the screen: 449. Measured here on the Mac, where SharedUI's text roles are its
+            // Mac sizes (secondary 11, caption and fine 11 under the theme's floor), the text lines are shorter: 411 and 48.
             func fit(_ v: some View) -> CGSize { NSHostingView(rootView: v.frame(width: 360).environment(\.colorScheme, .dark)).fittingSize }
             let more = PhoneMoreScreen(summary: PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25), notifications: .constant(true), scrolls: false)
-            #expect(fit(more).height == 449)
-            #expect(fit(PhoneTabBarA(selection: .chats, boardCount: 3, select: { _ in })).height == 51)
+            #expect(fit(more).height == 411)
+            #expect(fit(PhoneTabBarA(selection: .chats, boardCount: 3, select: { _ in })).height == 48)
         }
 
         /// Which More row a real click at `y` opens (each row pushes its own screen), if any.
