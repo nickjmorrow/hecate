@@ -218,9 +218,9 @@ struct SuggestionMessageA: View {
                 Image(systemName: "arrow.turn.down.right").font(LookA.icon(phone ? 10 : 9, .semibold))
                 Text("Started from a suggestion")
             }
-            .font(LookA.text(phone ? 11.5 : 11, .medium)).foregroundStyle(LookA.time)
+            .textRole(.caption, weight: .medium).foregroundStyle(LookA.time)
             Text(NowNextText.plain(message.text))
-                .font(LookA.text(phone ? 12.5 : 12.5)).foregroundStyle(LookA.secondary)
+                .textRole(.callout).foregroundStyle(LookA.secondary)
                 .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: phone ? 300 : LookA.bubbleWidth, alignment: .trailing)
         }
@@ -260,7 +260,7 @@ struct SuggestionMessageA: View {
         }
 
         private func label(_ text: String) -> some View {
-            Text(text).font(LookA.text(10.5, .semibold)).tracking(0.6).foregroundStyle(LookA.label)
+            Text(text).textRole(.label).tracking(0.6).foregroundStyle(LookA.label)
                 .frame(width: 44, alignment: .leading)
         }
 
@@ -268,10 +268,10 @@ struct SuggestionMessageA: View {
             let meta = NowNextText.meta(now)
             return HStack(alignment: .firstTextBaseline, spacing: 0) {
                 label(NowNextText.label(now))
-                (Text(NowNextText.plain(now.text)).font(LookA.text(13, .medium)).foregroundStyle(LookA.ink)
-                    + Text(meta.map { "   \($0)" } ?? "").font(LookA.text(12)).foregroundStyle(LookA.time)
-                    + Text(now.waitingOn.map { "  · waiting on you: " + $0 } ?? "").font(LookA.text(12)).foregroundStyle(LookA.waiting))
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                (Text(NowNextText.plain(now.text)).fontWeight(.medium).foregroundStyle(LookA.ink)
+                    + Text(meta.map { "   \($0)" } ?? "").foregroundStyle(LookA.time)
+                    + Text(now.waitingOn.map { "  · waiting on you: " + $0 } ?? "").foregroundStyle(LookA.waiting))
+                    .textRole(.body).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .ignore)
@@ -291,11 +291,11 @@ struct SuggestionMessageA: View {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: NowNextText.symbol(card.kind)).font(LookA.icon(12)).foregroundStyle(LookA.secondary).frame(width: 16)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(NowNextText.plain(card.text)).font(LookA.text(13)).foregroundStyle(LookA.ink)
+                    Text(NowNextText.plain(card.text)).textRole(.body).foregroundStyle(LookA.ink)
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    Text(NowNextText.source(card)).font(LookA.text(11.5)).foregroundStyle(LookA.time).lineLimit(1)
+                    Text(NowNextText.source(card)).textRole(.caption).foregroundStyle(LookA.time).lineLimit(1)
                     if let detail = card.detail, !detail.isEmpty {
-                        Text(NowNextText.plain(detail)).font(LookA.text(11.5)).foregroundStyle(LookA.time).lineLimit(2)
+                        Text(NowNextText.plain(detail)).textRole(.caption).foregroundStyle(LookA.time).lineLimit(2)
                     }
                 }
                 Spacer(minLength: 12)
@@ -349,17 +349,17 @@ struct SuggestionMessageA: View {
         }
 
         private func label(_ text: String) -> some View {
-            Text(text).lookARole(.fine, .semibold).tracking(0.6).foregroundStyle(PhoneLook.label).accessibilityAddTraits(.isHeader)
+            Text(text).textRole(.label).tracking(0.6).foregroundStyle(PhoneLook.label).accessibilityAddTraits(.isHeader)
         }
 
         private func nowPart(_ now: NowLine) -> some View {
             VStack(alignment: .leading, spacing: 4) {
                 label(NowNextText.label(now))
-                Text(NowNextText.plain(now.text)).lookAText(14, .medium, line: 20).foregroundStyle(PhoneLook.ink)
+                Text(NowNextText.plain(now.text)).textRole(.body, weight: .medium).foregroundStyle(PhoneLook.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                if let meta = NowNextText.meta(now) { Text(meta).lookARole(.caption).foregroundStyle(PhoneLook.time) }
+                if let meta = NowNextText.meta(now) { Text(meta).textRole(.caption).foregroundStyle(PhoneLook.time) }
                 if let waiting = now.waitingOn {
-                    Text("Waiting on you: \(waiting)").lookARole(.caption).foregroundStyle(PhoneLook.waiting)
+                    Text("Waiting on you: \(waiting)").textRole(.caption).foregroundStyle(PhoneLook.waiting)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -380,19 +380,19 @@ struct SuggestionMessageA: View {
                 Image(systemName: NowNextText.symbol(card.kind)).font(LookA.icon(13)).foregroundStyle(PhoneLook.secondary)
                     .frame(width: 18).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(NowNextText.plain(card.text)).lookAText(13.5, line: 19).foregroundStyle(PhoneLook.ink)
+                    Text(NowNextText.plain(card.text)).textRole(.body).foregroundStyle(PhoneLook.ink)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(NowNextText.source(card)).lookARole(.caption).foregroundStyle(PhoneLook.time)
+                    Text(NowNextText.source(card)).textRole(.caption).foregroundStyle(PhoneLook.time)
                         .fixedSize(horizontal: false, vertical: true)
                     if let detail = card.detail, !detail.isEmpty {
-                        Text(NowNextText.plain(detail)).lookARole(.caption).foregroundStyle(PhoneLook.time).lineLimit(2)
+                        Text(NowNextText.plain(detail)).textRole(.caption).foregroundStyle(PhoneLook.time).lineLimit(2)
                     }
                 }
                 Spacer(minLength: 8)
                 Button { start() } label: {
-                    Text("Start").lookARole(.caption, .semibold).foregroundStyle(PhoneLook.working)
+                    Text("Start").textRole(.caption, weight: .semibold).foregroundStyle(PhoneLook.working)
                         .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(LookA.Fixed.working.opacity(0.14), in: Capsule())
+                        .background(LookA.working.soft(.chip), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .tapTarget(enabled: !busy) { start() }

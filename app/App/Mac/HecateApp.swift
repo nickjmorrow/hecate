@@ -20,9 +20,8 @@ struct HecateApp: App {
         WindowGroup {
             RootView()
                 .environment(store)
+                // Hecate's theme is dark only, so this also keeps the app dark whatever the system appearance.
                 .sharedTheme(.hecate)
-                // Look A is drawn dark only; following a light system appearance turned its titles black on black.
-                .preferredColorScheme(.dark)
                 .frame(minWidth: 960, minHeight: 600)
                 // hecate:// links go to the open window instead of opening another one.
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
@@ -40,7 +39,8 @@ struct HecateApp: App {
         }
 
         MenuBarExtra {
-            MenuBarMenu().environment(store)
+            // The root's theme doesn't reach the menu bar: its own theme, and dark, which `.themeOnly` doesn't set.
+            MenuBarMenu().environment(store).themeOnly(.hecate).preferredColorScheme(.dark)
         } label: {
             MenuBarLabel().environment(store)
         }

@@ -8,25 +8,25 @@ struct PlanStepsA: View {
     /// Whose plan: "Orchestrator", a project's name, a worker's title.
     var title: String?
     var strain: String?
-    /// The size of its text: 11 on the Mac's popover, larger on the phone.
-    var size: CGFloat = 11
+    // Text roles: the steps are `.secondary` (11 on the Mac's popover, larger on the phone), the lines around them
+    // `.footnote`, the count `.body`.
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                if let title { Text(title).font(LookA.text(size - 1)).foregroundStyle(LookA.muted).lineLimit(1) }
-                Text(plan.long).font(LookA.text(size + 2, .semibold)).monospacedDigit().foregroundStyle(LookA.ink)
+                if let title { Text(title).textRole(.footnote).foregroundStyle(LookA.muted).lineLimit(1) }
+                Text(plan.long).textRole(.body, weight: .semibold).monospacedDigit().foregroundStyle(LookA.ink)
                 if let changed = plan.changedLine() {
-                    Text(changed).font(LookA.text(size - 1)).foregroundStyle(LookA.time)
+                    Text(changed).textRole(.footnote).foregroundStyle(LookA.time)
                 }
             }
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(plan.steps.enumerated()), id: \.offset) { _, step in
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Image(systemName: step.done ? "checkmark.circle.fill" : "circle")
-                            .font(LookA.icon(size - 1, .semibold))
+                            .textRole(.footnote, weight: .semibold)
                             .foregroundStyle(step.done ? LookA.done : LookA.muted)
-                        Text(step.name).font(LookA.text(size))
+                        Text(step.name).textRole(.secondary)
                             .foregroundStyle(step.done ? LookA.secondary : LookA.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -37,11 +37,11 @@ struct PlanStepsA: View {
             if plan.droppedWork {
                 // What the re-plan left out unfinished, so the number reads honestly.
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Dropped, not done").font(LookA.text(size - 1)).foregroundStyle(LookA.time)
+                    Text("Dropped, not done").textRole(.footnote).foregroundStyle(LookA.time)
                     ForEach(Array(plan.dropped.enumerated()), id: \.offset) { _, name in
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Image(systemName: "minus.circle").font(LookA.icon(size - 1)).foregroundStyle(LookA.muted)
-                            Text(name).font(LookA.text(size)).foregroundStyle(LookA.secondary).strikethrough()
+                            Image(systemName: "minus.circle").textRole(.footnote).foregroundStyle(LookA.muted)
+                            Text(name).textRole(.secondary).foregroundStyle(LookA.secondary).strikethrough()
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .ignore)
@@ -50,7 +50,7 @@ struct PlanStepsA: View {
                 }
             }
             if let strain {
-                Text(strain).font(LookA.text(size - 1)).foregroundStyle(LookA.time).fixedSize(horizontal: false, vertical: true)
+                Text(strain).textRole(.footnote).foregroundStyle(LookA.time).fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityElement(children: .contain)
@@ -76,8 +76,8 @@ struct PlanStepsA: View {
             Button(action: open) {
                 HStack(spacing: 4) {
                     // The quiet mark: a re-plan dropped unfinished steps (grey, never an alarm).
-                    if shown.plan.droppedWork { Text("changed").lookARole(.fine).foregroundStyle(PhoneLook.secondary) }
-                    Text(shown.plan.short).lookARole(.fine, .semibold).monospacedDigit()
+                    if shown.plan.droppedWork { Text("changed").textRole(.fine).foregroundStyle(PhoneLook.secondary) }
+                    Text(shown.plan.short).textRole(.fine, weight: .semibold).monospacedDigit()
                         .foregroundStyle(shown.plan.finished ? PhoneLook.done : PhoneLook.secondary)
                 }
                 .lineLimit(1).fixedSize()
@@ -99,11 +99,11 @@ struct PlanStepsA: View {
         var body: some View {
             VStack(spacing: 0) {
                 HStack {
-                    Text("Progress").lookARole(.secondary, .semibold).foregroundStyle(PhoneLook.ink)
+                    Text("Progress").textRole(.secondary, weight: .semibold).foregroundStyle(PhoneLook.ink)
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button { dismiss() } label: {
-                        Text("Done").lookARole(.secondary, .medium).foregroundStyle(PhoneLook.working)
+                        Text("Done").textRole(.secondary, weight: .medium).foregroundStyle(PhoneLook.working)
                     }
                     .buttonStyle(.plain)
                     .tapTarget { dismiss() }
@@ -111,7 +111,7 @@ struct PlanStepsA: View {
                 .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 12)
                 Rectangle().fill(PhoneLook.headerRule).frame(height: 1)
                 ScrollView {
-                    PlanStepsA(plan: shown.plan, title: shown.title, strain: shown.strain, size: 15)
+                    PlanStepsA(plan: shown.plan, title: shown.title, strain: shown.strain)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(20)
                 }
@@ -138,10 +138,10 @@ struct PlanStepsA: View {
                     // The quiet mark: a re-plan dropped unfinished steps (grey, never an alarm); hover names them.
                     // A small pencil keeps the row's name in view where a word wouldn't fit.
                     if plan.droppedWork {
-                        Image(systemName: "pencil.line").font(LookA.icon(9)).foregroundStyle(LookA.muted)
+                        Image(systemName: "pencil.line").textRole(.caption).foregroundStyle(LookA.muted)
                             .help("Plan changed: \(plan.dropped.count) unfinished step\(plan.dropped.count == 1 ? "" : "s") dropped")
                     }
-                    Text(plan.short).font(LookA.text(10, .medium)).monospacedDigit()
+                    Text(plan.short).textRole(.caption, weight: .medium).monospacedDigit()
                         .foregroundStyle(plan.finished ? LookA.done : LookA.time)
                 }
                 .lineLimit(1).fixedSize()
@@ -163,7 +163,7 @@ struct PlanStepsA: View {
 
         var body: some View {
             if let strain {
-                Image(systemName: "arrow.triangle.2.circlepath").font(LookA.icon(9)).foregroundStyle(LookA.muted)
+                Image(systemName: "arrow.triangle.2.circlepath").textRole(.caption).foregroundStyle(LookA.muted)
                     .help(strain)
                     .accessibilityLabel(strain)
             }

@@ -180,7 +180,7 @@
                         if !split.earlier.isEmpty {
                             Button { showEarlier.toggle() } label: {
                                 Text(TranscriptFold.label(earlier: split.earlier.count, expanded: showEarlier))
-                                    .font(LookA.text(12)).foregroundStyle(LookA.muted)
+                                    .textRole(.callout).foregroundStyle(LookA.muted)
                             }
                             .buttonStyle(.plain)
                         }
@@ -203,7 +203,7 @@
                                 StatusGlyphA(mark: StatusTable.mark(p.state), live: true)
                                 Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
                             }
-                            .font(LookA.text(12)).foregroundStyle(LookA.muted)
+                            .textRole(.callout).foregroundStyle(LookA.muted)
                         }
                         Color.clear.frame(height: 0).id(Self.end)
                     }
@@ -217,9 +217,9 @@
                 .overlay {
                     if items.isEmpty, turns.isEmpty {
                         VStack(spacing: 8) {
-                            Text("No conversation yet").font(LookA.text(15, .medium)).foregroundStyle(LookA.ink)
+                            Text("No conversation yet").textRole(.titleSmall, weight: .medium).foregroundStyle(LookA.ink)
                             Text("Ask \(p.name)'s orchestrator for a change: a small edit runs in place, a bigger one becomes a task.")
-                                .font(LookA.text(14)).foregroundStyle(LookA.muted).multilineTextAlignment(.center)
+                                .textRole(.body).foregroundStyle(LookA.muted).multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: 420)
                     }
@@ -297,7 +297,7 @@
 
         var body: some View {
             Button(action: action) {
-                Text("← Back to Orchestrator").lookAText(12, line: LookA.line(12)).foregroundStyle(hovering ? LookA.ink : LookA.muted)
+                Text("← Back to Orchestrator").textRole(.callout).foregroundStyle(hovering ? LookA.ink : LookA.muted)
             }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
@@ -325,7 +325,7 @@
                 row
                 if let resultTask {
                     Button("Open result") { store.openResult = ResultTarget(resultTask) }
-                        .buttonStyle(.plain).font(LookA.text(12, .medium)).foregroundStyle(LookA.working)
+                        .buttonStyle(.plain).textRole(.callout, weight: .medium).foregroundStyle(LookA.working)
                         .padding(.leading, 12)
                 }
                 if let landingId { LandingLink(landingId: landingId, selected: selectedLanding).padding(.leading, 12) }

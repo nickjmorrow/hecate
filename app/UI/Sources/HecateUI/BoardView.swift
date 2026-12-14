@@ -116,9 +116,9 @@ struct ProjectCardA: View {
 
     private var tone: PageTone { PageTone.of(project.state) }
     private var showsNow: Bool { project.doing != nil && (project.state.isLive || project.state == .queued) }
-    private var edge: Color? {
-        project.state == .failed ? LookA.Fixed.failed : project.state == .stuck ? LookA.Fixed.stuck
-            : project.needsYou || project.state == .waiting ? LookA.Fixed.waiting : nil
+    private var edge: AnyShapeStyle? {
+        project.state == .failed ? AnyShapeStyle(LookA.failed) : project.state == .stuck ? AnyShapeStyle(LookA.stuck)
+            : project.needsYou || project.state == .waiting ? AnyShapeStyle(LookA.waiting) : nil
     }
 
     /// "Now" or "Last", and the words after it.
@@ -154,12 +154,12 @@ struct ProjectCardA: View {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 7) {
                         DotA(color: WorkerLook.color(w), live: w.state == .working && !w.queued).frame(width: 6, height: 6)
-                        Text(w.title).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.row).lineLimit(1)
+                        Text(w.title).textRole(.callout).foregroundStyle(LookA.row).lineLimit(1)
                         Spacer(minLength: 6)
-                        Text(state.word).font(LookA.text(11, .medium)).foregroundStyle(WorkerLook.wordColor(state)).lineLimit(1)
+                        Text(state.word).textRole(.caption, weight: .medium).foregroundStyle(WorkerLook.wordColor(state)).lineLimit(1)
                     }
                     if let note = w.workerNote(asking: w.question(in: store.inbox)) {
-                        Text(note).font(LookA.text(11)).foregroundStyle(LookA.time).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        Text(note).textRole(.caption).foregroundStyle(LookA.time).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                             .padding(.leading, 13)
                     }
                 }
@@ -201,7 +201,7 @@ struct ProjectCardA: View {
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
         .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity, alignment: .topLeading)
-        .pageCard(border: picked ? LookA.Fixed.denyBorder : hovering ? LookA.Fixed.secondary.opacity(0.5) : LookA.Fixed.cardBorder)
+        .pageCard(border: picked ? AnyShapeStyle(LookA.denyBorder) : hovering ? AnyShapeStyle(ThemeExtra.lineStrong) : AnyShapeStyle(LookA.cardBorder))
         .pageEdge(edge)
         .onHover { hovering = $0 }
         // The whole card opens the chat. A tap gesture, not a Button: Retry is a Button of its own inside, and takes
@@ -220,7 +220,7 @@ struct ProjectCardA: View {
         // The whole row (glyph, name, the word, cost) when it fits; else the glyph and the name with room for it, the
         // glyph alone carrying the status. The name is never squeezed to a letter.
         let glyph = StatusGlyphA(mark: StatusTable.mark(project.state), live: project.state == .working || project.state == .checking)
-        let name = Text(project.name).lookAText(compact ? 13.5 : 14, .semibold, line: LookA.line(compact ? 13.5 : 14)).foregroundStyle(LookA.ink)
+        let name = Text(project.name).textRole(.body, weight: .semibold).foregroundStyle(LookA.ink)
             .lineLimit(1).truncationMode(.tail)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
@@ -229,7 +229,7 @@ struct ProjectCardA: View {
                 // The word as well as the symbol, when there is room for it.
                 PillA(text: stateWord, tone: tone)
                 // The drawing's queued card has the pill and no cost.
-                if compact, project.costUsd > 0 { cost.font(LookA.mono(11.5)) }
+                if compact, project.costUsd > 0 { cost.textRole(.figureSmall) }
             }
             HStack(spacing: 8) { glyph; name; Spacer(minLength: 0) }
         }
@@ -238,7 +238,7 @@ struct ProjectCardA: View {
     private func bodyLine(_ line: (label: String, text: String), extra: Text? = nil) -> some View {
         (Text(line.label.isEmpty ? "" : line.label + " ").foregroundStyle(LookA.muted) + Text(line.text).foregroundStyle(LookA.row)
             + (extra.map { Text(" · ").foregroundStyle(LookA.row) + $0 } ?? Text("")))
-            .lookAText(compact ? 12.5 : 13, line: compact ? 18 : 19).lineLimit(3)
+            .textRole(compact ? .callout : .body).lineSpacing(2).lineLimit(3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -256,13 +256,13 @@ struct ProjectCardA: View {
             if let task = retry {
                 retryButton(task)
             } else if project.needsYou {
-                attention.font(LookA.text(12))
+                attention.textRole(.callout)
             } else if let liveWord {
                 // The whole card opens the chat (it lights up under the pointer), so no "Open chat" line repeats on each.
-                liveWord.font(LookA.text(12))
+                liveWord.textRole(.callout)
             }
             Spacer(minLength: 10)
-            cost.font(LookA.mono(12))
+            cost.textRole(.figureCallout)
         }
     }
 
@@ -297,7 +297,7 @@ struct QuestionCardA: View {
     private var answersLine: Text {
         guard let usual, ordered.count > 1 else { return Text(answers) }
         let rest = ordered.dropFirst().joined(separator: " / ")
-        return Text(usual).font(LookA.text(compact ? 12 : 12.5, .semibold)).foregroundStyle(LookA.ink) + Text(" / \(rest)")
+        return Text(usual).fontWeight(.semibold).foregroundStyle(LookA.ink) + Text(" / \(rest)")
     }
 
     private var spoken: String {
@@ -306,14 +306,14 @@ struct QuestionCardA: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 4 : 6) {
-            Text(question.title).lookAText(compact ? 13.5 : 14, .semibold, line: LookA.line(compact ? 13.5 : 14)).foregroundStyle(LookA.ink).lineLimit(3)
-            Text(meta).lookAText(compact ? 12 : 12.5, line: 18).foregroundStyle(LookA.muted).lineLimit(1)
-            answersLine.lookAText(compact ? 12 : 12.5, line: 18).foregroundStyle(LookA.secondary).lineLimit(2)
+            Text(question.title).textRole(.body, weight: .semibold).foregroundStyle(LookA.ink).lineLimit(3)
+            Text(meta).textRole(.callout).foregroundStyle(LookA.muted).lineLimit(1)
+            answersLine.textRole(.callout).foregroundStyle(LookA.secondary).lineLimit(2)
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .pageCard(border: LookA.Fixed.cardBorder)
-        .pageEdge(LookA.Fixed.waiting)
+        .pageCard(border: LookA.cardBorder)
+        .pageEdge(AnyShapeStyle(LookA.waiting))
         .contentShape(.rect)
         .onTapGesture { open?() }
         .accessibilityElement(children: .ignore)
@@ -334,11 +334,11 @@ struct GoalCardA: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 10) {
             if compact {
-                Text(goal.title).lookAText(13.5, .semibold, line: LookA.line(13.5)).foregroundStyle(LookA.ink)
+                Text(goal.title).textRole(.body, weight: .semibold).foregroundStyle(LookA.ink)
                 stats
             } else {
                 HStack(spacing: 12) {
-                    Text(goal.title).lookAText(15, .semibold, line: LookA.line(15)).foregroundStyle(LookA.ink)
+                    Text(goal.title).textRole(.titleSmall).foregroundStyle(LookA.ink)
                     Spacer(minLength: 12)
                     stats
                 }
@@ -354,7 +354,7 @@ struct GoalCardA: View {
         }
         .padding(.horizontal, compact ? 13 : 18).padding(.vertical, compact ? 12 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .pageCard(border: LookA.Fixed.inputBorder)
+        .pageCard(border: LookA.inputBorder)
         .accessibilityElement(children: .combine)
     }
 
@@ -363,9 +363,9 @@ struct GoalCardA: View {
         let sep = Text(" · ").foregroundStyle(PageA.metaSep)
         let money = goal.budgetUsd.map { "\(Money.usd(goal.costUsd))\(compact ? " / " : " of ")\(Money.usd($0))" } ?? Money.usd(goal.costUsd)
         let line = Text("\(done) of \(goal.projects.count)\(compact ? "" : " projects") done")
-            + sep + Text(money).font(LookA.mono(compact ? 11.5 : 12.5))
-        return (goal.progress.map { line + sep + Text("\(Int(($0 * 100).rounded()))%").font(LookA.text(compact ? 11.5 : 12.5, .semibold)).foregroundStyle(LookA.ink) } ?? line)
-            .font(LookA.text(compact ? 11.5 : 12.5)).monospacedDigit().foregroundStyle(LookA.secondary)
+            + sep + Text(money)
+        return (goal.progress.map { line + sep + Text("\(Int(($0 * 100).rounded()))%").fontWeight(.semibold).foregroundStyle(LookA.ink) } ?? line)
+            .textRole(compact ? .figureSmall : .figureCallout).foregroundStyle(LookA.secondary)
     }
 }
 
@@ -410,7 +410,7 @@ struct ProjectDetailView: View {
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 8) {
                             ProjectIconA(project: p, scale: ProjectIconA.titleScale)
-                            Text(p.name).font(LookA.text(15, .semibold)).foregroundStyle(LookA.ink).lineLimit(1)
+                            Text(p.name).textRole(.titleSmall).foregroundStyle(LookA.ink).lineLimit(1)
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(.isHeader)
@@ -433,7 +433,7 @@ struct ProjectPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Look.sectionGap) {
             if let p = store.project(projectID) {
-                Text(subtitle(p)).lookARole(.secondary).foregroundStyle(ThemeColor.dim)
+                Text(subtitle(p)).textRole(.secondary).foregroundStyle(ThemeColor.dim)
 
                 HStack(alignment: .top, spacing: Look.cardGap) {
                     Tile(label: p.budgetUsd == nil ? "Cost" : "Cost of cap", value: Money.usd(p.costUsd),
@@ -453,7 +453,7 @@ struct ProjectPage: View {
                 // The ship recipe: its commands, the privacy check and shipping on its own.
                 NavigationLink { ShipRecipePage(projectId: projectID) } label: {
                     HStack {
-                        Label("Ship recipe", systemImage: "shippingbox").lookARole(.callout, .medium).foregroundStyle(ThemeColor.text)
+                        Label("Ship recipe", systemImage: "shippingbox").textRole(.callout, weight: .medium).foregroundStyle(ThemeColor.text)
                         Spacer(minLength: Space.s)
                         Image(systemName: "chevron.right").font(LookA.icon(11)).foregroundStyle(ThemeColor.dim)
                     }
@@ -512,9 +512,9 @@ struct Tile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(label).lookARole(.fine).foregroundStyle(ThemeColor.dim)
-            Text(value).lookARole(.figureSmall).monospacedDigit().foregroundStyle(ThemeColor.text)
-            if let detail { Text(detail).lookARole(.fine).foregroundStyle(ThemeColor.dim) }
+            Text(label).textRole(.fine).foregroundStyle(ThemeColor.dim)
+            Text(value).textRole(.figureSmall).foregroundStyle(ThemeColor.text)
+            if let detail { Text(detail).textRole(.fine).foregroundStyle(ThemeColor.dim) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardSurface(.compact)

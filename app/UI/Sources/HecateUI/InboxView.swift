@@ -39,7 +39,7 @@ struct InboxScreen: View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Text("Inbox").lookAText(15, .semibold, line: LookA.line(15)).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                    Text("Inbox").textRole(.titleSmall).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                     if openQuestions > 0 { UseAllSuggestions() }
                 }
@@ -116,8 +116,8 @@ struct InboxList: View {
                     // updates.html: a "Questions" divider above the questions (the Mac; the phone drawing has none).
                     if !compact, item.id == firstQuestion {
                         HStack(spacing: 10) {
-                            Text("Questions").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
-                            Rectangle().fill(RGB(0x191B1A).color).frame(height: 1)
+                            Text("Questions").textRole(.callout).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                            Rectangle().fill(ThemeExtra.rule).frame(height: 1)
                         }
                     }
                     InboxCard(item: item, isMarked: item.id == marked, compact: compact, now: now).id(item.id)
@@ -127,9 +127,9 @@ struct InboxList: View {
             if !store.notices.isEmpty {
                 // Information from the hub: nothing to answer, never counted; one tap and it goes.
                 HStack(spacing: 10) {
-                    Text("For your information").lookAText(12, compact ? .medium : .regular, line: LookA.line(12)).foregroundStyle(LookA.label)
+                    Text("For your information").textRole(.callout, weight: compact ? .medium : .regular).foregroundStyle(LookA.label)
                         .accessibilityAddTraits(.isHeader)
-                    if !compact { Rectangle().fill(RGB(0x191B1A).color).frame(height: 1) }
+                    if !compact { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
                 }
                 .padding(.top, 4)
                 VStack(spacing: 8) {
@@ -140,9 +140,9 @@ struct InboxList: View {
             if !problems.isEmpty {
                 // What agents reported (report_problem): for his information, with nothing to answer.
                 HStack(spacing: 10) {
-                    Text("Reported by agents").lookAText(12, compact ? .medium : .regular, line: LookA.line(12)).foregroundStyle(LookA.label)
+                    Text("Reported by agents").textRole(.callout, weight: compact ? .medium : .regular).foregroundStyle(LookA.label)
                         .accessibilityAddTraits(.isHeader)
-                    if !compact { Rectangle().fill(RGB(0x191B1A).color).frame(height: 1) }
+                    if !compact { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
                 }
                 .padding(.top, 4)
                 VStack(spacing: 8) {
@@ -151,12 +151,12 @@ struct InboxList: View {
             }
             if !store.answered.isEmpty {
                 if compact {
-                    Text("Recently answered").lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.label)
+                    Text("Recently answered").textRole(.callout, weight: .medium).foregroundStyle(LookA.label)
                         .padding(.top, 4).accessibilityAddTraits(.isHeader)
                 } else {
                     HStack(spacing: 10) {
-                        Text("Recently answered").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
-                        Rectangle().fill(RGB(0x191B1A).color).frame(height: 1)
+                        Text("Recently answered").textRole(.callout).foregroundStyle(LookA.label).accessibilityAddTraits(.isHeader)
+                        Rectangle().fill(ThemeExtra.rule).frame(height: 1)
                     }
                     .padding(.top, 4)
                 }
@@ -232,16 +232,16 @@ struct AnsweredRow: View {
         // One line: project and question (cut first if short of room), what was answered, then the time.
         HStack(spacing: 8) {
             Text("\(store.project(item.projectId)?.name ?? item.fallbackName) · \(item.title)")
-                .lookAText(12.5, line: LookA.line(12.5)).foregroundStyle(LookA.secondary).lineLimit(1)
+                .textRole(.callout).foregroundStyle(LookA.secondary).lineLimit(1)
             Spacer(minLength: 8)
-            Text(answer).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.row).lineLimit(1).layoutPriority(1)
+            Text(answer).textRole(.callout).foregroundStyle(LookA.row).lineLimit(1).layoutPriority(1)
             if let at = item.answeredAt {
-                Text(InboxAgo.text(at, compact: compact, now: now)).font(LookA.text(11.5)).foregroundStyle(LookA.muted).lineLimit(1).fixedSize()
+                Text(InboxAgo.text(at, compact: compact, now: now)).textRole(.caption).foregroundStyle(LookA.muted).lineLimit(1).fixedSize()
             }
         }
         .padding(.horizontal, 11).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RGB(0x0E100F).color, in: shape)
+        .background(ThemeColor.background, in: shape)
         .overlay(shape.strokeBorder(LookA.cardBorder))
         .accessibilityElement(children: .combine)
     }
@@ -261,13 +261,13 @@ struct ProblemRow: View {
                 Spacer(minLength: 8)
                 Text(InboxAgo.text(problem.at, compact: compact, now: now))
             }
-            .font(LookA.text(11.5)).frame(minHeight: 20).foregroundStyle(LookA.muted)
-            Text(problem.text).lookAText(12.5, line: LookA.line(12.5)).foregroundStyle(LookA.secondary).lineLimit(4)
+            .textRole(.caption).frame(minHeight: 20).foregroundStyle(LookA.muted)
+            Text(problem.text).textRole(.callout).foregroundStyle(LookA.secondary).lineLimit(4)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 11).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RGB(0x0E100F).color, in: shape)
+        .background(ThemeColor.background, in: shape)
         .overlay(shape.strokeBorder(LookA.cardBorder))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Reported by an agent: \(problem.heading). \(problem.text)")
@@ -289,11 +289,11 @@ struct NoticeRow: View {
                 Spacer(minLength: 8)
                 Text(InboxAgo.text(item.createdAt, compact: compact, now: now))
             }
-            .font(LookA.text(11.5)).frame(minHeight: 20).foregroundStyle(LookA.muted)
-            Text(item.title).lookAText(13, .medium, line: LookA.line(13)).foregroundStyle(LookA.ink)
+            .textRole(.caption).frame(minHeight: 20).foregroundStyle(LookA.muted)
+            Text(item.title).textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let detail = item.detail, !detail.isEmpty {
-                Text(detail.components(separatedBy: "\n\n").first ?? detail).lookAText(12.5, line: LookA.line(12.5)).foregroundStyle(LookA.secondary).lineLimit(3)
+                Text(detail.components(separatedBy: "\n\n").first ?? detail).textRole(.callout).foregroundStyle(LookA.secondary).lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
@@ -306,7 +306,7 @@ struct NoticeRow: View {
         }
         .padding(.horizontal, 11).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RGB(0x0E100F).color, in: shape)
+        .background(ThemeColor.background, in: shape)
         .overlay(shape.strokeBorder(LookA.cardBorder))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Information: \(item.title)")
@@ -357,11 +357,11 @@ struct InboxCard: View {
 
     var body: some View {
         ApprovalCardA(title: title, source: nil, command: shape == .titleOnly ? nil : item.command, header: AnyView(head),
-                      titleSize: compact ? 13.5 : 15, titleWeight: compact ? .regular : .medium, titleLine: compact ? 19 : 22,
+                      titleRole: compact ? .body : .titleSmall, titleWeight: compact ? .regular : .medium,
                       inset: compact ? EdgeInsets(top: 12, leading: 13, bottom: 12, trailing: 13)
                           : EdgeInsets(top: 15, leading: 16, bottom: 15, trailing: 16),
                       radius: LookA.inputRadius, marked: isMarked, inlineCommand: shape == .inline) {
-            InboxMediaA(item: item, detail: lines, detailSize: compact ? 12 : 13)
+            InboxMediaA(item: item, detail: lines, detailRole: compact ? .callout : .body)
         } actions: {
             if !buttons.isEmpty {
                 if compact {
@@ -386,12 +386,12 @@ struct InboxCard: View {
         HStack(spacing: 8) {
             HStack(spacing: compact ? 6 : 8) {
                 StatusGlyphA(mark: StatusTable.mark(ProjectState.waiting))
-                Text(name).lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(compact ? LookA.ink : LookA.waiting)
+                Text(name).textRole(.callout, weight: .medium).foregroundStyle(compact ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.waiting))
             }
             Spacer(minLength: 8)
             Text(compact ? "\(item.kind == .question ? "Question" : "Approval") · \(InboxAgo.text(item.createdAt, compact: true, suffix: false, now: now))"
                 : InboxAgo.text(item.createdAt, compact: false, now: now))
-                .font(LookA.text(12)).foregroundStyle(compact ? LookA.secondary : LookA.muted)
+                .textRole(.callout).foregroundStyle(compact ? LookA.secondary : LookA.muted)
         }
         .frame(minHeight: compact ? 20 : 16)
         .accessibilityElement(children: .combine)
@@ -410,7 +410,7 @@ struct InboxCard: View {
                     HStack {
                         Text(AnswerLabel.shown(option.label, suggested: false))
                         Spacer(minLength: 8)
-                        if usual, item.kind == .question { Text("Suggested").lookAText(10.5, .medium, line: LookA.line(10.5)).opacity(0.72) }
+                        if usual, item.kind == .question { Text("Suggested").textRole(.caption).foregroundStyle(ThemeColor.onAccent) }
                     }
                 }
                 .buttonStyle(InboxChoiceA(suggested: usual))
@@ -440,10 +440,10 @@ struct SnoozeButtonA: View {
             lock?.engage(snapshot: store.inbox)
             Task { await store.snooze(item) }
         } label: {
-            Text("Snooze 1h").lookAText(12, line: LookA.line(12))
+            Text("Snooze 1h").textRole(.callout)
                 .foregroundStyle(hovering ? LookA.ink : LookA.muted)
                 .padding(.horizontal, 6).padding(.vertical, 4)
-                .background(hovering ? Color.white.opacity(0.04) : .clear, in: RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous))
+                .background(hovering ? AnyShapeStyle(LookA.hoverRow) : LookA.none, in: RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -460,14 +460,14 @@ struct InboxMediaA: View {
     let item: InboxItem
     /// The context under the title; the item's own when not given.
     var detail: String?
-    var detailSize: CGFloat = 13
+    var detailRole: TextRole = .body
     var showsDetail = true
 
     private var ordered: [Option] { item.answersInOrder }
 
     var body: some View {
         if showsDetail, let detail = detail ?? item.detail, !detail.isEmpty {
-            Text(detail).lookAText(detailSize, line: detailSize >= 13 ? 19 : 17).foregroundStyle(LookA.secondary)
+            Text(detail).textRole(detailRole).lineSpacing(2).foregroundStyle(LookA.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         if let image = item.image {
@@ -496,7 +496,7 @@ struct InboxChoiceA: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
-            .font(LookA.text(12.5, suggested ? .semibold : .medium))
+            .textRole(.callout, weight: suggested ? .semibold : .medium)
             .foregroundStyle(suggested ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(LookA.ink))
             .padding(.horizontal, 11).padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -549,7 +549,7 @@ struct PictureTileA: View {
                     PictureView(id: image, maxHeight: 160, radius: LookA.smallRadius, label: "Picture of \(option.label)")
                 }
                 Text(AnswerLabel.shown(option.label, suggested: suggested))
-                    .font(LookA.text(12, .medium)).foregroundStyle(suggested ? LookA.ink : LookA.secondary)
+                    .textRole(.callout, weight: .medium).foregroundStyle(suggested ? LookA.ink : LookA.secondary)
             }
             .padding(8)
             .background(LookA.window, in: RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous))

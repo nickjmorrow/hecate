@@ -97,13 +97,13 @@ enum PhoneToolsText {
                 VStack(spacing: 16) {
                     if let all {
                         HStack(spacing: 12) {
-                            Text("Connected tools").lookAText(12, .medium, line: 16).foregroundStyle(PhoneLook.label)
+                            Text("Connected tools").textRole(.caption, weight: .medium).foregroundStyle(PhoneLook.label)
                                 .accessibilityAddTraits(.isHeader)
                             Spacer(minLength: 8)
-                            Text(PhoneToolsText.connected(all.count)).lookAText(12, line: 16).foregroundStyle(PhoneLook.muted)
+                            Text(PhoneToolsText.connected(all.count)).textRole(.caption).foregroundStyle(PhoneLook.muted)
                         }
                         if all.isEmpty {
-                            Text("No MCP servers in your Claude Code setup.").lookARole(.footnote).foregroundStyle(PhoneLook.secondary)
+                            Text("No MCP servers in your Claude Code setup.").textRole(.footnote).foregroundStyle(PhoneLook.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             // One card, rows divided by a hairline, as drawn. The select sits beside the name where the width
@@ -116,12 +116,12 @@ enum PhoneToolsText {
                             .overlay(RoundedRectangle(cornerRadius: LookA.inputRadius, style: .continuous).strokeBorder(PhoneLook.cardBorder))
                         }
                     } else if failure == nil {
-                        Text("Reading your tools…").lookARole(.footnote).foregroundStyle(PhoneLook.muted).frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Reading your tools…").textRole(.footnote).foregroundStyle(PhoneLook.muted).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if let failure { Text(failure).lookARole(.footnote).foregroundStyle(PhoneLook.failed).frame(maxWidth: .infinity, alignment: .leading) }
+                    if let failure { Text(failure).textRole(.footnote).foregroundStyle(PhoneLook.failed).frame(maxWidth: .infinity, alignment: .leading) }
                     HStack(spacing: 8) {
                         FeatherIcon(name: .info, size: 14).foregroundStyle(PhoneLook.muted)
-                        Text(PhoneToolsText.note).lookAText(12, line: 18).foregroundStyle(PhoneLook.secondary)
+                        Text(PhoneToolsText.note).textRole(.caption).foregroundStyle(PhoneLook.secondary)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -137,7 +137,7 @@ enum PhoneToolsText {
                 if let project {
                     HStack(spacing: 6) {
                         PhoneDot(mark: StatusTable.mark(project.state))
-                        Text(project.name).lookARole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
+                        Text(project.name).textRole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
                     }
                     .accessibilityElement(children: .combine)
                 }
@@ -151,7 +151,7 @@ enum PhoneToolsText {
         private func list(_ all: [ConnectedTool], narrow: Bool) -> some View {
             VStack(spacing: 0) {
                 ForEach(Array(all.enumerated()), id: \.element.id) { i, tool in
-                    if i > 0 { Rectangle().fill(RGB(0x1A1C1B).color).frame(height: 1) }
+                    if i > 0 { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
                     row(tool, narrow: narrow)
                 }
             }
@@ -189,14 +189,14 @@ enum PhoneToolsText {
         private func identity(_ tool: ConnectedTool) -> some View {
             HStack(spacing: 10) {
                 // The design draws an icon per tool; the hub has none, so every row gets the same neutral glyph.
-                Image(systemName: "wrench.and.screwdriver").font(LookA.icon(14)).foregroundStyle(PhoneLook.row)
+                Image(systemName: "wrench.and.screwdriver").textRole(.secondary).foregroundStyle(PhoneLook.row)
                     .frame(width: 28, height: 28)
-                    .background(RGB(0x191C1B).color, in: .rect(cornerRadius: PageA.r7, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(RGB(0x2A2D2C).color))
+                    .background(ThemeColor.field, in: .rect(cornerRadius: PageA.r7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(ThemeColor.line))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(tool.name).lookAText(14, .medium, line: 19).foregroundStyle(PhoneLook.ink).lineLimit(1)
-                    Text(PhoneToolsText.kind(tool.type)).lookAText(12, line: 16).foregroundStyle(PhoneLook.muted).lineLimit(1)
+                    Text(tool.name).textRole(.secondary, weight: .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                    Text(PhoneToolsText.kind(tool.type)).textRole(.caption).foregroundStyle(PhoneLook.muted).lineLimit(1)
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -210,8 +210,8 @@ enum PhoneToolsText {
             } label: {
                 // The design's select: 12 pt, padding 5, 28 at the right (the chevron in it) and 10.
                 HStack(spacing: 0) {
-                    Text(PhoneToolsText.mode(current?.mode ?? ToolChoice.ask)).lookAText(12, line: 16).lineLimit(1).fixedSize()
-                    Image(systemName: "chevron.down").font(LookA.icon(9, .bold)).foregroundStyle(PhoneLook.placeholder)
+                    Text(PhoneToolsText.mode(current?.mode ?? ToolChoice.ask)).textRole(.caption).lineLimit(1).fixedSize()
+                    Image(systemName: "chevron.down").textRole(.fine, weight: .bold).foregroundStyle(PhoneLook.placeholder)
                         .frame(width: 12).padding(.leading, 7).padding(.trailing, 9)
                 }
                 .foregroundStyle(PhoneLook.row)

@@ -22,7 +22,7 @@ import SwiftUI
                     Button { choose(!open) } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.right").font(LookA.icon(10, .semibold)).rotationEffect(.degrees(open ? 90 : 0))
-                            Text(text).lookARole(.fine)
+                            Text(text).textRole(.fine)
                             Spacer(minLength: 0)
                         }
                         .foregroundStyle(PhoneLook.time)
@@ -59,7 +59,7 @@ import SwiftUI
                 PhoneDot(mark: StatusTable.mark(agent), live: agent.state == .working && !agent.queued).padding(.top, 5)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(agent.title).lookARole(.secondary).foregroundStyle(PhoneLook.secondary).lineLimit(1)
+                        Text(agent.title).textRole(.secondary).foregroundStyle(PhoneLook.secondary).lineLimit(1)
                         Spacer(minLength: 6)
                         // Its plan's done/total, only when its worker set one: a tap shows the steps.
                         if let plan = agent.plan {
@@ -67,11 +67,11 @@ import SwiftUI
                             PhonePlanCount(shown: shown) { showPlan(shown) }
                         }
                         if worker != .working {
-                            Text(worker.word).lookARole(.fine, .medium).foregroundStyle(WorkerLook.wordColor(worker))
+                            Text(worker.word).textRole(.fine, weight: .medium).foregroundStyle(WorkerLook.wordColor(worker))
                         }
                     }
                     if let note {
-                        Text(note).lookAText(12, line: 16).foregroundStyle(PhoneLook.time).lineLimit(3)
+                        Text(note).textRole(.caption).foregroundStyle(PhoneLook.time).lineLimit(3)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -102,7 +102,7 @@ import SwiftUI
                 PhoneChatScroll(trailingKey: "\(events.last { $0.kind == "user_message" || $0.kind == "task_queued" }?.seq ?? 0)", empty: lines.isEmpty && note == nil,
                                 emptyTitle: "No conversation yet", emptyMessage: "Type below to message this chat.") {
                     ForEach(lines) { line in row(line.item ?? .agent(id: 0, text: ""), live: line.live) }
-                    if let note { Text(note).lookARole(.caption).foregroundStyle(PhoneLook.muted) }
+                    if let note { Text(note).textRole(.caption).foregroundStyle(PhoneLook.muted) }
                 } composer: {
                     PhoneComposer(draft: $draft, placeholder: "Message \(agent.title)…", fieldName: "Message to \(agent.title)",
                                   busy: store.sending.contains("message-\(chatID)"), stop: store.stopTurn(state: agent.state, task: agent.task?.id), send: send)
@@ -132,9 +132,9 @@ import SwiftUI
             case let .owner(_, text): PhoneBubble(text: text, time: nil)
             case let .agent(_, text): ReplyBodyA(source: live.map { .live($0.box) } ?? .fixed(text), phone: true)
             case let .tool(_, title, result, _): PhoneToolRow(symbol: PhoneToolRow.symbol(forStep: title), title: title, detail: result)
-            case let .asked(_, _, _, title, answer): Text(answer.map { "Asked: \(title) · \($0)" } ?? "Asked: \(title)").lookARole(.caption).foregroundStyle(PhoneLook.muted)
-            case let .verdict(_, passed, text, _): Text("Check \(passed ? "passed" : "failed"): \(text)").lookARole(.caption).foregroundStyle(PhoneLook.muted)
-            case let .note(_, title, detail, _): Text([title, detail].compactMap { $0 }.joined(separator: ": ")).lookARole(.caption).foregroundStyle(PhoneLook.muted)
+            case let .asked(_, _, _, title, answer): Text(answer.map { "Asked: \(title) · \($0)" } ?? "Asked: \(title)").textRole(.caption).foregroundStyle(PhoneLook.muted)
+            case let .verdict(_, passed, text, _): Text("Check \(passed ? "passed" : "failed"): \(text)").textRole(.caption).foregroundStyle(PhoneLook.muted)
+            case let .note(_, title, detail, _): Text([title, detail].compactMap { $0 }.joined(separator: ": ")).textRole(.caption).foregroundStyle(PhoneLook.muted)
             }
         }
 

@@ -30,11 +30,10 @@ public enum ProjectIcon: Equatable, Sendable {
         return Int(h % UInt32(palette.count))
     }
 
-    /// Eight mid-tone colours that sit quietly on the dark sidebar, each with the light letter on it readable.
-    static let palette: [Color] = [
-        RGB(0x4C6FA5).color, RGB(0x4F8A74).color, RGB(0xA5694F).color, RGB(0x8A5FA0).color,
-        RGB(0x9A7A2E).color, RGB(0x3F8A93).color, RGB(0xA0566B).color, RGB(0x6B7280).color,
-    ]
+    /// Eight mid-tone colours that sit quietly on the dark sidebar, each with the light letter on it readable: the
+    /// .hecate theme's project extras.
+    static let palette: [ThemeExtra] = ["projectBlue", "projectGreen", "projectRust", "projectPlum",
+                                        "projectOchre", "projectTeal", "projectRose", "projectGrey"].map(ThemeExtra.init)
 }
 
 public extension ProjectRow {

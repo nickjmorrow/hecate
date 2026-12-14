@@ -41,7 +41,6 @@ public struct RootView: View {
                 PairScreenA(problem: store.pairError)
             }
         }
-        .preferredColorScheme(.dark) // design B is a dark design (Look.swift)
         .overlay(alignment: .top) {
             // A pairing link that could not be kept, while already paired: the app goes on with the old pairing, and says so.
             if store.isPaired, let problem = store.pairError { PairErrorBanner(message: problem) { store.dismissPairError() } }
@@ -129,7 +128,7 @@ struct PairErrorBanner: View {
 
     var body: some View {
         Button(action: dismiss) {
-            Text(message).lookAText(13, line: 18).multilineTextAlignment(.leading).foregroundStyle(.white)
+            Text(message).textRole(.body).multilineTextAlignment(.leading).foregroundStyle(.white)
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 .background(ThemeColor.danger.opacity(0.85), in: .rect(cornerRadius: Radius.control, style: .continuous))
         }

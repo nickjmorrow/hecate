@@ -92,7 +92,7 @@
                         HStack(spacing: Space.s) {
                             Image(nsImage: image).resizable().scaledToFill().frame(width: 44, height: 32)
                                 .clipShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
-                            Text(f.name).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.middle)
+                            Text(f.name).textRole(.callout).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.middle)
                             Button { files.removeAll { $0.id == f.id } } label: {
                                 FeatherIcon(name: .x, size: 12, stroke: 2).foregroundStyle(LookA.secondary)
                                     .frame(width: Space.l, height: Space.l).contentShape(.rect)

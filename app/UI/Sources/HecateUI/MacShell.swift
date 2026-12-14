@@ -46,7 +46,6 @@
             .offlineState()
             .ignoresSafeArea()
             .background(LookA.window)
-            .preferredColorScheme(.dark)
             // A link to a screen (a notification, the inbox badge) moves the pick; a pick of a screen moves the tab.
             .onChange(of: tab, initial: true) {
                 // A project's page counts as Board: a link to Board leaves him on it, a link elsewhere moves him.
@@ -315,7 +314,7 @@
                     if let spend = store.board?.spend {
                         HStack(spacing: 4) {
                             Text("All time")
-                            Text(Money.usd(spend.totalUsd)).font(LookA.mono(12, .medium)).foregroundStyle(LookA.ink)
+                            Text(Money.usd(spend.totalUsd)).textRole(.figureCallout, weight: .medium).foregroundStyle(LookA.ink)
                         }
                     }
                 }

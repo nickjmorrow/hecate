@@ -1,4 +1,5 @@
 import Foundation
+import SharedUI
 import SwiftUI
 import Testing
 @testable import HecateUI
@@ -16,35 +17,47 @@ import Testing
 
 @Test func stuckIsOrangeAndWaitingIsYellowAndTheyLookDifferent() {
     let stuck = StatusTable.mark(ProjectState.stuck), waiting = StatusTable.mark(ProjectState.waiting)
-    #expect(stuck.word == "Stuck" && stuck.symbol == "exclamationmark" && stuck.color == LookA.Fixed.stuck)
-    #expect(waiting.word == "Waiting on you" && waiting.symbol == "hand.raised" && waiting.color == LookA.Fixed.waiting)
-    #expect(stuck.color != waiting.color && stuck.symbol != waiting.symbol)
-    #expect(stuck.color != StatusTable.mark(ProjectState.working).color)
+    #expect(stuck.word == "Stuck" && stuck.symbol == "exclamationmark" && stuck.tone == .stuck)
+    #expect(waiting.word == "Waiting on you" && waiting.symbol == "hand.raised" && waiting.tone == .waiting)
+    #expect(stuck.tone != waiting.tone && stuck.symbol != waiting.symbol)
+    #expect(stuck.tone != StatusTable.mark(ProjectState.working).tone)
 }
 
 @Test func workingIsBlueFailedIsRedAndIdleAndDoneAreGreyNotGreen() {
-    #expect(StatusTable.mark(ProjectState.working).color == LookA.Fixed.working)
-    #expect(StatusTable.mark(ProjectState.checking).color == LookA.Fixed.working)
-    #expect(StatusTable.mark(ProjectState.failed).color == LookA.Fixed.failed)
-    for state in [ProjectState.idle, .done, .queued, .paused, .stopped] { #expect(StatusTable.mark(state).color == LookA.Fixed.muted) }
-    #expect(StatusTable.mark(ProjectState.done).color != LookA.Fixed.done)
+    #expect(StatusTable.mark(ProjectState.working).tone == .working)
+    #expect(StatusTable.mark(ProjectState.checking).tone == .working)
+    #expect(StatusTable.mark(ProjectState.failed).tone == .failed)
+    for state in [ProjectState.idle, .done, .queued, .paused, .stopped] { #expect(StatusTable.mark(state).tone == .neutral) }
+}
+
+/// The table's colours are the .hecate theme's: working and waiting extras, stuck orange (warning), failed red
+/// (danger), and the neutral grey (faint), not the done green.
+@Test func theTableColoursAreTheThemes() {
+    var env = EnvironmentValues()
+    env.sharedTheme = .hecate
+    #expect(StatusTable.Tone.working.resolve(in: env) == ThemeExtra.working.resolve(in: env))
+    #expect(StatusTable.Tone.waiting.resolve(in: env) == ThemeExtra.waiting.resolve(in: env))
+    #expect(StatusTable.Tone.stuck.resolve(in: env) == ThemeColor.warning.resolve(in: env))
+    #expect(StatusTable.Tone.failed.resolve(in: env) == ThemeColor.danger.resolve(in: env))
+    #expect(StatusTable.Tone.neutral.resolve(in: env) == ThemeColor.faint.resolve(in: env))
+    #expect(StatusTable.Tone.neutral.resolve(in: env) != ThemeColor.done.resolve(in: env))
+    #expect(StatusTable.Tone.stuck.resolve(in: env) != StatusTable.Tone.waiting.resolve(in: env))
 }
 
 @Test func theSidebarTheBoardAndCostsReadTheSameTable() {
     for state in ProjectState.allCases {
         let m = StatusTable.mark(state)
-        #expect(LookA.color(state) == m.color)
         // The Board's pill takes the table's colour family: neutral states are grey, stuck is its own orange.
         let tone = PageTone.of(state)
-        #expect((tone == .neutral) == (m.color == LookA.Fixed.muted))
-        #expect((tone == .stuck) == (m.color == LookA.Fixed.stuck))
+        #expect((tone == .neutral) == (m.tone == .neutral))
+        #expect((tone == .stuck) == (m.tone == .stuck))
     }
 }
 
 @Test func aStatusHeSetUsesTheSameColoursAsAState() {
-    #expect(StatusTable.mark(ProjectStatus.working).color == StatusTable.mark(ProjectState.working).color)
+    #expect(StatusTable.mark(ProjectStatus.working).tone == StatusTable.mark(ProjectState.working).tone)
     #expect(StatusTable.mark(ProjectStatus.waiting).symbol == StatusTable.mark(ProjectState.waiting).symbol)
-    #expect(StatusTable.mark(ProjectStatus.done).color == StatusTable.mark(ProjectState.done).color)
+    #expect(StatusTable.mark(ProjectStatus.done).tone == StatusTable.mark(ProjectState.done).tone)
 }
 
 /// Send is off while the hub can't be reached, and the field says so.
@@ -122,9 +135,9 @@ import Testing
 
 /// A worker chat reads the table too: working blue, waiting yellow, done neutral grey (not green).
 @Test func workerStatesReadTheSameTable() {
-    #expect(StatusTable.mark(AgentState.working).color == LookA.Fixed.working)
+    #expect(StatusTable.mark(AgentState.working).tone == .working)
     #expect(StatusTable.mark(AgentState.waiting).symbol == "hand.raised")
-    #expect(StatusTable.mark(AgentState.done).color == LookA.Fixed.muted)
+    #expect(StatusTable.mark(AgentState.done).tone == .neutral)
 }
 
 #if os(macOS)

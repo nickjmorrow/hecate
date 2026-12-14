@@ -119,9 +119,9 @@ private struct RequestCardA: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             head
-            Rectangle().fill(LookA.Fixed.cardBorder).frame(height: 1)
+            Rectangle().fill(LookA.cardBorder).frame(height: 1)
             TaskRowsA(tasks: request.tasks, compact: compact)
-            Rectangle().fill(LookA.Fixed.cardBorder).frame(height: 1)
+            Rectangle().fill(LookA.cardBorder).frame(height: 1)
             foot
         }
         .pageCard()
@@ -129,11 +129,11 @@ private struct RequestCardA: View {
 
     private var head: some View {
         HStack(alignment: .top, spacing: 16) {
-            Text("\"\(request.text)\"").lookAText(compact ? 13 : 14.5, .medium, line: compact ? 19 : 21)
+            Text("\"\(request.text)\"").textRole(.body, weight: .medium)
                 .foregroundStyle(LookA.ink).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if !compact {
-                Text(AgoA.text(request.at)).font(LookA.text(12)).foregroundStyle(LookA.time).padding(.top, 2)
+                Text(AgoA.text(request.at)).textRole(.callout).foregroundStyle(LookA.time).padding(.top, 2)
             }
         }
         .padding(.horizontal, compact ? 13 : 18).padding(.vertical, compact ? 12 : 16)
@@ -146,10 +146,10 @@ private struct RequestCardA: View {
             if changing {
                 HStack(spacing: 8) {
                     TextField("Change the plan", text: $change, prompt: Text("Tell the orchestrator how to adjust this plan…").foregroundStyle(LookA.placeholder))
-                        .textFieldStyle(.plain).font(LookA.text(13)).foregroundStyle(LookA.ink)
+                        .textFieldStyle(.plain).textRole(.body).foregroundStyle(LookA.ink)
                         .padding(.horizontal, 10).padding(.vertical, 7)
-                        .background(LookA.Fixed.card, in: RoundedRectangle(cornerRadius: PageA.r7, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(LookA.Fixed.inputBorder))
+                        .background(LookA.card, in: RoundedRectangle(cornerRadius: PageA.r7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: PageA.r7, style: .continuous).strokeBorder(LookA.inputBorder))
                         .onSubmit(send)
                     Button("Update", action: send).buttonStyle(SmallButtonA(kind: .primary))
                         .disabled(change.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -228,7 +228,7 @@ private struct TaskRowA: View {
         @State private var opened = false
     #endif
 
-    private var dot: (color: Color, live: Bool) {
+    private var dot: (color: AnyShapeStyle, live: Bool) {
         switch (task.current?.key, task.current?.status) {
         case (_, .waiting?): (StatusTable.mark(ProjectState.waiting).color, false)
         case (.done?, .done?): (StatusTable.mark(ProjectState.done).color, false)
@@ -279,12 +279,12 @@ private struct TaskRowA: View {
                     if let verdict { verdictPill(verdict) }
                     cost
                 }
-                Text(task.objective).font(LookA.text(13)).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
+                Text(task.objective).textRole(.body).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
             } else {
                 // The drawing's one line of project, objective, model and cost, wrapping when the window is narrow.
                 FlowLine(spacing: 8) {
                     project
-                    Text(task.objective).font(LookA.text(14)).foregroundStyle(LookA.row)
+                    Text(task.objective).textRole(.body).foregroundStyle(LookA.row)
                     if task.round > 1 { PillA(text: "Round \(task.round)", tone: .waiting) }
                     if let modelLabel { PillA(text: modelLabel) }
                     if let verdict { verdictPill(verdict) }
@@ -293,7 +293,7 @@ private struct TaskRowA: View {
             }
             if !compact || !task.ended { LoopStepperA(stages: task.stages, compact: compact) }
             if let note = task.current?.note {
-                Text(note).font(LookA.text(12)).foregroundStyle(LookA.muted).lineLimit(2)
+                Text(note).textRole(.callout).foregroundStyle(LookA.muted).lineLimit(2)
             }
         }
         .accessibilityElement(children: .combine)
@@ -306,12 +306,12 @@ private struct TaskRowA: View {
     private var project: some View {
         HStack(spacing: 7) {
             DotA(color: dot.color, live: dot.live)
-            Text(task.project).font(LookA.text(13, .semibold)).foregroundStyle(LookA.ink)
+            Text(task.project).textRole(.body, weight: .semibold).foregroundStyle(LookA.ink)
         }
     }
 
     private var cost: some View {
-        Text(Money.usd(task.costUsd)).font(LookA.mono(12)).monospacedDigit().foregroundStyle(LookA.secondary)
+        Text(Money.usd(task.costUsd)).textRole(.figureCallout).foregroundStyle(LookA.secondary)
     }
 
     private var verdict: GraphTask.Verdict? { task.verdict }
@@ -361,11 +361,11 @@ private struct QuietStopStyle: ButtonStyle {
         let hot = hovering || configuration.isPressed || forwardedPress
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
-            .font(LookA.text(12, .medium)).lineLimit(1)
-            .foregroundStyle(hot ? PageA.failedText : LookA.Fixed.secondary)
+            .textRole(.callout, weight: .medium).lineLimit(1)
+            .foregroundStyle(hot ? PageA.failedText : LookA.secondary)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(hot ? LookA.Fixed.failed.opacity(0.1) : PageA.buttonFill, in: shape)
-            .overlay(shape.strokeBorder(hot ? LookA.Fixed.failed.opacity(0.4) : PageA.buttonBorder))
+            .background(hot ? AnyShapeStyle(LookA.failed.soft()) : AnyShapeStyle(PageA.buttonFill), in: shape)
+            .overlay(shape.strokeBorder(hot ? AnyShapeStyle(LookA.failed.soft(.edge)) : AnyShapeStyle(PageA.buttonBorder)))
             .opacity(isEnabled ? 1 : 0.4)
             .contentShape(shape)
             .onHover { hovering = $0 }
@@ -430,7 +430,7 @@ struct LoopStepperA: View {
         // A flow, not a row: at the large Dynamic Type sizes the tags wrap onto a second line instead of running off.
         FlowLine(spacing: compact ? 4 : 6) {
             ForEach(Array(Self.shown(stages).enumerated()), id: \.offset) { i, stage in
-                if i > 0, !compact { Text("→").font(LookA.text(11)).foregroundStyle(PageA.arrow) }
+                if i > 0, !compact { Text("→").textRole(.caption).foregroundStyle(PageA.arrow) }
                 step(stage, last: i == stages.count - 1)
             }
         }
@@ -441,22 +441,23 @@ struct LoopStepperA: View {
     private func step(_ stage: GraphTask.Stage, last: Bool) -> some View {
         let look = Self.look(stage.status, last: last)
         let shape = RoundedRectangle(cornerRadius: LookA.rowRadius, style: .continuous)
-        return Text(Self.title(stage.key)).font(LookA.text(compact ? 11 : 11.5, look.bold ? .medium : .regular))
+        return Text(Self.title(stage.key)).textRole(.caption, weight: look.bold ? .medium : .regular)
             .foregroundStyle(look.text)
             .padding(.horizontal, compact ? 6 : 8).padding(.vertical, compact ? 1 : 2)
             .background(look.fill, in: shape)
             .overlay(shape.strokeBorder(look.border))
     }
 
-    private static func look(_ status: GraphTask.Stage.Status, last: Bool) -> (text: Color, fill: Color, border: Color, bold: Bool) {
-        switch status {
-        case .pending: (LookA.Fixed.muted, PageA.stepFill, .clear, false)
-        case .active: (Color.white, LookA.Fixed.working.opacity(0.14), LookA.Fixed.working.opacity(0.42), true)
-        case .waiting: (LookA.Fixed.waiting, LookA.Fixed.waiting.opacity(0.14), LookA.Fixed.waiting.opacity(0.4), true)
-        case .done where last: (PageA.doneText, LookA.Fixed.done.opacity(0.14), LookA.Fixed.done.opacity(0.35), true)
-        case .done: (LookA.Fixed.secondary, PageA.stepPassedFill, LookA.Fixed.done.opacity(0.22), false)
-        case .failed: (PageA.failedText, LookA.Fixed.failed.opacity(0.14), LookA.Fixed.failed.opacity(0.38), true)
-        case .halted: (LookA.Fixed.secondary, PageA.stepFill, LookA.Fixed.inputBorder, false)
+    private static func look(_ status: GraphTask.Stage.Status, last: Bool) -> (text: AnyShapeStyle, fill: AnyShapeStyle, border: AnyShapeStyle, bold: Bool) {
+        func a(_ s: some ShapeStyle) -> AnyShapeStyle { AnyShapeStyle(s) }
+        return switch status {
+        case .pending: (a(LookA.muted), a(PageA.stepFill), LookA.none, false)
+        case .active: (a(LookA.ink), a(LookA.working.soft(.chip)), a(LookA.working.soft(.edge)), true)
+        case .waiting: (a(LookA.waiting), a(LookA.waiting.soft(.chip)), a(LookA.waiting.soft(.edge)), true)
+        case .done where last: (a(PageA.doneText), a(LookA.done.soft(.chip)), a(LookA.done.soft(.edge)), true)
+        case .done: (a(LookA.secondary), a(PageA.stepPassedFill), a(LookA.done.soft(.chip)), false)
+        case .failed: (a(PageA.failedText), a(LookA.failed.soft(.chip)), a(LookA.failed.soft(.edge)), true)
+        case .halted: (a(LookA.secondary), a(PageA.stepFill), a(LookA.inputBorder), false)
         }
     }
 

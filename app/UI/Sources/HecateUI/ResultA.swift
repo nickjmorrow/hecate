@@ -8,42 +8,42 @@ import SwiftUI
 /// the design's fixed sizes (LookA's type); the iPhone keeps them as text styles so they follow Dynamic Type.
 /// Left out for a later batch: the comment on a screenshot or a diff line.
 enum RL {
-    static let window = LookA.Fixed.window
-    static let card = LookA.Fixed.card
-    static let border = LookA.Fixed.cardBorder
-    static let inputBorder = LookA.Fixed.inputBorder
-    static let ink = LookA.Fixed.ink
-    static let row = LookA.Fixed.row
-    static let secondary = LookA.Fixed.secondary
-    static let label = LookA.Fixed.label
-    static let header = LookA.Fixed.header
-    static let time = LookA.Fixed.time
-    static let muted = LookA.Fixed.muted
-    static let sep = RGB(0x444746).color
-    static let done = LookA.Fixed.done
-    static let failed = LookA.Fixed.failed
-    static let waiting = LookA.Fixed.waiting
-    static let working = LookA.Fixed.working
-    static let okInk = RGB(0x4ADE80).color
-    static let badInk = RGB(0xF87171).color
-    static let addInk = RGB(0x6EE7B7).color
-    static let delInk = RGB(0xFCA5A5).color
-    static let refusedInk = RGB(0xF4C2C4).color
-    static let chip = RGB(0x171918).color
-    static let headRule = LookA.Fixed.headerRule
-    static let rowRule = RGB(0x191B1A).color
-    static let fileBar = RGB(0x161817).color
-    static let hunk = RGB(0x141817).color
-    static let output = RGB(0x090B0A).color
-    static let buttonFill = LookA.Fixed.input
-    static let buttonBorder = RGB(0x353837).color
+    static let window = LookA.window
+    static let card = LookA.card
+    static let border = LookA.cardBorder
+    static let inputBorder = LookA.inputBorder
+    static let ink = LookA.ink
+    static let row = LookA.row
+    static let secondary = LookA.secondary
+    static let label = LookA.label
+    static let header = LookA.header
+    static let time = LookA.time
+    static let muted = LookA.muted
+    static let sep = ThemeColor.faint
+    static let done = LookA.done
+    static let failed = LookA.failed
+    static let waiting = LookA.waiting
+    static let working = LookA.working
+    static let okInk = ThemeColor.done
+    static let badInk = ThemeColor.danger
+    static let addInk = ThemeColor.done
+    static let delInk = ThemeColor.danger
+    static let refusedInk = ThemeColor.danger
+    static let chip = ThemeExtra.well
+    static let headRule = LookA.headerRule
+    static let rowRule = ThemeExtra.rule
+    static let fileBar = ThemeExtra.well
+    static let hunk = ThemeColor.card
+    static let output = ThemeColor.background
+    static let buttonFill = LookA.input
+    static let buttonBorder = ThemeExtra.lineStrong
     /// The "Sent back" button after sending: dimmer than a secondary one, as the design draws it.
-    static let lockedFill = RGB(0x151716).color
-    static let lockedBorder = RGB(0x262928).color
-    static let sentEdge = RGB(0x4F5452).color
-    static let subtleRule = RGB(0x1E201F).color
-    static let sendBox = RGB(0x141615).color
-    static let linkRule = RGB(0x3F4341).color
+    static let lockedFill = ThemeColor.card
+    static let lockedBorder = ThemeColor.line
+    static let sentEdge = ThemeExtra.lineStrong
+    static let subtleRule = ThemeColor.line
+    static let sendBox = ThemeColor.card
+    static let linkRule = ThemeExtra.lineStrong
     /// Under the file list: Hecate does not tell the owner's edits during a task from the agent's.
     static let editsNote = "Edits you make in this project while a task runs are included here and aren't marked."
     static let r4: CGFloat = 4
@@ -54,17 +54,13 @@ enum RL {
     static let r10: CGFloat = 10
     static let r12: CGFloat = 12
 
-    /// The design's size on the Mac; a text style of about that size on iPhone (LookA's type, on both platforms).
-    static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { LookA.text(size, weight) }
-    static func mono(_ size: CGFloat) -> Font { LookA.mono(size) }
-
-    static func stateColor(_ state: String) -> Color {
+    static func stateColor(_ state: String) -> AnyShapeStyle {
         switch state {
-        case "passed": done
-        case "failed": failed
-        case "running": working
-        case "waiting", "stuck", "capped": waiting
-        default: muted
+        case "passed": AnyShapeStyle(done)
+        case "failed": AnyShapeStyle(failed)
+        case "running": AnyShapeStyle(working)
+        case "waiting", "stuck", "capped": AnyShapeStyle(waiting)
+        default: AnyShapeStyle(muted)
         }
     }
 }
@@ -91,8 +87,8 @@ enum ResultEsc {
 }
 
 /// A flat 8-pt dot, as the design's status dot.
-struct ResultDot: View {
-    let color: Color
+struct ResultDot<Tint: ShapeStyle>: View {
+    let color: Tint
     var body: some View { Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true) }
 }
 
@@ -111,18 +107,18 @@ struct ResultButtonStyle: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: RL.r7, style: .continuous)
         let fill = switch kind {
         case .primary: AnyShapeStyle(pressed ? ThemeColor.accentBright : ThemeColor.accent)
-        case .secondary: AnyShapeStyle(pressed ? RGB(0x252827).color : RL.buttonFill)
+        case .secondary: AnyShapeStyle(pressed ? LookA.pressed : RL.buttonFill)
         case .ghost: AnyShapeStyle(Color.clear)
         case .locked: AnyShapeStyle(RL.lockedFill)
         }
-        let line: Color = switch kind {
-        case .primary: .clear
-        case .secondary: RL.buttonBorder
-        case .ghost: RL.inputBorder
-        case .locked: RL.lockedBorder
+        let line = switch kind {
+        case .primary: LookA.none
+        case .secondary: AnyShapeStyle(RL.buttonBorder)
+        case .ghost: AnyShapeStyle(RL.inputBorder)
+        case .locked: AnyShapeStyle(RL.lockedBorder)
         }
         configuration.label
-            .font(RL.text(small ? 12 : 13, kind == .primary ? .semibold : .medium))
+            .textRole(small ? .callout : .body, weight: kind == .primary ? .semibold : .medium)
             .foregroundStyle(kind == .primary ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(kind == .secondary ? RL.ink : RL.secondary))
             .padding(.horizontal, small ? 10 : wide ? 12 : 14).padding(.vertical, small ? 5 : wide ? 9 : 7)
             .frame(maxWidth: wide ? .infinity : nil)
@@ -157,10 +153,10 @@ struct ResultSection<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Text(title).font(RL.text(12, .medium)).foregroundStyle(RL.label).accessibilityAddTraits(.isHeader)
+                Text(title).textRole(.callout, weight: .medium).foregroundStyle(RL.label).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                if let sub { Text(sub).font(RL.text(12)).monospacedDigit().foregroundStyle(RL.muted) }
-                if let subView { subView.font(RL.text(12)).monospacedDigit().foregroundStyle(RL.muted) }
+                if let sub { Text(sub).textRole(.callout).monospacedDigit().foregroundStyle(RL.muted) }
+                if let subView { subView.textRole(.callout).monospacedDigit().foregroundStyle(RL.muted) }
             }
             content
         }
@@ -170,7 +166,7 @@ struct ResultSection<Content: View>: View {
 
 /// A card with the design's hairline edge.
 extension View {
-    func resultCard(radius: CGFloat = RL.r8, fill: Color = RL.card) -> some View {
+    func resultCard(radius: CGFloat = RL.r8, fill: some ShapeStyle = RL.card) -> some View {
         background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(RL.border))
@@ -181,7 +177,7 @@ extension View {
 struct ShaChip: View {
     let text: String
     var body: some View {
-        Text(text).font(RL.mono(11)).foregroundStyle(RL.ink)
+        Text(text).font(LookA.mono(.secondary)).foregroundStyle(RL.ink)
             .padding(.horizontal, 6).padding(.vertical, 1)
             .background(RL.chip, in: RoundedRectangle(cornerRadius: RL.r4, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: RL.r4, style: .continuous).strokeBorder(RL.inputBorder))
@@ -190,11 +186,11 @@ struct ShaChip: View {
 
 /// A folded row: a dot and a title, a pill and a time on the right, and the output (mono) when opened.
 struct FoldRow: View {
-    var dot: Color?
+    var dot: AnyShapeStyle?
     let title: String
     var mono = false
     let pill: String
-    let pillColor: Color
+    let pillColor: AnyShapeStyle
     var time: String?
     let output: String
     var compact = false
@@ -209,14 +205,18 @@ struct FoldRow: View {
                 HStack(spacing: 12) {
                     HStack(spacing: 9) {
                         if let dot { ResultDot(color: dot) }
-                        Text(title).font(mono ? RL.mono(12.5) : RL.text(compact ? 12 : 13)).foregroundStyle(RL.ink).lineLimit(2)
+                        if mono {
+                            Text(title).font(LookA.mono(.callout)).foregroundStyle(RL.ink).lineLimit(2)
+                        } else {
+                            Text(title).textRole(compact ? .callout : .body).foregroundStyle(RL.ink).lineLimit(2)
+                        }
                     }
                     Spacer(minLength: 12)
                     HStack(spacing: 10) {
-                        Text(pill).font(RL.text(11, .medium)).foregroundStyle(pillColor)
-                        if let time, !compact { Text(time).font(RL.text(12)).monospacedDigit().foregroundStyle(RL.time) }
+                        Text(pill).textRole(.secondary, weight: .medium).foregroundStyle(pillColor)
+                        if let time, !compact { Text(time).textRole(.callout).monospacedDigit().foregroundStyle(RL.time) }
                         if !compact {
-                            Image(systemName: "chevron.right").font(LookA.icon(11)).foregroundStyle(RL.muted)
+                            Image(systemName: "chevron.right").textRole(.secondary).foregroundStyle(RL.muted)
                                 .rotationEffect(.degrees(open ? 90 : 0)).opacity(canOpen ? 1 : 0)
                         }
                     }
@@ -229,7 +229,7 @@ struct FoldRow: View {
             .accessibilityHint(canOpen ? (open ? "Hides the output" : "Shows the output") : "")
             if open {
                 Rectangle().fill(RL.border).frame(height: 1)
-                Text(output).lookAMono(11.5, line: 18).foregroundStyle(RL.secondary).textSelection(.enabled)
+                Text(output).font(LookA.mono(.secondary)).lineSpacing(3).foregroundStyle(RL.secondary).textSelection(.enabled)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RL.output)
@@ -282,7 +282,7 @@ struct TaskResultPage: View {
             } else {
                 Spacer()
                 if let error = model.loadError {
-                    Text(error).font(RL.text(13)).foregroundStyle(RL.badInk).padding(28)
+                    Text(error).textRole(.body).foregroundStyle(RL.badInk).padding(28)
                 } else {
                     ProgressView().controlSize(.small)
                 }
@@ -292,7 +292,6 @@ struct TaskResultPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RL.window)
-        .preferredColorScheme(.dark)
         #if os(macOS)
             // The design draws this page as a pane with no Close button. It is a sheet here, so Esc (and a sheet's own
             // Esc) dismisses it; there is nothing to draw for that.
@@ -302,6 +301,7 @@ struct TaskResultPage: View {
                 Button("") { if ResultEsc.action(boxOpen: sendBackOpen) == .closeBox { sendBackOpen = false } else { dismiss() } }
                     .keyboardShortcut(.cancelAction).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
             }
+            .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
         #endif
         .task(id: "\(taskId)#\(model.kick)#\(tabIsVisible)") {
             guard tabIsVisible else { return }
@@ -327,27 +327,27 @@ struct TaskResultPage: View {
                     HStack {
                         HStack(spacing: 6) {
                             ResultDot(color: RL.stateColor(state))
-                            Text(info?.projectName ?? "").font(RL.text(12, .medium)).foregroundStyle(RL.row)
+                            Text(info?.projectName ?? "").textRole(.callout, weight: .medium).foregroundStyle(RL.row)
                         }
                         Spacer(minLength: 8)
                         HStack(spacing: 4) {
                             if let when = finished { Text(when) }
                             if let sha = info?.shortCommit { ShaChip(text: sha) }
                         }
-                        .font(RL.text(12)).foregroundStyle(RL.header)
+                        .textRole(.callout).foregroundStyle(RL.header)
                     }
-                    Text(info?.brief ?? "Result").font(RL.text(15, .semibold)).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
+                    Text(info?.brief ?? "Result").textRole(.titleSmall).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 HStack(alignment: .center, spacing: 20) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(info?.brief ?? "Result").font(RL.text(16, .semibold)).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
+                        Text(info?.brief ?? "Result").textRole(.titleSmall).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 8) {
                             HStack(spacing: 6) {
                                 ResultDot(color: RL.stateColor(state))
-                                Text(info?.projectName ?? "").font(RL.text(12, .medium)).foregroundStyle(RL.row)
+                                Text(info?.projectName ?? "").textRole(.callout, weight: .medium).foregroundStyle(RL.row)
                             }
                             if let when = finished {
                                 Text("·").foregroundStyle(RL.sep)
@@ -358,7 +358,7 @@ struct TaskResultPage: View {
                                 HStack(spacing: 4) { Text("Commit"); ShaChip(text: sha) }
                             }
                         }
-                        .font(RL.text(12)).foregroundStyle(RL.header)
+                        .textRole(.callout).foregroundStyle(RL.header)
                     }
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 6) {
@@ -419,9 +419,9 @@ struct TaskResultPage: View {
                         .overlay(alignment: .bottom) { Rectangle().fill(RL.linkRule).frame(height: 1).offset(y: 1) }
                 }
             }
-            .font(RL.text(compact ? 11.5 : 12)).foregroundStyle(RL.secondary)
+            .textRole(compact ? .secondary : .callout).foregroundStyle(RL.secondary)
         } else if let why = shipBlocked, model.result != nil {
-            Text(why).font(RL.text(12)).foregroundStyle(RL.muted).multilineTextAlignment(compact ? .center : .trailing)
+            Text(why).textRole(.callout).foregroundStyle(RL.muted).multilineTextAlignment(compact ? .center : .trailing)
         }
     }
 
@@ -433,8 +433,8 @@ struct TaskResultPage: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 18)
         .tapTargets()
-        .background(RL.window.opacity(0.94))
-        .overlay(alignment: .top) { Rectangle().fill(RGB(0x1B1D1C).color).frame(height: 1) }
+        .background(ThemeColor.bar)
+        .overlay(alignment: .top) { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
     }
 
     // MARK: Sections
@@ -469,8 +469,8 @@ struct TaskResultPage: View {
         return ResultSection(title: compact ? "Checks" : "Checks that ran", sub: compact ? nil : sub) {
             VStack(spacing: 6) {
                 ForEach(list) { c in
-                    FoldRow(dot: c.passed ? RL.done : RL.failed, title: compact && c.name == "acceptance" ? c.command : c.label, mono: c.isCommand,
-                            pill: c.passed ? "passed" : "failed", pillColor: c.passed ? RL.okInk : RL.badInk, time: c.ms.map(ShipText.duration), output: c.tail, compact: compact)
+                    FoldRow(dot: AnyShapeStyle(c.passed ? RL.done : RL.failed), title: compact && c.name == "acceptance" ? c.command : c.label, mono: c.isCommand,
+                            pill: c.passed ? "passed" : "failed", pillColor: AnyShapeStyle(c.passed ? RL.okInk : RL.badInk), time: c.ms.map(ShipText.duration), output: c.tail, compact: compact)
                 }
             }
         }
@@ -488,7 +488,7 @@ struct TaskResultPage: View {
                 }
             }
             if let note, !note.isEmpty {
-                Text(note).font(RL.text(12)).foregroundStyle(RL.muted).fixedSize(horizontal: false, vertical: true)
+                Text(note).textRole(.callout).foregroundStyle(RL.muted).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -502,11 +502,11 @@ struct TaskResultPage: View {
                 Color.clear.aspectRatio(16 / 10, contentMode: .fit)
                     .overlay { ShotImage(id: s.picture) }
                     .clipShape(RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(Color.white.opacity(0.06)))
+                    .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(ThemeExtra.rule))
                 HStack {
-                    Text(name).font(RL.text(compact ? 11 : 12)).foregroundStyle(RL.row).lineLimit(1)
+                    Text(name).textRole(compact ? .secondary : .callout).foregroundStyle(RL.row).lineLimit(1)
                     Spacer(minLength: 0)
-                    if !compact { Text("Inspect").font(RL.text(11)).foregroundStyle(RL.muted) }
+                    if !compact { Text("Inspect").textRole(.secondary).foregroundStyle(RL.muted) }
                 }
                 .padding(.horizontal, 2)
             }
@@ -531,7 +531,7 @@ struct TaskResultPage: View {
                 }
             }
             .resultCard()
-            Text(RL.editsNote).font(RL.text(12)).foregroundStyle(RL.muted)
+            Text(RL.editsNote).textRole(.callout).foregroundStyle(RL.muted)
         }
     }
 
@@ -540,7 +540,7 @@ struct TaskResultPage: View {
                       sub: compact ? "Swipe →" : model.drafts.isEmpty ? "Hover a line to comment" : "\(model.drafts.count) not sent yet") {
             VStack(alignment: .leading, spacing: 8) {
                 if model.diffFiles.isEmpty, let text = d?.text {
-                    Text(text).font(RL.mono(12)).foregroundStyle(RL.row).textSelection(.enabled).padding(12)
+                    Text(text).font(LookA.mono(.callout)).foregroundStyle(RL.row).textSelection(.enabled).padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading).resultCard()
                 }
                 // Lazy when the page scrolls, so only the files on screen are built; the image renders keep the plain stack.
@@ -552,7 +552,7 @@ struct TaskResultPage: View {
                     ForEach(model.diffFiles) { DiffFileCard(file: $0, compact: compact, model: model) }
                 }
                 if d?.truncated == true {
-                    Text("This diff was cut short; the rest of the changes are not shown.").font(RL.text(12)).foregroundStyle(RL.muted)
+                    Text("This diff was cut short; the rest of the changes are not shown.").textRole(.callout).foregroundStyle(RL.muted)
                 }
             }
         }
@@ -574,12 +574,12 @@ private struct VerdictCard: View {
                 badge(pass)
                 // One paragraph, as the design sets it.
                 if !verdict.reasons.isEmpty {
-                    Text(verdict.summary).lookAText(compact ? 13 : 14, line: compact ? 20 : 22).foregroundStyle(RL.ink)
+                    Text(verdict.summary).textRole(compact ? .callout : .body).foregroundStyle(RL.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !verdict.checked.isEmpty { checked(verdict.checked) }
             } else {
-                Text("No verdict was recorded for this task.").font(RL.text(14)).foregroundStyle(RL.secondary)
+                Text("No verdict was recorded for this task.").textRole(.body).foregroundStyle(RL.secondary)
             }
         }
         .padding(.horizontal, compact ? 14 : 18).padding(.vertical, compact ? 12 : 16)
@@ -591,25 +591,25 @@ private struct VerdictCard: View {
 
     private func badge(_ pass: Bool) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: pass ? "checkmark" : "xmark").font(LookA.icon(11, .bold))
-            Text(pass ? "Passed" : "Failed").font(RL.text(13, .semibold))
+            Image(systemName: pass ? "checkmark" : "xmark").textRole(.secondary, weight: .bold)
+            Text(pass ? "Passed" : "Failed").textRole(.caption, weight: .semibold)
         }
         .foregroundStyle(pass ? RL.okInk : RL.badInk)
         .padding(.horizontal, 9).padding(.vertical, 2)
-        .background((pass ? RL.done : RL.failed).opacity(0.16), in: Capsule(style: .circular))
-        .overlay(Capsule(style: .circular).strokeBorder((pass ? RL.done : RL.failed).opacity(0.35)))
+        .background((pass ? RL.done : RL.failed).soft(.chip), in: Capsule(style: .circular))
+        .overlay(Capsule(style: .circular).strokeBorder((pass ? RL.done : RL.failed).soft(.edge)))
         .accessibilityElement(children: .combine)
     }
 
     private func checked(_ items: [String]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Rectangle().fill(RL.border).frame(height: 1)
-            if !compact { Text("What was checked").font(RL.text(12)).foregroundStyle(RL.label).padding(.top, 4) }
+            if !compact { Text("What was checked").textRole(.callout).foregroundStyle(RL.label).padding(.top, 4) }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .topLeading), count: compact ? 1 : 2), alignment: .leading, spacing: compact ? 5 : 7) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "checkmark").font(LookA.icon(11, .semibold)).foregroundStyle(RL.done).frame(width: 15, height: 19)
-                        Text(item).font(RL.text(compact ? 12 : 13)).foregroundStyle(RL.row).fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "checkmark").textRole(.secondary, weight: .semibold).foregroundStyle(RL.done).frame(width: 15, height: 19)
+                        Text(item).textRole(compact ? .callout : .body).foregroundStyle(RL.row).fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -626,7 +626,7 @@ private struct FileRow: View {
         let flagged = file.outsideOwned || file.hadEdits
         HStack(spacing: 12) {
             HStack(spacing: compact ? 5 : 10) {
-                Text(file.path).font(RL.mono(compact ? 11.5 : 12.5)).foregroundStyle(RL.ink).lineLimit(1).truncationMode(.middle)
+                Text(file.path).font(LookA.mono(compact ? .secondary : .callout)).foregroundStyle(RL.ink).lineLimit(1).truncationMode(.middle)
                 if file.outsideOwned { flag(compact ? "outside task" : "outside this task's files") }
                 if file.hadEdits { flag(compact ? "had your edits" : "had your edits before") }
             }
@@ -639,20 +639,20 @@ private struct FileRow: View {
                     Text("–").foregroundStyle(RL.muted)
                 }
             }
-            .font(RL.mono(compact ? 11 : 12)).monospacedDigit().fixedSize()
+            .textRole(compact ? .secondary : .callout).monospacedDigit().fixedSize()
         }
         .padding(.horizontal, compact ? 10 : 14).padding(.vertical, compact ? 7 : 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(flagged ? RL.waiting.opacity(0.04) : .clear)
+        .background(flagged ? AnyShapeStyle(RL.waiting.soft()) : LookA.none)
         .overlay(alignment: .leading) { if flagged { Rectangle().fill(RL.waiting).frame(width: 2) } }
         .accessibilityElement(children: .combine)
     }
 
     private func flag(_ text: String) -> some View {
-        Text(text).font(RL.text(compact ? 10 : 11, .medium)).foregroundStyle(RL.waiting)
+        Text(text).textRole(.secondary, weight: .medium).foregroundStyle(RL.waiting)
             .padding(.horizontal, 7)
-            .background(RL.waiting.opacity(0.12), in: Capsule(style: .circular))
-            .overlay(Capsule(style: .circular).strokeBorder(RL.waiting.opacity(0.28)))
+            .background(RL.waiting.soft(), in: Capsule(style: .circular))
+            .overlay(Capsule(style: .circular).strokeBorder(RL.waiting.soft(.edge)))
             .fixedSize()
     }
 }

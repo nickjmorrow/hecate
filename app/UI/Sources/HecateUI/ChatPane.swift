@@ -54,7 +54,7 @@
             }
         }
 
-        private func color(_ c: Shown) -> Color { StatusTable.mark(c.state).color }
+        private func color(_ c: Shown) -> AnyShapeStyle { StatusTable.mark(c.state).color }
 
         private func transcript(_ c: Shown) -> some View {
             let items = Transcript.items(events)
@@ -79,7 +79,7 @@
                 .followBottom(proxy, force: events.last { $0.kind == "user_message" || $0.kind == "task_queued" }?.seq)
                 .overlay {
                     if lines.isEmpty {
-                        Text("Type below to start this chat.").font(LookA.text(14)).foregroundStyle(LookA.muted)
+                        Text("Type below to start this chat.").textRole(.body).foregroundStyle(LookA.muted)
                     }
                 }
                 .onAppear { proxy.scrollTo("end", anchor: .bottom) }
@@ -110,7 +110,7 @@
         let title: String
         let crumb: String
         let state: AgentState
-        let dot: Color
+        let dot: AnyShapeStyle
         let live: Bool
         let context: ChatContext?
 
@@ -120,9 +120,9 @@
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
                             DotA(color: dot, live: live).frame(width: 6, height: 6)
-                            Text(crumb).font(LookA.text(10)).foregroundStyle(LookA.muted)
+                            Text(crumb).textRole(.caption).foregroundStyle(LookA.muted)
                         }
-                        Text(title).font(LookA.text(14, .semibold)).foregroundStyle(LookA.white).lineLimit(1).truncationMode(.tail)
+                        Text(title).textRole(.headline).foregroundStyle(LookA.white).lineLimit(1).truncationMode(.tail)
                             .accessibilityAddTraits(.isHeader)
                     }
                     Spacer(minLength: 14)
@@ -144,7 +144,7 @@
         var body: some View {
             HStack(spacing: 6) {
                 Image(systemName: "square.grid.2x2").font(LookA.icon(10))
-                Text("\(count) open \(count == 1 ? "question" : "questions") synced to Board").font(LookA.text(11, .semibold))
+                Text("\(count) open \(count == 1 ? "question" : "questions") synced to Board").textRole(.secondary, weight: .semibold)
             }
             .foregroundStyle(LookA.ink)
             .padding(.horizontal, 9).padding(.vertical, 5)
@@ -168,9 +168,9 @@
                     }
                     .frame(width: 12, height: 12)
                 }
-                Text(context.pill).monospacedDigit()
+                Text(context.pill).textRole(.figureSecondary, weight: .medium)
             }
-            .font(LookA.text(11, .medium)).foregroundStyle(LookA.secondary)
+            .foregroundStyle(LookA.secondary)
             .padding(.horizontal, 9).padding(.vertical, 3)
             .background(StatusLook.headerPill, in: Capsule())
             .overlay(Capsule().strokeBorder(StatusLook.headerPillBorder))

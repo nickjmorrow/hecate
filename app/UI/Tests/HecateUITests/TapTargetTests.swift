@@ -164,13 +164,17 @@
             #expect(bottom == top)
         }
 
-        @Test func theScreensAreTheHeightTheyWereBeforeTheTargetsGrew() {
-            // Measured on the code before the 44 pt targets: the More screen 351 pt with four rows and the tab bar 51 pt (main d02d617) at
-            // 360 pt wide; Inbox, Ideas and Schedules are three more rows of the same height (47 pt each).
+        @Test func aGrownTargetAddsNoHeightToTheTabBarOrTheMoreScreen() {
+            // A target grows its hit area to 44 pt without taking room: the bar and the More screen are their contents'
+            // height, never 44 pt stacked on a row. Measured on the Mac, where text roles are the Mac's sizes, so this
+            // bounds the heights rather than pinning iPhone points; the 44 pt minimums are tapped out above and below.
             func fit(_ v: some View) -> CGSize { NSHostingView(rootView: v.frame(width: 360).environment(\.colorScheme, .dark)).fittingSize }
+            let bar = fit(PhoneTabBarA(selection: .chats, boardCount: 3, select: { _ in })).height
+            #expect(bar >= 44 && bar < 60, "bar \(bar)")
+            // Seven rows of 44-56 pt under the title: a target that took room would add 44 pt to every row.
             let more = PhoneMoreScreen(summary: PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25), notifications: .constant(true), scrolls: false)
-            #expect(fit(more).height == 445)
-            #expect(fit(PhoneTabBarA(selection: .chats, boardCount: 3, select: { _ in })).height == 51)
+            let height = fit(more).height
+            #expect(height >= 7 * 44 && height < 7 * 56 + 100, "More \(height)")
         }
 
         /// Which More row a real click at `y` opens (each row pushes its own screen), if any.
@@ -199,8 +203,8 @@
                 starts.append(hi)
             }
             #expect(starts.count == 7, "starts \(starts)") // the top of Inbox, Ideas, Schedules, Work, Costs and How, and the end of How
-            // 47 pt with look A's line heights (44 before main's fonts)
-            if starts.count == 7 { #expect(zip(starts, starts.dropFirst()).allSatisfy { $1 - $0 >= 44 }, "starts \(starts)") }
+            // 44 pt or more, and one line's row, not a 44 pt target stacked on one (47 pt with look A's line heights)
+            if starts.count == 7 { #expect(zip(starts, starts.dropFirst()).allSatisfy { $1 - $0 >= 44 && $1 - $0 < 56 }, "starts \(starts)") }
         }
     }
 #endif

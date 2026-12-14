@@ -69,7 +69,7 @@ struct HowItWorksBody: View {
                             LoopRowA(card: card)
                         }
                     }
-                    .pageCard(border: LookA.Fixed.cardBorder)
+                    .pageCard(border: LookA.cardBorder)
                 } else {
                     WeightedRow(weights: [1, 1, 1, 1], spacing: 10) {
                         ForEach(cards) { LoopCardA(card: $0) }
@@ -96,15 +96,15 @@ struct HowItWorksBody: View {
                     if i > 0 { Rectangle().fill(PageA.rowRule).frame(height: 1) }
                     DetailRowA(compact: compact, detail: row.detail) {
                         HStack(spacing: 10) {
-                            Text(row.name).lookAText(compact ? 12.5 : 13, line: LookA.line(compact ? 12.5 : 13)).foregroundStyle(LookA.row)
+                            Text(row.name).textRole(compact ? .footnote : .body).foregroundStyle(LookA.row)
                             Spacer(minLength: 10)
-                            Text(row.value).font(LookA.mono(12)).foregroundStyle(LookA.ink)
+                            Text(row.value).font(LookA.mono(.callout)).foregroundStyle(LookA.ink)
                         }
                         .padding(.vertical, compact ? 8 : 9)
                     }
                 }
             }
-            .pageCard(border: LookA.Fixed.cardBorder)
+            .pageCard(border: LookA.cardBorder)
         }
     }
 
@@ -117,7 +117,7 @@ struct HowItWorksBody: View {
                     RuleRowA(rule: rule, compact: compact)
                 }
             }
-            .pageCard(border: LookA.Fixed.cardBorder)
+            .pageCard(border: LookA.cardBorder)
         }
     }
 }
@@ -128,28 +128,29 @@ struct LoopCardA: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(String(format: "%02d", card.number)).font(LookA.mono(11)).foregroundStyle(LookA.muted)
-            Text(card.title).lookAText(14, .semibold, line: LookA.line(14)).foregroundStyle(LookA.ink)
-            Text(card.what).lookAText(12, line: 17).foregroundStyle(LookA.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(String(format: "%02d", card.number)).textRole(.figureSecondary).foregroundStyle(LookA.muted)
+            Text(card.title).textRole(.headline).foregroundStyle(LookA.ink)
+            Text(card.what).textRole(.callout).foregroundStyle(LookA.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if !card.footers.isEmpty {
                 Rectangle().fill(PageA.rowRule).frame(height: 1).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(card.footers.enumerated()), id: \.offset) { _, f in
-                        Self.setting(f, size: 11.5).font(LookA.text(11.5)).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
+                        Self.setting(f).textRole(.secondary).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .pageCard(border: LookA.Fixed.cardBorder)
+        .pageCard(border: LookA.cardBorder)
         .accessibilityElement(children: .combine)
     }
 
-    static func setting(_ f: Footer, size: CGFloat) -> Text {
+    /// The setting's words; the caller sets the type (a text role) on the whole line.
+    static func setting(_ f: Footer) -> Text {
         guard let label = f.label else { return Text(f.value) }
-        return Text("\(label): ") + Text(f.value).font(LookA.text(size, .semibold))
+        return Text("\(label): ") + Text(f.value).fontWeight(.semibold)
     }
 }
 
@@ -207,10 +208,10 @@ private struct LoopRowA: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("\(card.number). \(card.title)").lookAText(12.5, .semibold, line: LookA.line(12.5)).foregroundStyle(LookA.row)
+            Text("\(card.number). \(card.title)").textRole(.footnote, weight: .semibold).foregroundStyle(LookA.row)
             Spacer(minLength: 10)
             if let f = LoopCardA.phoneFooter(card) {
-                LoopCardA.setting(f, size: 12).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.muted).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                LoopCardA.setting(f).textRole(.figureSmall).foregroundStyle(LookA.muted).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
@@ -227,7 +228,7 @@ private struct RuleRowA: View {
     var body: some View {
         DetailRowA(compact: compact, detail: rule.how.isEmpty ? nil : rule.how) {
             HStack(alignment: .center, spacing: 12) {
-                Text(rule.rule).lookAText(compact ? 12 : 13, line: compact ? 17 : 19).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
+                Text(rule.rule).textRole(compact ? .footnote : .body).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 PillA(text: rule.enforced ? "Enforced" : "Guidance", tone: rule.enforced ? .done : .neutral, quiet: !rule.enforced)
             }
@@ -247,7 +248,7 @@ private struct DetailRowA<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             content
             if compact, open, let detail {
-                Text(detail).lookAText(11.5, line: LookA.line(11.5)).foregroundStyle(LookA.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 9)
+                Text(detail).textRole(.footnote).foregroundStyle(LookA.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 9)
             }
         }
         .padding(.horizontal, compact ? 12 : 14)

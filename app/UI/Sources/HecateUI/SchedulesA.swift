@@ -214,13 +214,9 @@ enum SchedLook {
 }
 
 extension View {
-    /// Text at the drawing's size: fixed on the Mac (look A), the nearest Dynamic Type style on the iPhone.
-    func schedText(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View {
-        #if os(macOS)
-            font(LookA.text(size, weight))
-        #else
-            lookAText(size, weight, line: LookA.line(size))
-        #endif
+    /// Text at a SharedUI text role (at the role's own weight unless one is given).
+    func schedText(_ role: TextRole, _ weight: Font.Weight? = nil) -> some View {
+        textRole(role, weight: weight ?? role.weight)
     }
 }
 
@@ -245,7 +241,7 @@ struct SchedButtonStyle: ButtonStyle {
         case .ghost: AnyShapeStyle(SchedLook.fieldBorder)
         }
         configuration.label
-            .schedText(12, kind == .primary ? .semibold : .medium)
+            .schedText(.callout, kind == .primary ? .semibold : .medium)
             .foregroundStyle(kind == .primary ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(kind == .ghost ? SchedLook.secondary : SchedLook.ink))
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(fill, in: shape)
@@ -256,7 +252,7 @@ struct SchedButtonStyle: ButtonStyle {
     }
 }
 
-/// The drawing's switch: 36 by 20, blue when on, a 14-pt knob.
+/// The drawing's switch: 36 by 20, the violet accent when on, a 14-pt knob.
 struct SchedSwitch: View {
     let on: Bool
     let label: String
@@ -265,12 +261,12 @@ struct SchedSwitch: View {
     var body: some View {
         Button(action: toggle) {
             Capsule(style: .circular)
-                .fill(on ? AnyShapeStyle(SchedLook.working) : AnyShapeStyle(SchedLook.fieldBorder))
-                .overlay(Capsule(style: .circular).strokeBorder(on ? AnyShapeStyle(SchedLook.working) : AnyShapeStyle(SchedLook.buttonBorder)))
+                .fill(on ? ThemeColor.accent : ThemeColor.raised)
+                .overlay(Capsule(style: .circular).strokeBorder(on ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(SchedLook.buttonBorder)))
                 .frame(width: 36, height: 20)
                 .overlay(alignment: .leading) {
                     Circle().fill(SchedLook.white).frame(width: 14, height: 14)
-                        .shadow(color: .black.opacity(0.45), radius: 1, y: 1)
+                        .shadow(color: ThemeOverlay.shadowColor, radius: 1, y: 1)
                         .padding(.leading, 3)
                         .offset(x: on ? 16 : 0)
                 }
@@ -307,14 +303,14 @@ struct ScheduleCard: View {
             .disabled(running)
             .tapTarget(enabled: !running, action: run)
         let toggleSwitch = SchedSwitch(on: schedule.enabled, label: "Toggle \(ScheduleText.name(schedule.brief))", toggle: toggle)
-        let title = Text(ScheduleText.name(schedule.brief)).schedText(14, .medium).foregroundStyle(SchedLook.ink).lineLimit(2)
+        let title = Text(ScheduleText.name(schedule.brief)).schedText(.body, .medium).foregroundStyle(SchedLook.ink).lineLimit(2)
         Group {
             if compact {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
                             title
-                            meta.lookAText(12, line: 17)
+                            meta.textRole(.callout)
                         }
                         Spacer(minLength: 0)
                         toggleSwitch
@@ -330,7 +326,7 @@ struct ScheduleCard: View {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         title
-                        meta.lookAText(12, line: 17)
+                        meta.textRole(.callout)
                         resultLine(result)
                     }
                     Spacer(minLength: 0)
@@ -372,7 +368,7 @@ struct ScheduleCard: View {
                     Text(detail).foregroundStyle(SchedLook.secondary).lineLimit(1)
                 }
             }
-            .schedText(12)
+            .schedText(.callout)
         }
         .accessibilityElement(children: .combine)
     }
@@ -400,9 +396,9 @@ struct SchedSelect<Value: Hashable>: View {
             ForEach(options, id: \.0) { option in Button(option.1) { value = option.0 } }
         } label: {
             HStack(spacing: 8) {
-                Text(options.first { $0.0 == value }?.1 ?? "").schedText(13).foregroundStyle(SchedLook.ink).lineLimit(1).minimumScaleFactor(0.85)
+                Text(options.first { $0.0 == value }?.1 ?? "").schedText(.body).foregroundStyle(SchedLook.ink).lineLimit(1).minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.down").schedText(10, .semibold).foregroundStyle(SchedLook.placeholder)
+                Image(systemName: "chevron.down").font(LookA.icon(10, .semibold)).foregroundStyle(SchedLook.placeholder)
             }
             .schedField()
         }
@@ -430,7 +426,7 @@ private struct SchedField<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).schedText(12, .medium).foregroundStyle(SchedLook.label)
+            Text(label).schedText(.callout, .medium).foregroundStyle(SchedLook.label)
             content
         }
     }
@@ -455,7 +451,7 @@ struct ScheduleForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text(editing ? "Edit schedule" : "New schedule").schedText(14, .semibold).foregroundStyle(SchedLook.ink)
+                Text(editing ? "Edit schedule" : "New schedule").schedText(.titleSmall).foregroundStyle(SchedLook.ink)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
             }
@@ -466,11 +462,11 @@ struct ScheduleForm: View {
                 if drawsFields {
                     TextField("Brief", text: $draft.brief, prompt: Text("What should the agent do?").foregroundStyle(SchedLook.placeholder), axis: .vertical)
                         .textFieldStyle(.plain)
-                        .schedText(13).foregroundStyle(SchedLook.ink)
+                        .schedText(.body).foregroundStyle(SchedLook.ink)
                         .lineLimit(3...8)
                         .schedField(minHeight: 70)
                 } else {
-                    Text(draft.brief).schedText(13).foregroundStyle(SchedLook.ink).schedField(minHeight: 70)
+                    Text(draft.brief).schedText(.body).foregroundStyle(SchedLook.ink).schedField(minHeight: 70)
                 }
             }
             SchedField(label: "Project") {
@@ -482,16 +478,16 @@ struct ScheduleForm: View {
                     switch draft.repeatKind {
                     case .once:
                         DatePicker("Date and time", selection: $draft.onceAt, in: Date.now...)
-                            .labelsHidden().schedText(13).schedField()
+                            .labelsHidden().schedText(.body).schedField()
                     case .hours:
                         TextField("Hours", text: $draft.hours, prompt: Text("1 to 168").foregroundStyle(SchedLook.placeholder))
-                            .textFieldStyle(.plain).schedText(13).foregroundStyle(SchedLook.ink).schedField()
+                            .textFieldStyle(.plain).schedText(.body).foregroundStyle(SchedLook.ink).schedField()
                     default:
                         if drawsFields {
                             DatePicker("Time", selection: $draft.timeDate, displayedComponents: .hourAndMinute)
-                                .labelsHidden().schedText(13).schedField()
+                                .labelsHidden().schedText(.body).schedField()
                         } else {
-                            Text(draft.time).schedText(13).foregroundStyle(SchedLook.ink).schedField()
+                            Text(draft.time).schedText(.body).foregroundStyle(SchedLook.ink).schedField()
                         }
                     }
                 }
@@ -502,7 +498,7 @@ struct ScheduleForm: View {
                 }
             }
             if let error {
-                Text(error).schedText(12).foregroundStyle(SchedLook.waiting).fixedSize(horizontal: false, vertical: true)
+                Text(error).schedText(.callout).foregroundStyle(SchedLook.waiting).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
                 Button(editing ? "Reset" : "Clear", action: clear).buttonStyle(SchedButtonStyle(kind: .ghost)).tapTarget(action: clear)
@@ -563,9 +559,9 @@ struct ScheduleEditorSheet: View {
         .background(SchedLook.window)
         #if os(macOS)
             .frame(width: SchedLook.sheetWidth)
+            .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
         #endif
             .onAppear { draft = start }
-            .preferredColorScheme(.dark)
     }
 }
 
@@ -606,13 +602,13 @@ struct SchedulesScreen: View {
         VStack(spacing: 0) {
             HStack(spacing: 16) {
                 if compact {
-                    Text("Schedules").schedText(15, .semibold).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
+                    Text("Schedules").schedText(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                     Button("+ New") { editor = ScheduleEditor() }.buttonStyle(SchedButtonStyle(kind: .secondary)).tapTarget { editor = ScheduleEditor() }
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Schedules").schedText(16, .semibold).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
-                        Text("Recurring and one-off tasks run by your agents").schedText(12).foregroundStyle(SchedLook.header)
+                        Text("Schedules").schedText(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
+                        Text("Recurring and one-off tasks run by your agents").schedText(.callout).foregroundStyle(SchedLook.header)
                     }
                     Spacer(minLength: 0)
                     Button("+ New schedule") { editor = ScheduleEditor() }.buttonStyle(SchedButtonStyle(kind: .primary))
@@ -627,11 +623,11 @@ struct SchedulesScreen: View {
     private var list: some View {
         VStack(alignment: .leading, spacing: compact ? 14 : 12) {
             if let note {
-                Text(note).schedText(12).foregroundStyle(SchedLook.waiting).fixedSize(horizontal: false, vertical: true)
+                Text(note).schedText(.callout).foregroundStyle(SchedLook.waiting).fixedSize(horizontal: false, vertical: true)
             }
             if store.schedules.isEmpty {
                 Text("No schedules yet. Add one and an agent does the task on its own, on the days and times you pick.")
-                    .schedText(13).foregroundStyle(SchedLook.muted).padding(.top, 8)
+                    .schedText(.body).foregroundStyle(SchedLook.muted).padding(.top, 8)
             }
             ForEach(store.schedules) { s in
                 ScheduleCard(schedule: s, compact: compact, now: now, running: store.sending.contains("run-\(s.id)"),

@@ -14,7 +14,7 @@ struct ShipSection: View {
     var body: some View {
         ResultSection(title: "Ship", sub: "History for \(project)") {
             if ships.isEmpty {
-                Text("Not shipped yet.").font(RL.text(13)).foregroundStyle(RL.muted)
+                Text("Not shipped yet.").textRole(.body).foregroundStyle(RL.muted)
             }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(ships) { ship in
@@ -25,12 +25,12 @@ struct ShipSection: View {
     }
 }
 
-private func shipColor(_ state: String) -> Color {
+private func shipColor(_ state: String) -> AnyShapeStyle {
     switch state {
-    case "passed": RL.done
-    case "failed", "refused": RL.failed
-    case "running": RL.working
-    default: RL.muted
+    case "passed": AnyShapeStyle(RL.done)
+    case "failed", "refused": AnyShapeStyle(RL.failed)
+    case "running": AnyShapeStyle(RL.working)
+    default: AnyShapeStyle(RL.muted)
     }
 }
 
@@ -43,10 +43,10 @@ private struct ShipCard: View {
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
                     ResultDot(color: shipColor(ship.state))
-                    Text(ShipText.summary(ship)).font(RL.text(13, .medium)).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
+                    Text(ShipText.summary(ship)).textRole(.body, weight: .medium).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 10)
-                Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).monospacedDigit().foregroundStyle(RL.time)
+                Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).textRole(.callout).monospacedDigit().foregroundStyle(RL.time)
             }
             .padding(.horizontal, 14).padding(.vertical, 11)
             .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
@@ -57,7 +57,7 @@ private struct ShipCard: View {
                 }
             }
             if let note = ship.note, !note.isEmpty {
-                Text(note).font(RL.text(12)).foregroundStyle(RL.refusedInk).fixedSize(horizontal: false, vertical: true)
+                Text(note).textRole(.callout).foregroundStyle(RL.refusedInk).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .overlay(alignment: .top) { Rectangle().fill(RL.rowRule).frame(height: 1) }
@@ -69,15 +69,15 @@ private struct ShipCard: View {
     /// The steps that ran, then the plan's later commands that have not: waiting while the ship goes on, not run after.
     private var rows: [FoldRow] {
         var out = ship.steps.map { step in
-            let (word, color): (String, Color) = switch step.passed {
-            case true: ("passed", RL.okInk)
-            case false: ("failed", RL.badInk)
-            default: ("not run", RL.muted)
+            let (word, color): (String, AnyShapeStyle) = switch step.passed {
+            case true: ("passed", AnyShapeStyle(RL.okInk))
+            case false: ("failed", AnyShapeStyle(RL.badInk))
+            default: ("not run", AnyShapeStyle(RL.muted))
             }
             return FoldRow(title: step.run, mono: true, pill: word, pillColor: color, time: ShipText.duration(ms: step.ms), output: step.tail, compact: compact, bare: true)
         }
         for command in ship.plan.dropFirst(ship.steps.count) {
-            out.append(FoldRow(title: command, mono: true, pill: ship.isActive ? "waiting" : "not run", pillColor: RL.muted, output: "", compact: compact, bare: true))
+            out.append(FoldRow(title: command, mono: true, pill: ship.isActive ? "waiting" : "not run", pillColor: AnyShapeStyle(RL.muted), output: "", compact: compact, bare: true))
         }
         return out
     }
@@ -163,21 +163,21 @@ private struct RefusedCard: View {
         let reason = ship.note.flatMap { $0.isEmpty ? nil : $0 } ?? "the privacy check turned the push down."
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             WrapLayout {
-                Text("Refused:").font(RL.text(13, .semibold)).foregroundStyle(RL.badInk)
+                Text("Refused:").textRole(.body, weight: .semibold).foregroundStyle(RL.badInk)
                 ForEach(Array(RefusedText.parts(reason).enumerated()), id: \.offset) { _, part in
                     switch part {
-                    case let .word(w): Text(w).font(RL.text(13)).foregroundStyle(RL.refusedInk)
+                    case let .word(w): Text(w).textRole(.body).foregroundStyle(RL.refusedInk)
                     case let .chip(c): ShaChip(text: c)
                     }
                 }
             }
             Spacer(minLength: 0)
-            Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).font(RL.text(12)).foregroundStyle(RL.time)
+            Text(ResultAgo.text(ship.finishedAt ?? ship.createdAt)).textRole(.callout).foregroundStyle(RL.time)
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RL.failed.opacity(0.05), in: shape)
-        .overlay(shape.strokeBorder(RL.failed.opacity(0.24)))
+        .background(RL.failed.soft(), in: shape)
+        .overlay(shape.strokeBorder(RL.failed.soft(.edge)))
         .overlay(alignment: .leading) { UnevenRoundedRectangle(topLeadingRadius: RL.r8, bottomLeadingRadius: RL.r8).fill(RL.failed).frame(width: 2) }
         .accessibilityElement(children: .combine)
     }
@@ -228,40 +228,40 @@ struct ShipRecipeView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 10) {
-                Text("Privacy check command").font(RL.text(12, .medium)).foregroundStyle(RL.label)
+                Text("Privacy check command").textRole(.callout, weight: .medium).foregroundStyle(RL.label)
                 field("None", text: $privacy, label: "Privacy check command")
             }
             VStack(alignment: .leading, spacing: 10) {
-                Text("Pass these variables to steps").font(RL.text(12, .medium)).foregroundStyle(RL.label)
+                Text("Pass these variables to steps").textRole(.callout, weight: .medium).foregroundStyle(RL.label)
                 field("None (e.g. NPM_TOKEN)", text: $passEnv, label: "Variables passed to steps")
                 Text(ShipText.passEnvNote)
-                    .lookAText(12, line: 18).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                    .textRole(.callout).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 10) {
-                Text("Emails allowed in public commits").font(RL.text(12, .medium)).foregroundStyle(RL.label)
+                Text("Emails allowed in public commits").textRole(.callout, weight: .medium).foregroundStyle(RL.label)
                 field("None (e.g. @acme.org)", text: $allowEmails, label: "Emails allowed in public commits")
             }
             VStack(alignment: .leading, spacing: 10) {
-                Text("Screenshots").font(RL.text(12, .medium)).foregroundStyle(RL.label)
+                Text("Screenshots").textRole(.callout, weight: .medium).foregroundStyle(RL.label)
                 field("None", text: $proof, label: "Screenshot command")
                 Text("Runs after the checks pass, inside the sandbox; write PNGs to $HECATE_SHOTS (up to 6).")
-                    .lookAText(12, line: 18).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                    .textRole(.callout).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
             }
             autoShip
             HStack(alignment: .top, spacing: 9) {
-                Image(systemName: "shield").font(LookA.icon(12)).foregroundStyle(RL.waiting).frame(width: 15).padding(.top, 1)
+                Image(systemName: "shield").textRole(.callout).foregroundStyle(RL.waiting).frame(width: 15).padding(.top, 1)
                 Text(ShipText.gateCovers)
-                    .lookAText(12, line: 18).foregroundStyle(RGB(0xD8C89C).color).fixedSize(horizontal: false, vertical: true)
+                    .textRole(.callout).foregroundStyle(RL.row).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RL.waiting.opacity(0.05), in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.waiting.opacity(0.2)))
+            .background(RL.waiting.soft(), in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.waiting.soft(.edge)))
             HStack(spacing: 12) {
                 if let problem {
-                    Text(problem).font(RL.text(12)).foregroundStyle(RL.badInk).fixedSize(horizontal: false, vertical: true)
+                    Text(problem).textRole(.callout).foregroundStyle(RL.badInk).fixedSize(horizontal: false, vertical: true)
                 } else if saved {
-                    Text("Saved.").font(RL.text(12)).foregroundStyle(RL.secondary)
+                    Text("Saved.").textRole(.callout).foregroundStyle(RL.secondary)
                 }
                 Spacer(minLength: 0)
                 Button("Save", action: save).buttonStyle(ResultButtonStyle(kind: .primary)).disabled(saving || !loaded)
@@ -284,15 +284,15 @@ struct ShipRecipeView: View {
     private var list: some View {
         VStack(spacing: 0) {
             if steps.isEmpty {
-                Text(loaded ? "No commands yet." : "Loading…").font(RL.text(12)).foregroundStyle(RL.muted)
+                Text(loaded ? "No commands yet." : "Loading…").textRole(.callout).foregroundStyle(RL.muted)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
             }
             ForEach(Array(steps.enumerated()), id: \.element.id) { i, _ in
-                if i > 0 { Rectangle().fill(RGB(0x1A1C1B).color).frame(height: 1) }
+                if i > 0 { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
                 HStack(spacing: 8) {
-                    Text("\(i + 1)").font(RL.mono(11)).foregroundStyle(RL.muted).frame(width: 18)
+                    Text("\(i + 1)").font(LookA.mono(.secondary)).foregroundStyle(RL.muted).frame(width: 18)
                     TextField("Command", text: $steps[i].text)
-                        .textFieldStyle(.plain).font(RL.mono(12.5)).foregroundStyle(RL.ink).noAutocorrect()
+                        .textFieldStyle(.plain).font(LookA.mono(.callout)).foregroundStyle(RL.ink).noAutocorrect()
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .accessibilityLabel("Step \(i + 1)")
                     HStack(spacing: 2) {
@@ -311,7 +311,7 @@ struct ShipRecipeView: View {
     private func control(_ symbol: String, _ label: String, enabled: Bool = true, leading: CGFloat = 1, trailing: CGFloat = 1,
                          _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(LookA.icon(11, .semibold)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
+            Image(systemName: symbol).textRole(.secondary, weight: .semibold).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
         }
         .buttonStyle(.plain).accessibilityLabel(label)
         // Three 24 pt controls 2 pt apart can't each have 44 pt across: the up control takes the 8 pt gap to the field,
@@ -321,7 +321,7 @@ struct ShipRecipeView: View {
 
     private func field(_ prompt: String, text: Binding<String>, label: String) -> some View {
         TextField(prompt, text: text)
-            .textFieldStyle(.plain).font(RL.mono(12.5)).foregroundStyle(RL.ink).noAutocorrect()
+            .textFieldStyle(.plain).font(LookA.mono(.callout)).foregroundStyle(RL.ink).noAutocorrect()
             .padding(.horizontal, 11).padding(.vertical, 8)
             .frame(maxWidth: .infinity)
             .background(RL.card, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
@@ -332,17 +332,17 @@ struct ShipRecipeView: View {
     private var autoShip: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Ship on its own after a task passes").font(RL.text(14, .medium)).foregroundStyle(RL.ink)
+                Text("Ship on its own after a task passes").textRole(.body, weight: .medium).foregroundStyle(RL.ink)
                 Text("Runs the ship recipe automatically when the verdict passes. Off: waits for you to click Ship.")
-                    .lookAText(12, line: 18).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                    .textRole(.callout).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Runs with your permissions, using the code the task wrote.")
-                    .lookAText(12, line: 18).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                    .textRole(.callout).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             #if os(macOS)
                 SwitchA(on: auto, label: "Ship on its own after a task passes") { auto.toggle() }.padding(.top, 2)
             #else
-                Toggle("Ship on its own after a task passes", isOn: $auto).labelsHidden().tint(RL.working)
+                Toggle("Ship on its own after a task passes", isOn: $auto).labelsHidden().tint(ThemeColor.accent)
             #endif
         }
         .padding(.horizontal, 15).padding(.vertical, 14)
@@ -456,24 +456,26 @@ private extension View {
 }
 
 #if os(macOS)
-    /// The design's three window dots (11 pt, #2C2E2F, a faint edge). The sheet has no window controls of its own, so
-    /// the first one closes it (the others are only drawn, as the design draws them); Esc closes it too.
+    /// The design's three window dots (11 pt, grey, a faint edge; red, amber and green tints on hover). The sheet has no
+    /// window controls of its own, so the first one closes it (the others are only drawn, as the design draws them); Esc
+    /// closes it too.
     struct TrafficDots: View {
         let close: () -> Void
         @State private var hover = false
 
         var body: some View {
             HStack(spacing: 8) {
-                Button(action: close) { dot(hover ? RGB(0x5A3434).color : RGB(0x2C2E2F).color) }
+                Button(action: close) { dot(ThemeColor.danger) }
                     .buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityLabel("Close")
-                dot(hover ? RGB(0x594E32).color : RGB(0x2C2E2F).color).accessibilityHidden(true)
-                dot(hover ? RGB(0x2D4C3B).color : RGB(0x2C2E2F).color).accessibilityHidden(true)
+                dot(ThemeColor.warning).accessibilityHidden(true)
+                dot(ThemeColor.done).accessibilityHidden(true)
             }
             .onHover { hover = $0 }
         }
 
-        private func dot(_ fill: Color) -> some View {
-            Circle().fill(fill).frame(width: 11, height: 11).overlay(Circle().strokeBorder(Color.white.opacity(0.06)))
+        private func dot(_ tint: ThemeColor) -> some View {
+            Circle().fill(hover ? AnyShapeStyle(tint.soft(.mark)) : AnyShapeStyle(ThemeExtra.lineStrong)).frame(width: 11, height: 11)
+                .overlay(Circle().strokeBorder(ThemeExtra.hover))
         }
     }
 
@@ -491,16 +493,16 @@ private extension View {
             VStack(spacing: 0) {
                 HStack {
                     TrafficDots(close: { dismiss() }).frame(maxWidth: .infinity, alignment: .leading)
-                    Text("Project Settings").font(RL.text(13, .medium)).foregroundStyle(RL.ink)
+                    Text("Project Settings").textRole(.body, weight: .medium).foregroundStyle(RL.ink)
                     HStack(spacing: 6) {
                         ResultDot(color: RL.done)
-                        Text(projectName).font(RL.text(12)).foregroundStyle(RL.secondary)
+                        Text(projectName).textRole(.callout).foregroundStyle(RL.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .padding(.horizontal, 16).frame(height: 48)
-                .background(RGB(0x1B1D1E).color)
-                .overlay(alignment: .bottom) { Rectangle().fill(RGB(0x242424).color).frame(height: 1) }
+                .background(ThemeColor.bar)
+                .overlay(alignment: .bottom) { Rectangle().fill(ThemeColor.line).frame(height: 1) }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         // Connected tools first, as the design draws it; saved on each change. Not drawn with no hub to ask.
@@ -512,7 +514,7 @@ private extension View {
             }
             .frame(width: 822, height: 590)
             .background(RL.window)
-            .preferredColorScheme(.dark)
+            .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
         }
     }
 #else
@@ -523,7 +525,6 @@ private extension View {
         var body: some View {
             ScrollView { ShipRecipeView(projectId: projectId).padding(16).tapTargets() }
                 .background(RL.window)
-                .preferredColorScheme(.dark)
                 .navigationTitle("Ship recipe")
                 .navigationBarTitleDisplayMode(.inline)
         }

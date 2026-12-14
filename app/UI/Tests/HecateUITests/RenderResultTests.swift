@@ -172,7 +172,7 @@
         bg.setFill()
         NSRect(origin: .zero, size: size).fill()
         func text(_ s: String, at p: NSPoint, size: CGFloat) {
-            let font = NSFont(name: "Inter-Medium", size: size) ?? NSFont.systemFont(ofSize: size)
+            let font = NSFont.systemFont(ofSize: size, weight: .medium)
             NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: ink]).draw(at: p)
         }
         text(title, at: NSPoint(x: 18, y: 262), size: 15)
@@ -341,7 +341,7 @@
                 Text("nnnnnnnnnnnnnnnn").font(LookA.text(size))
                 Text("The dark mode toggle is wired cleanly").font(LookA.text(size))
             }
-            .foregroundStyle(LookA.Fixed.ink).padding(12).frame(width: 640, alignment: .leading).background(LookA.Fixed.window)
+            .foregroundStyle(LookA.ink).padding(12).frame(width: 640, alignment: .leading).background(LookA.window).sharedTheme(.hecate)
         }
         for size in [13.0, 26.0] {
             for scale in [2.0, 1.0] {
