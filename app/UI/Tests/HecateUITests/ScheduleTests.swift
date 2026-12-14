@@ -23,7 +23,7 @@ private func schedule(_ changes: [String: Any] = [:]) throws -> Schedule {
 @Test func scheduleWordsFollowTheDrawing() throws {
     let s = try schedule()
     #expect(ScheduleText.name(s.brief) == "Weekly dependency update")
-    #expect(ScheduleText.name(String(repeating: "a", count: 50)) == String(repeating: "a", count: 42) + "…")
+    #expect(ScheduleText.name(String(repeating: "a", count: 50)) == String(repeating: "a", count: 50))
     #expect(ScheduleText.name("  ") == "Scheduled task")
     #expect(ScheduleText.when(s) == "Mondays 9:00")
     #expect(ScheduleText.clock("02:00") == "2:00")

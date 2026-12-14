@@ -595,8 +595,8 @@ private struct VerdictCard: View {
         }
         .foregroundStyle(pass ? RL.okInk : RL.badInk)
         .padding(.horizontal, 9).padding(.vertical, 2)
-        .background((pass ? RL.done : RL.failed).opacity(0.16), in: Capsule())
-        .overlay(Capsule().strokeBorder((pass ? RL.done : RL.failed).opacity(0.35)))
+        .background((pass ? RL.done : RL.failed).opacity(0.16), in: Capsule(style: .circular))
+        .overlay(Capsule(style: .circular).strokeBorder((pass ? RL.done : RL.failed).opacity(0.35)))
         .accessibilityElement(children: .combine)
     }
 
@@ -650,8 +650,8 @@ private struct FileRow: View {
     private func flag(_ text: String) -> some View {
         Text(text).font(RL.text(compact ? 10 : 11, .medium)).foregroundStyle(RL.waiting)
             .padding(.horizontal, 7)
-            .background(RL.waiting.opacity(0.12), in: Capsule())
-            .overlay(Capsule().strokeBorder(RL.waiting.opacity(0.28)))
+            .background(RL.waiting.opacity(0.12), in: Capsule(style: .circular))
+            .overlay(Capsule(style: .circular).strokeBorder(RL.waiting.opacity(0.28)))
             .fixedSize()
     }
 }

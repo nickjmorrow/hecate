@@ -21,11 +21,10 @@ import SwiftUI
 enum ScheduleText {
     static let weekdays = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"]
 
-    /// The card's title: the first line of the brief, cut at 42 characters.
+    /// The card's title: the first line of the brief, whole; the card lets it use the full width (two lines at most).
     static func name(_ brief: String) -> String {
         let line = brief.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-        let text = line.isEmpty ? "Scheduled task" : line
-        return text.count > 42 ? String(text.prefix(42)) + "…" : text
+        return line.isEmpty ? "Scheduled task" : line
     }
 
     /// "09:00" as "9:00".
@@ -246,9 +245,9 @@ struct SchedSwitch: View {
 
     var body: some View {
         Button(action: toggle) {
-            Capsule()
+            Capsule(style: .circular)
                 .fill(on ? AnyShapeStyle(SchedLook.working) : AnyShapeStyle(SchedLook.fieldBorder))
-                .overlay(Capsule().strokeBorder(on ? AnyShapeStyle(SchedLook.working) : AnyShapeStyle(SchedLook.buttonBorder)))
+                .overlay(Capsule(style: .circular).strokeBorder(on ? AnyShapeStyle(SchedLook.working) : AnyShapeStyle(SchedLook.buttonBorder)))
                 .frame(width: 36, height: 20)
                 .overlay(alignment: .leading) {
                     Circle().fill(SchedLook.white).frame(width: 14, height: 14)
@@ -257,7 +256,7 @@ struct SchedSwitch: View {
                         .offset(x: on ? 16 : 0)
                 }
                 .animation(.easeOut(duration: 0.16), value: on)
-                .contentShape(Capsule())
+                .contentShape(Capsule(style: .circular))
         }
         .buttonStyle(.plain)
         .tapTarget(action: toggle)
@@ -285,7 +284,7 @@ struct ScheduleCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(ScheduleText.name(schedule.brief)).schedText(14, .medium).foregroundStyle(SchedLook.ink).lineLimit(1)
+                    Text(ScheduleText.name(schedule.brief)).schedText(14, .medium).foregroundStyle(SchedLook.ink).lineLimit(2)
                     meta.lookAText(12, line: 17)
                 }
                 Spacer(minLength: 0)
@@ -364,7 +363,7 @@ struct SchedSelect<Value: Hashable>: View {
             ForEach(options, id: \.0) { option in Button(option.1) { value = option.0 } }
         } label: {
             HStack(spacing: 8) {
-                Text(options.first { $0.0 == value }?.1 ?? "").schedText(13).foregroundStyle(SchedLook.ink).lineLimit(1)
+                Text(options.first { $0.0 == value }?.1 ?? "").schedText(13).foregroundStyle(SchedLook.ink).lineLimit(1).minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.down").schedText(10, .semibold).foregroundStyle(SchedLook.placeholder)
             }
@@ -414,7 +413,7 @@ struct ScheduleForm: View {
 
     private var editing: Bool { draft.editing != nil }
     private static let whens: [(ScheduleRepeat, String)] = [(.once, "Once at a time"), (.daily, "Every day"), (.weekdays, "Weekdays"),
-                                                            (.weekly, "Every week on a day"), (.hours, "Every N hours")]
+                                                            (.weekly, "Weekly on a day"), (.hours, "Every N hours")]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {

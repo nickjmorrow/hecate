@@ -189,7 +189,7 @@ struct IdeasScreen: View {
             } label: {
                 Text("\(projects.first { $0.id == project }?.name ?? "All projects") ▾").schedText(12, .medium).foregroundStyle(SchedLook.secondary)
                     .padding(.horizontal, 10).padding(.vertical, 4)
-                    .overlay(Capsule().strokeBorder(SchedLook.fieldBorder))
+                    .overlay(Capsule(style: .circular).strokeBorder(SchedLook.fieldBorder))
                     .frame(minHeight: compact ? 44 : 0)
                     .contentShape(.rect)
             }
@@ -356,8 +356,8 @@ private struct IdeaPill: View {
         Button(action: action) {
             Text(title).schedText(12, .medium).foregroundStyle(on ? SchedLook.ink : SchedLook.secondary)
                 .padding(.horizontal, 12).padding(.vertical, 4)
-                .background(on ? AnyShapeStyle(LookA.input) : AnyShapeStyle(Color.clear), in: Capsule())
-                .overlay(Capsule().strokeBorder(SchedLook.fieldBorder))
+                .background(on ? AnyShapeStyle(LookA.input) : AnyShapeStyle(Color.clear), in: Capsule(style: .circular))
+                .overlay(Capsule(style: .circular).strokeBorder(SchedLook.fieldBorder))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -376,7 +376,7 @@ private struct EvidenceRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(tag).schedText(11, .semibold).foregroundStyle(tint)
                 .padding(.horizontal, 7).padding(.vertical, 1)
-                .background(tint.opacity(0.16), in: Capsule())
+                .background(tint.opacity(0.16), in: Capsule(style: .circular))
             Text(verbatim: text).schedText(12).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -406,7 +406,7 @@ struct IdeaCard: View {
                 Spacer(minLength: 6)
                 Text(verbatim: idea.size).schedText(11, .semibold).foregroundStyle(SchedLook.secondary)
                     .padding(.horizontal, 7).padding(.vertical, 1)
-                    .overlay(Capsule().strokeBorder(SchedLook.fieldBorder))
+                    .overlay(Capsule(style: .circular).strokeBorder(SchedLook.fieldBorder))
                     .accessibilityHidden(true)
             }
             Text(verbatim: idea.title).schedText(15, .semibold).foregroundStyle(SchedLook.ink).fixedSize(horizontal: false, vertical: true)
