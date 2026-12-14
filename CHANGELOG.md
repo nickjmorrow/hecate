@@ -2,6 +2,37 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-14: polish batch D, a real Mac window
+
+Built from `design/juice/window-b.html` (direction B). Mac only; the iPhone builds and is unchanged (batch E).
+
+- **A system window** (#7; `MacShell.swift`, `App/Mac/HecateApp.swift`): a `NavigationSplitView` replaces the hand-built row, the fixed 260 pt sidebar and the hidden title bar. The sidebar folds with ⌃⌘S (`SidebarCommands`) or the toolbar's button and resizes from 220 to 360 pt (260 ideal). It is glass on macOS 26, with a soft scroll edge at the bottom. The toolbar is unified. Look A's colours stay inside the panes. Shortcuts, the menu bar extra, sheets and the saved pick are kept; the Settings scene is untouched.
+- **The sidebar is the system's list** (#8, #21; `SidebarA.swift`, `SidebarTree.swift`): `List(selection:)` with `.listStyle(.sidebar)`, so arrow keys, type-select and the focus ring come with it, and ⌘-click or ⇧-click selects several projects. It has four sections:
+  - Orchestrator, Board (open questions as the badge), Inbox (its count) and Ideas.
+  - PROJECTS, with the filter on the header. Each project leads with its status symbol and has a second line: what it is on now, else its status in words. Workers fold under it.
+  - CHATS: only its + on the header while there are none.
+  - WORKSPACE: Schedules (count), Work, Costs and How it works as ordinary rows.
+
+  The usage footer is gone; the foot keeps only the reconnecting line and the update button.
+- **Where the spend went**: the Board's toolbar subtitle reads "N open questions · N working · $x this month" (`BoardSubtitle`). Costs (reached from the WORKSPACE row) has the full "API key $x / $cap" figure with its bar in its toolbar (`UsageMeterA`). The hub sends no day's total, so the subtitle gives the month's, not "today".
+- **Page headers in the toolbar** (#26, #4; `Look.swift` `pageToolbar`): Board, Inbox, Ideas, Schedules, Work, Costs, How it works, the orchestrator and project chats each set a title, a subtitle and their actions:
+  - The Board gets New Chat.
+  - Inbox gets Use suggested answers. The Settings link is gone from it; Settings stays on ⌘,.
+  - Ideas gets a Run Now menu.
+  - Schedules gets New Schedule.
+  - The orchestrator gets the speaker and the model.
+  - A project chat gets its status, Chats, Ship recipe, Retry, the model and "‹ Orchestrator" in place of the old "← Back to Orchestrator" link.
+
+  The model control is in the toolbar only (`ModelPickerA.inWindowToolbar()`), no longer by the message box. Permanent instruction text is gone. The conversation and the message box are otherwise unchanged.
+- **Cards are buttons** (#8; `BoardView.swift`): project and question cards on the Mac are real `Button`s with SharedUI's `.pressable` and a 1 pt hover lift (none under Reduce Motion). Retry is its own button. The violet suggested answer is kept.
+- **SF Symbols** (#27): the Mac's places and actions take one symbol each from `AppSymbol` (`Presentation.swift`, the orchestrator's is `point.3.connected.trianglepath.dotted`), drawn in the secondary colour. Menus carry chevrons, and the Mac's text "→", "▾", "⌄" and "›" are symbols.
+- **Fixed on the way**: a row's `.badge` after its `.tag` hid the tag from the list, so Board, Inbox and Schedules could not be selected. The tag now comes last.
+- **Tests** (Swift, 410 in all, 1 added):
+  - The sidebar is a list, its rows in the design's order, its headers where B draws them, an empty Chats section is only its header.
+  - ⌘-click selects several projects and the page stays; the selection rules; a project's second line.
+  - The Board subtitle and the usage bar's fill; the filter and Clear buttons; New Chat through the shell's `NewChatStarter`.
+  - A list in a test window that is never key takes no clicks, so rows are chosen through the list's own table, and header buttons are clicked on their own.
+
 ## 2026-12-14: polish batch C, colour and type foundation
 
 - **SharedUI 0.13.0** (`app/UI/Package.swift`, `Package.resolved`): the `.hecate` theme is Hecate's own dark palette, with new extras (`working`, `waiting`, `rowText`, `hover`, `well`, `rule`, `lineStrong`, the project tints), an 11 pt text floor, and soft tints on extras (`.soft(.callout | .chip | .mark | .edge)`).
