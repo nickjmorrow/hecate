@@ -397,6 +397,30 @@ extension View {
                 }
         #endif
     }
+
+    /// A Mac page's header, in the window's toolbar (design/juice/window-b.html): the title over its subtitle, and the
+    /// page's actions on the right. On iPhone, and where `on` is false (a phone layout drawn on the Mac), nothing.
+    @ViewBuilder func pageToolbar(_ title: String, subtitle: String? = nil, on: Bool = true,
+                                  @ToolbarContentBuilder actions: () -> some ToolbarContent) -> some View {
+        #if os(macOS)
+            if on {
+                navigationTitle(title).navigationSubtitle(subtitle ?? "").toolbar(content: actions)
+            } else {
+                self
+            }
+        #else
+            self
+        #endif
+    }
+
+    /// A Mac page's header with no actions: the title and its subtitle in the window's toolbar.
+    @ViewBuilder func pageToolbar(_ title: String, subtitle: String? = nil, on: Bool = true) -> some View {
+        #if os(macOS)
+            if on { navigationTitle(title).navigationSubtitle(subtitle ?? "") } else { self }
+        #else
+            self
+        #endif
+    }
 }
 
 /// Whether to draw the phone's layout by default: on iPhone, not on the Mac.

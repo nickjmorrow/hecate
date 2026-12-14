@@ -23,24 +23,29 @@
             return all.filter { !$0.ended }.count
         }
 
+        /// The toolbar's subtitle: its open tasks, or that it is answering.
+        private var subtitle: String? {
+            if open > 0 { return open == 1 ? "1 active task" : "\(open) active tasks" }
+            return thinking ? "Answering…" : nil
+        }
+
+        /// The one model control (window-b.html's "Automatic" in the toolbar): what it is set to, with the model of its
+        /// last turn when Automatic picked one.
+        private var modelPicker: ModelPickerA {
+            ModelPickerA(label: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed), title: "Model for the orchestrator",
+                         choice: store.models?.orchestrator ?? "auto",
+                         note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
+                Task { await store.setOrchestratorModel(m) }
+            }
+            .inWindowToolbar()
+        }
+
         var body: some View {
             VStack(spacing: 0) {
-                HeaderA(title: "Orchestrator", subtitle: open == 0 ? nil : open == 1 ? "1 active task" : "\(open) active tasks",
-                        dot: thinking || open > 0 ? AnyShapeStyle(LookA.working) : AnyShapeStyle(LookA.stopped), live: thinking || open > 0) {
-                    HStack(spacing: 14) {
-                        SpeakerToggle()
-                        Text(ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed))
-                            .help(store.models?.orchestratorPicked.flatMap { p in p.why.map { "\($0), decided by \(p.engine ?? "the rules")" } } ?? "The model of its last turn")
-                    }
-                }
                 suggestions
                 transcript.clipped()
                 ComposerA(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
-                          model: ModelPickerA(label: ModelText.label(choice: store.models?.orchestrator, used: nil), title: "Model for the orchestrator",
-                                              choice: store.models?.orchestrator ?? "auto",
-                                              note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
-                              Task { await store.setOrchestratorModel(m) }
-                          },
+                          model: nil,
                           stop: stop,
                           busy: store.sending.contains("chat"), hints: "Hold right ⌥ to talk · ⇧↩ new line", send: send,
                           onEscape: { Speaker.shared.stop() },
@@ -48,6 +53,13 @@
                           stopLabel: "Stop the orchestrator")
             }
             .background(LookA.window)
+            .pageToolbar("Orchestrator", subtitle: subtitle) {
+                ToolbarItem { SpeakerToggle() }
+                ToolbarItem {
+                    modelPicker
+                        .help(store.models?.orchestratorPicked.flatMap { p in p.why.map { "\($0), decided by \(p.engine ?? "the rules")" } } ?? "Model for the orchestrator")
+                }
+            }
             .task {
                 store.graphWatchers += 1
                 await store.loadGraph()

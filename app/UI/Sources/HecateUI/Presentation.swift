@@ -89,6 +89,55 @@ public enum UsageFooter {
         let all = lines(s)
         return all.isEmpty ? nil : all.joined(separator: " · ")
     }
+
+    /// The Board's word on spend, short enough for its toolbar subtitle: "$4.12 this month" while the API key has paid,
+    /// else the plan's windows. The hub sends no day's total (its recent list holds only the latest sessions), so the
+    /// month's figure stands in for the design's "today".
+    public static func short(_ s: Board.Spend) -> String? {
+        s.monthUsd > 0 ? "\(Money.usd(s.monthUsd)) this month" : plan(s.plan)
+    }
+
+    /// How full the usage bar is: the API key's cap while it has paid, else the plan's 5-hour window; nil when neither is known.
+    public static func fill(_ s: Board.Spend) -> Double? {
+        let f = s.monthUsd > 0 ? (s.monthCapUsd > 0 ? s.monthUsd / s.monthCapUsd : 0) : s.plan?.fiveHourPct.map { $0 / 100 }
+        return f.map { min(1, max(0, $0)) }
+    }
+}
+
+/// The Board's toolbar subtitle (window-b.html): "4 open questions · 2 working · $4.12 this month".
+public enum BoardSubtitle {
+    public static func text(_ board: Board) -> String {
+        let questions = board.questions?.count ?? 0
+        let working = board.projects.filter { $0.state == .working || $0.state == .checking }.count
+        let parts: [String?] = [
+            questions > 0 ? (questions == 1 ? "1 open question" : "\(questions) open questions") : nil,
+            working > 0 ? "\(working) working" : nil,
+            UsageFooter.short(board.spend),
+        ]
+        let shown = parts.compactMap { $0 }
+        return shown.isEmpty ? "Nothing open" : shown.joined(separator: " · ")
+    }
+}
+
+/// The SF Symbols that stand for Hecate's places and actions, one meaning each, on the Mac and the iPhone alike (polish
+/// batch D, finding 27). The iPhone's shell (batch E) takes its tab symbols from here too.
+public enum AppSymbol {
+    /// The orchestrator: points joined into one plan. Only the orchestrator uses it.
+    public static let orchestrator = "point.3.connected.trianglepath.dotted"
+    public static let board = "square.grid.2x2"
+    public static let inbox = "tray"
+    public static let ideas = "lightbulb"
+    public static let schedules = "calendar"
+    public static let work = "checkmark.square"
+    public static let costs = "dollarsign.circle"
+    public static let how = "questionmark.circle"
+    /// A chat of his own, not tied to a project.
+    public static let chat = "bubble.left"
+    /// Starts something new (a chat, a schedule).
+    public static let new = "plus"
+    public static let filter = "line.3.horizontal.decrease"
+    /// Back to the orchestrator from a project's chat.
+    public static let back = "chevron.backward"
 }
 
 public enum Money {
