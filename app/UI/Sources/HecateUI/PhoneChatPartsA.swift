@@ -154,7 +154,7 @@ import SwiftUI
                 .buttonStyle(.plain)
                 .tapTarget(shareGap: true, enabled: detail?.isEmpty == false, action: toggle)
                 if expanded, let detail {
-                    Text(detail).font(LookA.mono(TextRole.caption.baseSize)).foregroundStyle(PhoneLook.secondary).textSelection(.enabled)
+                    Text(detail).font(LookA.mono(.caption)).foregroundStyle(PhoneLook.secondary).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.leading, 36).padding(.trailing, Space.m).padding(.top, Space.s).padding(.bottom, Space.m)
                         .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }

@@ -35,6 +35,14 @@ extension LookA {
         return custom(face, size)
     }
 
+    /// The size code, paths and hashes are drawn at for a text role: the role's Mac size, never under the theme's
+    /// 11 pt floor, the same on both platforms (the iPhone's own role sizes made code 30-40% too big). On iPhone the
+    /// mono font still grows with Dynamic Type from this size. The one place code is sized.
+    static func codeSize(_ role: TextRole) -> CGFloat { max(11, role.size(in: .compact)) }
+
+    /// JetBrains Mono at a text role's code size (`codeSize`).
+    static func mono(_ role: TextRole, _ weight: Font.Weight = .regular) -> Font { mono(codeSize(role), weight) }
+
     /// JetBrains Mono with its programming ligatures off, for code: `!=`, `->` and `<=` stay the characters typed
     /// instead of drawing as `≠` or an arrow. Sized as `mono` is; on iPhone grown by the Dynamic Type setting given.
     static func code(_ size: CGFloat, _ weight: Font.Weight = .regular, dynamicType: DynamicTypeSize = .large) -> Font {
@@ -135,32 +143,6 @@ extension LookA {
         }
     }
 
-    /// The size and line height look A draws a SharedUI text role at, for the screens written in roles (the iPhone's
-    /// chat list, the B1 pages). On iPhone the drawings' sizes: 14/20 rows, 13/18 notes, 12/16 meta, 11/16 fine print;
-    /// on the Mac SharedUI's own (callout 12, secondary 11, the small roles 10).
-    static func role(_ role: TextRole) -> (size: CGFloat, line: CGFloat) {
-        #if os(macOS)
-            // SharedUI's Mac sizes: the Mac screens keep the size they had.
-            switch role.style {
-            case .largeTitle: (26, 32)
-            case .title: (22, 28)
-            case .title2: (17, 24)
-            case .title3: (15, 20)
-            case .callout: (12, 16)
-            case .subheadline: (11, 16)
-            case .footnote, .caption, .caption2: (10, 14)
-            default: (13, 18)
-            }
-        #else
-            switch role {
-            case .footnote, .figureFootnote: (13, 18)
-            case .caption, .columnHeader, .figureSmall: (12, 16)
-            case .fine, .label: (11, 16)
-            default: (14, 20)
-            }
-        #endif
-    }
-
     /// The `lineSpacing` that makes lines the design's `lineHeight` apart: lineHeight - the font's own line height.
     /// `scale` is how far Dynamic Type has grown the text (1 on the Mac), which grows the CSS line height with it.
     static func lineSpacing(face: LookAFonts.Face?, size: CGFloat, lineHeight: CGFloat, scale: CGFloat = 1) -> CGFloat {
@@ -214,66 +196,25 @@ extension LookA {
     }
 #endif
 
-/// Sets a look A text style's line height: lineSpacing is lineHeight minus the font's own, and the first and last
-/// line get half of that as padding, because CSS puts half the leading above the first line and below the last
-/// (SwiftUI only puts spacing between lines). With the font as well when `font` is given.
-private struct LookALine: ViewModifier {
-    var face: LookAFonts.Face? // nil: the system font
+/// Sets code's font and line height: lineSpacing is lineHeight minus the font's own, and the first and last line get
+/// half of that as padding, because CSS puts half the leading above the first line and below the last (SwiftUI only
+/// puts spacing between lines). The font is `LookA.code`, made here so a Dynamic Type change redraws it.
+private struct LookACodeLine: ViewModifier {
+    var weight: Font.Weight
     var size: CGFloat
     var lineHeight: CGFloat
-    var font: Font?
-    /// Code's weight: the font is then `LookA.code`, made here so a Dynamic Type change redraws it.
-    var codeWeight: Font.Weight?
     @Environment(\.dynamicTypeSize) private var dynamicType
 
     func body(content: Content) -> some View {
-        let gap = LookA.lineSpacing(face: face, size: size, lineHeight: lineHeight, scale: LookA.scale(size: size, dynamicType: dynamicType))
-        if let codeWeight {
-            content.font(LookA.code(size, codeWeight, dynamicType: dynamicType)).lineSpacing(gap).padding(.vertical, gap / 2)
-        } else if let font {
-            content.font(font).lineSpacing(gap).padding(.vertical, gap / 2)
-        } else {
-            content.lineSpacing(gap).padding(.vertical, gap / 2)
-        }
+        let scale = LookA.scale(size: size, dynamicType: dynamicType)
+        let gap = LookA.lineSpacing(face: LookA.monoFace(weight), size: size, lineHeight: lineHeight, scale: scale)
+        content.font(LookA.code(size, weight, dynamicType: dynamicType)).lineSpacing(gap).padding(.vertical, gap / 2)
     }
 }
 
 extension View {
-    /// The system font at a drawn size on the design's line height (CSS `font-size` and `line-height`).
-    func lookAText(_ size: CGFloat, _ weight: Font.Weight = .regular, line: CGFloat) -> some View {
-        modifier(LookALine(face: nil, size: size, lineHeight: line, font: LookA.text(size, weight)))
-    }
-
-    /// JetBrains Mono at a drawn size on the design's line height.
-    func lookAMono(_ size: CGFloat, _ weight: Font.Weight = .regular, line: CGFloat) -> some View {
-        modifier(LookALine(face: LookA.monoFace(weight), size: size, lineHeight: line, font: LookA.mono(size, weight)))
-    }
-
     /// Code (a reply's fenced block): JetBrains Mono with its ligatures off, on the design's line height.
     func lookACode(_ size: CGFloat, _ weight: Font.Weight = .regular, line: CGFloat) -> some View {
-        modifier(LookALine(face: LookA.monoFace(weight), size: size, lineHeight: line, codeWeight: weight))
-    }
-
-    /// The system font at the size and line height look A draws a text role in (see `LookA.role`), at the role's own weight
-    /// unless one is given.
-    @ViewBuilder
-    func lookARole(_ role: TextRole, _ weight: Font.Weight? = nil) -> some View {
-        let (size, line) = LookA.role(role)
-        if role.isFigure {
-            lookAText(size, weight ?? role.weight, line: line).monospacedDigit()
-        } else {
-            lookAText(size, weight ?? role.weight, line: line)
-        }
-    }
-
-    /// JetBrains Mono at a text role's drawn size.
-    func lookARoleMono(_ role: TextRole) -> some View {
-        let (size, line) = LookA.role(role)
-        return lookAMono(size, line: line)
-    }
-
-    /// Only the line height, for text whose runs set their own fonts (Text pieces joined with +).
-    func lookALine(_ size: CGFloat, _: Font.Weight = .regular, line: CGFloat) -> some View {
-        modifier(LookALine(face: nil, size: size, lineHeight: line, font: nil))
+        modifier(LookACodeLine(weight: weight, size: size, lineHeight: line))
     }
 }

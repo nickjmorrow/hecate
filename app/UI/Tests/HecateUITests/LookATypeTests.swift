@@ -49,23 +49,17 @@ struct LookATypeTests {
         #expect(abs(scaled - base * 1.5) < 0.0001)
     }
 
-    /// Every text role has a drawn size and line height on both platforms.
-    @Test func everyRoleHasASizeAndLine() {
-        for role in TextRole.allCases {
-            let (size, line) = LookA.role(role)
-            #expect(size >= 10 && size <= 26 && line > size)
-        }
+    @Test func designLineHeights() {
         #expect(LookA.line(12) == 16 && LookA.line(12.5) == 17 && LookA.line(13) == 18 && LookA.line(14) == 20 && LookA.line(15) == 22)
     }
 
-    /// The Mac keeps SharedUI's Mac sizes for its roles; the iPhone takes the drawings' sizes.
-    @Test func rolesKeepEachPlatformsSizes() {
-        #if os(macOS)
-            #expect(LookA.role(.callout).size == 12 && LookA.role(.secondary).size == 11)
-            #expect(LookA.role(.footnote).size == 10 && LookA.role(.caption).size == 10 && LookA.role(.fine).size == 10)
-        #else
-            #expect(LookA.role(.callout).size == 14 && LookA.role(.footnote).size == 13 && LookA.role(.fine).size == 11)
-        #endif
+    /// Code is sized once: the role's Mac size, never under 11 pt, the same on the Mac and the iPhone (the iPhone's own
+    /// role sizes drew code 30-40% too big).
+    @Test func codeSizeIsTheMacSizeOnBothPlatformsAndNeverUnderEleven() {
+        for role in TextRole.allCases { #expect(LookA.codeSize(role) >= 11, "\(role)") }
+        #expect(LookA.codeSize(.body) == 13 && LookA.codeSize(.callout) == 12)
+        #expect(LookA.codeSize(.secondary) == 11 && LookA.codeSize(.caption) == 11 && LookA.codeSize(.fine) == 11)
+        #expect(LookA.mono(.callout) == LookA.mono(12))
     }
 
     @Test func naturalLineHeightIsCachedAndStable() {
@@ -74,25 +68,42 @@ struct LookATypeTests {
         #expect(a > 13 && a < 17)
     }
 
-    /// No look-A screen sets a system font of its own: type is a SharedUI text role (`.textRole`) or comes from LookAType.swift.
-    /// Scans every Swift file of the UI package and both apps, comment lines aside.
+    /// No look-A screen sets a system font or a hand-picked size of its own: type is a SharedUI text role (`.textRole`),
+    /// code is `LookA.mono(role)`, and the font API is called only in LookAType.swift. Scans every Swift file of the UI
+    /// package and both apps, comment lines aside.
     @Test func noSourceFileDrawsSystemFonts() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
         let roots = ["UI/Sources/HecateUI", "App/Mac", "App/iOS"].map { app.appendingPathComponent($0) }
         let tokens = [".font(.system(", "Font.system", ".font(.footnote", ".font(.caption", ".font(.caption2", ".font(.body",
                       ".font(.callout", ".font(.title", ".font(.headline", ".font(.subheadline", ".font(.largeTitle", ".bold()",
-                      ".monospaced()", ".fontDesign"]
+                      ".monospaced()", ".fontDesign", ".fontWeight(", "LookA.text(", "lookAText("]
         let exempt = ["LookAType.swift", "LookAFonts.swift"]
+        // Where a banned token is the right call, by file, with how many lines may use it and why.
+        // `.fontWeight(` only on one run of Text pieces joined with +, whose whole line takes its role from `.textRole`.
+        let allowed: [String: [String: Int]] = [
+            ".fontWeight(": ["BoardView.swift": 2, "NowNextA.swift": 1, "OrchestratorView.swift": 1],
+            // A project's letter tile: the letter is drawn at the tile's scale (9 pt on a 16 pt tile), not a text size.
+            "LookA.text(": ["ProjectIcon.swift": 1],
+        ]
         var scanned = 0
         var offenders: [String] = []
+        var used: [String: [String: Int]] = [:]
         for root in roots {
             let walker = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
             for case let file as URL in walker where file.pathExtension == "swift" && !exempt.contains(file.lastPathComponent) {
                 scanned += 1
+                let name = file.lastPathComponent
                 let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
                 for (n, line) in lines.enumerated() where !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
-                    for token in tokens where line.contains(token) { offenders.append("\(file.lastPathComponent):\(n + 1) \(token)") }
+                    for token in tokens where line.contains(token) {
+                        let joinedRun = token != ".fontWeight(" || line.contains("Text(")
+                        if let limit = allowed[token]?[name], joinedRun, used[token, default: [:]][name, default: 0] < limit {
+                            used[token, default: [:]][name, default: 0] += 1
+                        } else {
+                            offenders.append("\(name):\(n + 1) \(token)")
+                        }
+                    }
                 }
             }
         }

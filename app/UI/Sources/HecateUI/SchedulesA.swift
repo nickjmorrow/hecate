@@ -218,18 +218,6 @@ extension View {
     func schedText(_ role: TextRole, _ weight: Font.Weight? = nil) -> some View {
         textRole(role, weight: weight ?? role.weight)
     }
-
-    /// Text at a drawing's size, for callers that still pass one (the Ideas board): the text role nearest the size, at
-    /// the weight given. The semibold the drawings put on 14-16 pt titles is the title role's own.
-    func schedText(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View {
-        let role: TextRole = switch size {
-        case ..<11.75: .secondary
-        case ..<12.75: .callout
-        case ..<13.75: .body
-        default: .titleSmall
-        }
-        return textRole(role, weight: role == .titleSmall ? role.weight : weight)
-    }
 }
 
 /// The drawing's buttons: primary (the violet accent, one per decision), secondary (dark fill, outline) and ghost (outline only), small (28 pt).

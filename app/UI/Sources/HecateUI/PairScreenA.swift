@@ -27,7 +27,7 @@ struct PairScreenA: View {
                 .textRole(.body).foregroundStyle(LookA.secondary).multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
             HStack(spacing: 10) {
-                Text(Self.command).font(LookA.mono(TextRole.callout.baseSize)).foregroundStyle(LookA.ink).textSelection(.enabled).lineLimit(2)
+                Text(Self.command).font(LookA.mono(.callout)).foregroundStyle(LookA.ink).textSelection(.enabled).lineLimit(2)
                 Spacer(minLength: 0)
                 Button(copied ? "Copied" : "Copy") { copy() }
                     .buttonStyle(SmallButtonA(kind: .secondary))

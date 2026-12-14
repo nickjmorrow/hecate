@@ -10,8 +10,8 @@ struct MarkdownBlocksView: View {
     @Environment(\.self) private var environment
 
     // Text roles: reading text is `.body`, headings `.titleSmall` or semibold `.body`, tables and code a step under
-    // (`.callout`). Code keeps JetBrains Mono at the callout size.
-    private var mono: CGFloat { max(11, TextRole.callout.baseSize) }
+    // (`.callout`). Code keeps JetBrains Mono at the callout's code size.
+    private var mono: CGFloat { LookA.codeSize(.callout) }
     private var monoLine: CGFloat { (mono * 1.5).rounded() }
 
     var body: some View {
@@ -29,7 +29,7 @@ struct MarkdownBlocksView: View {
     }
 
     private func inline(_ text: String) -> AttributedString {
-        ReplyBodyA.codeSpans(Transcript.styled(text), in: environment, phone: phone)
+        ReplyBodyA.codeSpans(Transcript.styled(text), in: environment)
     }
 
     @ViewBuilder private func view(_ block: MarkdownBlock) -> some View {

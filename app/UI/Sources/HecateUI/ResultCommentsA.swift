@@ -21,7 +21,7 @@ struct DiffFileCard: View {
                 Spacer(minLength: 8)
                 if !compact { Text("+\(file.added) -\(file.removed)").monospacedDigit() }
             }
-            .font(RL.mono(compact ? .secondary : .callout)).foregroundStyle(RL.row)
+            .font(LookA.mono(compact ? .secondary : .callout)).foregroundStyle(RL.row)
             .padding(.horizontal, compact ? 10 : 14).padding(.vertical, compact ? 6 : 8)
             .background(RL.fileBar)
             .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
@@ -44,7 +44,7 @@ struct DiffFileCard: View {
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(file.hunks.enumerated()), id: \.offset) { _, hunk in
-                Text(hunk.header).font(RL.mono(.secondary)).foregroundStyle(RL.muted).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                Text(hunk.header).font(LookA.mono(.secondary)).foregroundStyle(RL.muted).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 12).padding(.vertical, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RL.hunk)
@@ -82,13 +82,13 @@ private struct DiffLineView: View, Equatable {
     }
 
     var body: some View {
-        let number: CGFloat = compact ? 28 : 42
+        let number: CGFloat = compact ? 36 : 42
         let key = LineKey(file: path, line)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 gutter(line.old, number)
                 gutter(line.new, number)
-                Text(line.text).font(RL.mono(compact ? .secondary : .callout)).foregroundStyle(ink).lineLimit(1)
+                Text(line.text).font(LookA.mono(compact ? .secondary : .callout)).foregroundStyle(ink).lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false).padding(.horizontal, 12)
             }
             .frame(maxWidth: .infinity, minHeight: compact ? 18 : 20, alignment: .leading)
@@ -131,9 +131,10 @@ private struct DiffLineView: View, Equatable {
     }
 
     private func gutter(_ n: Int?, _ width: CGFloat) -> some View {
-        // One line always: in the phone's 28 pt column, 8 pt of padding left room for one digit and 10 broke onto two lines.
-        Text(n.map(String.init) ?? "").font(RL.mono(.secondary)).foregroundStyle(RL.muted)
-            .lineLimit(1).minimumScaleFactor(0.7)
+        // One line always, never shrunk under the 11 pt floor: the phone's column is 36 pt, room for four digits of
+        // 11 pt mono (about 6.6 pt each) inside 4 pt of padding a side.
+        Text(n.map(String.init) ?? "").font(LookA.mono(.secondary)).foregroundStyle(RL.muted)
+            .lineLimit(1)
             .padding(.horizontal, compact ? 4 : 8)
             .frame(width: width, alignment: .trailing)
             .overlay(alignment: .trailing) { Rectangle().fill(ThemeExtra.rule).frame(width: 1) }
@@ -284,7 +285,7 @@ struct SentBackSection: View {
                                 Text(c.text).textRole(compact ? .secondary : .callout).foregroundStyle(RL.row).fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
                                 if let loc = location(c) {
-                                    Text(loc).font(RL.mono(.secondary)).foregroundStyle(RL.muted).lineLimit(1).truncationMode(.head)
+                                    Text(loc).font(LookA.mono(.secondary)).foregroundStyle(RL.muted).lineLimit(1).truncationMode(.head)
                                 }
                             }
                         }

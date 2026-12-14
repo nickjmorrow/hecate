@@ -290,9 +290,9 @@ struct ShipRecipeView: View {
             ForEach(Array(steps.enumerated()), id: \.element.id) { i, _ in
                 if i > 0 { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }
                 HStack(spacing: 8) {
-                    Text("\(i + 1)").font(RL.mono(.secondary)).foregroundStyle(RL.muted).frame(width: 18)
+                    Text("\(i + 1)").font(LookA.mono(.secondary)).foregroundStyle(RL.muted).frame(width: 18)
                     TextField("Command", text: $steps[i].text)
-                        .textFieldStyle(.plain).font(RL.mono(.callout)).foregroundStyle(RL.ink).noAutocorrect()
+                        .textFieldStyle(.plain).font(LookA.mono(.callout)).foregroundStyle(RL.ink).noAutocorrect()
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .accessibilityLabel("Step \(i + 1)")
                     HStack(spacing: 2) {
@@ -321,7 +321,7 @@ struct ShipRecipeView: View {
 
     private func field(_ prompt: String, text: Binding<String>, label: String) -> some View {
         TextField(prompt, text: text)
-            .textFieldStyle(.plain).font(RL.mono(.callout)).foregroundStyle(RL.ink).noAutocorrect()
+            .textFieldStyle(.plain).font(LookA.mono(.callout)).foregroundStyle(RL.ink).noAutocorrect()
             .padding(.horizontal, 11).padding(.vertical, 8)
             .frame(maxWidth: .infinity)
             .background(RL.card, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))

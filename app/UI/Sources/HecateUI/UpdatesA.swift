@@ -46,7 +46,7 @@
         static func styled(_ line: String, sha: String, in environment: EnvironmentValues) -> Text {
             guard let r = line.range(of: sha) else { return Text(line) }
             var mono = AttributedString(sha)
-            mono.font = RL.mono(.callout)
+            mono.font = LookA.mono(.callout)
             mono.foregroundColor = ink.resolve(in: environment)
             mono.backgroundColor = shaBack.resolve(in: environment)
             return Text(String(line[..<r.lowerBound])) + Text(mono) + Text(String(line[r.upperBound...]))

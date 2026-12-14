@@ -98,7 +98,7 @@ struct HowItWorksBody: View {
                         HStack(spacing: 10) {
                             Text(row.name).textRole(compact ? .footnote : .body).foregroundStyle(LookA.row)
                             Spacer(minLength: 10)
-                            Text(row.value).font(LookA.mono(TextRole.callout.baseSize)).foregroundStyle(LookA.ink)
+                            Text(row.value).font(LookA.mono(.callout)).foregroundStyle(LookA.ink)
                         }
                         .padding(.vertical, compact ? 8 : 9)
                     }

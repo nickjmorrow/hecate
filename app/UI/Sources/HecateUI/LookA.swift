@@ -21,11 +21,6 @@ import SwiftUI
 /// file chip, tool rows, thinking line and box are drawn here from that file's CSS, on the theme's roles and look A's
 /// extras. What differs from the drawing is listed in design/README.md.
 enum LookA {
-    /// JetBrains Mono for code, paths and hashes at a text role's size (never under the theme's 11 pt floor).
-    static func monoRole(_ role: TextRole, _ weight: Font.Weight = .regular) -> Font {
-        mono(max(role.baseSize, 11), weight)
-    }
-
     // Grounds and fills: the .hecate theme's roles and extras (SharedUI's looks/standard.json). Hecate is dark only.
     static let window = ThemeColor.background
     static let sidebar = ThemeColor.bar
@@ -320,7 +315,7 @@ struct ToolRowA: View {
             .accessibilityHint(detail == nil ? "" : open ? "Hides the detail" : "Shows the detail")
             if open, let detail {
                 Rectangle().fill(LookA.headerRule).frame(height: 1)
-                Text(detail).font(LookA.monoRole(.callout)).lineSpacing(3).foregroundStyle(LookA.secondary).textSelection(.enabled)
+                Text(detail).font(LookA.mono(.callout)).lineSpacing(3).foregroundStyle(LookA.secondary).textSelection(.enabled)
                     .padding(.leading, 36).padding(.trailing, Space.m).padding(.top, Space.s).padding(.bottom, Space.m)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -357,7 +352,7 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
     private var titleText: Text {
         guard inlineCommand, let command else { return Text(title) }
         var chip = AttributedString(" \(command) ")
-        chip.font = LookA.monoRole(.secondary)
+        chip.font = LookA.mono(.secondary)
         chip.backgroundColor = ThemeExtra.well.resolve(in: environment)
         return Text(title + " ") + Text(chip)
     }
@@ -374,7 +369,7 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
             }
             media
             if let command, !inlineCommand {
-                Text(command).font(LookA.monoRole(.body)).foregroundStyle(LookA.ink).textSelection(.enabled)
+                Text(command).font(LookA.mono(.body)).foregroundStyle(LookA.ink).textSelection(.enabled)
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(LookA.window, in: RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous))
@@ -582,7 +577,7 @@ struct ComposerA: View {
                 Label(problem, systemImage: "exclamationmark.circle").textRole(.callout).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
             }
             if let notSent {
-                Label(notSent, systemImage: "exclamationmark.circle").font(LookA.text(12)).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
+                Label(notSent, systemImage: "exclamationmark.circle").textRole(.callout).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
             }
             DictationStatus(dictation: dictation).padding(.horizontal, Space.xs)
             HStack {

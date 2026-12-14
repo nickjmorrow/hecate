@@ -54,12 +54,6 @@ enum RL {
     static let r10: CGFloat = 10
     static let r12: CGFloat = 12
 
-    /// The design's size on the Mac; a text style of about that size on iPhone (LookA's type, on both platforms).
-    static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { LookA.text(size, weight) }
-    static func mono(_ size: CGFloat) -> Font { LookA.mono(size) }
-    /// JetBrains Mono at a text role's size, for code, paths and hashes: never under the theme's 11 pt text floor.
-    static func mono(_ role: TextRole, _ weight: Font.Weight = .regular) -> Font { LookA.mono(max(11, role.baseSize), weight) }
-
     static func stateColor(_ state: String) -> AnyShapeStyle {
         switch state {
         case "passed": AnyShapeStyle(done)
@@ -183,7 +177,7 @@ extension View {
 struct ShaChip: View {
     let text: String
     var body: some View {
-        Text(text).font(RL.mono(.secondary)).foregroundStyle(RL.ink)
+        Text(text).font(LookA.mono(.secondary)).foregroundStyle(RL.ink)
             .padding(.horizontal, 6).padding(.vertical, 1)
             .background(RL.chip, in: RoundedRectangle(cornerRadius: RL.r4, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: RL.r4, style: .continuous).strokeBorder(RL.inputBorder))
@@ -212,7 +206,7 @@ struct FoldRow: View {
                     HStack(spacing: 9) {
                         if let dot { ResultDot(color: dot) }
                         if mono {
-                            Text(title).font(RL.mono(.callout)).foregroundStyle(RL.ink).lineLimit(2)
+                            Text(title).font(LookA.mono(.callout)).foregroundStyle(RL.ink).lineLimit(2)
                         } else {
                             Text(title).textRole(compact ? .callout : .body).foregroundStyle(RL.ink).lineLimit(2)
                         }
@@ -235,7 +229,7 @@ struct FoldRow: View {
             .accessibilityHint(canOpen ? (open ? "Hides the output" : "Shows the output") : "")
             if open {
                 Rectangle().fill(RL.border).frame(height: 1)
-                Text(output).font(RL.mono(.secondary)).lineSpacing(3).foregroundStyle(RL.secondary).textSelection(.enabled)
+                Text(output).font(LookA.mono(.secondary)).lineSpacing(3).foregroundStyle(RL.secondary).textSelection(.enabled)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RL.output)
@@ -508,7 +502,7 @@ struct TaskResultPage: View {
                 Color.clear.aspectRatio(16 / 10, contentMode: .fit)
                     .overlay { ShotImage(id: s.picture) }
                     .clipShape(RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(Color.white.opacity(0.06)))
+                    .overlay(RoundedRectangle(cornerRadius: RL.r6, style: .continuous).strokeBorder(ThemeExtra.rule))
                 HStack {
                     Text(name).textRole(compact ? .secondary : .callout).foregroundStyle(RL.row).lineLimit(1)
                     Spacer(minLength: 0)
@@ -546,7 +540,7 @@ struct TaskResultPage: View {
                       sub: compact ? "Swipe →" : model.drafts.isEmpty ? "Hover a line to comment" : "\(model.drafts.count) not sent yet") {
             VStack(alignment: .leading, spacing: 8) {
                 if model.diffFiles.isEmpty, let text = d?.text {
-                    Text(text).font(RL.mono(.callout)).foregroundStyle(RL.row).textSelection(.enabled).padding(12)
+                    Text(text).font(LookA.mono(.callout)).foregroundStyle(RL.row).textSelection(.enabled).padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading).resultCard()
                 }
                 // Lazy when the page scrolls, so only the files on screen are built; the image renders keep the plain stack.
@@ -598,7 +592,7 @@ private struct VerdictCard: View {
     private func badge(_ pass: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: pass ? "checkmark" : "xmark").textRole(.secondary, weight: .bold)
-            Text(pass ? "Passed" : "Failed").textRole(.body, weight: .semibold)
+            Text(pass ? "Passed" : "Failed").textRole(.caption, weight: .semibold)
         }
         .foregroundStyle(pass ? RL.okInk : RL.badInk)
         .padding(.horizontal, 9).padding(.vertical, 2)
@@ -632,7 +626,7 @@ private struct FileRow: View {
         let flagged = file.outsideOwned || file.hadEdits
         HStack(spacing: 12) {
             HStack(spacing: compact ? 5 : 10) {
-                Text(file.path).font(RL.mono(compact ? .secondary : .callout)).foregroundStyle(RL.ink).lineLimit(1).truncationMode(.middle)
+                Text(file.path).font(LookA.mono(compact ? .secondary : .callout)).foregroundStyle(RL.ink).lineLimit(1).truncationMode(.middle)
                 if file.outsideOwned { flag(compact ? "outside task" : "outside this task's files") }
                 if file.hadEdits { flag(compact ? "had your edits" : "had your edits before") }
             }
