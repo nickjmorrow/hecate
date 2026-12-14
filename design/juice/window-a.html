@@ -1,0 +1,1898 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hecate — Mac Window Shell</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    /* SharedUI Hecate Dark Theme Tokens */
+    --color-background: #000000;
+    --color-bar: #000000;
+    --color-card: #1C1C1E;
+    --color-field: #2C2C2E;
+    --color-raised: #363638;
+    --color-line: #38383A;
+    --color-text: #EEEEEE;
+    --color-dim: #999999;
+    --color-faint: #696969;
+    --color-accent: #A893F0;
+    --color-accent-bright: #BCABF5;
+    --color-on-accent: #140B2E;
+    --color-done: #30D158;
+    --color-danger: #FF453A;
+    --color-warning: #FF9F0A;
+    --color-info: #0A84FF;
+    --color-record: #FFD60A;
+
+    /* Extra Named Hecate Tokens (Look A) */
+    --color-a-window: #0B0E0D;
+    --color-a-sidebar: rgba(20, 23, 22, 0.78);
+    --color-a-toolbar: rgba(15, 18, 17, 0.84);
+    --color-a-header-rule: #161817;
+    --color-a-bubble: #1C1D1E;
+    --color-a-input: #1C1E1D;
+    --color-a-input-border: #242625;
+    --color-a-input-focus: #6855B0;
+    --color-a-pressed: #252827;
+    --color-a-stop-border: #2E302F;
+    --color-a-task-card: #141615;
+    --color-a-task-card-border: #222524;
+    --color-a-working: #0098D6;
+    --color-a-done: #00875A;
+    --color-a-waiting: #D4A72C;
+    --color-a-stuck: #FF9F0A;
+    --color-a-failed: #D63039;
+    --color-a-idle: #696969;
+    --color-a-section-rule: #242424;
+
+    /* Spacing Scale (pt/px) */
+    --space-xxs: 2px;
+    --space-xs: 4px;
+    --space-s: 8px;
+    --space-m: 12px;
+    --space-l: 16px;
+    --space-xl: 24px;
+    --space-xxl: 32px;
+
+    /* Radii Scale */
+    --radius-xs: 4px;
+    --radius-small: 6px;
+    --radius-row: 8px;
+    --radius-control: 10px;
+    --radius-card: 12px;
+    --radius-window: 16px;
+    --radius-capsule: 9999px;
+
+    /* Typography */
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    /* Motion */
+    --dur-press: 150ms;
+    --dur-standard: 240ms;
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    background: var(--color-background);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background: var(--color-background);
+    min-height: 100vh;
+    padding: var(--space-xl) var(--space-l) 64px;
+  }
+
+  .page {
+    max-width: 1180px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 44px;
+  }
+
+  /* Showcase Header & Direction Switcher */
+  .page-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-l);
+    flex-wrap: wrap;
+    padding-bottom: var(--space-l);
+    border-bottom: 1px solid var(--color-a-section-rule);
+  }
+
+  .page-header__title {
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.4px;
+    color: var(--color-text);
+  }
+
+  .page-header__sub {
+    font-size: 13px;
+    color: var(--color-dim);
+    margin-top: 4px;
+  }
+
+  .direction-switch {
+    display: inline-flex;
+    background: var(--color-a-task-card);
+    border: 1px solid var(--color-a-input-border);
+    border-radius: var(--radius-control);
+    padding: 3px;
+    gap: 2px;
+  }
+
+  .direction-switch__btn {
+    background: transparent;
+    border: none;
+    color: var(--color-dim);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: background var(--dur-press) ease, color var(--dur-press) ease;
+  }
+
+  .direction-switch__btn:hover {
+    color: var(--color-text);
+  }
+
+  .direction-switch__btn[aria-pressed="true"] {
+    background: var(--color-field);
+    color: var(--color-text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
+
+  /* Screen Block */
+  .screen-block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-m);
+  }
+
+  .screen-block__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-m);
+    flex-wrap: wrap;
+  }
+
+  .screen-block__title {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.3px;
+    color: var(--color-text);
+  }
+
+  .screen-block__meta {
+    font-size: 12px;
+    color: var(--color-dim);
+  }
+
+  .kbd {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    color: var(--color-dim);
+    background: var(--color-a-bubble);
+    border: 1px solid var(--color-a-input-border);
+    border-radius: 5px;
+    padding: 1px 5px;
+  }
+
+  /* macOS 26 Window Shell */
+  .mac-window {
+    background: var(--color-a-window);
+    border: 1px solid var(--color-a-input-border);
+    border-radius: var(--radius-window);
+    box-shadow:
+      0 24px 60px rgba(0, 0, 0, 0.65),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+    display: flex;
+    position: relative;
+  }
+
+  .mac-window--board {
+    min-height: 680px;
+  }
+
+  /* Traffic Lights */
+  .traffic-lights {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .traffic-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .traffic-dot--close { background: #FF5F57; }
+  .traffic-dot--min { background: #FEBC2E; }
+  .traffic-dot--zoom { background: #28C840; }
+
+  /* NavigationSplitView Glass Sidebar */
+  .sidebar {
+    width: 248px;
+    min-width: 204px;
+    max-width: 310px;
+    flex-shrink: 0;
+    background:
+      radial-gradient(120% 80% at 0% 0%, rgba(168, 147, 240, 0.055) 0%, transparent 60%),
+      var(--color-a-sidebar);
+    backdrop-filter: blur(28px) saturate(140%);
+    -webkit-backdrop-filter: blur(28px) saturate(140%);
+    border-right: 1px solid rgba(255, 255, 255, 0.07);
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    transition: width var(--dur-standard) var(--ease-out), opacity var(--dur-standard) ease;
+  }
+
+  .mac-window.is-collapsed .sidebar {
+    display: none;
+  }
+
+  .sidebar__top {
+    height: 52px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .sidebar__scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 2px 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .sidebar__group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .sidebar__section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px 3px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--color-faint);
+    user-select: none;
+  }
+
+  .sidebar__section-action {
+    background: none;
+    border: none;
+    color: var(--color-faint);
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background var(--dur-press) ease, color var(--dur-press) ease;
+  }
+
+  .sidebar__section-action:hover {
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--color-text);
+  }
+
+  /* Standard Mac List Selection Rows (13pt primary, 11pt secondary) */
+  .nav-row {
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-row);
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 400;
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--dur-press) ease;
+  }
+
+  .nav-row:hover {
+    background: rgba(255, 255, 255, 0.055);
+  }
+
+  .nav-row.is-selected {
+    background: rgba(168, 147, 240, 0.16);
+    font-weight: 500;
+  }
+
+  .nav-row__icon {
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--color-dim);
+    flex-shrink: 0;
+  }
+
+  .nav-row.is-selected .nav-row__icon {
+    color: var(--color-accent);
+  }
+
+  .nav-row__body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .nav-row__label {
+    font-size: 13px;
+    line-height: 1.25;
+    color: var(--color-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .nav-row__sub {
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--color-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 1px;
+  }
+
+  .nav-row__badge {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--color-dim);
+    font-variant-numeric: tabular-nums;
+    padding: 1px 6px;
+    border-radius: var(--radius-capsule);
+    background: rgba(255, 255, 255, 0.06);
+    flex-shrink: 0;
+  }
+
+  .nav-row.is-selected .nav-row__badge {
+    background: rgba(168, 147, 240, 0.22);
+    color: var(--color-accent-bright);
+  }
+
+  .nav-row__status-trailing {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  /* Project Status Marks (Symbol + Colour) */
+  .st-working { color: var(--color-a-working); }
+  .st-waiting { color: var(--color-a-waiting); }
+  .st-stuck   { color: var(--color-a-stuck); }
+  .st-failed  { color: var(--color-a-failed); }
+  .st-idle    { color: var(--color-a-idle); }
+
+  /* Sidebar Footer (API usage) */
+  .sidebar__footer {
+    padding: 10px 14px 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .usage-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--color-dim);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .usage-bar {
+    height: 2px;
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-capsule);
+    overflow: hidden;
+  }
+
+  .usage-bar__fill {
+    width: 4%;
+    min-width: 6px;
+    height: 100%;
+    background: var(--color-accent);
+    border-radius: var(--radius-capsule);
+  }
+
+  /* Sidebar Resize Handle */
+  .sidebar__resizer {
+    position: absolute;
+    top: 0;
+    right: -3px;
+    width: 6px;
+    height: 100%;
+    cursor: col-resize;
+    z-index: 5;
+  }
+
+  .sidebar__resizer:hover::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 2px;
+    width: 2px;
+    background: rgba(168, 147, 240, 0.45);
+  }
+
+  /* Main Detail Pane */
+  .detail-pane {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-a-window);
+  }
+
+  /* Native macOS 26 Toolbar */
+  .toolbar {
+    height: 52px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--color-a-header-rule);
+    background: var(--color-a-toolbar);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-m);
+    flex-shrink: 0;
+  }
+
+  .toolbar__left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .toolbar__title-group {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .toolbar__title {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--color-text);
+  }
+
+  .toolbar__subtitle {
+    font-size: 11px;
+    line-height: 1.25;
+    color: var(--color-dim);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .toolbar__right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .tb-btn {
+    height: 28px;
+    min-width: 28px;
+    padding: 0 7px;
+    border-radius: 7px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--color-dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background var(--dur-press) ease, color var(--dur-press) ease, border-color var(--dur-press) ease;
+  }
+
+  .tb-btn:hover {
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--color-text);
+  }
+
+  .menu-chip {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-field);
+    border: 1px solid var(--color-line);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: border-color var(--dur-press) ease, background var(--dur-press) ease;
+  }
+
+  .menu-chip:hover {
+    border-color: var(--color-dim);
+    background: var(--color-raised);
+  }
+
+  /* Direction A (Compact Finder-like sidebar + unified toolbar) vs Direction B (Roomy 2-line sidebar + title & subtitle toolbar) */
+  body[data-direction="compact"] .sidebar {
+    width: 224px;
+  }
+
+  body[data-direction="compact"] .sidebar__scroll {
+    gap: 10px;
+  }
+
+  body[data-direction="compact"] .nav-row {
+    padding: 4px 8px;
+  }
+
+  body[data-direction="compact"] .nav-row--project .nav-row__sub {
+    display: none;
+  }
+
+  body[data-direction="compact"] .toolbar {
+    height: 46px;
+  }
+
+  body[data-direction="compact"] .sidebar__top {
+    height: 46px;
+  }
+
+  body[data-direction="compact"] .toolbar__title-group {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  body[data-direction="compact"] .toolbar__subtitle {
+    font-size: 12px;
+    color: var(--color-faint);
+  }
+
+  body[data-direction="roomy"] .nav-row--project {
+    padding: 6px 8px;
+    align-items: flex-start;
+  }
+
+  body[data-direction="roomy"] .nav-row--project .nav-row__icon {
+    margin-top: 2px;
+  }
+
+  /* Board Content Area */
+  .board-body {
+    flex: 1;
+    padding: 20px 24px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    overflow-y: auto;
+  }
+
+  .board-section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .board-section__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .board-section__title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-text);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .board-section__count {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--color-dim);
+    background: var(--color-a-bubble);
+    border: 1px solid var(--color-a-input-border);
+    border-radius: var(--radius-capsule);
+    padding: 1px 7px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Open Questions Grid */
+  .questions-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+
+  .mac-window.is-collapsed .questions-grid {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  .question-card {
+    background: var(--color-a-task-card);
+    border: 1px solid var(--color-a-task-card-border);
+    border-left: 3px solid var(--color-a-waiting);
+    border-radius: var(--radius-card);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+    transition: border-color var(--dur-press) ease, transform var(--dur-press) var(--ease-out);
+  }
+
+  .question-card:hover {
+    border-color: #323634;
+    border-left-color: var(--color-a-waiting);
+  }
+
+  .question-card__meta {
+    font-size: 11px;
+    color: var(--color-dim);
+    font-variant-numeric: tabular-nums;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .question-card__project {
+    color: var(--color-a-waiting);
+    font-weight: 600;
+  }
+
+  .question-card__prompt {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--color-text);
+  }
+
+  .inline-code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    background: var(--color-card);
+    border: 1px solid var(--color-a-input-border);
+    border-radius: 4px;
+    padding: 0 4px;
+    color: var(--color-text);
+  }
+
+  .question-card__actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .q-btn {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 7px;
+    background: var(--color-a-bubble);
+    border: 1px solid var(--color-a-stop-border);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background var(--dur-press) ease, border-color var(--dur-press) ease;
+  }
+
+  .q-btn:hover {
+    background: var(--color-raised);
+    border-color: var(--color-dim);
+  }
+
+  .q-btn--primary {
+    background: rgba(168, 147, 240, 0.16);
+    border-color: rgba(168, 147, 240, 0.35);
+    color: var(--color-accent-bright);
+  }
+
+  .q-btn--primary:hover {
+    background: rgba(168, 147, 240, 0.26);
+    border-color: var(--color-accent);
+  }
+
+  .question-card.is-answered {
+    opacity: 0.65;
+    border-left-color: var(--color-a-done);
+  }
+
+  /* Project Cards Grid (Real buttons with light hover lift) */
+  .projects-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+
+  .mac-window.is-collapsed .projects-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .project-card {
+    background: var(--color-a-task-card);
+    border: 1px solid var(--color-a-task-card-border);
+    border-radius: var(--radius-card);
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+    transition:
+      transform var(--dur-press) var(--ease-out),
+      background var(--dur-press) ease,
+      border-color var(--dur-press) ease,
+      box-shadow var(--dur-press) ease;
+  }
+
+  .project-card:hover {
+    transform: translateY(-2px);
+    background: #181B1A;
+    border-color: #2E3230;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  }
+
+  .project-card:active {
+    transform: translateY(0);
+  }
+
+  .project-card__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .project-card__name {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-text);
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: var(--radius-capsule);
+    font-size: 11px;
+    font-weight: 500;
+    border: 1px solid transparent;
+    flex-shrink: 0;
+  }
+
+  .status-pill--working {
+    background: rgba(0, 152, 214, 0.14);
+    border-color: rgba(0, 152, 214, 0.28);
+    color: #54C4F5;
+  }
+
+  .status-pill--waiting {
+    background: rgba(212, 167, 44, 0.14);
+    border-color: rgba(212, 167, 44, 0.28);
+    color: #E7C45A;
+  }
+
+  .status-pill--stuck {
+    background: rgba(255, 159, 10, 0.14);
+    border-color: rgba(255, 159, 10, 0.28);
+    color: #FFB340;
+  }
+
+  .status-pill--failed {
+    background: rgba(214, 48, 57, 0.14);
+    border-color: rgba(214, 48, 57, 0.3);
+    color: #F0757B;
+  }
+
+  .status-pill--idle {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: rgba(255, 255, 255, 0.08);
+    color: var(--color-dim);
+  }
+
+  .project-card__now {
+    font-size: 12px;
+    color: var(--color-dim);
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .project-card__now strong {
+    color: var(--color-faint);
+    font-weight: 500;
+  }
+
+  .project-card__foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 2px;
+    padding-top: 8px;
+    border-top: 1px solid var(--color-a-header-rule);
+    font-size: 11px;
+    color: var(--color-dim);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .project-card__attention {
+    color: var(--color-a-waiting);
+    font-weight: 500;
+  }
+
+  .btn-retry {
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 6px;
+    background: rgba(214, 48, 57, 0.14);
+    border: 1px solid rgba(214, 48, 57, 0.36);
+    color: #F0757B;
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    transition: background var(--dur-press) ease, border-color var(--dur-press) ease;
+  }
+
+  .btn-retry:hover {
+    background: rgba(214, 48, 57, 0.25);
+    border-color: rgba(214, 48, 57, 0.55);
+  }
+
+  /* Settings Window (Grouped Form) */
+  .settings-window {
+    width: 100%;
+    max-width: 560px;
+    background: var(--color-a-window);
+    border: 1px solid var(--color-a-input-border);
+    border-radius: var(--radius-window);
+    box-shadow:
+      0 24px 60px rgba(0, 0, 0, 0.65),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .settings-titlebar {
+    height: 44px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--color-a-header-rule);
+    background: var(--color-a-toolbar);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+  }
+
+  .settings-titlebar__title {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-text);
+  }
+
+  .settings-body {
+    padding: 20px 22px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .form-section {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .form-section__label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--color-dim);
+    padding-left: 10px;
+  }
+
+  .form-group {
+    background: var(--color-a-task-card);
+    border: 1px solid var(--color-a-task-card-border);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+  }
+
+  .form-row {
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .form-row + .form-row {
+    border-top: 1px solid var(--color-a-header-rule);
+  }
+
+  .form-row__text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .form-row__title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--color-text);
+  }
+
+  .form-row__help {
+    font-size: 11px;
+    color: var(--color-dim);
+    line-height: 1.35;
+  }
+
+  .form-row__value {
+    font-size: 12px;
+    color: var(--color-dim);
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  /* macOS Toggle Switch */
+  .mac-toggle {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+
+  .mac-toggle input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+    position: absolute;
+  }
+
+  .mac-toggle__track {
+    position: absolute;
+    inset: 0;
+    background: var(--color-raised);
+    border-radius: var(--radius-capsule);
+    transition: background var(--dur-press) ease;
+  }
+
+  .mac-toggle__track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    transition: transform var(--dur-press) var(--ease-out);
+  }
+
+  .mac-toggle input:checked + .mac-toggle__track {
+    background: var(--color-accent);
+  }
+
+  .mac-toggle input:checked + .mac-toggle__track::after {
+    transform: translateX(16px);
+  }
+
+  /* Notice (Neutral, not amber body text) */
+  .form-notice {
+    margin: 0 14px 12px;
+    padding: 10px 12px;
+    background: var(--color-a-bubble);
+    border: 1px solid var(--color-a-input-border);
+    border-radius: var(--radius-row);
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--color-dim);
+  }
+
+  .form-notice__icon {
+    color: var(--color-accent);
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  /* Responsive */
+  @media (max-width: 980px) {
+    .mac-window.is-collapsed .questions-grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .mac-window.is-collapsed .projects-grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+
+  @media (max-width: 760px) {
+    .mac-window--board {
+      flex-direction: column;
+    }
+    .sidebar {
+      width: 100% !important;
+      max-width: none;
+      border-right: none;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    }
+    .questions-grid,
+    .projects-grid,
+    .mac-window.is-collapsed .questions-grid,
+    .mac-window.is-collapsed .projects-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+    }
+  }
+</style>
+</head>
+<body data-direction="roomy">
+  <main class="page">
+    <!-- Showcase Header -->
+    <header class="page-header">
+      <div>
+        <h1 class="page-header__title">Hecate — Mac Window Shell</h1>
+        <p class="page-header__sub">macOS 26 NavigationSplitView, translucent glass sidebar, native toolbar &amp; grouped Settings.</p>
+      </div>
+      <div class="direction-switch" role="group" aria-label="Shell layout direction">
+        <button class="direction-switch__btn" type="button" data-dir="roomy" aria-pressed="true">Roomy · Title &amp; Subtitle</button>
+        <button class="direction-switch__btn" type="button" data-dir="compact" aria-pressed="false">Compact · Unified Toolbar</button>
+      </div>
+    </header>
+
+    <!-- SCREEN 1: Board with Sidebar -->
+    <section class="screen-block" aria-label="Board with sidebar">
+      <div class="screen-block__head">
+        <h2 class="screen-block__title">1. Board with glass sidebar</h2>
+        <span class="screen-block__meta">Resizable sidebar · Collapse with <span class="kbd">⌃⌘S</span> or toolbar button</span>
+      </div>
+
+      <div class="mac-window mac-window--board" id="primaryWindow">
+        <!-- Translucent Glass Sidebar -->
+        <aside class="sidebar" id="primarySidebar" aria-label="Sidebar">
+          <div class="sidebar__top">
+            <div class="traffic-lights" aria-hidden="true">
+              <span class="traffic-dot traffic-dot--close"></span>
+              <span class="traffic-dot traffic-dot--min"></span>
+              <span class="traffic-dot traffic-dot--zoom"></span>
+            </div>
+            <button class="tb-btn" type="button" id="toggleSidebarInside" title="Toggle Sidebar (⌃⌘S)" aria-label="Toggle Sidebar">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+            </button>
+          </div>
+
+          <div class="sidebar__scroll">
+            <!-- Primary Navigation -->
+            <nav class="sidebar__group" aria-label="Main">
+              <button class="nav-row" type="button">
+                <!-- Unified Orchestrator SF Symbol (used on Mac & iPhone) -->
+                <span class="nav-row__icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.2"/><circle cx="6" cy="17" r="2.2"/><circle cx="18" cy="17" r="2.2"/><line x1="11" y1="7" x2="7.2" y2="15"/><line x1="13" y1="7" x2="16.8" y2="15"/><line x1="8.2" y1="17" x2="15.8" y2="17"/></svg>
+                </span>
+                <span class="nav-row__body"><span class="nav-row__label">Orchestrator</span></span>
+              </button>
+
+              <button class="nav-row is-selected" type="button">
+                <span class="nav-row__icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                </span>
+                <span class="nav-row__body"><span class="nav-row__label">Board</span></span>
+                <span class="nav-row__badge">4</span>
+              </button>
+
+              <button class="nav-row" type="button">
+                <span class="nav-row__icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+                </span>
+                <span class="nav-row__body"><span class="nav-row__label">Inbox</span></span>
+                <span class="nav-row__badge">5</span>
+              </button>
+
+              <button class="nav-row" type="button">
+                <span class="nav-row__icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>
+                </span>
+                <span class="nav-row__body"><span class="nav-row__label">Ideas</span></span>
+              </button>
+            </nav>
+
+            <!-- Projects Section -->
+            <div class="sidebar__group">
+              <div class="sidebar__section-head">
+                <span>Projects</span>
+                <button class="sidebar__section-action" type="button" title="Filter projects" aria-label="Filter projects">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+                </button>
+              </div>
+
+              <!-- Atlas (failed) -->
+              <button class="nav-row nav-row--project" type="button">
+                <span class="nav-row__icon st-failed" title="Failed">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+                </span>
+                <span class="nav-row__body">
+                  <span class="nav-row__label">Atlas</span>
+                  <span class="nav-row__sub">Failed · README check</span>
+                </span>
+              </button>
+
+              <!-- Demo (waiting on you) -->
+              <button class="nav-row nav-row--project" type="button">
+                <span class="nav-row__icon st-waiting" title="Waiting on you">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8v-2a2 2 0 0 1 4 0"/></svg>
+                </span>
+                <span class="nav-row__body">
+                  <span class="nav-row__label">Demo</span>
+                  <span class="nav-row__sub">Waiting · mock auth</span>
+                </span>
+              </button>
+
+              <!-- Harbor (waiting on you) -->
+              <button class="nav-row nav-row--project" type="button">
+                <span class="nav-row__icon st-waiting" title="Waiting on you">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8v-2a2 2 0 0 1 4 0"/></svg>
+                </span>
+                <span class="nav-row__body">
+                  <span class="nav-row__label">Harbor</span>
+                  <span class="nav-row__sub">Waiting · Postgres image</span>
+                </span>
+              </button>
+
+              <!-- Kiln (working, waiting on you) -->
+              <button class="nav-row nav-row--project" type="button">
+                <span class="nav-row__icon st-working" title="Working">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                </span>
+                <span class="nav-row__body">
+                  <span class="nav-row__label">Kiln</span>
+                  <span class="nav-row__sub">Working · Push approval</span>
+                </span>
+                <span class="nav-row__status-trailing st-waiting" title="Waiting on you">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8v-2a2 2 0 0 1 4 0"/></svg>
+                </span>
+              </button>
+
+              <!-- Lantern (idle) -->
+              <button class="nav-row nav-row--project" type="button">
+                <span class="nav-row__icon st-idle" title="Idle">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/></svg>
+                </span>
+                <span class="nav-row__body">
+                  <span class="nav-row__label">Lantern</span>
+                  <span class="nav-row__sub">Idle</span>
+                </span>
+              </button>
+
+              <!-- Orchard (waiting on you) -->
+              <button class="nav-row nav-row--project" type="button">
+                <span class="nav-row__icon st-waiting" title="Waiting on you">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8v-2a2 2 0 0 1 4 0"/></svg>
+                </span>
+                <span class="nav-row__body">
+                  <span class="nav-row__label">Orchard</span>
+                  <span class="nav-row__sub">Waiting · GREETING.md</span>
+                </span>
+              </button>
+
+              <!-- Quill (stuck) -->
+              <button class="nav-row nav-row--project" type="button">
+                <span class="nav-row__icon st-stuck" title="Stuck">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                </span>
+                <span class="nav-row__body">
+                  <span class="nav-row__label">Quill</span>
+                  <span class="nav-row__sub">Stuck · lockfile conflict</span>
+                </span>
+              </button>
+
+              <!-- Willow (working) -->
+              <button class="nav-row nav-row--project" type="button">
+                <span class="nav-row__icon st-working" title="Working">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                </span>
+                <span class="nav-row__body">
+                  <span class="nav-row__label">Willow</span>
+                  <span class="nav-row__sub">Working · cache tests</span>
+                </span>
+              </button>
+            </div>
+
+            <!-- Chats Section (Hidden when empty; only its + button) -->
+            <div class="sidebar__group">
+              <div class="sidebar__section-head">
+                <span>Chats</span>
+                <button class="sidebar__section-action" type="button" title="New chat" aria-label="New chat">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Utility Section: Schedules, Work, How it works -->
+            <div class="sidebar__group">
+              <div class="sidebar__section-head">
+                <span>Workspace</span>
+              </div>
+              <button class="nav-row" type="button">
+                <span class="nav-row__icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                </span>
+                <span class="nav-row__body"><span class="nav-row__label">Schedules</span></span>
+                <span class="nav-row__badge">4</span>
+              </button>
+              <button class="nav-row" type="button">
+                <span class="nav-row__icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                </span>
+                <span class="nav-row__body"><span class="nav-row__label">Work</span></span>
+              </button>
+              <button class="nav-row" type="button">
+                <span class="nav-row__icon">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                </span>
+                <span class="nav-row__body"><span class="nav-row__label">How it works</span></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sidebar__footer">
+            <div class="usage-row">
+              <span>API key</span>
+              <span>$0.28 / $25.00</span>
+            </div>
+            <div class="usage-bar" aria-hidden="true"><div class="usage-bar__fill"></div></div>
+          </div>
+
+          <div class="sidebar__resizer" id="sidebarResizer" title="Drag to resize sidebar"></div>
+        </aside>
+
+        <!-- Detail Pane -->
+        <div class="detail-pane">
+          <header class="toolbar">
+            <div class="toolbar__left">
+              <div class="traffic-lights" id="collapsedTraffic" style="display: none;" aria-hidden="true">
+                <span class="traffic-dot traffic-dot--close"></span>
+                <span class="traffic-dot traffic-dot--min"></span>
+                <span class="traffic-dot traffic-dot--zoom"></span>
+              </div>
+              <button class="tb-btn" type="button" id="toggleSidebarToolbar" style="display: none;" title="Show Sidebar (⌃⌘S)" aria-label="Show Sidebar">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+              </button>
+              <div class="toolbar__title-group">
+                <span class="toolbar__title">Board</span>
+                <span class="toolbar__subtitle">8 projects · 4 open questions · 2 working</span>
+              </div>
+            </div>
+            <div class="toolbar__right">
+              <button class="menu-chip" type="button" aria-label="Model: Automatic">
+                <span>Automatic</span>
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 15 12 20 17 15"/><polyline points="7 9 12 4 17 9"/></svg>
+              </button>
+              <button class="tb-btn" type="button" title="New task" aria-label="New task">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
+            </div>
+          </header>
+
+          <div class="board-body">
+            <!-- Open Questions -->
+            <div class="board-section">
+              <div class="board-section__head">
+                <h3 class="board-section__title">Open questions <span class="board-section__count">4</span></h3>
+              </div>
+              <div class="questions-grid">
+                <article class="question-card">
+                  <div>
+                    <div class="question-card__meta"><span class="question-card__project">Orchard</span> · 18 h ago</div>
+                    <p class="question-card__prompt">Which greeting should <code class="inline-code">GREETING.md</code> use?</p>
+                  </div>
+                  <div class="question-card__actions">
+                    <button class="q-btn q-btn--primary" type="button">Hello</button>
+                    <button class="q-btn" type="button">Howdy</button>
+                  </div>
+                </article>
+
+                <article class="question-card">
+                  <div>
+                    <div class="question-card__meta"><span class="question-card__project">Demo</span> · 3 h ago</div>
+                    <p class="question-card__prompt">Keep mock auth enabled for local preview?</p>
+                  </div>
+                  <div class="question-card__actions">
+                    <button class="q-btn q-btn--primary" type="button">Keep enabled</button>
+                    <button class="q-btn" type="button">Disable</button>
+                  </div>
+                </article>
+
+                <article class="question-card">
+                  <div>
+                    <div class="question-card__meta"><span class="question-card__project">Harbor</span> · 1 h ago</div>
+                    <p class="question-card__prompt">Pin Postgres image to <code class="inline-code">16.4-alpine</code>?</p>
+                  </div>
+                  <div class="question-card__actions">
+                    <button class="q-btn q-btn--primary" type="button">Pin 16.4</button>
+                    <button class="q-btn" type="button">Use latest</button>
+                  </div>
+                </article>
+
+                <article class="question-card">
+                  <div>
+                    <div class="question-card__meta"><span class="question-card__project">Kiln</span> · 12 m ago</div>
+                    <p class="question-card__prompt">Push <code class="inline-code">fix/parser-tokens</code> to <code class="inline-code">origin/main</code>?</p>
+                  </div>
+                  <div class="question-card__actions">
+                    <button class="q-btn q-btn--primary" type="button">Allow</button>
+                    <button class="q-btn" type="button">Deny</button>
+                  </div>
+                </article>
+              </div>
+            </div>
+
+            <!-- Projects -->
+            <div class="board-section">
+              <div class="board-section__head">
+                <h3 class="board-section__title">Projects <span class="board-section__count">8</span></h3>
+              </div>
+              <div class="projects-grid">
+                <!-- Atlas (failed) -->
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Atlas</span>
+                    <span class="status-pill status-pill--failed">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+                      Failed
+                    </span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> README test count check exited with status 1</p>
+                  <div class="project-card__foot">
+                    <span>$0.03</span>
+                    <button class="btn-retry" type="button">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+                      Retry
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Demo (waiting on you) -->
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Demo</span>
+                    <span class="status-pill status-pill--waiting">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8v-2a2 2 0 0 1 4 0"/></svg>
+                      Waiting on you
+                    </span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> Waiting for local preview auth decision</p>
+                  <div class="project-card__foot">
+                    <span class="project-card__attention">1 item for you</span>
+                    <span>$0.06</span>
+                  </div>
+                </div>
+
+                <!-- Harbor (waiting on you) -->
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Harbor</span>
+                    <span class="status-pill status-pill--waiting">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8v-2a2 2 0 0 1 4 0"/></svg>
+                      Waiting on you
+                    </span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> Updating compose stack for Postgres 16</p>
+                  <div class="project-card__foot">
+                    <span class="project-card__attention">1 item for you</span>
+                    <span>$0.04</span>
+                  </div>
+                </div>
+
+                <!-- Kiln (working, waiting on you) -->
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Kiln</span>
+                    <span class="status-pill status-pill--working">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                      Working
+                    </span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> 215 parser tests green; ready to push</p>
+                  <div class="project-card__foot">
+                    <span class="project-card__attention">1 item for you</span>
+                    <span>$0.06</span>
+                  </div>
+                </div>
+
+                <!-- Lantern (idle) -->
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Lantern</span>
+                    <span class="status-pill status-pill--idle">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="7"/></svg>
+                      Idle
+                    </span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> Clean working tree · last run 2 d ago</p>
+                  <div class="project-card__foot">
+                    <span>No open items</span>
+                    <span>$0.00</span>
+                  </div>
+                </div>
+
+                <!-- Orchard (waiting on you) -->
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Orchard</span>
+                    <span class="status-pill status-pill--waiting">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8v-2a2 2 0 0 1 4 0"/></svg>
+                      Waiting on you
+                    </span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> Drafted GREETING.md copy options</p>
+                  <div class="project-card__foot">
+                    <span class="project-card__attention">1 item for you</span>
+                    <span>$0.03</span>
+                  </div>
+                </div>
+
+                <!-- Quill (stuck) -->
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Quill</span>
+                    <span class="status-pill status-pill--stuck">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                      Stuck
+                    </span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> Rebase paused on package-lock.json conflict</p>
+                  <div class="project-card__foot">
+                    <span>Paused 24 m</span>
+                    <span>$0.03</span>
+                  </div>
+                </div>
+
+                <!-- Willow (working) -->
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Willow</span>
+                    <span class="status-pill status-pill--working">
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                      Working
+                    </span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> Running cache invalidation test suite</p>
+                  <div class="project-card__foot">
+                    <span>2 min elapsed</span>
+                    <span>$0.03</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: Same Board with Sidebar Collapsed -->
+    <section class="screen-block" aria-label="Board with sidebar collapsed">
+      <div class="screen-block__head">
+        <h2 class="screen-block__title">2. Board with sidebar collapsed</h2>
+        <span class="screen-block__meta">Traffic lights &amp; sidebar toggle move into the toolbar; grid expands cleanly</span>
+      </div>
+
+      <div class="mac-window is-collapsed">
+        <div class="detail-pane">
+          <header class="toolbar">
+            <div class="toolbar__left">
+              <div class="traffic-lights" aria-hidden="true">
+                <span class="traffic-dot traffic-dot--close"></span>
+                <span class="traffic-dot traffic-dot--min"></span>
+                <span class="traffic-dot traffic-dot--zoom"></span>
+              </div>
+              <button class="tb-btn" type="button" title="Show Sidebar (⌃⌘S)" aria-label="Show Sidebar">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+              </button>
+              <div class="toolbar__title-group">
+                <span class="toolbar__title">Board</span>
+                <span class="toolbar__subtitle">8 projects · 4 open questions · 2 working</span>
+              </div>
+            </div>
+            <div class="toolbar__right">
+              <button class="menu-chip" type="button" aria-label="Model: Automatic">
+                <span>Automatic</span>
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 15 12 20 17 15"/><polyline points="7 9 12 4 17 9"/></svg>
+              </button>
+              <button class="tb-btn" type="button" title="New task" aria-label="New task">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
+            </div>
+          </header>
+
+          <div class="board-body">
+            <div class="board-section">
+              <div class="board-section__head">
+                <h3 class="board-section__title">Open questions <span class="board-section__count">4</span></h3>
+              </div>
+              <div class="questions-grid">
+                <article class="question-card">
+                  <div>
+                    <div class="question-card__meta"><span class="question-card__project">Orchard</span> · 18 h ago</div>
+                    <p class="question-card__prompt">Which greeting should <code class="inline-code">GREETING.md</code> use?</p>
+                  </div>
+                  <div class="question-card__actions">
+                    <button class="q-btn q-btn--primary" type="button">Hello</button>
+                    <button class="q-btn" type="button">Howdy</button>
+                  </div>
+                </article>
+                <article class="question-card">
+                  <div>
+                    <div class="question-card__meta"><span class="question-card__project">Demo</span> · 3 h ago</div>
+                    <p class="question-card__prompt">Keep mock auth enabled for local preview?</p>
+                  </div>
+                  <div class="question-card__actions">
+                    <button class="q-btn q-btn--primary" type="button">Keep enabled</button>
+                    <button class="q-btn" type="button">Disable</button>
+                  </div>
+                </article>
+                <article class="question-card">
+                  <div>
+                    <div class="question-card__meta"><span class="question-card__project">Harbor</span> · 1 h ago</div>
+                    <p class="question-card__prompt">Pin Postgres image to <code class="inline-code">16.4-alpine</code>?</p>
+                  </div>
+                  <div class="question-card__actions">
+                    <button class="q-btn q-btn--primary" type="button">Pin 16.4</button>
+                    <button class="q-btn" type="button">Use latest</button>
+                  </div>
+                </article>
+                <article class="question-card">
+                  <div>
+                    <div class="question-card__meta"><span class="question-card__project">Kiln</span> · 12 m ago</div>
+                    <p class="question-card__prompt">Push <code class="inline-code">fix/parser-tokens</code> to <code class="inline-code">origin/main</code>?</p>
+                  </div>
+                  <div class="question-card__actions">
+                    <button class="q-btn q-btn--primary" type="button">Allow</button>
+                    <button class="q-btn" type="button">Deny</button>
+                  </div>
+                </article>
+              </div>
+            </div>
+
+            <div class="board-section">
+              <div class="board-section__head">
+                <h3 class="board-section__title">Projects <span class="board-section__count">8</span></h3>
+              </div>
+              <div class="projects-grid">
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Atlas</span>
+                    <span class="status-pill status-pill--failed">Failed</span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> README test count check exited with status 1</p>
+                  <div class="project-card__foot">
+                    <span>$0.03</span>
+                    <button class="btn-retry" type="button">Retry</button>
+                  </div>
+                </div>
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Demo</span>
+                    <span class="status-pill status-pill--waiting">Waiting on you</span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> Waiting for local preview auth decision</p>
+                  <div class="project-card__foot">
+                    <span class="project-card__attention">1 item for you</span>
+                    <span>$0.06</span>
+                  </div>
+                </div>
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Harbor</span>
+                    <span class="status-pill status-pill--waiting">Waiting on you</span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> Updating compose stack for Postgres 16</p>
+                  <div class="project-card__foot">
+                    <span class="project-card__attention">1 item for you</span>
+                    <span>$0.04</span>
+                  </div>
+                </div>
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Kiln</span>
+                    <span class="status-pill status-pill--working">Working</span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> 215 parser tests green; ready to push</p>
+                  <div class="project-card__foot">
+                    <span class="project-card__attention">1 item for you</span>
+                    <span>$0.06</span>
+                  </div>
+                </div>
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Lantern</span>
+                    <span class="status-pill status-pill--idle">Idle</span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> Clean working tree · last run 2 d ago</p>
+                  <div class="project-card__foot">
+                    <span>No open items</span>
+                    <span>$0.00</span>
+                  </div>
+                </div>
+                <div class="project-card" role="button" tabindex="0">
+                  <div class="project-card__top">
+                    <span class="project-card__name">Orchard</span>
+                    <span class="status-pill status-pill--waiting">Waiting on you</span>
+                  </div>
+                  <p class="project-card__now"><strong>Now:</strong> Drafted GREETING.md copy options</p>
+                  <div class="project-card__foot">
+                    <span class="project-card__attention">1 item for you</span>
+                    <span>$0.03</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 3: Settings Window -->
+    <section class="screen-block" aria-label="Settings window">
+      <div class="screen-block__head">
+        <h2 class="screen-block__title">3. Settings window</h2>
+        <span class="screen-block__meta">Opened via <span class="kbd">⌘,</span> · Grouped macOS Form</span>
+      </div>
+
+      <div class="settings-window">
+        <header class="settings-titlebar">
+          <div class="traffic-lights" aria-hidden="true">
+            <span class="traffic-dot traffic-dot--close"></span>
+            <span class="traffic-dot traffic-dot--min"></span>
+            <span class="traffic-dot traffic-dot--zoom"></span>
+          </div>
+          <span class="settings-titlebar__title">Settings</span>
+        </header>
+
+        <div class="settings-body">
+          <!-- Updates -->
+          <div class="form-section">
+            <span class="form-section__label">Updates</span>
+            <div class="form-group">
+              <div class="form-row">
+                <div class="form-row__text">
+                  <span class="form-row__title">Reload on its own when nothing is running</span>
+                  <span class="form-row__help">Applies downloaded updates automatically while all agents are idle.</span>
+                </div>
+                <label class="mac-toggle">
+                  <input type="checkbox" checked>
+                  <span class="mac-toggle__track"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Landing -->
+          <div class="form-section">
+            <span class="form-section__label">Landing</span>
+            <div class="form-group">
+              <div class="form-row">
+                <div class="form-row__text">
+                  <span class="form-row__title">Land files that run on their own</span>
+                  <span class="form-row__help">Allow agents to merge scripts and workflows without manual review.</span>
+                </div>
+                <label class="mac-toggle">
+                  <input type="checkbox" checked>
+                  <span class="mac-toggle__track"></span>
+                </label>
+              </div>
+              <div class="form-notice" role="note">
+                <svg class="form-notice__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                <span>On, the independent verifier is the only gate for these files; if the project has no check, nothing else looks at them.</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Your rules and skills -->
+          <div class="form-section">
+            <span class="form-section__label">Your rules and skills</span>
+            <div class="form-group">
+              <div class="form-row">
+                <div class="form-row__text">
+                  <span class="form-row__title">Agents load your rules and skills</span>
+                  <span class="form-row__help">Applies your global instructions to every project session.</span>
+                </div>
+                <label class="mac-toggle">
+                  <input type="checkbox" checked>
+                  <span class="mac-toggle__track"></span>
+                </label>
+              </div>
+              <div class="form-row">
+                <div class="form-row__text">
+                  <span class="form-row__title">Installed skills</span>
+                  <span class="form-row__help">Reusable playbooks shared across all agents.</span>
+                </div>
+                <div class="form-row__value">
+                  <span>0 skills</span>
+                  <button class="q-btn" type="button">Add…</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Recent updates -->
+          <div class="form-section">
+            <span class="form-section__label">Recent updates</span>
+            <div class="form-group">
+              <div class="form-row">
+                <div class="form-row__text">
+                  <span class="form-row__title">Hecate 1.4.2</span>
+                  <span class="form-row__help">Native macOS 26 glass sidebar and unified toolbar.</span>
+                </div>
+                <span class="form-row__value">Today</span>
+              </div>
+              <div class="form-row">
+                <div class="form-row__text">
+                  <span class="form-row__title">Hecate 1.4.1</span>
+                  <span class="form-row__help">Faster independent verifier checks on multi-repo tasks.</span>
+                </div>
+                <span class="form-row__value">4 d ago</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // Direction switcher (Roomy vs Compact)
+    document.querySelectorAll('.direction-switch__btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.body.setAttribute('data-direction', btn.dataset.dir);
+        document.querySelectorAll('.direction-switch__btn').forEach((b) => {
+          b.setAttribute('aria-pressed', String(b === btn));
+        });
+      });
+    });
+
+    // Interactive sidebar collapse on Screen 1 (button + Ctrl+Cmd+S)
+    const primaryWin = document.getElementById('primaryWindow');
+    const toggleInside = document.getElementById('toggleSidebarInside');
+    const toggleToolbar = document.getElementById('toggleSidebarToolbar');
+    const collapsedTraffic = document.getElementById('collapsedTraffic');
+
+    function togglePrimarySidebar() {
+      const collapsed = primaryWin.classList.toggle('is-collapsed');
+      toggleToolbar.style.display = collapsed ? 'inline-flex' : 'none';
+      collapsedTraffic.style.display = collapsed ? 'inline-flex' : 'none';
+    }
+
+    toggleInside.addEventListener('click', togglePrimarySidebar);
+    toggleToolbar.addEventListener('click', togglePrimarySidebar);
+    window.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && e.metaKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        togglePrimarySidebar();
+      }
+    });
+
+    // Resizable sidebar on Screen 1
+    const sidebar = document.getElementById('primarySidebar');
+    const resizer = document.getElementById('sidebarResizer');
+    let resizing = false;
+    resizer.addEventListener('mousedown', (e) => {
+      resizing = true;
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!resizing) return;
+      const rect = primaryWin.getBoundingClientRect();
+      const nextWidth = Math.min(Math.max(e.clientX - rect.left, 204), 310);
+      sidebar.style.width = nextWidth + 'px';
+    });
+    window.addEventListener('mouseup', () => {
+      resizing = false;
+    });
+
+    // Interactive open question buttons
+    document.querySelectorAll('.question-card .q-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const card = btn.closest('.question-card');
+        card.classList.add('is-answered');
+        const actions = card.querySelector('.question-card__actions');
+        actions.innerHTML = '<span style="font-size:11px; color:var(--color-a-done); font-weight:500;">Answered: ' + btn.textContent + '</span>';
+      });
+    });
+
+    // Retry button stops propagation from project card
+    document.querySelectorAll('.btn-retry').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        btn.textContent = 'Retrying…';
+      });
+    });
+  </script>
+</body>
+</html>

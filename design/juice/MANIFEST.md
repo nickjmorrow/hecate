@@ -27,6 +27,8 @@ Which Juice generation each design file in `design/` came from. Checked by downl
 | `design/juice/chat-a.html` | gen_S3sZCDVM_YJZ6VCfP4lnItrH | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
 | `design/juice/chat-b.html` | gen_FNnpzy3WYMqgfRuIm1nQ_NJn | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
 | `design/juice/chat-c.html` | gen_n7SXcCQujfB5d3Jab4vJ6aN7 | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
+| `design/juice/window-a.html` | gen_0SRZ7SGy1aHbhI8LD-Kf25vc | Hecate is a Mac app for watching and steering AI coding agents across projects. | identical |
+| `design/juice/window-b.html` | gen_Jfwg6zyqPbe0zfzQW8GPxUjQ | Hecate is a Mac app for watching and steering AI coding agents across projects. | identical |
 
 Files a, b and c and the b1/b2 pair share a prompt with other generations, so the match is by text, not by prompt. The text match picks the closest generation only, and the match for a file with a few changed lines is not proof of origin.
 
@@ -42,3 +44,9 @@ How it works (work-board-costs.html), built with the hub's real values:
 6. On iPhone, "Orchestrator & agents" is one row only when both use the same model.
 7. Harness rules: the hub's full list is shown (28 on the default config, against the design's 6), and each rule's "how" line opens on hover (Mac) or tap (iPhone).
 8. The rules for how Automatic picks a model are a note on the Project agents row, not a block.
+
+## The Mac window (window-a.html, window-b.html), 14 Dec 2026: pick pending
+
+One round, two directions, for polish batch D ("a real Mac window", findings 7, 8, 21, 26, 27, 28): the Mac window shell only, as system chrome with look A's colours (dark only, violet accent `#a893f0`, SF Pro). Brief: a `NavigationSplitView` with a collapsible (⌃⌘S), resizable glass sidebar of list selection rows (Orchestrator, Board, Inbox, Ideas; Projects with a status mark each; Chats hidden when empty except its +; Schedules, Work and How it works as rows in their own section); a toolbar with the page title, subtitle and actions (one model control, no instruction text, no Settings link in Inbox); Board cards as real buttons with a hover lift and Retry as its own button; SF Symbols only, one meaning each; and a Settings window as a grouped `Form` with toggles on the right, short help and the warning as a notice. The current layout was described in text (not sent as an image) and the round referenced gen_S3sZCDVM_YJZ6VCfP4lnItrH (chat-a) for look A's colours. Screens: the Board with the sidebar, the Board with the sidebar collapsed, and the Settings window. Stand-in data only. The conversation and message box are out of scope.
+
+Both generations put two densities in one page behind a switch at the top: roomy (two-line project rows, title over subtitle in the toolbar; the default) and compact (one-line project rows, title and subtitle on one line). The settings help lines and the Recent updates entries were written by Juice and are not Hecate's real copy.
