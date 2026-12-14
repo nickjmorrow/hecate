@@ -216,7 +216,7 @@ extension HubStore {
         private var header: some View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    Text("Hecate").textRole(.secondary, weight: .semibold)
+                    Text("Hecate").textRole(.titleSmall)
                         .foregroundStyle(PhoneLook.ink)
                     Spacer(minLength: 10)
                     if let line = store.board.flatMap({ UsageFooter.headline($0.spend) }) {
@@ -728,7 +728,7 @@ extension HubStore {
             }
             .padding(.horizontal, Space.m).padding(.vertical, Space.s)
             .tapTargets()
-            .background(PhoneLook.window.opacity(0.96))
+            .background(ThemeColor.bar)
             .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
             .fileImporter(isPresented: $picking, allowedContentTypes: HubClient.OutgoingFile.pickerTypes, allowsMultipleSelection: true) { result in
                 if case let .success(urls) = result { add(urls) }

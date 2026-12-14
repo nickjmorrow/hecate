@@ -343,6 +343,7 @@
             }
             .frame(width: 520, height: 600)
             .background(LookA.window)
+            .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
         }
     }
 
@@ -448,6 +449,7 @@
             }
             .frame(width: 440, height: 360)
             .background(LookA.window)
+            .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
             .onAppear { focused = true }
         }
 

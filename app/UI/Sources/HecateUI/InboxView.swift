@@ -410,7 +410,7 @@ struct InboxCard: View {
                     HStack {
                         Text(AnswerLabel.shown(option.label, suggested: false))
                         Spacer(minLength: 8)
-                        if usual, item.kind == .question { Text("Suggested").textRole(.caption, weight: .medium).opacity(0.72) }
+                        if usual, item.kind == .question { Text("Suggested").textRole(.caption).foregroundStyle(ThemeColor.onAccent) }
                     }
                 }
                 .buttonStyle(InboxChoiceA(suggested: usual))

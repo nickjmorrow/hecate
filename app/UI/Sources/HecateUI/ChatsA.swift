@@ -190,6 +190,7 @@ extension HubClient {
             }
             .frame(minWidth: 640, idealWidth: 720, minHeight: 560, idealHeight: 720)
             .background(LookA.window)
+            .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
             .task { await load() }
         }
 
@@ -227,7 +228,7 @@ extension HubClient {
                     }
                     .buttonStyle(SchedButtonStyle(kind: .secondary))
                 }
-                Text(chat.command).font(LookA.mono(TextRole.callout.baseSize)).foregroundStyle(LookA.secondary).textSelection(.enabled).lineLimit(2)
+                Text(chat.command).font(LookA.mono(.callout)).foregroundStyle(LookA.secondary).textSelection(.enabled).lineLimit(2)
                 Text(ChatText.backNote).textRole(.secondary).foregroundStyle(LookA.muted).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 28).padding(.vertical, 12)

@@ -364,7 +364,7 @@ struct PhoneMoreScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Text("More").textRole(.headline).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                Text("More").textRole(.titleSmall).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 10)
                 if let header = summary.header {
                     Text(header).textRole(.figureSmall).foregroundStyle(LookA.header)
