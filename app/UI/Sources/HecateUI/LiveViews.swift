@@ -202,9 +202,11 @@ struct FollowBottom<Key: Equatable>: ViewModifier {
             .scrollPosition($position)
             .onScrollPhaseChange { _, phase in
                 let f = follower
+                let was = f.scrolling
                 f.scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-                // Where his scroll came to rest decides whether he follows from now on.
-                if !f.scrolling, let g = f.last { f.following = ScrollFollow.atBottom(g) }
+                // Where his scroll came to rest decides whether he follows from now on. Only the end of his own scroll:
+                // the idle phase a pane reports as it opens, before its lazy rows have taken it to the end, is not one.
+                if was, !f.scrolling, let g = f.last { f.following = ScrollFollow.atBottom(g) }
             }
             .onScrollGeometryChange(for: ScrollFollow.Geometry.self) { g in
                 // Whole points: a change of a fraction of a point (a layout settling) is not a change worth an update.

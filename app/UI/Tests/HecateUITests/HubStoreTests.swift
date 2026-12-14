@@ -110,12 +110,16 @@ private final class StandInHub: URLProtocol, @unchecked Sendable {
     }
 }
 
-@MainActor private func standInStore(streamIdle: TimeInterval? = nil) -> (HubStore, HubClient) {
+/// The stand-in hub sends no pings, so its streams are silent after the hello. The CI runner can stall for over a
+/// minute (no line of output for 100 s): past the app's 45 s idle time the stream counts as dropped, and that failed
+/// stream is read for at once and again on the next hello, a read no test counted on. Only the test of that timeout
+/// shortens it; the others set it, and the minute's refresh, out of reach.
+@MainActor private func standInStore(streamIdle: TimeInterval = 3600) -> (HubStore, HubClient) {
     StandInHub.reset()
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [StandInHub.self]
     var client = HubClient(baseURL: URL(string: "http://kiln.test")!, token: "t", session: URLSession(configuration: config))
-    if let streamIdle { client.streamIdle = streamIdle }
+    client.streamIdle = streamIdle
     let store = HubStore(client: client)
     store.reconnectDelay = .milliseconds(20)
     // A slow CI runner can take over a minute here: the minute's refresh would be a read no connect asked for.

@@ -72,6 +72,24 @@ private struct Pane: View {
         #endif
     }
 
+    /// Settles until the pane has reported what `ok` asks for (its geometry callback ran), counting turns rather than
+    /// time: a runner that stalls for a minute makes each turn longer, not the wait shorter. False if it never did.
+    private func settle(_ host: HostView, until ok: () -> Bool) async -> Bool {
+        for _ in 0..<300 {
+            if ok() { return true }
+            await settle(host)
+        }
+        return ok()
+    }
+
+    /// The pane has opened: its first moves have taken it to the end, and one more turn lets any move it still had
+    /// queued land before the test touches it.
+    private func opened(_ host: HostView, _ model: FollowModel) async -> Bool {
+        guard await settle(host, until: { model.offset > 0 && model.distance < 1 }) else { return false }
+        await settle(host)
+        return model.distance < 1
+    }
+
     private func window(_ model: FollowModel) -> HostView {
         let size = CGSize(width: 390, height: 520)
         #if os(macOS)
@@ -109,8 +127,7 @@ private struct Pane: View {
     @Test func aLongReplyStreamedIntoALazyListKeepsTheEndInView() async {
         let model = FollowModel()
         let host = window(model)
-        await settle(host, 0.5)
-        #expect(model.distance < ScrollFollow.slack, "it opens at the end")
+        #expect(await opened(host, model), "it opens at the end (\(model.distance) pt above it)")
         var worst: CGFloat = 0
         var trace: [Int] = []
         var i = reply.startIndex
@@ -128,9 +145,12 @@ private struct Pane: View {
         let model = FollowModel()
         let host = window(model)
         model.text = String(reply.prefix(400))
-        await settle(host, 0.5)
+        // At the end and following, so the scroll up is what takes him off it. Scrolling at a fixed time instead could
+        // come before the pane's own move to the end on a slow runner, which then undid the scroll.
+        #expect(await opened(host, model), "it opens at the end (\(model.distance) pt above it)")
         #expect(scrollUp(host, to: 600))
-        await settle(host, 0.2)
+        #expect(await settle(host, until: { abs(model.offset - 600) < 1 }), "the pane saw the scroll (at \(model.offset))")
+        await settle(host)
         let start = model.offset
         #expect(model.distance > 200, "he is well above the end")
         var i = reply.index(reply.startIndex, offsetBy: 400)
