@@ -2,6 +2,11 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-13: a task on a project with many tests
+
+- **A task's state fits a large project's check files** (`src/hub/server.ts`). The runner saves the text of every check file as it was when the task started, because the check compares the tests line by line. On a project whose tests passed 1 MB together, the first save was refused (`413 body too large`) and every task there failed at once. Saving a task's state and releasing a task now take up to 32 MB; every other route keeps its limit.
+- **Test** (`test/hub.test.ts`, 1): 2 MB of test files is saved, read back and released, and 33 MB is refused.
+
 ## 2026-12-12: standing roles, the runner
 
 - **The runner picks up a queued role run and looks at the project** (`src/runner/roles.ts`). It claims the oldest queued run (new runner-only routes `POST /v1/roles/runs/claim` and `POST /v1/roles/runs/:id/fail`; a run still running after 2 hours is closed as failed, so a runner that went away never blocks its project), makes a read-only snapshot of the project at the run's commit from git's objects (no `.git`, no ignored or uncommitted files, links left out, nothing writable, under the system's temp folder), and runs one session there with Read, Glob and Grep only (`sessionScope("role")`: no MCP server, none of his settings or the project's own, `dontAsk`, reads outside the snapshot blocked by the engine and again by a PreToolUse hook that compares real paths). Its only output is the schema (`IDEA_SCHEMA`, at most three ideas with code or history evidence), checked again by the runner, ideas whose code evidence does not resolve in the snapshot left out, and posted to the findings route. A session that gives nothing usable, goes over its cap, or a filing the hub refuses closes the run as failed and files nothing. The engineer's brief is the harness's engineering-standards text when the runner is given a file for it, else a short built-in one; the product manager has a built-in brief.

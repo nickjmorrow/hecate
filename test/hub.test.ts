@@ -322,6 +322,26 @@ test("a running task holds its budget, so a second task cannot spend the same mo
 
 const STATE = { start: { commit: null, dirty: [] }, checkFiles: null, round: 0, park: null, interrupted: false, interrupts: 0 };
 
+test("a task's state holds a large project's check files: 2 MB of tests is saved, read back and released; far more is refused", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/a", { name: "A", path: "/tmp/a" });
+    const task = (await h.app("POST", "/v1/projects/a/tasks", { brief: "one" })).body;
+    await h.runner("POST", "/v1/tasks/claim");
+    // The check compares each test file's text as it was, so the whole text is the baseline (the runner's weakenedCheckFiles).
+    const tests = Array.from({ length: 40 }, (_, n) => [`test/t${n}.test.ts`, "x".repeat(50_000)]);
+    const big = { ...STATE, checkFiles: { run: [["package.json", "{}"]], tests } };
+    assert.equal((await h.runner("PUT", `/v1/tasks/${task.id}/state`, big)).status, 200);
+    assert.equal((await h.runner("GET", `/v1/tasks/${task.id}`)).body.state.checkFiles.tests.length, 40);
+    assert.equal((await h.runner("POST", `/v1/tasks/${task.id}/release`, { how: "interrupted", state: big })).status, 200);
+    const huge = { ...STATE, checkFiles: { run: [], tests: [["test/t.test.ts", "x".repeat(33_000_000)]] } };
+    const refused = await h.runner("PUT", `/v1/tasks/${task.id}/state`, huge).then((r) => r.status, () => 413); // the hub may close the connection as it refuses
+    assert.equal(refused, 413);
+  } finally {
+    await h.stop();
+  }
+});
+
 test("a restarted runner hands half-done tasks back to pick up where they were; one interrupted too often fails", async () => {
   const h = await startHub();
   try {

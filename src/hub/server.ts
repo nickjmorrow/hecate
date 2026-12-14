@@ -1237,7 +1237,10 @@ async function readJson(req: IncomingMessage): Promise<any> {
   // A task's diff can be larger than anything else the runner posts; a task or message (to a project or to the orchestrator) with files (base64) larger still.
   const withFiles = /^\/v1\/(projects\/[^/]+\/(tasks|messages)|chat)(\?|$)/.test(req.url ?? "");
   // A chat turn's end carries what its commit changes, a line per file (a catch-up can bring in many).
-  const limit = withFiles ? 21_000_000 : req.url?.endsWith("/diff") ? 4_000_000 : req.url === "/v1/events" ? 16_000_000 : 1_000_000;
+  // A task's state holds the text of every check file as it was at the start (the check compares the tests line by
+  // line, so a hash won't do): a project with a few MB of tests must still fit, on a save and on a release.
+  const withState = /^\/v1\/tasks\/[^/]+\/(state|release)(\?|$)/.test(req.url ?? "");
+  const limit = withFiles ? 21_000_000 : withState ? 32_000_000 : req.url?.endsWith("/diff") ? 4_000_000 : req.url === "/v1/events" ? 16_000_000 : 1_000_000;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
