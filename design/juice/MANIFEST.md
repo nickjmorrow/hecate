@@ -27,6 +27,9 @@ Which Juice generation each design file in `design/` came from. Checked by downl
 | `design/juice/chat-a.html` | gen_S3sZCDVM_YJZ6VCfP4lnItrH | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
 | `design/juice/chat-b.html` | gen_FNnpzy3WYMqgfRuIm1nQ_NJn | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
 | `design/juice/chat-c.html` | gen_n7SXcCQujfB5d3Jab4vJ6aN7 | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
+| `design/juice/conversation-1.html` | gen_nH-hBLNfJG9a8jhO-Tddz2Py | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
+| `design/juice/conversation-2.html` | gen_SdEW1TSSYW5OnqxKqG0-i6F2 | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
+| `design/juice/conversation-3.html` | gen_tIezHZAvjPJpL6_ePUMjwEh8 | Hecate is a Mac and iPhone app for watching and steering AI coding agents. | identical |
 
 Files a, b and c and the b1/b2 pair share a prompt with other generations, so the match is by text, not by prompt. The text match picks the closest generation only, and the match for a file with a few changed lines is not proof of origin.
 
@@ -42,3 +45,15 @@ How it works (work-board-costs.html), built with the hub's real values:
 6. On iPhone, "Orchestrator & agents" is one row only when both use the same model.
 7. Harness rules: the hub's full list is shown (28 on the default config, against the design's 6), and each rule's "how" line opens on hover (Mac) or tap (iPhone).
 8. The rules for how Automatic picks a model are a note on the Project agents row, not a block.
+
+## The conversation and the message box, 2026-12-14 (pick pending)
+
+One Juice round (count 3, reference `gen_S3sZCDVM_YJZ6VCfP4lnItrH`, the chat-a design the app is built from), cost about $2.32. The brief was the owner's words on the message box ("too much space at bottom of chat input… i will often use mic mode… for all messages i want to see the datetime… easier for me to copy messages… only I / user messages get to be a bubble… steps/tool calls look kind of fat… way smoother"), with these facts: even padding and one baseline in the box, the microphone as the main control and attach tucked away, the box's states (empty, focused with text, multi-line, an attachment, a task running with Stop, dictating, offline), one rule for his and the agent's messages, a quiet date and time on every message, one obvious copy action, slimmer grouped steps, the question and approval cards, motion that respects Reduce Motion, and one set of rules for surfaces, padding, radius and type. Dark only, violet #a893f0, SF Pro, Mac and iPhone, made-up sample data (project Quill).
+
+The before images (`composer-before-mac.jpg`, `composer-before-iphone.jpg`: the box's states; `conversation-before-mac.jpg`, `conversation-before-iphone.jpg`: a conversation with steps, a reply, a question and the box listening) were rendered offscreen from main on stand-in data. They were not passed to Juice: an inline image did not survive, and they had no public address before a push. Juice had the chat-a design as its reference and a description of today's box instead.
+
+Each generation is one page holding the same three directions behind a switcher (generation 1 shows them one under another), plus a states sheet for the box and a motion spec:
+
+- **A, floating capsule**: one 12-pt-padded capsule, a Listening pill beside Send; both his and the agent's messages are bubbles, each with its time and Copy; steps fold into one "3 steps · passed" row.
+- **B, inset field in a toolbar**: the field sits in a bar along the window's foot, with the Listening pill, model and attach in one row under it; neither side is a bubble (a 2-pt left rule and a "You / Quill · time · Copy" line); steps are a thin hairline list.
+- **C, card with a tool row**: every message, step group and card is the same full-width 12-pt card; the box is the same card with a tool row.
