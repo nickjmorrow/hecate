@@ -376,17 +376,18 @@ private struct IdeaPill: View {
     }
 }
 
-/// One piece of evidence: its kind as a small tag (web in amber, the rest blue) and where to look.
+/// One piece of evidence: its kind as a small neutral tag (code, history, web) and where to look. Blue and amber are
+/// status colours (working, waiting on him), so a kind of evidence takes neither.
 private struct EvidenceRow: View {
     let tag: String
     let text: String
 
     var body: some View {
-        let tint: ThemeExtra = tag == "web" ? SchedLook.waiting : SchedLook.working
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(tag).schedText(11, .semibold).foregroundStyle(tint)
+            Text(tag).schedText(11, .semibold).foregroundStyle(SchedLook.secondary)
                 .padding(.horizontal, 7).padding(.vertical, 1)
-                .background(tint.opacity(0.16), in: Capsule(style: .circular))
+                .background(ThemeExtra.well, in: Capsule(style: .circular))
+                .overlay(Capsule(style: .circular).strokeBorder(ThemeColor.line))
             Text(verbatim: text).schedText(12).foregroundStyle(LookA.row).fixedSize(horizontal: false, vertical: true)
         }
     }

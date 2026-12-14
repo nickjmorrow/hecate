@@ -23,6 +23,8 @@ struct MarkdownBlocksView: View {
             }
         }
         .foregroundStyle(LookA.ink)
+        // Links take the tint: the violet accent here too, where a pushed page or sheet doesn't get the root's.
+        .tint(ThemeColor.accent)
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
