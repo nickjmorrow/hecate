@@ -110,12 +110,12 @@ extension HubClient {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Claude Code chats").lookAText(13, .medium, line: LookA.line(13)).foregroundStyle(LookA.ink)
+                Text("Claude Code chats").textRole(.body, weight: .medium).foregroundStyle(LookA.ink)
                     .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 8)
                 if let problem {
-                    Text(problem).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.failed).padding(14)
+                    Text(problem).textRole(.callout).foregroundStyle(LookA.failed).padding(14)
                 } else if chats.isEmpty {
-                    Text("No Claude Code chats in this folder yet.").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.muted).padding(14)
+                    Text("No Claude Code chats in this folder yet.").textRole(.callout).foregroundStyle(LookA.muted).padding(14)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
@@ -140,7 +140,7 @@ extension HubClient {
 
         var body: some View {
             VStack(alignment: .leading, spacing: 3) {
-                Text(chat.title).lookAText(13, line: LookA.line(13)).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.tail)
+                Text(chat.title).textRole(.body).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.tail)
                 HStack(spacing: 6) {
                     Text(AgoA.text(chat.lastActivity))
                     if let status = ChatText.status(chat) {
@@ -148,7 +148,7 @@ extension HubClient {
                         Text(status).foregroundStyle(chat.busy != nil ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(LookA.secondary))
                     }
                 }
-                .font(LookA.text(11)).foregroundStyle(LookA.muted)
+                .textRole(.secondary).foregroundStyle(LookA.muted)
             }
             .padding(.horizontal, 8).padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -182,7 +182,7 @@ extension HubClient {
         var body: some View {
             VStack(spacing: 0) {
                 HeaderA(title: detail?.title ?? chat.title, subtitle: "Claude Code chat") {
-                    Button("Close") { dismiss() }.font(LookA.text(13, .medium)).keyboardShortcut(.cancelAction)
+                    Button("Close") { dismiss() }.textRole(.body, weight: .medium).keyboardShortcut(.cancelAction)
                 }
                 transcript
                 back
@@ -197,7 +197,7 @@ extension HubClient {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        if let problem { Text(problem).lookAText(13, line: LookA.line(13)).foregroundStyle(LookA.failed) }
+                        if let problem { Text(problem).textRole(.body).foregroundStyle(LookA.failed) }
                         if let d = detail {
                             ForEach(Array(d.lines.enumerated()), id: \.offset) { i, line in
                                 if i == d.newFrom { NewOutsideRuleA() }
@@ -218,7 +218,7 @@ extension HubClient {
         private var back: some View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
-                    Text("Continue in Claude Code").lookAText(12, .medium, line: LookA.line(12)).foregroundStyle(LookA.ink)
+                    Text("Continue in Claude Code").textRole(.callout, weight: .medium).foregroundStyle(LookA.ink)
                     Spacer()
                     Button(copied ? "Copied" : "Copy command") {
                         NSPasteboard.general.clearContents()
@@ -227,8 +227,8 @@ extension HubClient {
                     }
                     .buttonStyle(SchedButtonStyle(kind: .secondary))
                 }
-                Text(chat.command).font(LookA.mono(12)).foregroundStyle(LookA.secondary).textSelection(.enabled).lineLimit(2)
-                Text(ChatText.backNote).lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.muted).fixedSize(horizontal: false, vertical: true)
+                Text(chat.command).font(LookA.mono(TextRole.callout.baseSize)).foregroundStyle(LookA.secondary).textSelection(.enabled).lineLimit(2)
+                Text(ChatText.backNote).textRole(.secondary).foregroundStyle(LookA.muted).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 28).padding(.vertical, 12)
             .overlay(alignment: .top) { Rectangle().fill(LookA.headerRule).frame(height: 1) }
@@ -282,7 +282,7 @@ extension HubClient {
         var body: some View {
             HStack(spacing: 10) {
                 Rectangle().fill(LookA.waiting).frame(height: 1)
-                Text("Added outside Hecate since it last looked").lookAText(11, .medium, line: LookA.line(11)).foregroundStyle(LookA.waiting).fixedSize()
+                Text("Added outside Hecate since it last looked").textRole(.secondary, weight: .medium).foregroundStyle(LookA.waiting).fixedSize()
                 Rectangle().fill(LookA.waiting).frame(height: 1)
             }
         }

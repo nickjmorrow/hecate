@@ -117,7 +117,7 @@
                         if thinking, store.liveRows(.orchestrator).isEmpty {
                             Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
                                   systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
-                                .font(LookA.text(12)).foregroundStyle(LookA.muted)
+                                .textRole(.callout).foregroundStyle(LookA.muted)
                         }
                         Color.clear.frame(height: 0).id("end")
                     }
@@ -132,9 +132,9 @@
                 .overlay {
                     if store.chat.isEmpty {
                         VStack(spacing: 8) {
-                            Text("Ask for anything").lookAText(15, .medium, line: LookA.line(15)).foregroundStyle(LookA.ink)
+                            Text("Ask for anything").textRole(.titleSmall, weight: .medium).foregroundStyle(LookA.ink)
                             Text("Say what you want done. The orchestrator picks the projects, writes the briefs, starts the agents and tells you how it went.")
-                                .font(LookA.text(14)).foregroundStyle(LookA.muted).multilineTextAlignment(.center)
+                                .textRole(.body).foregroundStyle(LookA.muted).multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: 420)
                     }

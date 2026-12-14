@@ -37,8 +37,8 @@ import SwiftUI
                         if let dot { PhoneDot(mark: dot, live: live) }
                         if let icon { ProjectIconA(project: icon, scale: ProjectIconA.titleScale) }
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(title).lookAText(15, .semibold, line: 20).foregroundStyle(PhoneLook.ink).lineLimit(1)
-                            if let subtitle { Text(subtitle).lookAText(12, line: LookA.line(12)).foregroundStyle(PhoneLook.header).lineLimit(1) }
+                            Text(title).textRole(.secondary, weight: .semibold).foregroundStyle(PhoneLook.ink).lineLimit(1)
+                            if let subtitle { Text(subtitle).textRole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1) }
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -74,7 +74,7 @@ import SwiftUI
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Text(label).lookARole(.caption)
+                    Text(label).textRole(.caption)
                     Image(systemName: "chevron.down").font(LookA.icon(8, .bold))
                 }
                 .foregroundStyle(PhoneLook.header)
@@ -108,14 +108,14 @@ import SwiftUI
             VStack(alignment: .trailing, spacing: Space.xs) {
                 VStack(alignment: .leading, spacing: Space.s) {
                     ForEach(files) { FileChipA(name: $0.name) }
-                    Text(text).lookAText(15, line: 22).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
+                    Text(text).textRole(.secondary).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
                 }
                 .padding(.horizontal, Space.l).padding(.vertical, Space.m)
                 .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.card, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(PhoneLook.inputBorder))
                 .containerRelativeFrame(.horizontal, alignment: .trailing) { w, _ in w * 0.88 }
                 if let time {
-                    Text(time.formatted(date: .omitted, time: .shortened)).lookARole(.fine).monospacedDigit()
+                    Text(time.formatted(date: .omitted, time: .shortened)).textRole(.figureSmall)
                         .foregroundStyle(PhoneLook.secondary).padding(.trailing, Space.xs)
                 }
             }
@@ -140,7 +140,7 @@ import SwiftUI
                 Button(action: toggle) {
                     HStack(spacing: Space.s) {
                         icon.foregroundStyle(PhoneLook.secondary).frame(width: Space.l)
-                        Text(title).lookAText(13, line: 18).foregroundStyle(PhoneLook.ink).multilineTextAlignment(.leading)
+                        Text(title).textRole(.footnote).foregroundStyle(PhoneLook.ink).multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if detail?.isEmpty == false {
                             FeatherIcon(name: .chevron, size: 14, stroke: 1.75).foregroundStyle(ThemeColor.faint)
@@ -154,7 +154,7 @@ import SwiftUI
                 .buttonStyle(.plain)
                 .tapTarget(shareGap: true, enabled: detail?.isEmpty == false, action: toggle)
                 if expanded, let detail {
-                    Text(detail).lookAMono(12, line: 18).foregroundStyle(PhoneLook.secondary).textSelection(.enabled)
+                    Text(detail).font(LookA.mono(TextRole.caption.baseSize)).foregroundStyle(PhoneLook.secondary).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.leading, 36).padding(.trailing, Space.m).padding(.top, Space.s).padding(.bottom, Space.m)
                         .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }

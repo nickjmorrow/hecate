@@ -71,7 +71,7 @@
             VStack(alignment: .leading, spacing: 1) {
                 titleRow
                 if let nowLine {
-                    Text(nowLine).font(LookA.text(10)).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
+                    Text(nowLine).textRole(.secondary).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
                         .padding(.leading, 22)
                 }
             }
@@ -109,13 +109,13 @@
         private var titleRow: some View {
             HStack(spacing: 6) {
                 ProjectIconA(project: project)
-                Text(project.name).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
+                Text(project.name).textRole(.body, weight: picked ? .medium : .regular).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(picked || hovering || selected ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
                     .layoutPriority(1)
                 Spacer(minLength: 6)
                 if let text = workers?.text {
                     // The name keeps its room first: the worker count gives way (the open tree names each worker).
-                    Text(text).font(LookA.text(10)).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
+                    Text(text).textRole(.secondary).foregroundStyle(LookA.time).lineLimit(1).truncationMode(.tail)
                         .accessibilityHidden(true)
                     Button(action: toggle) {
                         Image(systemName: "chevron.right").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.muted)
@@ -132,7 +132,7 @@
                 PlanCountA(plan: project.plan, title: project.name, strain: project.strain)
                 if status.resting {
                     Text(status == .inactive ? (project.status.map { Self.quiet($0.at) } ?? "inactive") : status.label.lowercased())
-                        .font(LookA.text(10)).foregroundStyle(LookA.time)
+                        .textRole(.secondary).foregroundStyle(LookA.time)
                 }
                 StatusDotA(status: status, color: status.resting ? nil : project.sidebarMark.color,
                            symbol: status.resting ? nil : project.sidebarMark.symbol, size: 6)
@@ -183,7 +183,7 @@
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         // The title has the room it needs; the state word goes on the line below with the reason.
-                        Text(agent.title).font(LookA.text(11, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
+                        Text(agent.title).textRole(.secondary, weight: picked ? .medium : .regular).lineLimit(1).truncationMode(.tail)
                             .foregroundStyle(picked || hovering ? LookA.ink : LookA.secondary).layoutPriority(1)
                         Spacer(minLength: 6)
                         // Its plan's done/total, only when its worker set one.
@@ -216,7 +216,7 @@
             let tint = WorkerLook.wordColor(worker)
             let word = Text(worker != .working ? worker.word : "").foregroundStyle(tint)
             let rest = Text((worker != .working && note != nil ? " · " : "") + (note ?? "")).foregroundStyle(LookA.time)
-            return Text("\(word)\(rest)").font(LookA.text(10)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            return Text("\(word)\(rest)").textRole(.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
         }
 
         /// The vertical line at the project's icon, down to the row's middle for the last agent, and the elbow into the row.
@@ -247,9 +247,9 @@
             let shown = chats.filter { SidebarOrder.keeps($0, filter: filter) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text("CHATS").font(LookA.text(10, .bold)).tracking(0.4).foregroundStyle(LookA.muted).accessibilityAddTraits(.isHeader)
+                    Text("CHATS").textRole(.label).foregroundStyle(LookA.muted).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Text("\(shown.count)").font(LookA.text(10)).monospacedDigit().foregroundStyle(LookA.muted)
+                    Text("\(shown.count)").textRole(.figureSmall).foregroundStyle(LookA.muted)
                     Button(action: onNew) {
                         Image(systemName: "plus").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.muted)
                             .frame(width: 18, height: 14).contentShape(.rect)
@@ -261,7 +261,7 @@
                 }
                 .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
                 if chats.isEmpty {
-                    Text("No chats yet. + starts one.").font(LookA.text(11)).foregroundStyle(LookA.muted)
+                    Text("No chats yet. + starts one.").textRole(.secondary).foregroundStyle(LookA.muted)
                         .padding(.horizontal, 8).padding(.vertical, 4)
                 }
                 ForEach(shown, id: \.chatId) { c in
@@ -282,7 +282,7 @@
             HStack(spacing: 6) {
                 Image(systemName: "bubble.left").font(LookA.icon(10)).foregroundStyle(LookA.muted).frame(width: 16)
                     .accessibilityHidden(true)
-                Text(chat.title).font(LookA.text(12, picked ? .medium : .regular)).lineLimit(1).truncationMode(.tail)
+                Text(chat.title).textRole(.body, weight: picked ? .medium : .regular).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(picked || hovering ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(LookA.row))
                 Spacer(minLength: 6)
                 DotA(color: TreeLook.color(chat.state), live: chat.state == .working && !chat.queued)
@@ -317,7 +317,7 @@
 
         var body: some View {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Icon for \(project.name)").font(LookA.text(11, .medium)).foregroundStyle(LookA.secondary)
+                Text("Icon for \(project.name)").textRole(.secondary, weight: .medium).foregroundStyle(LookA.secondary)
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(30), spacing: 4), count: 6), spacing: 4) {
                     ForEach(Self.symbols, id: \.self) { name in
                         Button { set(name) } label: {
@@ -332,7 +332,7 @@
                         .accessibilityLabel(name)
                     }
                 }
-                Button("Use default icon") { set(nil) }.buttonStyle(.plain).font(LookA.text(11)).foregroundStyle(LookA.muted)
+                Button("Use default icon") { set(nil) }.buttonStyle(.plain).textRole(.secondary).foregroundStyle(LookA.muted)
                     .disabled(project.icon == nil)
             }
             .padding(12)

@@ -333,9 +333,9 @@
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    Text("Keyboard shortcuts").font(LookA.text(15, .semibold)).foregroundStyle(LookA.ink)
+                    Text("Keyboard shortcuts").textRole(.titleSmall).foregroundStyle(LookA.ink)
                     Spacer()
-                    Button("Done") { dismiss() }.font(LookA.text(13, .medium)).keyboardShortcut(.cancelAction)
+                    Button("Done") { dismiss() }.textRole(.body, weight: .medium).keyboardShortcut(.cancelAction)
                 }
                 .padding(.horizontal, 20).padding(.vertical, 14)
                 Rectangle().fill(LookA.rule).frame(height: 1)
@@ -368,14 +368,14 @@
 
         private func group(_ title: String, rows: [(String, String, String?)]) -> some View {
             VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(LookA.text(12, .medium)).foregroundStyle(LookA.muted)
+                Text(title).textRole(.callout, weight: .medium).foregroundStyle(LookA.muted)
                 ForEach(rows, id: \.1) { keys, name, detail in
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(keys).font(LookA.text(13, .medium)).monospacedDigit().foregroundStyle(LookA.ink)
+                        Text(keys).textRole(.figure, weight: .medium).foregroundStyle(LookA.ink)
                             .frame(width: 110, alignment: .leading)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(name).font(LookA.text(13)).foregroundStyle(LookA.ink)
-                            if let detail { Text(detail).font(LookA.text(12)).foregroundStyle(LookA.muted) }
+                            Text(name).textRole(.body).foregroundStyle(LookA.ink)
+                            if let detail { Text(detail).textRole(.callout).foregroundStyle(LookA.muted) }
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -405,7 +405,7 @@
             let found = Self.matches(projects, query)
             VStack(spacing: 0) {
                 TextField("Project", text: $query, prompt: Text("Go to a project…").foregroundStyle(LookA.placeholder))
-                    .textFieldStyle(.plain).font(LookA.text(15)).foregroundStyle(LookA.ink)
+                    .textFieldStyle(.plain).textRole(.titleSmall, weight: .regular).foregroundStyle(LookA.ink)
                     .padding(14)
                     .focused($focused)
                     .onChange(of: query) { index = 0 }
@@ -426,9 +426,9 @@
                             ForEach(Array(found.enumerated()), id: \.element.id) { i, p in
                                 Button { choose(p) } label: {
                                     HStack {
-                                        Text(p.name).font(LookA.text(13)).foregroundStyle(LookA.ink)
+                                        Text(p.name).textRole(.body).foregroundStyle(LookA.ink)
                                         Spacer()
-                                        Text(p.state.label).font(LookA.text(12)).foregroundStyle(LookA.muted)
+                                        Text(p.state.label).textRole(.callout).foregroundStyle(LookA.muted)
                                     }
                                     .padding(.horizontal, 14).padding(.vertical, 7)
                                     .background(i == index ? AnyShapeStyle(ThemeColor.accent.soft()) : LookA.none, in: RoundedRectangle(cornerRadius: LookA.rowRadius))
@@ -438,7 +438,7 @@
                                 .id(p.id)
                             }
                             if found.isEmpty {
-                                Text("No project called that").font(LookA.text(13)).foregroundStyle(LookA.muted).padding(14)
+                                Text("No project called that").textRole(.body).foregroundStyle(LookA.muted).padding(14)
                             }
                         }
                         .padding(6)

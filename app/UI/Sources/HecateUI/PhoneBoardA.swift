@@ -90,7 +90,7 @@ struct PhoneBoardSections: View {
             Button(action: toggle) {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right").font(LookA.icon(11, .semibold)).rotationEffect(.degrees(inactiveOpen ? 90 : 0))
-                    Text("Inactive (\(rows.count))").font(LookA.text(12, .medium))
+                    Text("Inactive (\(rows.count))").textRole(.caption, weight: .medium)
                     Spacer(minLength: 0)
                 }
                 .foregroundStyle(LookA.label)
@@ -112,7 +112,7 @@ struct PhoneBoardSections: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionHeadA(title: PhoneBoard.Section.questions.title, sub: items.isEmpty ? nil : "\(items.count)")
             if items.isEmpty {
-                Text("Nothing is waiting on you.").lookAText(13, line: LookA.line(13)).foregroundStyle(LookA.muted)
+                Text("Nothing is waiting on you.").textRole(.footnote).foregroundStyle(LookA.muted)
             } else {
                 VStack(spacing: 12) { ForEach(items) { InboxCard(item: $0, compact: true).id($0.id) } }
             }
