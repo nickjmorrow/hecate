@@ -91,6 +91,23 @@ private func askEvent(_ seq: Int, _ kind: String, _ data: String) throws -> HubE
     guard case .asked = rows[1] else { Issue.record("the question stays"); return }
 }
 
+@Test func aParkedReplyFindsItsOwnCallPastOneLeftWithoutAResult() throws {
+    // A Bash call that never got a result, then a parked question: the hook's reply names AskUserQuestion, so it pairs
+    // with that call, and neither the hook text nor the refusal shows.
+    let rows = try Transcript.items([
+        askEvent(1, "tool_use", #"{"role":"worker","name":"Bash","summary":"Ran npm test"}"#),
+        askEvent(2, "tool_use", #"{"role":"worker","name":"AskUserQuestion","summary":"Use AskUserQuestion"}"#),
+        askEvent(3, "inbox_opened", #"{"itemId":"i1","kind":"question","title":"Which?"}"#),
+        askEvent(4, "tool_result", #"{"role":"worker","text":"PreToolUse:AskUserQuestion hook error: Hecate has put this to the owner. This session ends now.","isError":true}"#),
+        askEvent(5, "tool_denied", #"{"role":"worker","name":"AskUserQuestion"}"#),
+    ])
+    #expect(rows.count == 2)
+    if case let .tool(_, title, result, _) = rows[0] { #expect(title == "Ran npm test" && result == nil) } else { Issue.record("the Bash row stays, still without a result") }
+    guard case .asked = rows[1] else { Issue.record("the question stays"); return }
+    #expect(Transcript.parkedTool("PreToolUse:Write hook error: Hecate has put this to the owner.") == "Write")
+    #expect(Transcript.parkedTool("hook error: Hecate has put this to the owner.") == nil)
+}
+
 private func inboxItem(_ id: String) throws -> InboxItem {
     let json = #"{"id":"\#(id)","projectId":"p","kind":"question","title":"Which greeting?","options":[],"defaultLabel":"","status":"open","usedDefault":false,"createdAt":"2026-12-06T04:25:09.603Z"}"#
     return try HubJSON.decoder.decode(InboxItem.self, from: Data(json.utf8))
