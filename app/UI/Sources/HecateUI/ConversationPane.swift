@@ -255,9 +255,8 @@
                              model: picker(p, open: open),
                              stop: stop,
                              busy: store.sending.contains("message-\(projectID)"),
-                             hints: open ? "Esc to stop the task · hold right ⌥ to talk" : "A small edit runs in place · hold right ⌥ to talk",
+                             hints: open ? "⌘. to stop the task · hold right ⌥ to talk" : "A small edit runs in place · hold right ⌥ to talk",
                              send: send,
-                             onEscape: stop,
                              warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil,
                              attach: .files($files))
         }
