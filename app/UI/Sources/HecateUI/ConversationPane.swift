@@ -94,7 +94,7 @@
             return parts.compactMap { $0 }.joined(separator: " · ")
         }
 
-        /// The page's actions in the toolbar: its status (a menu), its chats, the ship recipe, Retry, and the one model control.
+        /// The page's actions in the toolbar: its status (a menu), its chats, the ship recipe, Retry, and the latest task's model.
         @ToolbarContentBuilder private func toolbarItems(_ p: ProjectRow) -> some ToolbarContent {
             ToolbarItem { HeaderStatusPillA(project: p) }
             ToolbarItem { ChatsButtonA(projectID: p.id, open: $openChat) }
@@ -114,9 +114,9 @@
                         .help("Queue the last brief again, on \(ModelName.display(retryModel(p)))")
                 }
             }
-            ToolbarItem {
-                picker(p, open: taskOpen(p)).inWindowToolbar()
-                    .help(model(p).map { "The latest task: \($0)" } ?? "Model for \(p.name)'s tasks")
+            // The model the latest task ran on, as the old header showed it; the picker is in the message box.
+            if let m = model(p) {
+                ToolbarItem { Text(m).textRole(.callout).foregroundStyle(LookA.secondary).help("The latest task's model") }
             }
         }
 
@@ -257,7 +257,7 @@
             return ComposerA(draft: $draft,
                              placeholder: "Ask \(p.name)'s orchestrator…",
                              fieldName: "Message to \(p.name)'s orchestrator",
-                             model: nil,
+                             model: picker(p, open: open),
                              stop: stop,
                              busy: store.sending.contains("message-\(projectID)"),
                              hints: open ? "⌘. to stop the task · hold right ⌥ to talk" : "A small edit runs in place · hold right ⌥ to talk",

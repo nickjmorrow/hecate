@@ -35,39 +35,20 @@ public enum ModelText {
         /// A button under the list, e.g. to keep the pick as the project's default.
         var extra: (title: String, action: () -> Void)?
         let pick: (String) -> Void
-        /// In the window's toolbar (window-b.html's "Automatic ⌃"): the name and its chevrons only, on the toolbar's own button.
-        var inToolbar = false
         @State private var open = false
-
-        /// The picker drawn for the window's toolbar.
-        func inWindowToolbar() -> Self {
-            var copy = self
-            copy.inToolbar = true
-            return copy
-        }
 
         var body: some View {
             Button { open.toggle() } label: {
-                if inToolbar {
-                    HStack(spacing: Space.xs) {
-                        Text(label)
-                        Image(systemName: "chevron.up.chevron.down").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.secondary)
-                    }
-                    .textRole(.callout, weight: .medium).foregroundStyle(LookA.ink)
-                    .padding(.horizontal, Space.s)
-                    .contentShape(.rect)
-                } else {
-                    // chat-a.html `.menu-chip`: a 32 pt capsule on the field colour with a hairline.
-                    HStack(spacing: Space.xs) {
-                        Text(label)
-                        Image(systemName: "chevron.up.chevron.down").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.secondary)
-                    }
-                    .textRole(.callout, weight: .medium).foregroundStyle(LookA.ink)
-                    .padding(.horizontal, Space.m).frame(height: Space.xxl)
-                    .background(ThemeColor.field, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ThemeColor.line))
-                    .contentShape(Capsule())
+                // chat-a.html `.menu-chip`: a 32 pt capsule on the field colour with a hairline.
+                HStack(spacing: Space.xs) {
+                    Text(label)
+                    Image(systemName: "chevron.up.chevron.down").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.secondary)
                 }
+                .textRole(.callout, weight: .medium).foregroundStyle(LookA.ink)
+                .padding(.horizontal, Space.m).frame(height: Space.xxl)
+                .background(ThemeColor.field, in: Capsule())
+                .overlay(Capsule().strokeBorder(ThemeColor.line))
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .help(title)

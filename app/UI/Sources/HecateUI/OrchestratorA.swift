@@ -29,23 +29,16 @@
             return thinking ? "Answering…" : nil
         }
 
-        /// The one model control (window-b.html's "Automatic" in the toolbar): what it is set to, with the model of its
-        /// last turn when Automatic picked one.
-        private var modelPicker: ModelPickerA {
-            ModelPickerA(label: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed), title: "Model for the orchestrator",
-                         choice: store.models?.orchestrator ?? "auto",
-                         note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
-                Task { await store.setOrchestratorModel(m) }
-            }
-            .inWindowToolbar()
-        }
-
         var body: some View {
             VStack(spacing: 0) {
                 suggestions
                 transcript.clipped()
                 ComposerA(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
-                          model: nil,
+                          model: ModelPickerA(label: ModelText.label(choice: store.models?.orchestrator, used: nil), title: "Model for the orchestrator",
+                                              choice: store.models?.orchestrator ?? "auto",
+                                              note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
+                              Task { await store.setOrchestratorModel(m) }
+                          },
                           stop: stop,
                           busy: store.sending.contains("chat"), hints: "Hold right ⌥ to talk · ⇧↩ new line", send: send,
                           onEscape: { Speaker.shared.stop() },
@@ -55,9 +48,11 @@
             .background(LookA.window)
             .pageToolbar("Orchestrator", subtitle: subtitle) {
                 ToolbarItem { SpeakerToggle() }
+                // The model of its last turn, as the old header showed it; the picker is in the message box.
                 ToolbarItem {
-                    modelPicker
-                        .help(store.models?.orchestratorPicked.flatMap { p in p.why.map { "\($0), decided by \(p.engine ?? "the rules")" } } ?? "Model for the orchestrator")
+                    Text(ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed))
+                        .textRole(.callout).foregroundStyle(LookA.secondary)
+                        .help(store.models?.orchestratorPicked.flatMap { p in p.why.map { "\($0), decided by \(p.engine ?? "the rules")" } } ?? "The model of its last turn")
                 }
             }
             .task {
