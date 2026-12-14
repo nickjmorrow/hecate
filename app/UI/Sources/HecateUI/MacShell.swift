@@ -125,6 +125,11 @@
                 if open, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
                 if !open, p.state.canRetry, !store.sending.contains("retry-\(task)") { retry = { Task { await store.retry(task: task) } } }
             }
+            // A worker's or one-off chat: ⌘. stops that turn (the chat box's own hint says so).
+            if case let .chat(id) = pick {
+                if let f = store.freeChat(id) { stop = store.stopTurn(state: f.state, task: f.task?.id) }
+                else if let c = store.chat(id) { stop = store.stopTurn(state: c.state, task: c.task?.id) }
+            }
             var actions = ShellActions(projects: store.board?.projects ?? [], go: { pick = $0 },
                                        newRequest: newChat,
                                        jumpToProject: { sheet = .finder },

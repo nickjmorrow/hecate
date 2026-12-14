@@ -386,7 +386,7 @@
                         HStack(spacing: 4) {
                             Text(item.title).foregroundStyle(LookA.row)
                             Text("→").foregroundStyle(LookA.muted)
-                            Text(item.suggestedAnswer?.label ?? "").font(LookA.text(11, .semibold)).foregroundStyle(LookA.ink).layoutPriority(1)
+                            Text(AnswerLabel.shown(item.suggestedAnswer?.label ?? "", suggested: false)).font(LookA.text(11, .semibold)).foregroundStyle(LookA.ink).layoutPriority(1)
                         }
                         .font(LookA.text(11)).lineLimit(1).truncationMode(.tail)
                         .accessibilityElement(children: .combine)

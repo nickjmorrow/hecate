@@ -125,6 +125,8 @@
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
                 }
+                // A gap above the top of the scrolled text, so it never meets the suggested-status notice's edge.
+                .contentMargins(.top, 12, for: .scrollContent)
                 // New text takes the view down only while he is at the end; his own message always does.
                 .followBottom(proxy, force: store.chat.last(where: \.isOwner)?.id)
                 .overlay {

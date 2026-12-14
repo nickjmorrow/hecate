@@ -185,7 +185,7 @@ struct UseAllSuggestions: View {
 /// itself, so the agent's mark is dropped and the answer reads "Hello (suggested)", not "Hello (Recommended) (suggested)".
 enum AnswerLabel {
     static func shown(_ label: String, suggested: Bool) -> String {
-        let plain = label.replacingOccurrences(of: "(Recommended)", with: "").split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        let plain = label.replacingOccurrences(of: "(Recommended)", with: "", options: .caseInsensitive).split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
         let base = plain.isEmpty ? label : plain
         return suggested ? "\(base) (suggested)" : base
     }
@@ -408,7 +408,7 @@ struct InboxCard: View {
             if compact {
                 Button { send() } label: {
                     HStack {
-                        Text(option.label)
+                        Text(AnswerLabel.shown(option.label, suggested: false))
                         Spacer(minLength: 8)
                         if usual, item.kind == .question { Text("Suggested").lookAText(10.5, .medium, line: LookA.line(10.5)).opacity(0.72) }
                     }
@@ -416,7 +416,7 @@ struct InboxCard: View {
                 .buttonStyle(InboxChoiceA(suggested: usual))
                 .keyboardShortcut(usual && isMarked ? .defaultAction : nil)
             } else {
-                Button(option.label) { send() }
+                Button(AnswerLabel.shown(option.label, suggested: false)) { send() }
                     .buttonStyle(ApprovalButtonA(suggested: usual))
                     .keyboardShortcut(usual && isMarked ? .defaultAction : nil)
             }

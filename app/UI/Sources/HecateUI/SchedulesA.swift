@@ -306,27 +306,38 @@ struct ScheduleCard: View {
             .buttonStyle(SchedButtonStyle(kind: .secondary))
             .disabled(running)
             .tapTarget(enabled: !running, action: run)
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(ScheduleText.name(schedule.brief)).schedText(14, .medium).foregroundStyle(SchedLook.ink).lineLimit(2)
-                meta.lookAText(12, line: 17)
-                if compact {
+        let toggleSwitch = SchedSwitch(on: schedule.enabled, label: "Toggle \(ScheduleText.name(schedule.brief))", toggle: toggle)
+        let title = Text(ScheduleText.name(schedule.brief)).schedText(14, .medium).foregroundStyle(SchedLook.ink).lineLimit(2)
+        Group {
+            if compact {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            title
+                            meta.lookAText(12, line: 17)
+                        }
+                        Spacer(minLength: 0)
+                        toggleSwitch
+                    }
+                    // The result and Run now fill the card's width, Run now flush to its right edge.
                     HStack(spacing: 10) {
                         resultLine(result)
                         Spacer(minLength: 0)
                         runButton
                     }
-                    .padding(.top, 4)
-                } else {
-                    resultLine(result)
+                }
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        title
+                        meta.lookAText(12, line: 17)
+                        resultLine(result)
+                    }
+                    Spacer(minLength: 0)
+                    runButton
+                    toggleSwitch
                 }
             }
-            if !compact {
-                Spacer(minLength: 0)
-                runButton
-            }
-            SchedSwitch(on: schedule.enabled, label: "Toggle \(ScheduleText.name(schedule.brief))", toggle: toggle)
-                .frame(maxHeight: .infinity, alignment: compact ? .top : .center)
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 12 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -496,9 +507,10 @@ struct ScheduleForm: View {
             HStack(spacing: 8) {
                 Button(editing ? "Reset" : "Clear", action: clear).buttonStyle(SchedButtonStyle(kind: .ghost)).tapTarget(action: clear)
                 Spacer(minLength: 0)
-                Button("Cancel", action: cancel).buttonStyle(SchedButtonStyle(kind: .secondary)).tapTarget(action: cancel)
+                Button("Cancel", action: cancel).buttonStyle(SchedButtonStyle(kind: .secondary)).keyboardShortcut(.cancelAction).tapTarget(action: cancel)
                 Button(editing ? "Save changes" : "Create schedule", action: submit)
                     .buttonStyle(SchedButtonStyle(kind: .primary))
+                    .keyboardShortcut(.defaultAction)
                     .disabled(!draft.isValid || busy)
                     .tapTarget(enabled: draft.isValid && !busy, action: submit)
             }

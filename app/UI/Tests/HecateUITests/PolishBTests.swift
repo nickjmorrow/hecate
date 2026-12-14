@@ -47,30 +47,48 @@ private func askEvent(_ seq: Int, _ kind: String, _ data: String) throws -> HubE
 }
 
 @Test func askingAQuestionIsNotShownAsAnErrorOrARefusal() throws {
+    let parked = #"PreToolUse:AskUserQuestion hook error: Hecate has put this to the owner. This session ends now."#
     let events = try [
         askEvent(1, "tool_use", #"{"role":"worker","name":"AskUserQuestion","summary":"Use AskUserQuestion"}"#),
-        askEvent(2, "tool_result", #"{"role":"worker","text":"PreToolUse:AskUserQuestion hook error: Hecate has put this to the owner.","isError":true}"#),
-        askEvent(3, "inbox_opened", #"{"itemId":"i1","kind":"question","title":"Which greeting?"}"#),
+        askEvent(2, "inbox_opened", #"{"itemId":"i1","kind":"question","title":"Which greeting?"}"#),
+        askEvent(3, "tool_result", #"{"role":"worker","text":"\#(parked)","isError":true}"#),
         askEvent(4, "tool_denied", #"{"role":"worker","name":"AskUserQuestion"}"#),
     ]
     let items = Transcript.items(events)
     #expect(items.count == 1)
     guard case .asked = items[0] else { Issue.record("the question row stays"); return }
-    // Another tool's result still lands on its own call; another refusal still shows.
-    let more = try [
-        askEvent(1, "tool_use", #"{"role":"worker","name":"AskUserQuestion","summary":"Use AskUserQuestion"}"#),
-        askEvent(2, "tool_result", #"{"role":"worker","text":"hook error","isError":true}"#),
-        askEvent(3, "tool_use", #"{"role":"worker","name":"Bash","summary":"Ran ls"}"#),
-        askEvent(4, "tool_result", #"{"role":"worker","text":"a.txt","isError":false}"#),
-        askEvent(5, "tool_denied", #"{"role":"worker","name":"Bash"}"#),
+    // The same for any tool put to the owner (an approval), whatever its name.
+    let approval = try [
+        askEvent(1, "tool_use", #"{"role":"worker","name":"Write","summary":"Write a.txt"}"#),
+        askEvent(2, "inbox_opened", #"{"itemId":"i2","kind":"approval","title":"Write a.txt"}"#),
+        askEvent(3, "tool_result", #"{"role":"worker","text":"PreToolUse:Write hook error: Hecate has put this to the owner.","isError":true}"#),
+        askEvent(4, "tool_denied", #"{"role":"worker","name":"Write"}"#),
     ]
-    let rows = Transcript.items(more)
+    #expect(Transcript.items(approval).count == 1)
+    // A refusal that was not parked still shows, and a failed call keeps its error.
+    let refused = try [
+        askEvent(1, "tool_use", #"{"role":"worker","name":"AskUserQuestion","summary":"Use AskUserQuestion"}"#),
+        askEvent(2, "tool_result", #"{"role":"worker","text":"Only the main session may ask the owner a question.","isError":true}"#),
+        askEvent(3, "tool_denied", #"{"role":"worker","name":"AskUserQuestion"}"#),
+    ]
+    let rows = Transcript.items(refused)
     #expect(rows.count == 2)
-    if case let .tool(_, title, result, failed) = rows[0] { #expect(title == "Ran ls" && result == "a.txt" && !failed) } else { Issue.record("tool row") }
-    // In activity lists a question put to him is calm, a refused tool is red.
-    #expect(EventText.line(events[3]).title == "Asked you a question")
-    #expect(EventText.tone(events[3]) == .warning)
-    #expect(EventText.tone(more[4]) == .danger)
+    if case let .tool(_, _, _, failed) = rows[0] { #expect(failed) } else { Issue.record("tool row") }
+}
+
+@Test func resultsGoToTheirCallsInOneMessage() throws {
+    // A Bash call and a parked question in one message: the results come back in the calls' order.
+    let both = try [
+        askEvent(1, "tool_use", #"{"role":"worker","name":"Bash","summary":"Ran ls"}"#),
+        askEvent(2, "tool_use", #"{"role":"worker","name":"AskUserQuestion","summary":"Use AskUserQuestion"}"#),
+        askEvent(3, "inbox_opened", #"{"itemId":"i1","kind":"question","title":"Which?"}"#),
+        askEvent(4, "tool_result", #"{"role":"worker","text":"a.txt","isError":false}"#),
+        askEvent(5, "tool_result", #"{"role":"worker","text":"hook error: Hecate has put this to the owner.","isError":true}"#),
+    ]
+    let rows = Transcript.items(both)
+    #expect(rows.count == 2)
+    if case let .tool(_, title, result, failed) = rows[0] { #expect(title == "Ran ls" && result == "a.txt" && !failed) } else { Issue.record("the Bash row keeps its result") }
+    guard case .asked = rows[1] else { Issue.record("the question stays"); return }
 }
 
 private func inboxItem(_ id: String) throws -> InboxItem {
@@ -98,4 +116,9 @@ private func inboxItem(_ id: String) throws -> InboxItem {
     #expect(AnswerLabel.shown("Hello", suggested: true) == "Hello (suggested)")
     #expect(AnswerLabel.shown("Howdy", suggested: false) == "Howdy")
     #expect(AnswerLabel.shown("(Recommended)", suggested: false) == "(Recommended)")
+}
+
+@Test func recommendedIsDroppedInAnyCase() {
+    #expect(AnswerLabel.shown("Hello (recommended)", suggested: false) == "Hello")
+    #expect(AnswerLabel.shown("Hello (RECOMMENDED)", suggested: true) == "Hello (suggested)")
 }

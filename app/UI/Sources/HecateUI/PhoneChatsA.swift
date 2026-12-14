@@ -518,7 +518,7 @@ extension HubStore {
                         }
                     }
                 }
-                ForEach(store.inbox.filter { $0.projectId == projectID }) { InboxCard(item: $0) }
+                ForEach(Transcript.unlisted(store.inbox.filter { $0.projectId == projectID }, shown: showEarlier ? items : split.open)) { InboxCard(item: $0) }
                 if p.state.isLive {
                     HStack(spacing: 8) {
                         PhoneDot(mark: StatusTable.mark(p.state), live: true)

@@ -21,8 +21,9 @@ public enum TranscriptItem: Equatable, Identifiable, Sendable {
 }
 
 public enum Transcript {
-    /// The tool an agent uses to put a question to him.
-    static let askTool = "AskUserQuestion"
+    /// What the runner's hook says (src/runner/session.ts, PARKED) when it has put a call to the owner as a question or an
+    /// approval: the call ends there and resumes with his answer.
+    static let parkedMarker = "Hecate has put this to the owner"
 
     /// The open inbox items the conversation does not already show as a card among `shown`: a question the transcript
     /// carries as its own row is not listed again below it.
@@ -34,7 +35,10 @@ public enum Transcript {
     public static func items(_ events: [HubEvent]) -> [TranscriptItem] {
         var out: [TranscriptItem] = []
         var asked: [String: Int] = [:] // inbox item id -> its index in `out`
-        var hiddenCalls = 0 // AskUserQuestion calls whose result has not come yet
+        // Calls still without a result, oldest first (a message's results come back in the order of its calls).
+        var pending: [(index: Int, name: String)] = []
+        var hidden: Set<Int> = [] // rows of calls the runner parked to the owner: the question or approval card says it
+        var parkedNames: Set<String> = []
         for e in events {
             let d = e.data
             let verifier = d["role"]?.string == "verifier"
@@ -46,21 +50,23 @@ public enum Transcript {
                 if let text = d["text"]?.string { out.append(.owner(id: e.seq, text: text)) }
             case "assistant_text" where !verifier:
                 if let text = d["text"]?.string { out.append(.agent(id: e.seq, text: text)) }
-            case "tool_use" where !verifier && d["name"]?.string == askTool:
-                // Putting a question to him is normal: the "Asked you" row says it, so the call and the hook's reply stay out.
-                hiddenCalls += 1
-            case "tool_result" where !verifier && hiddenCalls > 0:
-                hiddenCalls -= 1
-            case "tool_denied" where d["name"]?.string == askTool:
+            case "tool_denied" where d["name"]?.string.map(parkedNames.contains) == true:
+                // The refusal that went with a call parked to the owner: putting it to him is not a refusal.
                 continue
             case "tool_use" where !verifier:
+                pending.append((out.count, d["name"]?.string ?? ""))
                 out.append(.tool(id: e.seq, title: d["summary"]?.string ?? d["name"]?.string ?? "Tool", result: nil, failed: false))
             case "tool_result" where !verifier:
-                // The result belongs to the newest call still without one.
-                if let i = out.lastIndex(where: { if case .tool(_, _, nil, _) = $0 { true } else { false } }),
-                   case let .tool(id, title, _, _) = out[i] {
+                // The result belongs to the oldest call still without one.
+                guard !pending.isEmpty else { continue }
+                let call = pending.removeFirst()
+                if d["text"]?.string?.contains(parkedMarker) == true {
+                    // The hook's reply to a call put to the owner (a question or an approval) is not an error to show.
+                    hidden.insert(call.index)
+                    parkedNames.insert(call.name)
+                } else if case let .tool(id, title, _, _) = out[call.index] {
                     let text = d["text"]?.string.flatMap { $0.split(separator: "\n").first.map(String.init) } ?? ""
-                    out[i] = .tool(id: id, title: title, result: text, failed: d["isError"] == .bool(true))
+                    out[call.index] = .tool(id: id, title: title, result: text, failed: d["isError"] == .bool(true))
                 }
             case "inbox_opened":
                 guard let itemId = d["itemId"]?.string else { continue }
@@ -85,7 +91,7 @@ public enum Transcript {
                 continue
             }
         }
-        return out
+        return hidden.isEmpty ? out : out.enumerated().filter { !hidden.contains($0.offset) }.map(\.element)
     }
 
     /// The landing a `landed` event is about, for the row's tap.

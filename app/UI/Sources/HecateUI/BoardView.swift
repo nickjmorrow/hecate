@@ -291,8 +291,8 @@ struct QuestionCardA: View {
     /// lists questions only).
     private var risky: Bool { question.risky ?? store.inbox.first { $0.id == question.id }?.isRisky ?? false }
     /// The usual answer first and plain-weight beside the others; a risky question lists them in the same order with none picked out.
-    private var usual: String? { question.usualAnswer(risky: risky) }
-    private var ordered: [String] { question.answersInOrder }
+    private var usual: String? { question.usualAnswer(risky: risky).map { AnswerLabel.shown($0, suggested: false) } }
+    private var ordered: [String] { question.answersInOrder.map { AnswerLabel.shown($0, suggested: false) } }
     private var answers: String { ordered.joined(separator: " / ") }
     private var answersLine: Text {
         guard let usual, ordered.count > 1 else { return Text(answers) }
