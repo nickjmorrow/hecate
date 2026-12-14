@@ -13,6 +13,15 @@ enum MessageBox {
 
     /// What the field says while it is empty: the caller's words, or that nothing can be sent while the hub is out of reach.
     static func prompt(_ placeholder: String, offline: Bool) -> String { offline ? "Offline: can't send until the hub is back" : placeholder }
+
+    /// What Enter says beside the box when it can't send what is written, so it never does nothing; nil when it sends
+    /// (or there is nothing written).
+    static func notSent(empty: Bool, busy: Bool, offline: Bool) -> String? {
+        if empty { return nil }
+        if offline { return "Not sent: can't reach the hub. Your message stays here until it's back." }
+        if busy { return "Not sent yet: the last message is still on its way." }
+        return nil
+    }
 }
 
 extension HubStore {

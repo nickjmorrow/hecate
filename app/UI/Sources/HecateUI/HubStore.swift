@@ -101,6 +101,8 @@ public final class HubStore {
     @ObservationIgnored var reconnectDelay: Duration = .seconds(3)
     /// How often everything is read again for the clock's sake (`start`); tests that count reads set it out of reach.
     @ObservationIgnored var minuteEvery: Duration = .seconds(60)
+    /// Reads again after a read failed (`readAgainSoon`).
+    @ObservationIgnored private var readRetry: Task<Void, Never>?
 
     public init() {
         if let (url, token) = Credentials.load() { client = HubClient(baseURL: url, token: token) }
@@ -216,7 +218,24 @@ public final class HubStore {
         streamTask = nil
         minuteTask?.cancel()
         minuteTask = nil
+        readRetry?.cancel()
+        readRetry = nil
         live = false
+    }
+
+    /// A failed read makes the app offline (Send off) until a read works. With the stream up and nothing changing no
+    /// notice comes to read again (the minute's read at wake, before the network is back, failed), so it is tried again
+    /// after each `reconnectDelay` until one works, not a minute later.
+    private func readAgainSoon() {
+        guard readRetry == nil, streamTask != nil else { return }
+        readRetry = Task { [weak self] in
+            while let self, readError != nil, streamTask != nil, !Task.isCancelled {
+                try? await Task.sleep(for: reconnectDelay)
+                if Task.isCancelled || readError == nil { break }
+                await refreshOnce()
+            }
+            self?.readRetry = nil
+        }
     }
 
     private func setLive(_ value: Bool) { if live != value { live = value } }
@@ -387,6 +406,7 @@ public final class HubStore {
         } catch {
             lastError = error.localizedDescription
             readError = error.localizedDescription
+            readAgainSoon()
             return false
         }
     }

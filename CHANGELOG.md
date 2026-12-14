@@ -2,6 +2,12 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-14: Enter works when you come back
+
+- **A failed read is tried again soon** (`HubStore.swift`): back after a while, the minute's read ran as the Mac woke, before the network was up, and failed. That alone made the app offline (Send and Enter off), and with the stream up and nothing new on the hub nothing read again until the next minute. Now a failed read is tried again after each `reconnectDelay` (3 s) until one works.
+- **Enter never does nothing** (`LookA.swift`, `Offline.swift`): when Enter in the Mac's box can't send what is written, a line under the box says why (the hub can't be reached, or the last message is still on its way). It goes once Enter would send.
+- **Tests** (Swift, 2 new, 407 in all): a read that fails while the stream is up is read again and Send comes back (`HubStoreTests.swift`); Enter that can't send says why (`StatusTableTests.swift`).
+
 ## 2026-12-14: polish batch B, clear decisions and calm screens
 
 - **One primary per decision** (`Look.swift`, `LookA.swift`, `SchedulesA.swift`, `InboxView.swift`, `ResultA.swift`): Allow, the suggested answer, Create, Answer N, Approve and Start are the one violet accent (`ThemeColor.accent`, text on it `onAccent`); everything else is a plain secondary button. The unused danger kind of `SmallButtonA` and the unused `BrandMarkA` (and its `BrandHA.swift`) are gone.

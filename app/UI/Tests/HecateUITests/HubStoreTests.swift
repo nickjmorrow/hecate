@@ -188,4 +188,21 @@ func afterAStreamDropTheStoreRefreshesOnceAndAnOpenConversationCatchesUp(newEpoc
     try await until("the new hub's board") { store.board?.seq == 30 && store.board?.epoch == "epoch-b" }
     #expect(StandInHub.state.withLock { $0.boardReads } >= 3, "the failed read was tried again")
 }
+
+/// Back after a while: the minute's read runs the moment the Mac wakes, before the network is up, and fails. The stream
+/// is still up and the hub has nothing new to say, so no notice comes to read again. The failed read alone made the app
+/// offline (Send and Enter off) until the next minute; it must be read again soon and Send come back.
+@MainActor @Test func aReadThatFailsWhileTheStreamIsUpIsReadAgainSoSendComesBack() async throws {
+    let (store, _) = standInStore()
+    defer { store.stop() }
+    store.start()
+    try await until("the first board") { StandInHub.state.withLock { $0.connects == 1 } && store.live && store.board != nil }
+    try await Task.sleep(for: .milliseconds(100))
+    StandInHub.state.withLock { $0.failBoards = 1 }
+    await store.refreshOnce(force: true)
+    #expect(store.unreachable, "the failed read says the hub can't be reached")
+    try await until("the read tried again") { !store.unreachable }
+    #expect(store.readError == nil)
+    #expect(StandInHub.state.withLock { $0.connects } == 1, "the stream stayed up: only the read was tried again")
+}
 }
