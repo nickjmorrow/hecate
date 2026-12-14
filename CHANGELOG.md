@@ -2,6 +2,15 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-14: polish batch A, nothing looks broken
+
+- **One status table** (`app/UI/Sources/HecateUI/StatusTable.swift`): each project, worker and task state has one word, one colour and one SF Symbol, used by the sidebar, Board cards, chat headers, Costs, the iPhone Chats rows and the Work page. Stuck is orange with an exclamation mark, waiting on you is yellow with a raised hand, working is blue, failed is red, done and idle are grey. A status is never shown by colour alone.
+- **Offline** (`Offline.swift`): when reads or the stream fail for 2 s, one notice sits at the top of every pane ("Can't reach the hub", Try again restarts the stream), Send is off and the box says so, on the Mac and the iPhone. A refused action no longer counts as offline. Board, Costs, Work and How it works show the error at full width in place of the page; loading says "Loading board…".
+- **Pair screen** (`PairScreenA.swift`): the window surface, a heading and the command in a code block with a Copy button.
+- **Project chats** open with their latest older messages showing and a "Show earlier" control (`TranscriptFold.swift`), instead of a closed fold. An approval shows its command box only when it differs from the title.
+- **Smaller fixes:** round capsules, the round Stop clipped to its circle, the project finder's selection in the accent, whole schedule titles, Board card names that keep their room at narrow widths.
+- **Tests** (Swift, 16 new): the status table, offline rules, the transcript fold and the approval box.
+
 ## 2026-12-13: a task on a project with many tests
 
 - **A task's state fits a large project's check files** (`src/hub/server.ts`). The runner saves the text of every check file as it was when the task started, because the check compares the tests line by line. On a project whose tests passed 1 MB together, the first save was refused (`413 body too large`) and every task there failed at once. Saving a task's state and releasing a task now take up to 32 MB; every other route keeps its limit.
