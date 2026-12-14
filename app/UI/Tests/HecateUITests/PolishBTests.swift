@@ -36,9 +36,12 @@ import Testing
 }
 
 #if os(macOS)
-    @Test func boardBadgeSaysQuestions() {
-        #expect(SidebarText.questionBadge(1) == "1 question")
-        #expect(SidebarText.questionBadge(4) == "4 questions")
+    /// The Board row's badge is the open questions' count, and no badge (0) without any or before the board loads.
+    @MainActor @Test func boardBadgeCountsTheOpenQuestions() throws {
+        #expect(try SidebarBadge.board(sidebarBoard(questions: 1)) == 1)
+        #expect(try SidebarBadge.board(sidebarBoard(questions: 4)) == 4)
+        #expect(try SidebarBadge.board(fxBoard([])) == 0)
+        #expect(SidebarBadge.board(nil) == 0)
     }
 #endif
 

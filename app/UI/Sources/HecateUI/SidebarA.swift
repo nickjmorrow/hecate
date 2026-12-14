@@ -210,11 +210,7 @@
             }
         }
 
-        private var boardRow: some View {
-            let questions = store.board?.questions?.count ?? 0
-            // The badge is the open questions' count (window-b.html's "4").
-            return navRow(.board, "Board", AppSymbol.board, badge: questions)
-        }
+        private var boardRow: some View { navRow(.board, "Board", AppSymbol.board, badge: SidebarBadge.board(store.board)) }
 
         private var inboxRow: some View {
             let suggestible = store.inbox.contains { $0.suggestedAnswer != nil }

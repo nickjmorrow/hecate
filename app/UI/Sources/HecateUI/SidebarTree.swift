@@ -2,12 +2,13 @@
     import SharedUI
     import SwiftUI
 
-    /// The rows of the sidebar list (design/juice/window-b.html): the project row, an agent under it with its tree connector,
-    /// a free-standing chat, and the small SF Symbol picker.
-    /// Words the sidebar's tags use.
-    enum SidebarText {
-        /// The Board row's tag: "1 question", "4 questions".
-        static func questionBadge(_ count: Int) -> String { count == 1 ? "1 question" : "\(count) questions" }
+    // The rows of the sidebar list (design/juice/window-b.html): the project row, an agent under it with its tree connector,
+    // a free-standing chat, and the small SF Symbol picker.
+
+    /// The counts the sidebar's rows carry as the list's badges.
+    enum SidebarBadge {
+        /// The Board row's badge (window-b.html's "4"): the open questions; 0 (no badge) before the board has loaded.
+        static func board(_ board: Board?) -> Int { board?.questions?.count ?? 0 }
     }
 
     enum TreeLook {
