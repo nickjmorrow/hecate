@@ -311,7 +311,7 @@ private struct TaskRowA: View {
     }
 
     private var cost: some View {
-        Text(Money.usd(task.costUsd)).font(LookA.mono(12)).monospacedDigit().foregroundStyle(LookA.secondary)
+        Text(Money.usd(task.costUsd)).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.secondary)
     }
 
     private var verdict: GraphTask.Verdict? { task.verdict }

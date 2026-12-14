@@ -143,7 +143,7 @@
             Button { openSettings() } label: {
                 HStack(spacing: 6) {
                     Text("Settings")
-                    Text("⌘,").font(LookA.mono(11)).foregroundStyle(LookA.secondary)
+                    Text("⌘,").font(LookA.text(11)).foregroundStyle(LookA.secondary)
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(UpdatesLook.kbd, in: RoundedRectangle(cornerRadius: UpdatesLook.r4))
                         .overlay(RoundedRectangle(cornerRadius: UpdatesLook.r4).strokeBorder(UpdatesLook.cardBorder))

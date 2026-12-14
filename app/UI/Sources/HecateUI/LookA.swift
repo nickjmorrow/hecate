@@ -8,7 +8,8 @@ import SwiftUI
 /// UpdatesLook, SchedLook and PhoneLook alias it.
 ///
 /// Deliberate differences, each because the drawn control has nothing behind it in Hecate:
-/// - Inter and JetBrains Mono ship with the app (LookAFonts.swift); SF is only the fallback if they fail to register.
+/// - Text is the system font (SF Pro) instead of the drawing's Inter; JetBrains Mono ships with the app (LookAFonts.swift)
+///   for code, paths and hashes only, with SF Mono as the fallback if it fails to register.
 /// - The microphone beside the attach button is voice input (his ask). The attach button works in a project's message box; in the
 ///   orchestrator's it holds files but sending them waits on chat attachments in the hub (TODO in OrchestratorA.send).
 /// - The model is shown without a picker (the model is set in the hub's config, not per message), and there is no

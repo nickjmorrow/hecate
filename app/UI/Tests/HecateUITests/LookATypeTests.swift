@@ -4,8 +4,8 @@ import SwiftUI
 import Testing
 @testable import HecateUI
 
-/// Look A's bundled fonts register and resolve by PostScript name, and the line-height modifier's spacing is the
-/// design's line height minus the font's own.
+/// Look A's bundled mono faces register and resolve by PostScript name, text is the system font, and the line-height
+/// modifier's spacing is the design's line height minus the font's own.
 struct LookATypeTests {
     @Test func bundledFontsRegisterAndResolve() {
         LookAFonts.register()
@@ -19,41 +19,38 @@ struct LookATypeTests {
     @Test func registeringTwiceIsHarmless() {
         LookAFonts.register()
         LookAFonts.register()
-        #expect(LookAFonts.resolves(LookAFonts.interRegular))
+        #expect(LookAFonts.resolves(LookAFonts.mono))
     }
 
-    @Test func weightsPickTheDesignsFaces() {
-        #expect(LookA.face(.regular) == LookAFonts.interRegular)
-        #expect(LookA.face(.light) == LookAFonts.interRegular)
-        #expect(LookA.face(.medium) == LookAFonts.interMedium)
-        #expect(LookA.face(.semibold) == LookAFonts.interSemiBold)
-        #expect(LookA.face(.bold) == LookAFonts.interSemiBold)
+    /// Text is the system font: no bundled text face is left to register.
+    @Test func textIsTheSystemFont() {
+        #expect(LookAFonts.all == [LookAFonts.mono, LookAFonts.monoMedium])
+        #if os(macOS)
+            #expect(LookA.text(13, .semibold) == Font.system(size: 13, weight: .semibold, design: .default))
+        #else
+            #expect(LookA.text(13, .semibold) == Font.system(.footnote, design: .default, weight: .semibold))
+        #endif
     }
 
     @Test func lineSpacingMakesTheDesignsLineHeight() {
-        for (face, size, line) in [(LookAFonts.interRegular, 12.0, 16.0), (LookAFonts.interRegular, 13.0, 19.0),
-                                   (LookAFonts.interRegular, 15.0, 24.0), (LookAFonts.interMedium, 14.5, 21.0),
-                                   (LookAFonts.mono, 12.0, 18.0), (LookAFonts.mono, 11.5, 18.0)] {
+        for (face, size, line) in [(nil, 12.0, 16.0), (nil, 13.0, 19.0), (nil, 15.0, 24.0), (nil, 14.5, 21.0),
+                                   (LookAFonts.mono, 12.0, 18.0), (LookAFonts.mono, 11.5, 18.0)] as [(LookAFonts.Face?, CGFloat, CGFloat)] {
             let spacing = LookA.lineSpacing(face: face, size: size, lineHeight: line)
             #expect(abs(spacing + LookA.naturalLineHeight(face, size: size) - line) < 0.0001)
         }
-        // Inter's own line height is 1.21 em: at 15 pt the 24 pt line adds about 5.8 pt between lines.
-        let message = LookA.lineSpacing(face: LookAFonts.interRegular, size: 15, lineHeight: 24)
-        #expect(message > 5.5 && message < 6.1)
+        // SF's own line height is about 1.19 em: at 15 pt the 24 pt line adds about 6 pt between lines.
+        let message = LookA.lineSpacing(face: nil, size: 15, lineHeight: 24)
+        #expect(message > 5 && message < 7)
     }
 
     @Test func dynamicTypeGrowsTheLineHeightWithTheText() {
-        let base = LookA.lineSpacing(face: LookAFonts.interRegular, size: 13, lineHeight: 19)
-        let scaled = LookA.lineSpacing(face: LookAFonts.interRegular, size: 13, lineHeight: 19, scale: 1.5)
+        let base = LookA.lineSpacing(face: nil, size: 13, lineHeight: 19)
+        let scaled = LookA.lineSpacing(face: nil, size: 13, lineHeight: 19, scale: 1.5)
         #expect(abs(scaled - base * 1.5) < 0.0001)
     }
 
-    /// The mapping both platforms share: every weight and every text role lands on a registered Inter or JetBrains
-    /// Mono face. (The iPhone's render tests draw the Mac path, so this is what pins the iPhone to Inter.)
-    @Test func everyWeightAndRoleResolvesToABundledFace() {
-        for (weight, name) in [(Font.Weight.regular, "Inter-Regular"), (.medium, "Inter-Medium"), (.semibold, "Inter-SemiBold"), (.bold, "Inter-SemiBold")] {
-            #expect(LookA.textFace(weight)?.postScriptName == name)
-        }
+    /// Every text role has a drawn size and line height on both platforms.
+    @Test func everyRoleHasASizeAndLine() {
         for role in TextRole.allCases {
             let (size, line) = LookA.role(role)
             #expect(size >= 10 && size <= 26 && line > size)
@@ -72,8 +69,8 @@ struct LookATypeTests {
     }
 
     @Test func naturalLineHeightIsCachedAndStable() {
-        let a = LookA.naturalLineHeight(LookAFonts.interRegular, size: 13)
-        #expect(a == LookA.naturalLineHeight(LookAFonts.interRegular, size: 13))
+        let a = LookA.naturalLineHeight(nil, size: 13)
+        #expect(a == LookA.naturalLineHeight(nil, size: 13))
         #expect(a > 13 && a < 17)
     }
 

@@ -131,7 +131,7 @@ struct CostsContent: View {
                 HStack {
                     Text("All time").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
                     Spacer()
-                    Text(Money.usd(spend.totalUsd)).font(LookA.mono(12, .medium)).monospacedDigit().foregroundStyle(LookA.ink)
+                    Text(Money.usd(spend.totalUsd)).font(LookA.text(12, .medium)).monospacedDigit().foregroundStyle(LookA.ink)
                 }
             }
         }
@@ -208,7 +208,7 @@ struct BreakdownCardA: View {
                             Text(row.title).lookAText(compact ? 12.5 : 13, line: LookA.line(compact ? 12.5 : 13)).foregroundStyle(LookA.row)
                         }
                         Spacer(minLength: 10)
-                        Text(row.value).font(LookA.mono(12)).monospacedDigit().foregroundStyle(LookA.ink)
+                        Text(row.value).font(LookA.text(12)).monospacedDigit().foregroundStyle(LookA.ink)
                     }
                     if let meta = row.meta { Text(meta).lookAText(11, line: LookA.line(11)).foregroundStyle(LookA.muted) }
                 }

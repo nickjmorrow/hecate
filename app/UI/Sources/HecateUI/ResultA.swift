@@ -639,7 +639,7 @@ private struct FileRow: View {
                     Text("–").foregroundStyle(RL.muted)
                 }
             }
-            .font(RL.mono(compact ? 11 : 12)).monospacedDigit().fixedSize()
+            .font(RL.text(compact ? 11 : 12)).monospacedDigit().fixedSize()
         }
         .padding(.horizontal, compact ? 10 : 14).padding(.vertical, compact ? 7 : 9)
         .frame(maxWidth: .infinity, alignment: .leading)

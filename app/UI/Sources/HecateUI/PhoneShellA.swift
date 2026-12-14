@@ -389,7 +389,7 @@ struct PhoneMoreScreen: View {
                         divider
                         row(.graph, "Work", .work, summary.workDetail)
                         divider
-                        row(.costs, "Costs", .costs, summary.costsDetail, mono: true)
+                        row(.costs, "Costs", .costs, summary.costsDetail, digits: true)
                         divider
                         row(.how, "How it works", .how, nil)
                     }
@@ -424,7 +424,7 @@ struct PhoneMoreScreen: View {
     /// Drawn over the last point of the row above, so the rows can be 44 pt tall and the list the height it was.
     private var divider: some View { Rectangle().fill(ThemeExtra.rule).frame(height: 1).frame(height: 0, alignment: .bottom).allowsHitTesting(false) }
 
-    private func row(_ tab: AppTab, _ title: String, _ icon: FeatherIcon.Name, _ detail: String?, mono: Bool = false) -> some View {
+    private func row(_ tab: AppTab, _ title: String, _ icon: FeatherIcon.Name, _ detail: String?, digits: Bool = false) -> some View {
         NavigationLink(value: tab) {
             HStack(spacing: 12) {
                 HStack(spacing: 10) {
@@ -433,7 +433,7 @@ struct PhoneMoreScreen: View {
                 }
                 Spacer(minLength: 12)
                 HStack(spacing: 6) {
-                    if let detail { Text(detail).font(mono ? LookA.mono(12) : LookA.text(12)).foregroundStyle(LookA.muted) }
+                    if let detail { Text(detail).font(digits ? LookA.text(12).monospacedDigit() : LookA.text(12)).foregroundStyle(LookA.muted) }
                     FeatherIcon(name: .chevron, size: 14, stroke: 1.8).foregroundStyle(LookA.muted)
                 }
             }

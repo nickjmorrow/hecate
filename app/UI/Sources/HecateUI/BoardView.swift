@@ -229,7 +229,7 @@ struct ProjectCardA: View {
                 // The word as well as the symbol, when there is room for it.
                 PillA(text: stateWord, tone: tone)
                 // The drawing's queued card has the pill and no cost.
-                if compact, project.costUsd > 0 { cost.font(LookA.mono(11.5)) }
+                if compact, project.costUsd > 0 { cost.font(LookA.text(11.5).monospacedDigit()) }
             }
             HStack(spacing: 8) { glyph; name; Spacer(minLength: 0) }
         }
@@ -262,7 +262,7 @@ struct ProjectCardA: View {
                 liveWord.font(LookA.text(12))
             }
             Spacer(minLength: 10)
-            cost.font(LookA.mono(12))
+            cost.font(LookA.text(12).monospacedDigit())
         }
     }
 
@@ -363,7 +363,7 @@ struct GoalCardA: View {
         let sep = Text(" · ").foregroundStyle(PageA.metaSep)
         let money = goal.budgetUsd.map { "\(Money.usd(goal.costUsd))\(compact ? " / " : " of ")\(Money.usd($0))" } ?? Money.usd(goal.costUsd)
         let line = Text("\(done) of \(goal.projects.count)\(compact ? "" : " projects") done")
-            + sep + Text(money).font(LookA.mono(compact ? 11.5 : 12.5))
+            + sep + Text(money).font(LookA.text(compact ? 11.5 : 12.5).monospacedDigit())
         return (goal.progress.map { line + sep + Text("\(Int(($0 * 100).rounded()))%").font(LookA.text(compact ? 11.5 : 12.5, .semibold)).foregroundStyle(LookA.ink) } ?? line)
             .font(LookA.text(compact ? 11.5 : 12.5)).monospacedDigit().foregroundStyle(LookA.secondary)
     }

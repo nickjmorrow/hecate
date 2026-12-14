@@ -128,7 +128,7 @@ struct LoopCardA: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(String(format: "%02d", card.number)).font(LookA.mono(11)).foregroundStyle(LookA.muted)
+            Text(String(format: "%02d", card.number)).font(LookA.text(11).monospacedDigit()).foregroundStyle(LookA.muted)
             Text(card.title).lookAText(14, .semibold, line: LookA.line(14)).foregroundStyle(LookA.ink)
             Text(card.what).lookAText(12, line: 17).foregroundStyle(LookA.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)

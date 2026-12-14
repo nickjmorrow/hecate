@@ -119,14 +119,12 @@ func fxStore(board: Board?, inbox: [InboxItem], chat: [ChatMessage] = [], graph:
     HubStore(board: board, inbox: inbox, chat: chat, graph: graph, updates: updates, live: true, pictures: pictures)
 }
 
-/// The look's text faces must register, or every render falls back to the system font (and the page would be comparing
-/// the wrong type).
+/// The look's code faces must register, or every render draws code in SF Mono (and the page would be comparing the
+/// wrong type).
 @Test func theLookFacesRegister() {
-    #expect(LookAFonts.resolves(LookAFonts.interRegular))
-    #expect(LookAFonts.resolves(LookAFonts.interMedium))
-    #expect(LookAFonts.resolves(LookAFonts.interSemiBold))
-    #expect(LookA.face(.regular).postScriptName == "Inter-Regular")
-    #expect(LookA.face(.medium).postScriptName == "Inter-Medium")
+    LookAFonts.register()
+    #expect(LookAFonts.resolves(LookAFonts.mono))
+    #expect(LookAFonts.resolves(LookAFonts.monoMedium))
 }
 
 #if os(macOS)

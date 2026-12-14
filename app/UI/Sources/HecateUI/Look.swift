@@ -9,7 +9,8 @@ import SwiftUI
 // them to Dynamic Type (LookAType.swift). Deliberate differences, each also listed where it is drawn:
 // - iPhone keeps the system navigation bar (a pushed page needs its back button): the title is inline, the drawing's
 //   right-hand fact (13h ago, 5 projects, All time) is a toolbar item.
-// - Inter and JetBrains Mono ship with the app; SF is the fallback if they fail to register (LookAFonts.swift).
+// - Text is the system font (SF Pro) instead of the drawing's Inter; JetBrains Mono ships with the app for code, paths
+//   and hashes, with SF Mono as the fallback if it fails to register (LookAFonts.swift).
 
 enum Look {
     static let cardGap = Space.s + Space.xxs
