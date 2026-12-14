@@ -28,6 +28,16 @@ enum IdeasText {
 
     static let pausedLine = "Both roles are paused because Ideas was not opened for two weeks. Opening it starts them again."
 
+    /// An idea's size badge in words: S, M, L (as the hub sends them) read Small, Medium, Large; anything else as sent.
+    static func sizeWord(_ size: String) -> String {
+        switch size.uppercased() {
+        case "S": "Small"
+        case "M": "Medium"
+        case "L": "Large"
+        default: size
+        }
+    }
+
     /// "today", "1 day ago", "3 days ago": an idea's age.
     static func age(_ date: Date, now: Date) -> String {
         let days = Int(max(0, now.timeIntervalSince(date)) / 86400)
@@ -75,7 +85,7 @@ enum IdeasText {
 
     static func spoken(_ idea: Idea, now: Date) -> String {
         let evidence = idea.evidence.compactMap(evidence).map { "\($0.tag): \($0.text)" }.joined(separator: ". ")
-        return [idea.project, role(idea), "size \(idea.size)", idea.title, idea.why, evidence, age(idea.createdAt, now: now)]
+        return [idea.project, role(idea), "size \(sizeWord(idea.size))", idea.title, idea.why, evidence, age(idea.createdAt, now: now)]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". ")
     }
 }
@@ -404,7 +414,7 @@ struct IdeaCard: View {
                 Text("·").schedText(13).foregroundStyle(SchedLook.muted)
                 Text(IdeasText.age(idea.createdAt, now: now)).schedText(13).foregroundStyle(SchedLook.muted).lineLimit(1)
                 Spacer(minLength: 6)
-                Text(verbatim: idea.size).schedText(11, .semibold).foregroundStyle(SchedLook.secondary)
+                Text(verbatim: IdeasText.sizeWord(idea.size)).schedText(11, .semibold).foregroundStyle(SchedLook.secondary)
                     .padding(.horizontal, 7).padding(.vertical, 1)
                     .overlay(Capsule(style: .circular).strokeBorder(SchedLook.fieldBorder))
                     .accessibilityHidden(true)
@@ -436,14 +446,14 @@ struct IdeaCard: View {
                     .schedText(12).foregroundStyle(SchedLook.muted).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 if !inWork && idea.work != "done" {
-                    Button("Start", action: start).buttonStyle(SchedButtonStyle(kind: .secondary)).disabled(starting)
+                    Button("Start", action: start).buttonStyle(SchedButtonStyle(kind: .primary)).disabled(starting)
                         .tapTarget(enabled: !starting, action: start)
                         .accessibilityLabel("Start: \(idea.title)")
                 }
             }
         } else if idea.state == "new" {
             HStack(spacing: 10) {
-                Button("Approve", action: approve).buttonStyle(SchedButtonStyle(kind: .secondary)).disabled(busy)
+                Button("Approve", action: approve).buttonStyle(SchedButtonStyle(kind: .primary)).disabled(busy)
                     .tapTarget(enabled: !busy, action: approve)
                     .accessibilityLabel("Approve: \(idea.title)")
                 Spacer(minLength: 6)

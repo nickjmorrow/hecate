@@ -271,7 +271,7 @@ let inboxJSON = """
     @Test func shortcutsListIsTheMenusTable() {
         #expect(MacShortcut.label(MacShortcut.inbox.key) == "⇧⌘I")
         #expect(MacShortcut.label(MacShortcut.useSuggestion.key) == "⌘↩")
-        #expect(MacShortcut.label(MacShortcut.stopTask.key) == "⌥⌘.")
+        #expect(MacShortcut.label(MacShortcut.stopTask.key) == "⌘.")
         #expect(MacShortcut.label(MacShortcut.shortcuts.key) == "⌘/")
         #expect(MacShortcut.Menu.allCases.allSatisfy { !MacShortcut.items(in: $0).isEmpty }, "an empty menu")
         let listed = MacShortcut.Menu.allCases.flatMap { MacShortcut.items(in: $0) }

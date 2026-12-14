@@ -132,9 +132,11 @@ private struct TapTargetPressStyle: ButtonStyle {
     @Binding var pressed: Set<UUID>
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.onChange(of: configuration.isPressed) { _, now in
-            if now { pressed.insert(id) } else { pressed.remove(id) }
-        }
+        configuration.label
+            .onChange(of: configuration.isPressed) { _, now in
+                if now { pressed.insert(id) } else { pressed.remove(id) }
+            }
+            .pressScaleA(configuration.isPressed)
     }
 }
 
@@ -297,14 +299,6 @@ struct PhoneShellLayout<Content: View>: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-    }
-}
-
-/// The drawing's brand mark: a hand-drawn "h" (a stem and an arch), 14 x 16 pt, in A's grey.
-struct BrandMarkA: View {
-    var body: some View {
-        BrandHA().stroke(style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
-            .frame(width: 14, height: 16).foregroundStyle(LookA.secondary).accessibilityHidden(true)
     }
 }
 

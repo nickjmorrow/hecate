@@ -41,8 +41,8 @@
                     let stop = store.stopTurn(state: c.state, task: c.taskId)
                     ComposerA(draft: $draft, placeholder: "Message \(c.title)…", fieldName: "Message to \(c.title)", model: nil,
                               stop: stop, busy: store.sending.contains("message-\(chatID)"),
-                              hints: stop == nil ? "Hold right ⌥ to talk" : "Esc to stop this turn · hold right ⌥ to talk",
-                              send: send, onEscape: stop, stopLabel: "Stop this turn")
+                              hints: stop == nil ? "Hold right ⌥ to talk" : "⌘. to stop this turn · hold right ⌥ to talk",
+                              send: send, stopLabel: "Stop this turn")
                 } else {
                     EmptyStateA("This chat is over", systemImage: "bubble.left", message: "It no longer shows on the board.") {}
                 }

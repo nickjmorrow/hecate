@@ -11,7 +11,7 @@ import SwiftUI
 // Deliberate differences, each because the drawing has nothing behind it in Hecate:
 // - An approval's exact command stays in the mono box under its title (the phone drawing sets it inline in the title).
 // - A card with a picture, an answer's picture, or a longer context line has those under the title.
-// - The item the Mac's Inbox keys act on has a lighter border (the drawings have no marked card).
+// - The item the Mac's Inbox keys act on has an accent outline (the drawings have no marked card).
 
 /// iPhone's Inbox screen: its own header with "Use all suggestions", then the cards.
 public struct InboxView: View {
@@ -181,6 +181,16 @@ struct UseAllSuggestions: View {
 }
 
 /// How long ago, in the drawings' words: "14 min ago" on the Mac, "2m" or "14m ago" on the phone.
+/// An answer's label as shown. The agent writes "(Recommended)" on the one it prefers; the app marks the suggested answer
+/// itself, so the agent's mark is dropped and the answer reads "Hello (suggested)", not "Hello (Recommended) (suggested)".
+enum AnswerLabel {
+    static func shown(_ label: String, suggested: Bool) -> String {
+        let plain = label.replacingOccurrences(of: "(Recommended)", with: "", options: .caseInsensitive).split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        let base = plain.isEmpty ? label : plain
+        return suggested ? "\(base) (suggested)" : base
+    }
+}
+
 enum InboxAgo {
     static func text(_ date: Date, compact: Bool, suffix: Bool = true, now: Date = .now) -> String {
         let s = max(0, now.timeIntervalSince(date))
@@ -214,20 +224,20 @@ struct AnsweredRow: View {
     private var answer: String {
         let text = item.answer ?? ""
         let said = item.kind == .question ? "Answered: \(text)" : text
-        return item.usedDefault ? "\(said) (suggested)" : said
+        return AnswerLabel.shown(said, suggested: item.usedDefault)
     }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous)
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text("\(store.project(item.projectId)?.name ?? item.fallbackName) · \(item.kind == .question ? "Question" : "Approval")")
-                Spacer(minLength: 8)
-                if let at = item.answeredAt { Text(InboxAgo.text(at, compact: compact, now: now)) }
+        // One line: project and question (cut first if short of room), what was answered, then the time.
+        HStack(spacing: 8) {
+            Text("\(store.project(item.projectId)?.name ?? item.fallbackName) · \(item.title)")
+                .lookAText(12.5, line: LookA.line(12.5)).foregroundStyle(LookA.secondary).lineLimit(1)
+            Spacer(minLength: 8)
+            Text(answer).lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.row).lineLimit(1).layoutPriority(1)
+            if let at = item.answeredAt {
+                Text(InboxAgo.text(at, compact: compact, now: now)).font(LookA.text(11.5)).foregroundStyle(LookA.muted).lineLimit(1).fixedSize()
             }
-            .font(LookA.text(11.5)).frame(minHeight: 20).foregroundStyle(LookA.muted)
-            Text(item.title).lookAText(12.5, line: LookA.line(12.5)).frame(minHeight: 20, alignment: .leading).foregroundStyle(LookA.secondary).lineLimit(2)
-            Text(answer).lookAText(12, line: LookA.line(12)).frame(minHeight: 20).foregroundStyle(LookA.row)
         }
         .padding(.horizontal, 11).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -398,7 +408,7 @@ struct InboxCard: View {
             if compact {
                 Button { send() } label: {
                     HStack {
-                        Text(option.label)
+                        Text(AnswerLabel.shown(option.label, suggested: false))
                         Spacer(minLength: 8)
                         if usual, item.kind == .question { Text("Suggested").lookAText(10.5, .medium, line: LookA.line(10.5)).opacity(0.72) }
                     }
@@ -406,7 +416,7 @@ struct InboxCard: View {
                 .buttonStyle(InboxChoiceA(suggested: usual))
                 .keyboardShortcut(usual && isMarked ? .defaultAction : nil)
             } else {
-                Button(option.label) { send() }
+                Button(AnswerLabel.shown(option.label, suggested: false)) { send() }
                     .buttonStyle(ApprovalButtonA(suggested: usual))
                     .keyboardShortcut(usual && isMarked ? .defaultAction : nil)
             }
@@ -477,7 +487,7 @@ struct InboxMediaA: View {
     }
 }
 
-/// The phone drawing's answer: full width, the suggested one light with dark text and a "Suggested" tag, the others
+/// The phone drawing's answer: full width, the suggested one the accent primary with a "Suggested" tag, the others
 /// dark with an outline. (The Mac uses ApprovalButtonA, which is updates.html's small button.)
 struct InboxChoiceA: ButtonStyle {
     var suggested: Bool
@@ -487,14 +497,15 @@ struct InboxChoiceA: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
             .font(LookA.text(12.5, suggested ? .semibold : .medium))
-            .foregroundStyle(suggested ? LookA.window : LookA.ink)
+            .foregroundStyle(suggested ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(LookA.ink))
             .padding(.horizontal, 11).padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(suggested ? AnyShapeStyle(configuration.isPressed ? LookA.white : LookA.ink)
+            .background(suggested ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent)
                 : AnyShapeStyle(configuration.isPressed ? SchedLook.pressed : SchedLook.buttonFill), in: shape)
-            .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(LookA.ink) : AnyShapeStyle(SchedLook.buttonBorder)))
+            .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : AnyShapeStyle(SchedLook.buttonBorder)))
             .opacity(isEnabled ? 1 : 0.5)
             .contentShape(shape)
+            .pressScaleA(configuration.isPressed)
     }
 }
 
@@ -512,7 +523,7 @@ struct InboxCardA: View {
             ForEach(item.options.allSatisfy { $0.image != nil } ? [] : ordered, id: \.label) { option in
                 // The usual answer is primary; a risky item has none. Deny is a plain button like any other.
                 let usual = item.isUsual(option)
-                Button(usual && item.kind == .question ? "\(option.label) (suggested)" : option.label) {
+                Button(AnswerLabel.shown(option.label, suggested: usual && item.kind == .question)) {
                     Task { await store.answer(item, with: option.label) }
                 }
                 .buttonStyle(ApprovalButtonA(suggested: usual))
@@ -537,7 +548,7 @@ struct PictureTileA: View {
                 if let image = option.image {
                     PictureView(id: image, maxHeight: 160, radius: LookA.smallRadius, label: "Picture of \(option.label)")
                 }
-                Text(suggested ? "\(option.label) (suggested)" : option.label)
+                Text(AnswerLabel.shown(option.label, suggested: suggested))
                     .font(LookA.text(12, .medium)).foregroundStyle(suggested ? LookA.ink : LookA.secondary)
             }
             .padding(8)

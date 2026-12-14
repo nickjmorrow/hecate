@@ -64,7 +64,7 @@ enum NotifyActions {
         // The usual answer first (the default); a risky question has none, and its buttons keep the same order.
         let ordered = item.answersInOrder
         let labels = ordered.map(\.label)
-        let actions = ordered.indices.map { Action(id: "answer.\($0)", title: fit(ordered[$0].label), foreground: false) }
+        let actions = ordered.indices.map { Action(id: "answer.\($0)", title: fit(AnswerLabel.shown(ordered[$0].label, suggested: false)), foreground: false) }
         return Plan(category: "hecate.q:" + labels.joined(separator: "|"), actions: actions + [open], labels: labels)
     }
 

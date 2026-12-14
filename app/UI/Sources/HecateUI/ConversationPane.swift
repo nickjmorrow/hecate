@@ -197,7 +197,7 @@
                             case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: .constant(.project(projectID)), showsInbox: false)
                             }
                         }
-                        ForEach(store.inbox.filter { $0.projectId == projectID }) { InboxCardA(item: $0, source: p.name) }
+                        ForEach(Transcript.unlisted(store.inbox.filter { $0.projectId == projectID }, shown: showEarlier ? items : split.open)) { InboxCardA(item: $0, source: p.name) }
                         if p.state.isLive {
                             HStack(spacing: 8) {
                                 StatusGlyphA(mark: StatusTable.mark(p.state), live: true)
@@ -255,9 +255,8 @@
                              model: picker(p, open: open),
                              stop: stop,
                              busy: store.sending.contains("message-\(projectID)"),
-                             hints: open ? "Esc to stop the task · hold right ⌥ to talk" : "A small edit runs in place · hold right ⌥ to talk",
+                             hints: open ? "⌘. to stop the task · hold right ⌥ to talk" : "A small edit runs in place · hold right ⌥ to talk",
                              send: send,
-                             onEscape: stop,
                              warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil,
                              attach: .files($files))
         }

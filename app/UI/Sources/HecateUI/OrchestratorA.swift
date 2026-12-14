@@ -34,7 +34,7 @@
                     }
                 }
                 suggestions
-                transcript
+                transcript.clipped()
                 ComposerA(draft: $draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
                           model: ModelPickerA(label: ModelText.label(choice: store.models?.orchestrator, used: nil), title: "Model for the orchestrator",
                                               choice: store.models?.orchestrator ?? "auto",
@@ -73,8 +73,13 @@
             if !rows.isEmpty {
                 SuggestionsCardA(rows: rows)
                     .frame(maxWidth: LookA.column)
-                    .padding(.horizontal, 28).padding(.top, 20)
+                    .padding(.horizontal, 28).padding(.top, 14).padding(.bottom, 14)
                     .frame(maxWidth: .infinity)
+                    // A notice at the top: the conversation starts below it and is cut at its edge, so no text shows
+                    // beside or under the card.
+                    .background(LookA.window)
+                    .overlay(alignment: .bottom) { Rectangle().fill(PageA.rowRule).frame(height: 1) }
+                    .zIndex(1)
             }
         }
 
@@ -120,6 +125,8 @@
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
                 }
+                // A gap above the top of the scrolled text, so it never meets the suggested-status notice's edge.
+                .contentMargins(.top, 12, for: .scrollContent)
                 // New text takes the view down only while he is at the end; his own message always does.
                 .followBottom(proxy, force: store.chat.last(where: \.isOwner)?.id)
                 .overlay {

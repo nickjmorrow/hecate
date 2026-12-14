@@ -223,6 +223,7 @@ private struct TaskRowA: View {
     @Environment(HubStore.self) private var store
     let task: GraphTask
     var compact: Bool
+    @State private var confirmingStop = false
     #if !os(macOS)
         @State private var opened = false
     #endif
@@ -327,10 +328,15 @@ private struct TaskRowA: View {
             }
         }
         if !task.ended {
-            Button("Stop") { Task { await store.stop(task: task.id) } }
-                .buttonStyle(SmallButtonA(kind: .danger))
+            // Quiet until pointed at, and it asks first: five running rows would otherwise show five red buttons.
+            Button("Stop") { confirmingStop = true }
+                .buttonStyle(QuietStopStyle())
                 .disabled(store.sending.contains("stop-\(task.id)"))
-                .tapTarget(enabled: !store.sending.contains("stop-\(task.id)")) { Task { await store.stop(task: task.id) } }
+                .tapTarget(enabled: !store.sending.contains("stop-\(task.id)")) { confirmingStop = true }
+                .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {
+                    Button("Stop task", role: .destructive) { Task { await store.stop(task: task.id) } }
+                    Button("Keep running", role: .cancel) {}
+                } message: { Text("\(task.project): \(task.objective)") }
                 .accessibilityLabel("Stop the task in \(task.project): \(task.objective)")
         } else if task.stages.last?.status != .done, store.project(task.projectId)?.taskId == task.id {
             // Only a project's newest task: an older one that a later task has already followed isn't offered again.
@@ -342,6 +348,27 @@ private struct TaskRowA: View {
                 }
                 .accessibilityLabel("Retry the task in \(task.project): \(task.objective)")
         }
+    }
+}
+
+/// Stop on a running row: the secondary look, red only under the pointer (and while pressed).
+private struct QuietStopStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.tapTargetForwardedPress) private var forwardedPress
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let hot = hovering || configuration.isPressed || forwardedPress
+        let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
+        configuration.label
+            .font(LookA.text(12, .medium)).lineLimit(1)
+            .foregroundStyle(hot ? PageA.failedText : LookA.Fixed.secondary)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(hot ? LookA.Fixed.failed.opacity(0.1) : PageA.buttonFill, in: shape)
+            .overlay(shape.strokeBorder(hot ? LookA.Fixed.failed.opacity(0.4) : PageA.buttonBorder))
+            .opacity(isEnabled ? 1 : 0.4)
+            .contentShape(shape)
+            .onHover { hovering = $0 }
     }
 }
 
@@ -402,7 +429,7 @@ struct LoopStepperA: View {
     var body: some View {
         // A flow, not a row: at the large Dynamic Type sizes the tags wrap onto a second line instead of running off.
         FlowLine(spacing: compact ? 4 : 6) {
-            ForEach(Array(stages.enumerated()), id: \.offset) { i, stage in
+            ForEach(Array(Self.shown(stages).enumerated()), id: \.offset) { i, stage in
                 if i > 0, !compact { Text("→").font(LookA.text(11)).foregroundStyle(PageA.arrow) }
                 step(stage, last: i == stages.count - 1)
             }
@@ -430,6 +457,19 @@ struct LoopStepperA: View {
         case .done: (LookA.Fixed.secondary, PageA.stepPassedFill, LookA.Fixed.done.opacity(0.22), false)
         case .failed: (PageA.failedText, LookA.Fixed.failed.opacity(0.14), LookA.Fixed.failed.opacity(0.38), true)
         case .halted: (LookA.Fixed.secondary, PageA.stepFill, LookA.Fixed.inputBorder, false)
+        }
+    }
+
+    /// Only the first failed step is red: a failed Check ends the loop, so a Done after it reads as not reached.
+    static func shown(_ stages: [GraphTask.Stage]) -> [GraphTask.Stage] {
+        var seen = false
+        return stages.map { stage in
+            guard stage.status == .failed else { return stage }
+            defer { seen = true }
+            guard seen else { return stage }
+            var later = stage
+            later.status = .pending
+            return later
         }
     }
 

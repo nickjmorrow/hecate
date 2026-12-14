@@ -115,7 +115,7 @@
             return NavRowB(picked: pick == .tab(.board), action: { pick = .tab(.board) }, name: "Board") {
                 Image(systemName: "square.grid.2x2").font(LookA.icon(11)).foregroundStyle(LookA.secondary).frame(width: 16)
             } meta: {
-                if questions > 0 { PillTag(text: "\(questions) Q", color: LookA.waiting).accessibilityLabel("\(questions) open questions") }
+                if questions > 0 { PillTag(text: SidebarText.questionBadge(questions), color: LookA.waiting).accessibilityLabel("\(questions) open questions") }
             }
         }
 
@@ -386,7 +386,7 @@
                         HStack(spacing: 4) {
                             Text(item.title).foregroundStyle(LookA.row)
                             Text("→").foregroundStyle(LookA.muted)
-                            Text(item.suggestedAnswer?.label ?? "").font(LookA.text(11, .semibold)).foregroundStyle(LookA.ink).layoutPriority(1)
+                            Text(AnswerLabel.shown(item.suggestedAnswer?.label ?? "", suggested: false)).font(LookA.text(11, .semibold)).foregroundStyle(LookA.ink).layoutPriority(1)
                         }
                         .font(LookA.text(11)).lineLimit(1).truncationMode(.tail)
                         .accessibilityElement(children: .combine)
@@ -395,7 +395,7 @@
                 HStack {
                     Spacer()
                     Button("Cancel", action: cancel).buttonStyle(SchedButtonStyle(kind: .secondary))
-                    Button("Answer \(items.count)", action: confirm).buttonStyle(SchedButtonStyle(kind: .secondary))
+                    Button("Answer \(items.count)", action: confirm).buttonStyle(SchedButtonStyle(kind: .primary))
                 }
             }
             .padding(12).frame(width: 300)

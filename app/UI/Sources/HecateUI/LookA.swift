@@ -381,7 +381,7 @@ struct ApprovalCardA<Media: View, Actions: View>: View {
         .padding(inset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(LookA.card, in: shape)
-        .overlay(shape.strokeBorder(marked ? LookA.secondary : LookA.inputBorder))
+        .overlay(shape.strokeBorder(marked ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(LookA.inputBorder), lineWidth: marked ? 1.5 : 1))
         .overlay(alignment: .leading) {
             UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: radius)
                 .fill(resolved ? LookA.rule : LookA.waiting).frame(width: 2)
@@ -396,7 +396,7 @@ extension ApprovalCardA where Media == EmptyView {
     }
 }
 
-/// A's answer buttons in an approval: the suggested one on a dark fill with a lighter edge, the other outlined.
+/// A's answer buttons in an approval: the suggested one is the one primary (the accent fill), the other outlined.
 struct ApprovalButtonA: ButtonStyle {
     var suggested: Bool
     @Environment(\.isEnabled) private var isEnabled
@@ -404,13 +404,14 @@ struct ApprovalButtonA: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
-            .font(LookA.text(13, .medium))
-            .foregroundStyle(suggested || configuration.isPressed ? LookA.ink : LookA.secondary)
+            .font(LookA.text(13, suggested ? .semibold : .medium))
+            .foregroundStyle(suggested ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(configuration.isPressed ? LookA.ink : LookA.secondary))
             .padding(.horizontal, 14).padding(.vertical, 6)
-            .background(suggested ? AnyShapeStyle(configuration.isPressed ? LookA.pressed : LookA.input) : LookA.none, in: shape)
-            .overlay(shape.strokeBorder(suggested ? LookA.denyBorder : LookA.inputBorder))
+            .background(suggested ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent) : LookA.none, in: shape)
+            .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : AnyShapeStyle(LookA.inputBorder)))
             .opacity(isEnabled ? 1 : 0.5)
             .contentShape(shape)
+            .pressScaleA(configuration.isPressed)
     }
 }
 
@@ -437,6 +438,7 @@ struct ActionButtonA: ButtonStyle {
                 .background(on ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent) : AnyShapeStyle(ThemeColor.field), in: Circle())
                 .contentShape(Circle())
                 .allowsHitTesting(!offline)
+                .pressScaleA(configuration.isPressed)
         case .stop:
             let shape = RoundedRectangle(cornerRadius: round ? Self.size / 2 : Radius.control, style: .continuous)
             configuration.label
@@ -449,6 +451,7 @@ struct ActionButtonA: ButtonStyle {
                 // Clipped to its own shape: the round Stop shows no square corners outside its circle.
                 .clipShape(shape)
                 .contentShape(shape)
+                .pressScaleA(configuration.isPressed)
         }
     }
 }
@@ -493,6 +496,10 @@ struct ComposerA: View {
 
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    /// What Esc does in the box: it only leaves the box, unless a screen gives it a job that undoes nothing (the
+    /// orchestrator's stops its reader). A task is never stopped by Esc: Stop and ⌘. do that.
+    static func escapeLeavesBox(hasHandler: Bool) -> Bool { !hasHandler }
+
     /// Whether Send works: something is written, nothing is being sent, and the hub can be reached.
     static func canSend(empty: Bool, busy: Bool, offline: Bool) -> Bool { MessageBox.canSend(empty: empty, busy: busy, offline: offline) }
 
@@ -528,7 +535,9 @@ struct ComposerA: View {
                         if Self.canSend(empty: empty, busy: busy, offline: offline) { send() }
                         return .handled
                     }
-                    .onExitCommand { onEscape?() }
+                    .onExitCommand {
+                        if Self.escapeLeavesBox(hasHandler: onEscape != nil) { focused = false } else { onEscape?() }
+                    }
                 HStack(spacing: Space.xs) {
                     if case .hidden = attach {} else { AttachButtonA(attach: attach, pick: pickFiles) }
                     DictationButton(dictation: dictation, draft: $draft)
