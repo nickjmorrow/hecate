@@ -66,7 +66,10 @@ enum LookA {
     static let failed = ThemeColor.danger
     static let stopped = ThemeColor.faint
 
+    /// The sidebar's width as it opens (the design's); he can drag it between the two below.
     static let sidebarWidth: CGFloat = 260
+    static let sidebarMinWidth: CGFloat = 220
+    static let sidebarMaxWidth: CGFloat = 360
     static let headerHeight: CGFloat = 52
     static let column: CGFloat = 680
     static let bubbleWidth: CGFloat = 520

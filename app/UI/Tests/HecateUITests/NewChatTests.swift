@@ -1,6 +1,7 @@
-// New Chat and Inbox Clear in the real Mac shell, against a stand-in hub in memory (URLProtocol): the small + on the
-// sidebar's Chats header (not a button at the top) asks the hub for a free-standing chat, opens it and puts the keyboard in its box; Clear answers the open
-// questions with their suggested answers. Real mouse events into an off-screen window; his own app and hub are not touched.
+// New Chat and Inbox Clear against the real Mac shell's store and a stand-in hub in memory (URLProtocol): New Chat asks
+// the hub for a free-standing chat, opens it and puts the keyboard in its box; Clear answers the open questions with
+// their suggested answers. Real mouse events into an off-screen window where a view takes them; his own app and hub are
+// not touched.
 #if os(macOS)
     import AppKit
     import Observation
@@ -114,27 +115,32 @@
             Issue.record("timed out waiting for \(what)")
         }
 
-        /// The small + on the Chats header, in this shell's board (one project, no chats): the sidebar's right edge, under the
-        /// project's row. (The tree sidebar's own test finds it by walking down that edge.)
-        private static let plus = CGPoint(x: 239, y: 260)
-
+        /// The shell's New Chat (what the Chats header's +, the Board's button and ⌘N call; the + itself is clicked in
+        /// SidebarTreeTests). The shell's sidebar is the system's list, which takes no clicks in a test window that is never
+        /// key, so the starter the shell holds is driven directly here.
         @Test func newChatAsksTheHubForAFreeChatOpensItAndPutsTheKeyboardInItsBox() async throws {
             let (_, screen, store) = try await shell()
+            #expect(screen.listTable != nil, "the shell's sidebar is the list")
             let before = BoxFocus.shared.asks
-            screen.click(Self.plus.x, Self.plus.y)
+            let starter = NewChatStarter()
+            var opened: [String] = []
+            starter.start(store) { opened.append($0) }
             await until("the chat to be made") { SidebarHub.count("POST /v1/chats") == 1 }
             await until("the keyboard") { BoxFocus.shared.asks == before + 1 }
             #expect(SidebarHub.count("POST /v1/chats") == 1)
             #expect(BoxFocus.shared.asks == before + 1)
+            #expect(opened == ["c-new"])
             #expect(store.board?.chats?.map(\.chatId) == ["c-new"])
         }
 
         @Test func aSecondPressWhileTheHubIsAskedMakesNoSecondChat() async throws {
-            let (_, screen, _) = try await shell()
-            screen.click(Self.plus.x, Self.plus.y)
-            screen.click(Self.plus.x, Self.plus.y)
+            let (_, _, store) = try await shell()
+            let starter = NewChatStarter()
+            starter.start(store) { _ in }
+            #expect(starter.making)
+            starter.start(store) { _ in }
             await until("the chat to be made") { SidebarHub.count("POST /v1/chats") >= 1 }
-            try await Task.sleep(for: .milliseconds(200))
+            await until("the press to finish") { !starter.making }
             #expect(SidebarHub.count("POST /v1/chats") == 1)
         }
 

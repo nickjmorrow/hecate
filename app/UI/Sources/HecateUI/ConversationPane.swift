@@ -28,7 +28,7 @@
         @State private var showEarlier = false
         private static let shown = 300
 
-        /// "← Back to Orchestrator" at the top of the page (orch-a.html's back link).
+        /// Back to the orchestrator: the toolbar's back button (window-b.html puts navigation in the toolbar, not the page).
         var back: (() -> Void)?
 
         /// `feed` is for the render test: a conversation already read.
@@ -41,7 +41,6 @@
         var body: some View {
             VStack(spacing: 0) {
                 if let p = store.project(projectID) {
-                    header(p)
                     if let suggestion = p.suggestion { SuggestionLineA(project: p, suggestion: suggestion) }
                     // What it is on (or did last), and its next steps only when there are any (src/hub/nownext.ts).
                     NowNextStripA(project: p)
@@ -50,6 +49,20 @@
                 }
             }
             .background(LookA.window)
+            .pageToolbar(store.project(projectID)?.name ?? projectID, subtitle: store.project(projectID).map(Self.subtitle)) {
+                if let back {
+                    ToolbarItem(placement: .navigation) {
+                        Button(action: back) { Label("Orchestrator", systemImage: AppSymbol.back).labelStyle(.titleAndIcon) }
+                            .help("Back to the orchestrator")
+                            .accessibilityLabel("Back to the orchestrator")
+                    }
+                }
+                if let p = store.project(projectID) {
+                    // Its icon (the one "Set Icon…" picks) before the title, as the old header had it.
+                    ToolbarItem(placement: .navigation) { ProjectIconA(project: p, scale: ProjectIconA.titleScale).accessibilityHidden(true) }
+                    toolbarItems(p)
+                }
+            }
             .task(id: projectID) {
                 store.watchProjectChat(projectID, true)
                 await store.loadProjectChat(projectID)
@@ -73,44 +86,37 @@
 
         // MARK: Header
 
-        private func header(_ p: ProjectRow) -> some View {
-            // The status pill says where it stands; the task's own state shows beside it only when the pill can't say it.
-            // orch-a.html's subtitle: "working · 3 min · $0.31", "waiting on you", "done", "failed". The
-            // pill already says the word when it follows the task, so then the subtitle gives the rest.
+        /// The toolbar's subtitle (orch-a.html's header line, now under the title): the task's own word when the status
+        /// pill can't say it ("stuck"), how long it has worked and what it has cost.
+        static func subtitle(_ p: ProjectRow) -> String {
             let working = p.state == .working || p.state == .checking
-            let rest = [working ? p.stateAt.map { Self.elapsed($0) } : nil, working ? Money.usd(p.costUsd) : nil].compactMap { $0 }
-            let extra = Self.extraWord(p)
-            let subtitle = ([extra] + rest).compactMap { $0 }.joined(separator: " · ")
-            return HeaderA(title: p.name, subtitle: subtitle.isEmpty ? nil : subtitle, live: p.state.isLive, pill: AnyView(HeaderStatusPillA(project: p)),
-                           icon: AnyView(ProjectIconA(project: p, scale: ProjectIconA.titleScale))) {
-                HStack(spacing: 14) {
-                    Text([working ? nil : Money.usd(p.costUsd), model(p)].compactMap { $0 }.joined(separator: " · ")).monospacedDigit()
-                    ChatsButtonA(projectID: p.id, open: $openChat)
-                    Button { shipRecipe = true } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "shippingbox").font(LookA.icon(10, .bold))
-                            Text("Ship recipe")
-                        }
-                    }
-                    .buttonStyle(SchedButtonStyle(kind: .secondary))
+            let parts = [extraWord(p), working ? p.stateAt.map { elapsed($0) } : nil, Money.usd(p.costUsd)]
+            return parts.compactMap { $0 }.joined(separator: " · ")
+        }
+
+        /// The page's actions in the toolbar: its status (a menu), its chats, the ship recipe, Retry, and the one model control.
+        @ToolbarContentBuilder private func toolbarItems(_ p: ProjectRow) -> some ToolbarContent {
+            ToolbarItem { HeaderStatusPillA(project: p) }
+            ToolbarItem { ChatsButtonA(projectID: p.id, open: $openChat) }
+            ToolbarItem {
+                Button { shipRecipe = true } label: { Label("Ship recipe", systemImage: "shippingbox") }
                     .help("The commands that ship this project's finished tasks")
-                    if let task = p.taskId, !taskOpen(p), p.state.canRetry {
-                        Button {
-                            Task {
-                                await store.retry(task: task, model: nextModel)
-                                nextModel = nil
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.clockwise").font(LookA.icon(10, .bold))
-                                Text("Retry")
-                            }
+            }
+            if let task = p.taskId, !taskOpen(p), p.state.canRetry {
+                ToolbarItem {
+                    Button {
+                        Task {
+                            await store.retry(task: task, model: nextModel)
+                            nextModel = nil
                         }
-                        .buttonStyle(SchedButtonStyle(kind: .secondary))
+                    } label: { Label("Retry", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon) }
                         .disabled(store.sending.contains("retry-\(task)"))
                         .help("Queue the last brief again, on \(ModelName.display(retryModel(p)))")
-                    }
                 }
+            }
+            ToolbarItem {
+                picker(p, open: taskOpen(p)).inWindowToolbar()
+                    .help(model(p).map { "The latest task: \($0)" } ?? "Model for \(p.name)'s tasks")
             }
         }
 
@@ -173,7 +179,6 @@
             return ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        if let back { BackLinkA(action: back) }
                         // Main's turns from before this project had its own orchestrator: the latest stay open, the rest
                         // behind "Show earlier".
                         let split = TranscriptFold.split(items, hasTurns: !turns.isEmpty)
@@ -252,7 +257,7 @@
             return ComposerA(draft: $draft,
                              placeholder: "Ask \(p.name)'s orchestrator…",
                              fieldName: "Message to \(p.name)'s orchestrator",
-                             model: picker(p, open: open),
+                             model: nil,
                              stop: stop,
                              busy: store.sending.contains("message-\(projectID)"),
                              hints: open ? "⌘. to stop the task · hold right ⌥ to talk" : "A small edit runs in place · hold right ⌥ to talk",
@@ -287,21 +292,6 @@
                     files = sending + files
                 } else { nextModel = nil }
             }
-        }
-    }
-
-    /// orch-a.html's `.back-link`: 12 pt muted text, ink on hover.
-    private struct BackLinkA: View {
-        let action: () -> Void
-        @State private var hovering = false
-
-        var body: some View {
-            Button(action: action) {
-                Text("← Back to Orchestrator").textRole(.callout).foregroundStyle(hovering ? LookA.ink : LookA.muted)
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering = $0 }
-            .accessibilityLabel("Back to the orchestrator")
         }
     }
 

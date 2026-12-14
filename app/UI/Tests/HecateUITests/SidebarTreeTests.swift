@@ -1,5 +1,6 @@
-// The tree sidebar (Juice direction B): what it lists from a made-up board, what clicking each part does (real mouse events
-// into an off-screen window), and a render of it for the report. No sample name is in the app's code: every name is here.
+// The sidebar (design/juice/window-b.html): the system's sidebar list, what it lists from a made-up board, and what
+// clicking each row does (real mouse events into an off-screen window, at the rows the list itself reports), and a render
+// of it for the report. No sample name is in the app's code: every name is here.
 #if os(macOS)
     import AppKit
     import SharedUI
@@ -8,26 +9,43 @@
     @testable import HecateUI
 
     extension Probe.Screen {
-        /// The sidebar's small + on the Chats header sits at the right edge, `x`, and at a height that depends on what the sidebar
-        /// lists. Walks down that edge in steps a little wider than the 22 pt button (so at most one click lands on it; a second
-        /// pass is offset by half a step) and returns the height of the click that made `started` true, or nil. A window has no
-        /// accessibility tree to ask, and each other click on that edge only picks a row.
-        func clickChatsPlus(x: CGFloat = 239, from: CGFloat = 60, to: CGFloat = 700, wait: TimeInterval = 0.12, started: () -> Bool) -> CGFloat? {
-            for offset in [CGFloat(0), 11] {
-                var y = from + offset
-                while y < to {
-                    click(x, y)
-                    RunLoop.current.run(until: Date().addingTimeInterval(wait))
-                    if started() { return y }
-                    y += 23
-                }
+        /// The table behind a SwiftUI `List` in this window.
+        var listTable: NSTableView? {
+            func find(_ v: NSView) -> NSTableView? {
+                if let t = v as? NSTableView { return t }
+                for s in v.subviews { if let t = find(s) { return t } }
+                return nil
             }
-            return nil
+            return find(host)
+        }
+
+        /// Each row of the list (headers and rows alike), top to bottom, in the host's coordinates (top-left origin).
+        func listRows() -> [CGRect] {
+            guard let t = listTable else { return [] }
+            return (0..<t.numberOfRows).map { i in
+                let r = t.convert(t.rect(ofRow: i), to: host)
+                return host.isFlipped ? r : CGRect(x: r.minX, y: host.bounds.height - r.maxY, width: r.width, height: r.height)
+            }
+        }
+
+        /// Selects rows as a click (or ⌘-click, for several) does, through the list's own table. A test window is never key,
+        /// and a table ignores clicks in a window that can't be, so the selection goes to the table the click would reach.
+        func selectRows(_ rows: [Int]) {
+            listTable?.selectRowIndexes(IndexSet(rows), byExtendingSelection: false)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        }
+
+        /// The rows that are section headers (the list draws them in a header view of its own), by index.
+        func headerRows() -> [Int] {
+            guard let t = listTable else { return [] }
+            return (0..<t.numberOfRows).filter { i in
+                t.rowView(atRow: i, makeIfNecessary: true)?.subviews.contains { String(describing: type(of: $0)).contains("Header") } ?? false
+            }
         }
     }
 
-    /// What the sidebar changed, for a test to read.
-    @MainActor final class Chosen {
+    /// What the sidebar changed, for a test to read. Observed, as the shell's state is, so the list redraws its selection.
+    @MainActor @Observable final class Chosen {
         var pick: MacPick = .tab(.orchestrator)
         var selection: Set<String> = []
         var news = 0
@@ -82,30 +100,52 @@
 
     @MainActor
     @Suite(.serialized) struct SidebarTreeTests {
-        private func screen(_ chosen: Chosen, inbox: [InboxItem] = [], questions: Int = 2) throws -> (Probe.Screen, HubStore) {
+        private func screen(_ chosen: Chosen, inbox: [InboxItem] = [], questions: Int = 2, withoutChats: Bool = false, filterOpen: Bool = false) throws -> (Probe.Screen, HubStore) {
             SharedTheme.appDefault = .hecate
             // The faces first: until they register the text falls back to the system font, whose rows are another height.
             LookAFonts.register()
             UserDefaults.standard.set(false, forKey: "hecate.archivedOpen")
-            let store = try fxStore(board: sidebarBoard(questions: questions), inbox: inbox)
+            let store = try fxStore(board: sidebarBoard(questions: questions, withoutChats: withoutChats), inbox: inbox)
             let view = SidebarA(pick: Binding(get: { chosen.pick }, set: { chosen.pick = $0 }),
                                 selection: Binding(get: { chosen.selection }, set: { chosen.selection = $0 }),
-                                onNew: { chosen.news += 1 })
+                                onNew: { chosen.news += 1 }, filterOpen: filterOpen)
                 .environment(store)
-            return (Probe.Screen(HStack(spacing: 0) { view; Spacer(minLength: 0) }, size: CGSize(width: 400, height: 760), settle: 0.4), store)
+            return (Probe.Screen(HStack(spacing: 0) { view.frame(width: LookA.sidebarWidth); Spacer(minLength: 0) }, size: CGSize(width: 400, height: 900), settle: 0.5), store)
         }
 
-        /// A click, then time for the sidebar to redraw before the next one (a click that follows too soon lands on the old layout).
-        private func tap(_ s: Probe.Screen, _ x: CGFloat, _ y: CGFloat) {
-            s.click(x, y)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        /// Every row chosen in turn, top to bottom: what each opened, in order (a header or a bar opens nothing). The page
+        /// is set to one no row opens first, so every row that opens something counts.
+        private func opened(_ s: Probe.Screen, _ c: Chosen) -> [MacPick] {
+            var seen: [MacPick] = []
+            for i in s.listRows().indices {
+                c.pick = .chat("none")
+                s.selectRows([i])
+                if c.pick != .chat("none") { seen.append(c.pick) }
+            }
+            return seen
         }
 
-        /// Where each part sits in the 260-wide sidebar (y from the top of the window).
-        private enum At {
-            static let orchestrator = CGPoint(x: 100, y: 68)
-            static let board = CGPoint(x: 100, y: 95)
-            static let inbox = CGPoint(x: 100, y: 122)
+        /// The row that opens `pick`, by choosing each in turn.
+        private func row(opening pick: MacPick, _ s: Probe.Screen, _ c: Chosen) -> Int? {
+            s.listRows().indices.first { i in
+                c.pick = .chat("none")
+                s.selectRows([i])
+                return c.pick == pick
+            }
+        }
+
+        /// The sidebar is the system's list (arrow keys, type-select and the focus ring come with it), and its rows are
+        /// window-b.html's, in its order: the four places, the projects with their workers, the chats, then Workspace.
+        @Test func theRowsAreASystemListInTheDesignsOrder() throws {
+            let c = Chosen()
+            let (s, _) = try screen(c)
+            #expect(s.listTable != nil, "a List, not a hand-drawn column")
+            #expect(opened(s, c) == [
+                .tab(.orchestrator), .tab(.board), .tab(.inbox), .tab(.ideas),
+                .project("kiln"), .chat("a-glaze"), .chat("a-notes"), .project("orchard"), .project("meadow"), .project("tide"),
+                .chat("c-battery"), .chat("c-talk"),
+                .tab(.schedules), .tab(.graph), .tab(.costs), .tab(.how),
+            ])
         }
 
         /// The orchestrator is the front door: no New Chat button heads the sidebar. A one-off chat starts from the small +
@@ -113,54 +153,86 @@
         @Test func thereIsNoNewChatButtonAtTheTopAndTheChatsHeadersPlusStartsOne() throws {
             let c = Chosen()
             let (s, _) = try screen(c)
-            // Where the button was (the top, over the whole width): nothing starts a chat.
-            for y in stride(from: CGFloat(44), through: 70, by: 6) { s.click(130, y) }
-            #expect(c.news == 0, "nothing is at the top where the button was")
-            let plusAt = try #require(s.clickChatsPlus { c.news == 1 }, "the Chats header has its +")
-            #expect(plusAt > At.inbox.y + 200, "it is down at the Chats header, not above the orchestrator")
+            let tide = try #require(row(opening: .project("tide"), s, c))
+            let battery = try #require(row(opening: .chat("c-battery"), s, c))
+            // The headers: the first section's (empty), PROJECTS, CHATS and WORKSPACE. CHATS sits between the last project
+            // and the first chat; nothing but the four places is above the projects.
+            let headers = s.headerRows()
+            #expect(headers.count == 4)
+            #expect(headers.contains { $0 > tide && $0 < battery }, "the Chats header is under the projects")
+            #expect(headers.dropFirst().first == 5, "only Orchestrator, Board, Inbox and Ideas come before PROJECTS")
+            // The + itself, clicked (the header alone in a window: a list in a test window, never key, takes no clicks).
+            let plus = Probe.Screen(ChatsHeaderA(sending: false) { c.news += 1 }.environment(\.colorScheme, .dark), size: CGSize(width: 240, height: 24))
+            plus.click(240 - 10, 12)
             #expect(c.news == 1)
+            let busy = Probe.Screen(ChatsHeaderA(sending: true) { c.news += 1 }, size: CGSize(width: 240, height: 24))
+            busy.click(240 - 10, 12)
+            #expect(c.news == 1, "off while one is being started")
         }
 
-        @Test func theOrchestratorBoardAndInboxOpenTheirScreens() throws {
+        /// No chats: the section is its header and its + alone (no "0", no empty line).
+        @Test func anEmptyChatsSectionIsOnlyItsHeader() throws {
+            let (with, _) = try screen(Chosen())
+            let (without, _) = try screen(Chosen(), withoutChats: true)
+            #expect(with.listRows().count - without.listRows().count == 2, "the two chats' rows, and nothing in their place")
+            #expect(without.headerRows().count == 4, "the Chats header stays")
+        }
+
+        /// ⌘-click adds projects to the selection that changes them together; the page shown stays. A plain click opens one.
+        @Test func commandClickSelectsSeveralProjectsAndAPlainClickOpensOne() throws {
             let c = Chosen()
             let (s, _) = try screen(c)
-            s.click(At.board.x, At.board.y)
-            #expect(c.pick == .tab(.board))
-            s.click(At.inbox.x, At.inbox.y)
-            #expect(c.pick == .tab(.inbox))
-            s.click(At.orchestrator.x, At.orchestrator.y)
-            #expect(c.pick == .tab(.orchestrator))
+            let kiln = try #require(row(opening: .project("kiln"), s, c))
+            let orchard = try #require(row(opening: .project("orchard"), s, c))
+            s.selectRows([kiln])
+            let rowsBefore = s.listRows().count
+            #expect(c.pick == .project("kiln"))
+            #expect(c.selection.isEmpty, "one row opens; nothing stays selected")
+            s.selectRows([kiln, orchard])
+            #expect(c.selection == ["kiln", "orchard"])
+            #expect(c.pick == .project("kiln"), "the page shown stays")
+            // A plain click on one of them afterwards opens it alone. (The bar that changes them together is a row under
+            // the Projects header while they are selected, so Orchard is a row further down.)
+            #expect(s.listRows().count == rowsBefore + 1)
+            s.selectRows([orchard + 1])
+            #expect(c.pick == .project("orchard") && c.selection.isEmpty)
         }
 
-        /// CHATS, shown alone at 244 wide: the header is the first row, so the + sits at its right end.
-        private func chatsScreen(_ chats: [FreeChat], _ log: Chosen) -> Probe.Screen {
-            SharedTheme.appDefault = .hecate
-            LookAFonts.register()
-            let section = ChatsSectionA(chats: chats, filter: nil, picked: nil, creating: false, onNew: { log.news += 1 }, open: { log.pick = .chat($0) })
-            return Probe.Screen(section.frame(width: 244, height: 140, alignment: .top).background(LookA.sidebar), size: CGSize(width: 244, height: 140), settle: 0.3)
-        }
-
-        @Test func chatsHasItsOwnEmptyStateAndAPlusOnItsHeader() {
-            let c = Chosen()
-            let s = chatsScreen([], c)
-            s.click(227, 11)
-            #expect(c.news == 1, "the + on the CHATS header starts a chat")
-            // Not the header's title, not the empty-state line.
-            s.click(30, 11)
-            s.click(60, 33)
-            #expect(c.news == 1 && c.pick == .tab(.orchestrator))
-        }
-
-        @Test func aOneOffChatRowOpensItsChatAndOffersNothingToShip() throws {
-            let c = Chosen()
+        /// The usage footer went; the month's spend is in the Board's subtitle, and the bar on Costs.
+        @Test func theBoardSubtitleCarriesQuestionsWorkAndTheMonthsSpend() throws {
             let board = try sidebarBoard()
-            let s = chatsScreen(try #require(board.chats), c)
-            // The first row sits under the header: its tap opens the chat; there is no second control on it.
-            s.click(80, 35)
-            #expect(c.pick == .chat("c-battery"))
-            // The type has no project to ship from.
-            let fields = Mirror(reflecting: try #require(board.chats?.first)).children.compactMap(\.label)
-            #expect(!fields.contains("projectId") && !fields.contains("inPlace"))
+            #expect(BoardSubtitle.text(board) == "2 open questions · 1 working · $4.12 this month")
+            let one = try sidebarBoard(questions: 1)
+            #expect(BoardSubtitle.text(one).hasPrefix("1 open question · "))
+            #expect(UsageFooter.fill(board.spend) == 4.12 / 25)
+            let quiet = try fxBoard([fxProject("kiln", "Kiln", "done")])
+            #expect(!BoardSubtitle.text(quiet).contains("open question"))
+        }
+
+        @Test func theSelectionRules() {
+            let kiln = MacPick.project("kiln"), orchard = MacPick.project("orchard"), board = MacPick.tab(.board)
+            #expect(SidebarSelection.shown(pick: board, selection: []) == [board])
+            #expect(SidebarSelection.shown(pick: board, selection: ["kiln"]) == [kiln])
+            // One row: it opens, and nothing stays selected.
+            #expect(SidebarSelection.apply([orchard], old: [kiln], pick: kiln) == (orchard, []))
+            // Two projects: selected together, the page stays.
+            #expect(SidebarSelection.apply([kiln, orchard], old: [kiln], pick: kiln) == (kiln, ["kiln", "orchard"]))
+            // ⌘-click on a screen beside a project: that screen opens alone.
+            #expect(SidebarSelection.apply([kiln, board], old: [kiln], pick: kiln) == (board, []))
+            // Nothing selected (empty space, or ⌘-click on the only row): the page stays.
+            #expect(SidebarSelection.apply([], old: [kiln], pick: kiln) == (kiln, []))
+        }
+
+        /// window-b.html's two-line rows: what it is on under the name, else its status in words.
+        @Test func aProjectRowsSecondLineSaysWhatItIsOnElseItsStatus() throws {
+            let board = try sidebarBoard()
+            func line(_ id: String) throws -> String {
+                try ProjectRowA(project: #require(board.projects.first { $0.id == id }), targets: [id]).secondLine
+            }
+            #expect(try line("orchard") == "Waiting on you")
+            #expect(try line("tide") == "Paused")
+            let kiln = try line("kiln")
+            #expect(!kiln.isEmpty)
         }
 
         @Test func theSidebarBoardWithoutChatsStillDecodes() throws {
@@ -168,8 +240,9 @@
             #expect(board.chats?.isEmpty == true)
         }
 
-        @Test func theWidthIsTheDesignsAndMacPicksKeepAcrossAReload() {
+        @Test func theWidthIsTheDesignsItResizesAndMacPicksKeepAcrossAReload() {
             #expect(LookA.sidebarWidth == 260)
+            #expect(LookA.sidebarMinWidth < LookA.sidebarWidth && LookA.sidebarWidth < LookA.sidebarMaxWidth)
             #expect(MacPick(saved: MacPick.chat("c1").saved) == .chat("c1"))
             #expect(MacPick(saved: MacPick.project("kiln").saved) == .project("kiln"))
             #expect(MacPick(saved: MacPick.tab(.board).saved) == .tab(.board))
@@ -197,31 +270,28 @@
             #expect(old.projects[0].agents == nil && old.projects[0].context == nil && old.chats == nil)
         }
 
-        @Test func aProjectItsAgentsAndAFreeChatEachOpenTheirOwn() throws {
+        /// The filter button on the Projects header opens the strip as a row of its own.
+        @Test func theFilterButtonOpensItsStrip() throws {
             let c = Chosen()
             let (s, _) = try screen(c)
-            // (The Ideas row under Inbox is 27 pt, and sits above all of these.)
-            tap(s, 130, 216)
-            #expect(c.pick == .project("kiln"))
-            tap(s, 130, 241)
-            #expect(c.pick == .chat("a-glaze"))
-            tap(s, 130, 265)
-            #expect(c.pick == .chat("a-notes"))
-            // (A waiting agent now has its reason, two lines, under its title: the rows below sit lower.)
-            tap(s, 130, 470)
-            #expect(c.pick == .chat("c-battery"))
-            tap(s, 130, 497)
-            #expect(c.pick == .chat("c-talk"))
+            // The button, clicked, opens the strip (the header alone in a window, as for the Chats +).
+            var open = false
+            let header = Probe.Screen(ProjectsHeaderA(filter: nil, filterOpen: Binding(get: { open }, set: { open = $0 }), canFilter: true),
+                                      size: CGSize(width: 240, height: 24))
+            header.click(240 - 10, 12)
+            #expect(open)
+            // Open, the strip is a row of its own under the header.
+            let opened = try openFilterScreen()
+            let rows = opened.listRows()
+            #expect(rows.count == s.listRows().count + 1, "the strip is a row under the header")
+            #expect(opened.headerRows().dropFirst().first == 5 && rows[6].height > rows[5].height, "the row under PROJECTS")
         }
 
-        @Test func filterOpensAStripAndOnePillNarrowsTheProjects() throws {
+        /// A sidebar that starts with its filter strip open.
+        private func openFilterScreen() throws -> Probe.Screen {
             let c = Chosen()
-            let (s, _) = try screen(c)
-            tap(s, 215, 191)
-            // The strip pushes the projects down. Pick "Waiting": only Orchard is waiting, so it is now the first row (y 275).
-            tap(s, 155, 217)
-            tap(s, 130, 275)
-            #expect(c.pick == .project("orchard"), "Kiln is filtered out, so the first row is Orchard")
+            let (s, _) = try screen(c, filterOpen: true)
+            return s
         }
 
         @Test func theFilterCoversChatsAndAgentsByTheirState() throws {
@@ -235,33 +305,20 @@
             #expect(kiln.agents?.filter { SidebarOrder.keeps($0, filter: .waiting) }.map(\.chatId) == ["a-notes"])
         }
 
-        /// A selected row (the blue fill and its outline) and the open row (the quiet grey) are not drawn alike.
-        @Test func aSelectedRowDoesNotLookLikeTheOpenOne() throws {
-            func rowPixels(open: Bool, selected: Bool) throws -> [UInt8] {
-                SharedTheme.appDefault = .hecate
-                LookAFonts.register()
-                let store = try fxStore(board: sidebarBoard(), inbox: [])
-                let kiln = try #require(try sidebarBoard().projects.first { $0.id == "kiln" })
-                let row = ProjectRowA(project: kiln, picked: open, selected: selected, targets: ["kiln"], open: {}, select: { _ in })
-                    .environment(store).frame(width: 244).padding(8).background(LookA.sidebar)
-                let s = Probe.Screen(row, size: CGSize(width: 260, height: 60), settle: 0.2)
-                let rep = try #require(s.host.bitmapImageRepForCachingDisplay(in: s.host.bounds))
-                s.host.cacheDisplay(in: s.host.bounds, to: rep)
-                return Array(UnsafeBufferPointer(start: rep.bitmapData, count: rep.bytesPerRow * rep.pixelsHigh))
-            }
-            let open = try rowPixels(open: true, selected: false)
-            let selected = try rowPixels(open: false, selected: true)
-            let plain = try rowPixels(open: false, selected: false)
-            #expect(open != selected, "open and selected are drawn differently")
-            #expect(open != plain, "the open row is marked")
-            #expect(selected != plain)
-        }
-
+        /// With projects selected, the bar that changes them together is a row of its own, and its Clear clears them.
         @Test func clearInTheBarClearsTheSelection() throws {
             let c = Chosen()
             c.selection = ["kiln", "orchard"]
             let (s, _) = try screen(c)
-            tap(s, 96, 226)
+            // The bar is a row of its own under the Projects header.
+            let (plain, _) = try screen(Chosen())
+            #expect(s.listRows().count == plain.listRows().count + 1)
+            // Its Clear, clicked (the bar alone in a window, as for the Chats +), clears them. Clear follows "2 selected".
+            let store = try fxStore(board: sidebarBoard(), inbox: [])
+            let bar = Probe.Screen(BulkBarA(ids: ["kiln", "orchard"]) { c.selection = [] }.environment(store), size: CGSize(width: 240, height: 60))
+            for x in stride(from: CGFloat(60), through: 120, by: 6) where !c.selection.isEmpty {
+                for y in stride(from: CGFloat(8), through: 52, by: 8) where !c.selection.isEmpty { bar.click(x, y) }
+            }
             #expect(c.selection.isEmpty)
         }
 
@@ -269,29 +326,8 @@
             guard let dir = ProcessInfo.processInfo.environment["HECATE_RENDER_DIR"] else { return }
             let c = Chosen()
             c.pick = .chat("a-glaze")
-            let store = try fxStore(board: sidebarBoard(), inbox: [fxApproval("i1", "kiln", "Run the migration", "npm run migrate")])
-            let view = SidebarA(pick: Binding(get: { c.pick }, set: { c.pick = $0 }), selection: .constant([]), onNew: {})
-                .environment(store).background(LookA.sidebar)
-            try Self.write(view, size: CGSize(width: 262, height: 760), name: "sidebar-tree-mac.png", dir: dir)
-            // With the chat open beside it, the header's context pill.
-            let both = HStack(spacing: 0) {
-                SidebarA(pick: Binding(get: { c.pick }, set: { c.pick = $0 }), selection: .constant([]), onNew: {})
-                ChatPane(chatID: "a-glaze")
-            }
-            .environment(store).background(LookA.window)
-            try Self.write(both, size: CGSize(width: 1100, height: 760), name: "sidebar-tree-with-chat-mac.png", dir: dir)
-            // The board with its open questions, beside the sidebar.
-            let boardData = try sidebarBoard()
-            let boardPage = HStack(spacing: 0) {
-                SidebarA(pick: .constant(.tab(.board)), selection: .constant([]), onNew: {})
-                VStack(spacing: 0) {
-                    PageHeaderA(title: "Board", subtitle: "Goals and live status across your projects") { Text("Pick a project to open its chat") }
-                    BoardSections(board: boardData, selection: .constant(nil), compact: false)
-                    Spacer(minLength: 0)
-                }
-            }
-            .environment(store).background(LookA.window)
-            try Self.write(boardPage, size: CGSize(width: 1100, height: 760), name: "board-questions-mac.png", dir: dir)
+            let (s, _) = try screen(c, inbox: [fxApproval("i1", "kiln", "Run the migration", "npm run migrate")])
+            try Self.snapshot(s.host, name: "sidebar-tree-mac.png", dir: dir)
         }
 
         /// The multi-select bar and the open filter strip, for the report.
@@ -301,28 +337,11 @@
             selecting.selection = ["kiln", "orchard"]
             let (a, _) = try screen(selecting)
             try Self.snapshot(a.host, name: "sidebar-tree-selected-mac.png", dir: dir)
-            let (b, _) = try screen(Chosen())
-            b.click(215, 194)
+            let b = try openFilterScreen()
             try Self.snapshot(b.host, name: "sidebar-tree-filter-mac.png", dir: dir)
         }
 
         private static func snapshot(_ host: NSView, name: String, dir: String) throws {
-            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: rep)
-            let png = try #require(rep.representation(using: .png, properties: [:]))
-            try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
-        }
-
-        private static func write(_ view: some View, size: CGSize, name: String, dir: String, dark: Bool = true) throws {
-            SharedTheme.appDefault = .hecate
-            let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).environment(\.colorScheme, dark ? .dark : .light))
-            host.frame = CGRect(origin: .zero, size: size)
-            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            window.contentView = host
-            host.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.6))
-            host.layoutSubtreeIfNeeded()
             let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: rep)
             let png = try #require(rep.representation(using: .png, properties: [:]))

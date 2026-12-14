@@ -27,11 +27,14 @@ struct HecateApp: App {
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .handlesExternalEvents(matching: ["*"])
-        // B1 Mac: no title bar; the sidebar holds the window controls and each pane draws its own toolbar line.
-        .windowStyle(.hiddenTitleBar)
-        .windowBackgroundDragBehavior(.enabled)
+        // window-b.html: the system's title bar and toolbar, with each page's title, subtitle and actions in it.
+        .windowToolbarStyle(.unified)
         .defaultSize(width: 1280, height: 800)
-        .commands { HecateCommands() }
+        .commands {
+            // View › Toggle Sidebar (⌃⌘S).
+            SidebarCommands()
+            HecateCommands()
+        }
 
         // ⌘,: automatic reload and the recent update notes.
         Settings {
