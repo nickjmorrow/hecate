@@ -37,6 +37,8 @@
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // While the hub can't be reached: one notice at the top, and Send off in every message box below it.
+                .offlineNotice()
                 .background(LookA.window)
                 // Above the message box where there is one (as Juice drew it), else at the foot.
                 .statusToastOverBox()
@@ -191,17 +193,17 @@
         var body: some View {
             VStack(spacing: 0) {
                 PageHeaderA(title: "Board", subtitle: "Goals and live status across your projects") { Text("Pick a project to open its chat") }
-                ScrollView {
-                    if let board = store.board {
+                if let board = store.board {
+                    ScrollView {
                         BoardSections(board: board, selection: Binding(get: { nil }, set: { if let id = $0 { pick = .project(id) } }), compact: false)
                     }
-                }
-                .overlay {
-                    if store.board.map({ BoardList.count($0.projects) == 0 }) ?? false {
-                        EmptyStateA("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
-                    } else if store.board == nil {
-                        LoadingOrError()
+                    .overlay {
+                        if BoardList.count(board.projects) == 0 {
+                            EmptyStateA("No projects yet", systemImage: "square.grid.2x2", message: "Projects appear here once the hub knows about them.") {}
+                        }
                     }
+                } else {
+                    LoadingOrError(loading: "Loading board…")
                 }
             }
         }
@@ -311,10 +313,11 @@
                         }
                     }
                 }
-                ScrollView {
-                    if let board = store.board { CostsContent(board: board, compact: false) }
+                if let board = store.board {
+                    ScrollView { CostsContent(board: board, compact: false) }
+                } else {
+                    LoadingOrError(loading: "Loading costs…")
                 }
-                .overlay { if store.board == nil { LoadingOrError() } }
             }
         }
     }
