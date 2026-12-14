@@ -216,12 +216,8 @@ extension HubStore {
         private var header: some View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        BrandMarkA()
-                        Text("Hecate").lookARole(.secondary, .semibold)
-                    }
-                    .foregroundStyle(PhoneLook.ink)
-                    .accessibilityElement(children: .combine)
+                    Text("Hecate").lookARole(.secondary, .semibold)
+                        .foregroundStyle(PhoneLook.ink)
                     Spacer(minLength: 10)
                     if let line = store.board.flatMap({ UsageFooter.headline($0.spend) }) {
                         Text(line)

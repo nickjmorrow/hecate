@@ -112,6 +112,7 @@ struct ProjectCardA: View {
     /// Opens the project's chat (the Mac's pick, the iPhone's open hook).
     var open: (() -> Void)?
     @Environment(HubStore.self) private var store
+    @State private var hovering = false
 
     private var tone: PageTone { PageTone.of(project.state) }
     private var showsNow: Bool { project.doing != nil && (project.state.isLive || project.state == .queued) }
@@ -200,8 +201,9 @@ struct ProjectCardA: View {
         }
         .padding(.horizontal, compact ? 13 : 16).padding(.vertical, compact ? 11 : 14)
         .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity, alignment: .topLeading)
-        .pageCard(border: picked ? LookA.Fixed.denyBorder : LookA.Fixed.cardBorder)
+        .pageCard(border: picked ? LookA.Fixed.denyBorder : hovering ? LookA.Fixed.secondary.opacity(0.5) : LookA.Fixed.cardBorder)
         .pageEdge(edge)
+        .onHover { hovering = $0 }
         // The whole card opens the chat. A tap gesture, not a Button: Retry is a Button of its own inside, and takes
         // its own tap first.
         .contentShape(.rect)
@@ -255,11 +257,9 @@ struct ProjectCardA: View {
                 retryButton(task)
             } else if project.needsYou {
                 attention.font(LookA.text(12))
-            } else {
-                HStack(spacing: 6) {
-                    if let liveWord { liveWord.font(LookA.text(12)); Text("·").lookAText(12, line: LookA.line(12)).foregroundStyle(PageA.metaSep) }
-                    Text("Open chat →").lookAText(12, line: LookA.line(12)).foregroundStyle(LookA.secondary)
-                }
+            } else if let liveWord {
+                // The whole card opens the chat (it lights up under the pointer), so no "Open chat" line repeats on each.
+                liveWord.font(LookA.text(12))
             }
             Spacer(minLength: 10)
             cost.font(LookA.mono(12))

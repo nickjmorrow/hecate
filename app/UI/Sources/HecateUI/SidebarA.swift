@@ -115,7 +115,7 @@
             return NavRowB(picked: pick == .tab(.board), action: { pick = .tab(.board) }, name: "Board") {
                 Image(systemName: "square.grid.2x2").font(LookA.icon(11)).foregroundStyle(LookA.secondary).frame(width: 16)
             } meta: {
-                if questions > 0 { PillTag(text: "\(questions) Q", color: LookA.waiting).accessibilityLabel("\(questions) open questions") }
+                if questions > 0 { PillTag(text: SidebarText.questionBadge(questions), color: LookA.waiting).accessibilityLabel("\(questions) open questions") }
             }
         }
 
