@@ -511,8 +511,8 @@ struct PhoneSwitchA: View {
 
     var body: some View {
         Button { isOn.toggle() } label: {
-            Capsule().fill(isOn ? AnyShapeStyle(LookA.working) : AnyShapeStyle(RGB(0x2B2E2D).color))
-                .overlay(Capsule().strokeBorder(isOn ? AnyShapeStyle(LookA.working) : AnyShapeStyle(RGB(0x383B3A).color)))
+            Capsule(style: .circular).fill(isOn ? AnyShapeStyle(LookA.working) : AnyShapeStyle(RGB(0x2B2E2D).color))
+                .overlay(Capsule(style: .circular).strokeBorder(isOn ? AnyShapeStyle(LookA.working) : AnyShapeStyle(RGB(0x383B3A).color)))
                 .overlay(alignment: .leading) {
                     Circle().fill(Color.white).frame(width: 14, height: 14)
                         .shadow(color: .black.opacity(0.45), radius: 1, y: 1)

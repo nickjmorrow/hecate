@@ -100,7 +100,7 @@
             let open = ((store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])).contains { !$0.ended }
             return NavRowB(picked: pick == .tab(.orchestrator), action: { pick = .tab(.orchestrator) }, name: "Orchestrator") {
                 // The design's broadcast mark, in its purple.
-                Image(systemName: "wifi").font(LookA.icon(11)).foregroundStyle(StatusLook.color(.checking)).frame(width: 16)
+                Image(systemName: "wifi").font(LookA.icon(11)).foregroundStyle(StatusLook.orchestrator).frame(width: 16)
             } meta: {
                 // How far its plan for his work has got ("3/8"), only when it has one.
                 StrainMarkA(strain: store.board?.orchestrator?.strain)
@@ -407,7 +407,7 @@
         var body: some View {
             Text(text).font(LookA.text(9, .bold)).monospacedDigit().foregroundStyle(color)
                 .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(color.opacity(0.16), in: Capsule())
+                .background(color.opacity(0.16), in: Capsule(style: .circular))
         }
     }
 

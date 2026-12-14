@@ -97,7 +97,7 @@ enum PageA {
 
 /// A pill's colours (the CSS `.pill`, `.pill-working` and the rest): text, fill and edge.
 enum PageTone {
-    case neutral, working, done, waiting, failed
+    case neutral, working, done, waiting, stuck, failed
 
     var text: Color {
         switch self {
@@ -105,6 +105,7 @@ enum PageTone {
         case .working: PageA.workingText
         case .done: PageA.doneText
         case .waiting: LookA.Fixed.waiting
+        case .stuck: LookA.Fixed.stuck
         case .failed: PageA.failedText
         }
     }
@@ -115,6 +116,7 @@ enum PageTone {
         case .working: LookA.Fixed.working
         case .done: LookA.Fixed.done
         case .waiting: LookA.Fixed.waiting
+        case .stuck: LookA.Fixed.stuck
         case .failed: LookA.Fixed.failed
         }
     }
@@ -122,14 +124,14 @@ enum PageTone {
     var fill: Color { base.map { $0.opacity(self == .done ? 0.14 : 0.12) } ?? PageA.pillFill }
     var border: Color { base.map { $0.opacity(self == .done ? 0.32 : 0.3) } ?? LookA.Fixed.inputBorder }
 
-    /// A project's state as a pill.
+    /// A project's state as a pill, by the one status table: done and idle are the neutral grey, not green.
     static func of(_ state: ProjectState) -> PageTone {
         switch state {
         case .working, .checking: .working
-        case .waiting, .stuck, .capped: .waiting
-        case .done: .done
+        case .waiting, .capped: .waiting
+        case .stuck: .stuck
         case .failed: .failed
-        case .idle, .queued, .paused, .stopped: .neutral
+        case .done, .idle, .queued, .paused, .stopped: .neutral
         }
     }
 }
@@ -145,8 +147,8 @@ struct PillA: View {
         Text(text).font(LookA.text(11, .medium)).lineLimit(1).fixedSize()
             .foregroundStyle(quiet ? LookA.Fixed.secondary : tone.text)
             .padding(.horizontal, 8).padding(.vertical, 1)
-            .background(tone.fill, in: Capsule())
-            .overlay(Capsule().strokeBorder(tone.border))
+            .background(tone.fill, in: Capsule(style: .circular))
+            .overlay(Capsule(style: .circular).strokeBorder(tone.border))
     }
 }
 
@@ -281,6 +283,7 @@ struct NoteA: View {
     var body: some View {
         let edge: Color = switch tone {
         case .failed: LookA.Fixed.failed
+        case .stuck: LookA.Fixed.stuck
         case .done: LookA.Fixed.done
         default: LookA.Fixed.waiting
         }

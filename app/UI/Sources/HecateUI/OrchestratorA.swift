@@ -210,7 +210,7 @@
             let stage = t.current
             let (word, color, live): (String, ThemeExtra, Bool) = switch (stage?.key, stage?.status) {
             case (_, .waiting?): ("waiting on you", LookA.waiting, false)
-            case (.done?, .done?): ("done", LookA.done, false)
+            case (.done?, .done?): ("done", LookA.stopped, false) // done is the neutral grey, as in StatusTable
             case (_, .failed?): ("failed", LookA.failed, false)
             case (_, .halted?): ("stopped", LookA.stopped, false)
             case (.check?, _): ("checking", LookA.working, true)
