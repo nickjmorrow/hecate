@@ -21,7 +21,7 @@ struct DiffFileCard: View {
                 Spacer(minLength: 8)
                 if !compact { Text("+\(file.added) -\(file.removed)").monospacedDigit() }
             }
-            .font(RL.mono(compact ? 11 : 12)).foregroundStyle(RL.row)
+            .font(RL.mono(compact ? .secondary : .callout)).foregroundStyle(RL.row)
             .padding(.horizontal, compact ? 10 : 14).padding(.vertical, compact ? 6 : 8)
             .background(RL.fileBar)
             .overlay(alignment: .bottom) { Rectangle().fill(RL.border).frame(height: 1) }
@@ -44,7 +44,7 @@ struct DiffFileCard: View {
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(file.hunks.enumerated()), id: \.offset) { _, hunk in
-                Text(hunk.header).font(RL.mono(compact ? 11 : 11.5)).foregroundStyle(RL.muted).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                Text(hunk.header).font(RL.mono(.secondary)).foregroundStyle(RL.muted).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 12).padding(.vertical, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RL.hunk)
@@ -88,7 +88,7 @@ private struct DiffLineView: View, Equatable {
             HStack(spacing: 0) {
                 gutter(line.old, number)
                 gutter(line.new, number)
-                Text(line.text).font(RL.mono(compact ? 11 : 12)).foregroundStyle(ink).lineLimit(1)
+                Text(line.text).font(RL.mono(compact ? .secondary : .callout)).foregroundStyle(ink).lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false).padding(.horizontal, 12)
             }
             .frame(maxWidth: .infinity, minHeight: compact ? 18 : 20, alignment: .leading)
@@ -97,7 +97,7 @@ private struct DiffLineView: View, Equatable {
             .overlay(alignment: .trailing) {
                 if let key, hover || composing {
                     Button("Comment") { model.toggleComposer(key) }
-                        .buttonStyle(.plain).font(RL.text(11)).foregroundStyle(RL.ink)
+                        .buttonStyle(.plain).textRole(.secondary).foregroundStyle(RL.ink)
                         .padding(.horizontal, 8).padding(.vertical, 1)
                         .background(RL.buttonFill, in: RoundedRectangle(cornerRadius: RL.r4, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: RL.r4, style: .continuous).strokeBorder(LookA.denyBorder))
@@ -132,7 +132,7 @@ private struct DiffLineView: View, Equatable {
 
     private func gutter(_ n: Int?, _ width: CGFloat) -> some View {
         // One line always: in the phone's 28 pt column, 8 pt of padding left room for one digit and 10 broke onto two lines.
-        Text(n.map(String.init) ?? "").font(RL.mono(11)).foregroundStyle(RL.muted)
+        Text(n.map(String.init) ?? "").font(RL.mono(.secondary)).foregroundStyle(RL.muted)
             .lineLimit(1).minimumScaleFactor(0.7)
             .padding(.horizontal, compact ? 4 : 8)
             .frame(width: width, alignment: .trailing)
@@ -165,7 +165,7 @@ private struct LineComposer: View {
     var body: some View {
         HStack(spacing: 8) {
             TextField("Comment on this line…", text: $model.composerText)
-                .textFieldStyle(.plain).font(RL.text(13)).foregroundStyle(RL.ink)
+                .textFieldStyle(.plain).textRole(.body).foregroundStyle(RL.ink)
                 .focused($focused)
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .background(ThemeExtra.well, in: RoundedRectangle(cornerRadius: RL.r6, style: .continuous))
@@ -212,7 +212,7 @@ struct CommentCard: View {
         let shape = RoundedRectangle(cornerRadius: RL.r6, style: .continuous)
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(author).font(RL.text(11, .medium)).foregroundStyle(RL.row)
+                Text(author).textRole(.secondary, weight: .medium).foregroundStyle(RL.row)
                 Spacer(minLength: 8)
                 Group {
                     if sentAt != nil {
@@ -221,17 +221,17 @@ struct CommentCard: View {
                         Text(detail)
                     }
                 }
-                .font(RL.text(11, isSent ? .regular : .medium)).foregroundStyle(isSent ? AnyShapeStyle(RL.muted) : AnyShapeStyle(RL.waiting))
+                .textRole(.secondary, weight: isSent ? .regular : .medium).foregroundStyle(isSent ? AnyShapeStyle(RL.muted) : AnyShapeStyle(RL.waiting))
                 if let remove {
                     Button(action: remove) {
-                        Image(systemName: "xmark").font(LookA.icon(10, .semibold)).frame(width: 18, height: 18).contentShape(.rect)
+                        Image(systemName: "xmark").textRole(.caption, weight: .semibold).frame(width: 18, height: 18).contentShape(.rect)
                     }
                     .buttonStyle(.plain).accessibilityLabel("Remove this comment")
                     .tapTarget(action: remove)
                 }
             }
-            .font(RL.text(11)).foregroundStyle(RL.muted)
-            Text(text).lookAText(13, line: 19).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
+            .textRole(.secondary).foregroundStyle(RL.muted)
+            Text(text).textRole(.body).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .frame(maxWidth: 520, alignment: .leading)
@@ -252,10 +252,10 @@ struct SendErrorNote: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "exclamationmark.circle").font(LookA.icon(11, .medium)).accessibilityHidden(true)
+            Image(systemName: "exclamationmark.circle").textRole(.secondary, weight: .medium).accessibilityHidden(true)
             Text(text).multilineTextAlignment(leading ? .leading : centered ? .center : .trailing).fixedSize(horizontal: false, vertical: true)
         }
-        .font(RL.text(12)).foregroundStyle(RL.badInk)
+        .textRole(.callout).foregroundStyle(RL.badInk)
         .accessibilityElement(children: .combine)
     }
 }
@@ -281,10 +281,10 @@ struct SentBackSection: View {
                         if !notes.isEmpty { Rectangle().fill(RL.subtleRule).frame(height: 1).padding(.bottom, compact ? 3 : 4) }
                         ForEach(attached) { c in
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(c.text).font(RL.text(compact ? 11.5 : 12.5)).foregroundStyle(RL.row).fixedSize(horizontal: false, vertical: true)
+                                Text(c.text).textRole(compact ? .secondary : .callout).foregroundStyle(RL.row).fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
                                 if let loc = location(c) {
-                                    Text(loc).font(RL.mono(compact ? 10.5 : 11.5)).foregroundStyle(RL.muted).lineLimit(1).truncationMode(.head)
+                                    Text(loc).font(RL.mono(.secondary)).foregroundStyle(RL.muted).lineLimit(1).truncationMode(.head)
                                 }
                             }
                         }
@@ -302,9 +302,9 @@ struct SentBackSection: View {
     private func entry(_ n: SentComment) -> some View {
         TimelineView(.everyMinute) { c in
             let when = n.createdAt.map { " · \(ResultAgo.text($0, now: c.date, compact: compact))" } ?? ""
-            let prefix = Text("You").font(RL.text(compact ? 11.5 : 12.5, .medium)).foregroundStyle(RL.row) + Text(" · Sent\(when):  ").foregroundStyle(RL.secondary)
-            (prefix.font(RL.text(compact ? 11.5 : 12.5)) + Text(n.text).font(RL.text(compact ? 12.5 : 13.5)).foregroundStyle(RL.ink))
-                .lookALine(compact ? 12.5 : 13.5, line: compact ? 17 : 20).fixedSize(horizontal: false, vertical: true)
+            let prefix = Text("You").foregroundStyle(RL.row) + Text(" · Sent\(when):  ").foregroundStyle(RL.secondary)
+            (prefix + Text(n.text).foregroundStyle(RL.ink))
+                .textRole(compact ? .secondary : .callout).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -334,12 +334,12 @@ struct SendBackNote: View {
         let empty = model.overallNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Send back\(project.isEmpty ? "" : " to \(project)")").font(RL.text(14, .semibold)).foregroundStyle(RL.ink)
+                Text("Send back\(project.isEmpty ? "" : " to \(project)")").textRole(.titleSmall).foregroundStyle(RL.ink)
                 Text(count == 0 ? "No comments yet. Say what should change." : "Your \(count) \(count == 1 ? "comment goes" : "comments go") with it. Add an overall note if you like.")
-                    .font(RL.text(12.5)).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                    .textRole(.callout).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
             }
             TextField(count == 0 ? "What should change?" : "Add an overall note…", text: $model.overallNote, axis: .vertical)
-                .textFieldStyle(.plain).font(RL.text(13)).lineLimit(3...6).foregroundStyle(RL.ink)
+                .textFieldStyle(.plain).textRole(.body).lineLimit(3...6).foregroundStyle(RL.ink)
                 .padding(.horizontal, 11).padding(.vertical, 9)
                 .frame(maxWidth: .infinity, minHeight: 76, alignment: .topLeading)
                 .background(RL.window, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
@@ -417,10 +417,10 @@ struct ShotSheet: View {
         let sent = (model.result?.comments ?? []).filter { $0.on == "screenshot" && $0.picture == target.id }
         VStack(spacing: 0) {
             HStack {
-                Text(target.title).font(RL.text(13, .medium)).foregroundStyle(RL.ink)
+                Text(target.title).textRole(.body, weight: .medium).foregroundStyle(RL.ink)
                 Spacer()
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(LookA.icon(12, .medium)).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
+                    Image(systemName: "xmark").textRole(.callout, weight: .medium).foregroundStyle(RL.muted).frame(width: 24, height: 24).contentShape(.rect)
                 }
                 .buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction)
                 .tapTarget { dismiss() }
@@ -436,13 +436,13 @@ struct ShotSheet: View {
                     ForEach(mine) { d in CommentCard(author: "You", detail: "Not sent yet", text: d.text) { model.removeDraft(d.id) } }
                     VStack(alignment: .leading, spacing: 8) {
                         TextField("Comment to send it back…", text: $text, axis: .vertical)
-                            .textFieldStyle(.plain).font(RL.text(13)).lineLimit(3...8).foregroundStyle(RL.ink)
+                            .textFieldStyle(.plain).textRole(.body).lineLimit(3...8).foregroundStyle(RL.ink)
                             .padding(.horizontal, 12).padding(.vertical, 10)
                             .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
                             .background(ThemeColor.field, in: RoundedRectangle(cornerRadius: RL.r8, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: RL.r8, style: .continuous).strokeBorder(RL.inputBorder))
                         HStack(spacing: 10) {
-                            Text(status).font(RL.text(12)).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(status).textRole(.callout).foregroundStyle(RL.secondary).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
                             Button("Add comment") { add() }.buttonStyle(ResultButtonStyle(kind: .secondary)).tapTarget { add() }
                         }

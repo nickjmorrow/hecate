@@ -9,11 +9,10 @@ struct MarkdownBlocksView: View {
     var phone = false
     @Environment(\.self) private var environment
 
-    // chat-a.html `.msg-agent`: 15 on 1.5, the same on the Mac and the iPhone; code at 12 on 1.55.
-    private var size: CGFloat { 15 }
-    private var line: CGFloat { 22.5 }
-    private var mono: CGFloat { 12 }
-    private var monoLine: CGFloat { 18.5 }
+    // Text roles: reading text is `.body`, headings `.titleSmall` or semibold `.body`, tables and code a step under
+    // (`.callout`). Code keeps JetBrains Mono at the callout size.
+    private var mono: CGFloat { max(11, TextRole.callout.baseSize) }
+    private var monoLine: CGFloat { (mono * 1.5).rounded() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.m) {
@@ -36,10 +35,10 @@ struct MarkdownBlocksView: View {
     @ViewBuilder private func view(_ block: MarkdownBlock) -> some View {
         switch block {
         case let .paragraph(text):
-            Text(inline(text)).lookAText(size, line: line)
+            Text(inline(text)).textRole(.body)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case let .heading(level, text):
-            Text(inline(text)).lookAText(level <= 2 ? size + 2 : size, .semibold, line: level <= 2 ? line + 2 : line)
+            Text(inline(text)).textRole(level <= 2 ? .titleSmall : .body, weight: .semibold)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
         case let .code(language, text):
@@ -50,9 +49,9 @@ struct MarkdownBlocksView: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(item.marker).lookAText(size, line: line).foregroundStyle(LookA.secondary).monospacedDigit()
+                        Text(item.marker).textRole(.body).foregroundStyle(LookA.secondary).monospacedDigit()
                             .frame(minWidth: numbered ? 18 : 10, alignment: .trailing)
-                        Text(inline(item.text)).lookAText(size, line: line)
+                        Text(inline(item.text)).textRole(.body)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.leading, CGFloat(min(item.depth, 4)) * (phone ? 14 : 18))
@@ -63,7 +62,7 @@ struct MarkdownBlocksView: View {
         case let .quote(text):
             HStack(alignment: .top, spacing: 12) {
                 Rectangle().fill(LookA.rule).frame(width: 2)
-                Text(inline(text)).lookAText(size, line: line).foregroundStyle(LookA.secondary)
+                Text(inline(text)).textRole(.body).foregroundStyle(LookA.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -78,7 +77,7 @@ struct MarkdownBlocksView: View {
         let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
         return VStack(alignment: .leading, spacing: 0) {
             if let language {
-                Text(language).lookAText(11, .semibold, line: LookA.line(11)).foregroundStyle(LookA.secondary)
+                Text(language).textRole(.secondary, weight: .semibold).foregroundStyle(LookA.secondary)
                     .padding(.horizontal, Space.m).padding(.vertical, Space.s)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Rectangle().fill(LookA.cardBorder).frame(height: 1)
@@ -97,13 +96,11 @@ struct MarkdownBlocksView: View {
 
     /// A table: header in the secondary colour, hairlines under it and between rows; a wide one scrolls sideways.
     private func table(_ t: MarkdownTable) -> some View {
-        let small = size - 1
-        let smallLine = line - 3
         return ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(t.header.enumerated()), id: \.offset) { i, cell in
-                        Text(inline(cell)).lookAText(small, .semibold, line: smallLine).foregroundStyle(LookA.secondary)
+                        Text(inline(cell)).textRole(.callout, weight: .semibold).foregroundStyle(LookA.secondary)
                             .gridColumnAlignment(Self.align(t.align[safe: i]))
                             .padding(.vertical, 6)
                     }
@@ -112,7 +109,7 @@ struct MarkdownBlocksView: View {
                 ForEach(Array(t.rows.enumerated()), id: \.offset) { r, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            Text(inline(cell)).lookAText(small, line: smallLine).padding(.vertical, 6)
+                            Text(inline(cell)).textRole(.callout).padding(.vertical, 6)
                         }
                     }
                     if r < t.rows.count - 1 {

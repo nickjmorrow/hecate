@@ -167,7 +167,7 @@
                 VStack(alignment: .leading, spacing: 16) {
                     if let servers {
                         if servers.isEmpty {
-                            Text("No MCP servers in your Claude Code setup.").font(RL.text(12)).foregroundStyle(RL.muted)
+                            Text("No MCP servers in your Claude Code setup.").textRole(.callout).foregroundStyle(RL.muted)
                         } else {
                             VStack(spacing: 0) {
                                 ForEach(Array(servers.enumerated()), id: \.element.id) { i, server in
@@ -179,12 +179,12 @@
                             .resultCard(radius: RL.r10)
                         }
                     } else if problem == nil {
-                        Text("Reading your tools…").font(RL.text(12)).foregroundStyle(RL.muted)
+                        Text("Reading your tools…").textRole(.callout).foregroundStyle(RL.muted)
                     }
-                    if let problem { Text(problem).font(RL.text(12)).foregroundStyle(RL.badInk).fixedSize(horizontal: false, vertical: true) }
+                    if let problem { Text(problem).textRole(.callout).foregroundStyle(RL.badInk).fixedSize(horizontal: false, vertical: true) }
                     HStack(spacing: 8) {
-                        Image(systemName: "info.circle").font(LookA.icon(12)).foregroundStyle(RL.muted).frame(width: 14)
-                        Text(ToolsText.note).lookAText(12, line: 18).foregroundStyle(RL.secondary)
+                        Image(systemName: "info.circle").textRole(.callout).foregroundStyle(RL.muted).frame(width: 14)
+                        Text(ToolsText.note).textRole(.callout).foregroundStyle(RL.secondary)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -205,8 +205,8 @@
                         .background(ThemeColor.field, in: RoundedRectangle(cornerRadius: RL.r7, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: RL.r7, style: .continuous).strokeBorder(ThemeColor.line))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(server.name).lookAText(14, .medium, line: 19).foregroundStyle(RL.ink).lineLimit(1)
-                        Text(ToolsText.kind(server.type)).lookAText(12, line: 16).foregroundStyle(RL.muted)
+                        Text(server.name).textRole(.body, weight: .medium).foregroundStyle(RL.ink).lineLimit(1)
+                        Text(ToolsText.kind(server.type)).textRole(.callout).foregroundStyle(RL.muted)
                     }
                 }
                 Spacer(minLength: 0)
@@ -225,9 +225,9 @@
                 }
             } label: {
                 HStack(spacing: 0) {
-                    Text(ToolsText.mode(current)).lookAText(12, line: 16).foregroundStyle(RL.row).lineLimit(1)
+                    Text(ToolsText.mode(current)).textRole(.callout).foregroundStyle(RL.row).lineLimit(1)
                     Spacer(minLength: 4)
-                    Image(systemName: "chevron.down").font(LookA.icon(9)).foregroundStyle(LookA.placeholder)
+                    Image(systemName: "chevron.down").textRole(.caption).foregroundStyle(LookA.placeholder)
                 }
                 .padding(.leading, 10).padding(.trailing, 9).padding(.vertical, 5)
                 .frame(width: 154)
