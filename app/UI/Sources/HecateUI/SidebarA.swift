@@ -49,15 +49,17 @@
         }
 
         /// After the list changed its selection from `old` to `new`: one row opens its page; two projects or more are
-        /// selected together and the page stays; a ⌘-click that adds a screen or a chat opens that row alone; nothing
-        /// selected (a click on empty space, or ⌘-click on the only row) keeps the page.
-        static func apply(_ new: Set<MacPick>, old: Set<MacPick>, pick: MacPick) -> (pick: MacPick, selection: Set<String>) {
+        /// selected together and the page stays; a ⌘-click that adds a screen or a chat opens that row alone; a ⇧-click
+        /// range that adds several screens or chats opens the first of them in the list's `order` (the page stays when
+        /// none is in it); nothing selected (a click on empty space, or ⌘-click on the only row) keeps the page.
+        static func apply(_ new: Set<MacPick>, old: Set<MacPick>, pick: MacPick, order: [MacPick] = []) -> (pick: MacPick, selection: Set<String>) {
             if new.count == 1, let only = new.first { return (only, []) }
             guard !new.isEmpty else { return (pick, []) }
             let projects = Set(new.compactMap(\.projectID))
             if projects.count > 1 { return (pick, projects) }
-            let added = new.subtracting(old).first ?? pick
-            return (added, [])
+            let added = new.subtracting(old)
+            if added.count > 1 { return (order.first(where: added.contains) ?? pick, []) }
+            return (added.first ?? pick, [])
         }
     }
 
@@ -161,10 +163,20 @@
 
         private var listSelection: Binding<Set<MacPick>> {
             Binding(get: { SidebarSelection.shown(pick: pick, selection: selection) }, set: { new in
-                let next = SidebarSelection.apply(new, old: SidebarSelection.shown(pick: pick, selection: selection), pick: pick)
+                let next = SidebarSelection.apply(new, old: SidebarSelection.shown(pick: pick, selection: selection), pick: pick, order: rowOrder)
                 if next.pick != pick { pick = next.pick }
                 if next.selection != selection { selection = next.selection }
             })
+        }
+
+        /// The rows top to bottom, as the list draws them (a project's agents under it, whether or not they are folded).
+        private var rowOrder: [MacPick] {
+            let (shown, archived) = SidebarOrder.split(store.board?.projects ?? [], filter: filter)
+            let projects = (shown + archived).flatMap { p in [MacPick.project(p.id)] + (p.agents ?? []).map { MacPick.chat($0.chatId) } }
+            let chats = (store.board?.chats ?? []).map { MacPick.chat($0.chatId) }
+            let top: [MacPick] = [.tab(.orchestrator), .tab(.board), .tab(.inbox), .tab(.ideas)]
+            let bottom: [MacPick] = [.tab(.schedules), .tab(.graph), .tab(.costs), .tab(.how)]
+            return top + projects + chats + bottom
         }
 
         // MARK: Pinned

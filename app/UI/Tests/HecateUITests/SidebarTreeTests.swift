@@ -223,6 +223,19 @@
             #expect(SidebarSelection.apply([], old: [kiln], pick: kiln) == (kiln, []))
         }
 
+        /// A ⇧-click range over the screen rows never opens a page at random (a Set has no order): the first added row in
+        /// the list's order opens, and with no order known the page stays.
+        @Test func aShiftClickRangeOverScreensOpensTheFirstInListOrder() {
+            let orch = MacPick.tab(.orchestrator), board = MacPick.tab(.board), inbox = MacPick.tab(.inbox), ideas = MacPick.tab(.ideas)
+            let order = [orch, board, inbox, ideas]
+            #expect(SidebarSelection.apply([orch, board, inbox, ideas], old: [orch], pick: orch, order: order) == (board, []))
+            #expect(SidebarSelection.apply([ideas, inbox, board], old: [ideas], pick: ideas, order: order) == (board, []))
+            #expect(SidebarSelection.apply([orch, board, inbox], old: [orch], pick: orch) == (orch, []))
+            // A project and screens: still one page, the first added screen.
+            let kiln = MacPick.project("kiln")
+            #expect(SidebarSelection.apply([kiln, inbox, ideas], old: [kiln], pick: kiln, order: order) == (inbox, []))
+        }
+
         /// window-b.html's two-line rows: what it is on under the name, else its status in words.
         @Test func aProjectRowsSecondLineSaysWhatItIsOnElseItsStatus() throws {
             let board = try sidebarBoard()
