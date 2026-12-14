@@ -2,6 +2,15 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-14: polish batch C, colour and type foundation
+
+- **SharedUI 0.13.0** (`app/UI/Package.swift`, `Package.resolved`): the `.hecate` theme is Hecate's own dark palette, with new extras (`working`, `waiting`, `rowText`, `hover`, `well`, `rule`, `lineStrong`, the project tints), an 11 pt text floor, and soft tints on extras (`.soft(.callout | .chip | .mark | .edge)`).
+- **Every colour reads the theme** (`LookA.swift`, `Look.swift`, `ResultA.swift`, `StatusA.swift`, `UpdatesA.swift`, `ResultCommentsA.swift`, `ShipA.swift`, `SidebarTree.swift`, `WorkerLook.swift` and the screens that use them): each look A colour is a `.hecate` role or extra. No RGB literal or old `a…` extra is left in `app/UI/Sources`. Washes use `.soft(…)` instead of opacities, and shadows use `ThemeOverlay.shadowColor`. The status table keeps its colours: working blue, waiting yellow, stuck orange, failed red, the rest grey. A mark now carries its tone, so tests can compare colours. The orchestrator is drawn in the violet accent, and the selected row in the theme's selection.
+- **Dark only, set once**: `.sharedTheme(.hecate)` forces dark at each app's root and at each Mac sheet's root (result, screenshot, landing, Ship recipe, schedule editor). The 12 `preferredColorScheme(.dark)` calls are gone. The menu bar extra keeps the one call it needs, beside `.themeOnly(.hecate)`.
+- **Type** (`LookAType.swift`, `LookAFonts.swift`): text is the system font (SF Pro) at the design's sizes and line heights. On the iPhone it is drawn in the nearest text style, so it follows Dynamic Type. JetBrains Mono is kept for code, paths, hashes and commands only. Money and counts (Costs, Board, Work, How it works, the menu-bar total, the iPhone's More screen) use the text font with monospaced digits. Inter is no longer registered. The design's text rendering is set once instead of on every font.
+- **The accent, not system blue** (#12): toggles and switches (notifications, updates, schedules, Ship), links in replies, and the Inbox count use violet. The Inbox icon is neutral, and evidence tags (code, history, web) are neutral instead of blue and amber.
+- **Tests** (Swift, 406 in all): the table's tones resolve to the theme's colours, text is the system font, line spacing with SF, and the iPhone's More screen at its SF height.
+
 ## 2026-12-14: polish batch B, clear decisions and calm screens
 
 - **One primary per decision** (`Look.swift`, `LookA.swift`, `SchedulesA.swift`, `InboxView.swift`, `ResultA.swift`): Allow, the suggested answer, Create, Answer N, Approve and Start are the one violet accent (`ThemeColor.accent`, text on it `onAccent`); everything else is a plain secondary button. The unused danger kind of `SmallButtonA` and the unused `BrandMarkA` (and its `BrandHA.swift`) are gone.
