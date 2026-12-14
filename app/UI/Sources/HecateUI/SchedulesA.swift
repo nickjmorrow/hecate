@@ -256,7 +256,7 @@ struct SchedButtonStyle: ButtonStyle {
     }
 }
 
-/// The drawing's switch: 36 by 20, blue when on, a 14-pt knob.
+/// The drawing's switch: 36 by 20, the violet accent when on, a 14-pt knob.
 struct SchedSwitch: View {
     let on: Bool
     let label: String
@@ -265,12 +265,12 @@ struct SchedSwitch: View {
     var body: some View {
         Button(action: toggle) {
             Capsule(style: .circular)
-                .fill(on ? AnyShapeStyle(SchedLook.working) : AnyShapeStyle(SchedLook.fieldBorder))
-                .overlay(Capsule(style: .circular).strokeBorder(on ? AnyShapeStyle(SchedLook.working) : AnyShapeStyle(SchedLook.buttonBorder)))
+                .fill(on ? ThemeColor.accent : ThemeColor.raised)
+                .overlay(Capsule(style: .circular).strokeBorder(on ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(SchedLook.buttonBorder)))
                 .frame(width: 36, height: 20)
                 .overlay(alignment: .leading) {
                     Circle().fill(SchedLook.white).frame(width: 14, height: 14)
-                        .shadow(color: .black.opacity(0.45), radius: 1, y: 1)
+                        .shadow(color: ThemeOverlay.shadowColor, radius: 1, y: 1)
                         .padding(.leading, 3)
                         .offset(x: on ? 16 : 0)
                 }
@@ -563,9 +563,9 @@ struct ScheduleEditorSheet: View {
         .background(SchedLook.window)
         #if os(macOS)
             .frame(width: SchedLook.sheetWidth)
+            .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
         #endif
             .onAppear { draft = start }
-            .preferredColorScheme(.dark)
     }
 }
 

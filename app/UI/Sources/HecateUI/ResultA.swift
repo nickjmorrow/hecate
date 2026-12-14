@@ -292,7 +292,6 @@ struct TaskResultPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RL.window)
-        .preferredColorScheme(.dark)
         #if os(macOS)
             // The design draws this page as a pane with no Close button. It is a sheet here, so Esc (and a sheet's own
             // Esc) dismisses it; there is nothing to draw for that.
@@ -302,6 +301,7 @@ struct TaskResultPage: View {
                 Button("") { if ResultEsc.action(boxOpen: sendBackOpen) == .closeBox { sendBackOpen = false } else { dismiss() } }
                     .keyboardShortcut(.cancelAction).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
             }
+            .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
         #endif
         .task(id: "\(taskId)#\(model.kick)#\(tabIsVisible)") {
             guard tabIsVisible else { return }

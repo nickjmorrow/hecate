@@ -153,7 +153,9 @@ struct LandingDetailSheetA: View {
         .frame(minWidth: 460, minHeight: 320)
         #endif
         .background(RL.window)
-        .preferredColorScheme(.dark)
+        #if os(macOS)
+        .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
+        #endif
         .task {
             guard let client = store.client else { return }
             do { model = LandingDetailModel(record: try await client.landing(landingId)) } catch { failed = error.localizedDescription }

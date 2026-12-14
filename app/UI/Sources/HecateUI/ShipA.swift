@@ -514,7 +514,7 @@ private extension View {
             }
             .frame(width: 822, height: 590)
             .background(RL.window)
-            .preferredColorScheme(.dark)
+            .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
         }
     }
 #else
@@ -525,7 +525,6 @@ private extension View {
         var body: some View {
             ScrollView { ShipRecipeView(projectId: projectId).padding(16).tapTargets() }
                 .background(RL.window)
-                .preferredColorScheme(.dark)
                 .navigationTitle("Ship recipe")
                 .navigationBarTitleDisplayMode(.inline)
         }

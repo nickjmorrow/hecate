@@ -366,7 +366,6 @@ struct SendBackNote: View {
         // The design's dialog: the column's width, a 12-pt corner and a hairline edge; no shadow, because the offscreen renders draw a blur as magenta and on this dark page it would barely show.
         .background(RL.sendBox, in: RoundedRectangle(cornerRadius: RL.r12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: RL.r12, style: .continuous).strokeBorder(ThemeColor.line))
-        .preferredColorScheme(.dark)
     }
 }
 
@@ -458,7 +457,9 @@ struct ShotSheet: View {
         .frame(maxHeight: 760)
         #endif
         .background(RL.window)
-        .preferredColorScheme(.dark)
+        #if os(macOS)
+        .sharedTheme(.hecate) // a Mac sheet's root takes the theme itself
+        #endif
     }
 
     private func add() {

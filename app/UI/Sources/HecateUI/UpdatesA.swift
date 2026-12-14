@@ -230,7 +230,6 @@
             .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 22)
             .frame(width: 440, alignment: .topLeading)
             .background(LookA.window)
-            .preferredColorScheme(.dark)
             .task {
                 await store.refresh()
                 await store.loadOwnerSetup()

@@ -41,7 +41,6 @@ public struct RootView: View {
                 PairScreenA(problem: store.pairError)
             }
         }
-        .preferredColorScheme(.dark) // design B is a dark design (Look.swift)
         .overlay(alignment: .top) {
             // A pairing link that could not be kept, while already paired: the app goes on with the old pairing, and says so.
             if store.isPaired, let problem = store.pairError { PairErrorBanner(message: problem) { store.dismissPairError() } }
