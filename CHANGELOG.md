@@ -2,6 +2,11 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-14: two CI flakes
+
+- **A conversation that opens follows its end** (`LiveViews.swift` `FollowBottom`): only the end of his own scroll (a scrolling phase going idle) decides whether he follows. The idle phase a pane reports as it opens, before its lazy rows have reached the end, turned following off, so a pane that opened a little short of its end never followed new text.
+- **Tests** (Swift, 415 in all, none added or removed): FollowBottomTests wait for the pane to report that it reached the end, and that it saw the scroll up, instead of sleeping a fixed time. The stream reconnect tests set the stream's idle time out of reach, as the minute's refresh already was: a CI runner that stalled past 45 s dropped the silent stand-in stream, and the failed stream's read counted as an extra one.
+
 ## 2026-12-14: polish batch D, a real Mac window
 
 Built from `design/juice/window-b.html` (direction B). Mac only; the iPhone builds and is unchanged (batch E).
