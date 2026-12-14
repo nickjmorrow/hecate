@@ -66,6 +66,11 @@ private final class StandInHub: URLProtocol, @unchecked Sendable {
         let streams = state.withLock { s in defer { s.open = [] }; return s.open }
         for p in streams { p.client?.urlProtocolDidFinishLoading(p) }
     }
+    /// The hub's keep-alive on every open stream (server.ts writes ": ping" every 15 s).
+    static func ping() {
+        let streams = state.withLock { $0.open }
+        for p in streams { p.client?.urlProtocol(p, didLoad: Data(": ping\n\n".utf8)) }
+    }
 
     override class func canInit(with _: URLRequest) -> Bool { true }
     override class func canonicalRequest(for r: URLRequest) -> URLRequest { r }
@@ -105,11 +110,12 @@ private final class StandInHub: URLProtocol, @unchecked Sendable {
     }
 }
 
-@MainActor private func standInStore() -> (HubStore, HubClient) {
+@MainActor private func standInStore(streamIdle: TimeInterval? = nil) -> (HubStore, HubClient) {
     StandInHub.reset()
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [StandInHub.self]
-    let client = HubClient(baseURL: URL(string: "http://kiln.test")!, token: "t", session: URLSession(configuration: config))
+    var client = HubClient(baseURL: URL(string: "http://kiln.test")!, token: "t", session: URLSession(configuration: config))
+    if let streamIdle { client.streamIdle = streamIdle }
     let store = HubStore(client: client)
     store.reconnectDelay = .milliseconds(20)
     // A slow CI runner can take over a minute here: the minute's refresh would be a read no connect asked for.
@@ -204,5 +210,21 @@ func afterAStreamDropTheStoreRefreshesOnceAndAnOpenConversationCatchesUp(newEpoc
     try await until("the read tried again") { !store.unreachable }
     #expect(store.readError == nil)
     #expect(StandInHub.state.withLock { $0.connects } == 1, "the stream stayed up: only the read was tried again")
+}
+
+/// Back from sleep, the Mac can hold a stream the hub closed long ago: no line, no ping and no end. One that brings
+/// nothing for the idle time counts as dropped and connects again; one the hub keeps pinging stays.
+@MainActor @Test func aStreamThatGoesSilentConnectsAgainAndOneThatPingsStays() async throws {
+    let (store, _) = standInStore(streamIdle: 0.5)
+    defer { store.stop() }
+    store.start()
+    try await until("the first connect") { StandInHub.state.withLock { $0.connects == 1 } && store.live && store.board != nil }
+    for _ in 0..<15 {
+        StandInHub.ping()
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(StandInHub.state.withLock { $0.connects } == 1, "a stream the hub keeps pinging is left alone")
+    try await until("the silent stream connected again") { StandInHub.state.withLock { $0.connects } >= 2 }
+    try await until("live again") { store.live }
 }
 }
