@@ -99,6 +99,8 @@ public final class HubStore {
     private var refreshAgain = false
     /// How long the stream waits before connecting again after it drops (the tests shorten it).
     @ObservationIgnored var reconnectDelay: Duration = .seconds(3)
+    /// How often everything is read again for the clock's sake (`start`); tests that count reads set it out of reach.
+    @ObservationIgnored var minuteEvery: Duration = .seconds(60)
 
     public init() {
         if let (url, token) = Credentials.load() { client = HubClient(baseURL: url, token: token) }
@@ -165,7 +167,7 @@ public final class HubStore {
         // again and the board is put in even when nothing but the clock changed, which redraws the views reading it.
         minuteTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
+                try? await Task.sleep(for: self?.minuteEvery ?? .seconds(60))
                 if !Task.isCancelled { await self?.refreshOnce(force: true) }
             }
         }

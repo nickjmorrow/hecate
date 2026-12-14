@@ -112,6 +112,8 @@ private final class StandInHub: URLProtocol, @unchecked Sendable {
     let client = HubClient(baseURL: URL(string: "http://kiln.test")!, token: "t", session: URLSession(configuration: config))
     let store = HubStore(client: client)
     store.reconnectDelay = .milliseconds(20)
+    // A slow CI runner can take over a minute here: the minute's refresh would be a read no connect asked for.
+    store.minuteEvery = .seconds(3600)
     return (store, client)
 }
 
