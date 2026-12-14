@@ -492,6 +492,8 @@ struct ComposerA: View {
     var stopLabel = "Stop the task"
     @FocusState private var focused: Bool
     @State private var problem: String?
+    /// Why the last Enter didn't send, until it can.
+    @State private var notSent: String?
     @State private var dictation = Dictation()
     /// This box's hold on an automatic reload while it has words in it or is listening.
     @State private var holdKey = "box-\(UUID().uuidString)"
@@ -536,7 +538,8 @@ struct ComposerA: View {
                     .focused($focused)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) { return .ignored }
-                        if Self.canSend(empty: empty, busy: busy, offline: offline) { send() }
+                        // Handled either way (a Return let through would add a line), so when it can't send it says why.
+                        if Self.canSend(empty: empty, busy: busy, offline: offline) { send() } else { notSent = MessageBox.notSent(empty: empty, busy: busy, offline: offline) }
                         return .handled
                     }
                     .onExitCommand {
@@ -578,6 +581,9 @@ struct ComposerA: View {
             if let problem {
                 Label(problem, systemImage: "exclamationmark.circle").textRole(.callout).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
             }
+            if let notSent {
+                Label(notSent, systemImage: "exclamationmark.circle").font(LookA.text(12)).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
+            }
             DictationStatus(dictation: dictation).padding(.horizontal, Space.xs)
             HStack {
                 Text(hints)
@@ -597,6 +603,8 @@ struct ComposerA: View {
             return true
         }
         .onChange(of: !empty || dictation.isActive, initial: true) { AppActivity.shared.mark(holdKey, $1) }
+        // The note goes once Enter would send (the hub is back, the last message went) or the box is emptied.
+        .onChange(of: Self.canSend(empty: empty, busy: busy, offline: offline) || empty) { if $1 { notSent = nil } }
         .onDisappear { AppActivity.shared.mark(holdKey, false) }
         .onAppear { focused = true }
         .onChange(of: BoxFocus.shared.asks) { focused = true }

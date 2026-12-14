@@ -44,6 +44,9 @@ public struct HubClient: Sendable {
     public let baseURL: URL
     let token: String
     let session: URLSession
+    /// Seconds the stream may bring nothing, not even the hub's ping (every 15 s), before it counts as dropped and
+    /// connects again. A Mac back from sleep can hold a connection the hub closed long ago, which never ends on its own.
+    var streamIdle: TimeInterval = 45
 
     public init(baseURL: URL, token: String, session: URLSession = .shared) {
         self.baseURL = baseURL
@@ -324,7 +327,7 @@ public struct HubClient: Sendable {
     func streamRequest(live: [String]?) -> URLRequest {
         var r = request("GET", "/v1/stream")
         if let live { r.url = r.url?.appending(queryItems: [URLQueryItem(name: "live", value: live.joined(separator: ","))]) }
-        r.timeoutInterval = 60 * 60
+        r.timeoutInterval = streamIdle
         return r
     }
 

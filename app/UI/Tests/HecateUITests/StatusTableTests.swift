@@ -102,6 +102,21 @@ import Testing
     #expect(MessageBox.prompt("Ask for anything", offline: true).hasPrefix("Offline"))
 }
 
+/// Enter in the Mac's box never does nothing: whenever it can't send what is written, it says why beside the box.
+@Test func enterThatCantSendSaysWhy() {
+    for empty in [false, true] {
+        for busy in [false, true] {
+            for offline in [false, true] {
+                let note = MessageBox.notSent(empty: empty, busy: busy, offline: offline)
+                let sends = MessageBox.canSend(empty: empty, busy: busy, offline: offline)
+                #expect((note != nil) == (!empty && !sends), "empty \(empty), busy \(busy), offline \(offline)")
+            }
+        }
+    }
+    #expect(MessageBox.notSent(empty: false, busy: true, offline: true)?.contains("hub") == true, "offline is the reason that matters")
+    #expect(MessageBox.notSent(empty: false, busy: true, offline: false)?.contains("still on its way") == true)
+}
+
 /// A page that shows the hub error itself keeps the shell's notice away, so the error is said once.
 @Test func theShellNoticeStaysAwayFromAPageThatShowsTheError() {
     #expect(OfflineShellA.showsNotice(offline: true, pageShowsError: false))
