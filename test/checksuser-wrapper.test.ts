@@ -591,8 +591,9 @@ test("a SIGTERM to the wrapper (what sudo relays) ends the run and everything it
     const code = await Promise.race([w.done, new Promise<number | null>((res) => setTimeout(() => res(-1), 60_000))]);
     assert.notEqual(code, -1, "the wrapper ended");
     assert.notEqual(code, 0);
-    // (The killed shell is a zombie until the second stage, which the stand-in sweep does not reach, reaps it.)
-    for (let i = 0; i < 300 && spawnSync("/usr/bin/pgrep", ["-f", mark]).status === 0; i++) await new Promise((res) => setTimeout(res, 100));
+    // (The killed shell is a zombie until the second stage, which the stand-in sweep does not reach, reaps it.) Waits
+    // until pgrep says none (1); a pgrep that fails to run on a busy machine is not an answer.
+    for (let i = 0; i < 300 && spawnSync("/usr/bin/pgrep", ["-f", mark]).status !== 1; i++) await new Promise((res) => setTimeout(res, 100));
     assert.equal(spawnSync("/usr/bin/pgrep", ["-f", mark]).status, 1, "the loop is gone");
     assert.doesNotMatch(resultOf(r, id) ?? "", /^ran 0/);
   } finally {
