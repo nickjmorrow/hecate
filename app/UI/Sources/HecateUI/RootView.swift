@@ -12,18 +12,22 @@ public struct RootView: View {
         /// The tab he is on, kept per scene (`PhoneTab.rawValue`). Empty on a cold launch, which opens the orchestrator;
         /// coming back from the background, or the system restoring the scene, keeps his tab.
         @SceneStorage("hecate.phoneTab") private var savedPhoneTab = ""
-        /// The screen pushed inside More (a link to Inbox, Schedules, Work, Costs or How it works opens it).
-        @State private var morePath = NavigationPath()
-        @State private var keyboardUp = false
-        /// The chats pushed in the Chats tab, popped when its tab is picked again.
-        @State private var chatsPath: [PhoneChatRoute] = []
-        /// The project chats opened from the Board tab, popped the same way.
-        @State private var boardPath: [PhoneChatRoute] = []
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        /// The screens pushed in Board, Chats and More (`PhoneStacks`): picking a tab again pops its stack, and a link
+        /// to Inbox, Schedules, Work, Costs or How it works sets More's. Its `tab` follows `phoneTab`, which the scene keeps.
+        @State private var stacks = PhoneStacks<PhoneChatRoute>(tab: .coldLaunch)
 
         private var phoneTab: PhoneTab {
             get { PhoneTab.start(restored: savedPhoneTab) }
             nonmutating set { savedPhoneTab = newValue.rawValue }
+        }
+
+        /// Runs `change` on the stacks with the tab the scene kept, then keeps the tab it leaves.
+        private func update(_ change: (inout PhoneStacks<PhoneChatRoute>) -> Void) {
+            var next = stacks
+            next.tab = phoneTab
+            change(&next)
+            if next != stacks { stacks = next }
+            if next.tab != phoneTab { phoneTab = next.tab }
         }
     #endif
 
@@ -49,62 +53,46 @@ public struct RootView: View {
             if let p = Pairing(url: url) { store.pair(p) } else if let t = AppTab(url: url) {
                 tab = t
                 #if !os(macOS)
-                    let (opened, inside) = PhoneTab.opening(t)
-                    phoneTab = opened
-                    morePath = inside.map { NavigationPath([$0]) } ?? NavigationPath()
+                    update { $0.open(t) }
                 #endif
             }
         }
     }
 
     #if !os(macOS)
-        /// iPhone: the drawing's tab bar (Orchestrator, Board, Chats, More; PhoneTabBarA) under the screens. There is no
-        /// TabView: on iOS 27 the system's bar (and its glass pill) still drew behind ours even when hidden with
-        /// `.toolbarVisibility`, so the four tabs are kept alive in a ZStack and the selected one is shown. Each keeps its
-        /// NavigationStack and state as before. The bar steps aside while the keyboard is up and under a pushed chat (the design draws none there).
+        /// iPhone: the system's tab bar (a `TabView` of `Tab`s, iOS 26's floating glass bar) with Orchestrator, Board,
+        /// Chats and More (`PhoneTab`), Board's badge counting the questions that wait for him. Each tab keeps its
+        /// NavigationStack, its path and its drafts while another is shown; a tab that is not shown stops polling
+        /// (`tabIsVisible`). The bar sits under the keyboard on its own, and steps aside under a pushed chat or Result
+        /// page (`hidesTabBarA`), which have their own box or action bar at the bottom.
         private var tabs: some View {
             let waiting = PhoneBoard.waiting(inbox: store.inbox, projects: store.board?.projects ?? []).count
-            let pushed = (phoneTab == .chats && !chatsPath.isEmpty) || (phoneTab == .board && !boardPath.isEmpty)
-            return PhoneShellLayout(selection: phoneTab, boardCount: waiting, barHidden: keyboardUp || pushed, select: pick) {
-                ZStack {
-                    keptAlive(.orchestrator) { PhoneOrchestratorTab() }
-                    keptAlive(.board) { PhoneBoardTab(path: $boardPath) }
-                    keptAlive(.chats) { PhoneChatsTab(path: $chatsPath) }
-                    keptAlive(.more) { PhoneMoreTab(path: $morePath) }
+            // Every pick goes through the stacks, so picking the open tab again pops it (PhoneStacks.pick).
+            return TabView(selection: Binding(get: { phoneTab }, set: { tab in update { $0.pick(tab) } })) {
+                Tab(PhoneTab.orchestrator.title, systemImage: PhoneTab.orchestrator.symbol, value: PhoneTab.orchestrator) {
+                    shown(.orchestrator) { PhoneOrchestratorTab() }
                 }
-                // While the hub can't be reached: one notice at the top, and Send off in every message box below it.
-                .offlineNotice()
+                Tab(PhoneTab.board.title, systemImage: PhoneTab.board.symbol, value: PhoneTab.board) {
+                    shown(.board) { PhoneBoardTab(path: $stacks.board) }
+                }
+                .badge(PhoneTab.board.badge(waiting: waiting))
+                Tab(PhoneTab.chats.title, systemImage: PhoneTab.chats.symbol, value: PhoneTab.chats) {
+                    shown(.chats) { PhoneChatsTab(path: $stacks.chats) }
+                }
+                Tab(PhoneTab.more.title, systemImage: PhoneTab.more.symbol, value: PhoneTab.more) {
+                    shown(.more) { PhoneMoreTab(path: $stacks.more) }
+                }
             }
+            // While the hub can't be reached: one notice at the top, and Send off in every message box below it.
+            .offlineNotice()
             .offlineState()
             // A deep link can change the tab with a composer focused; its keyboard must not stay up over the new tab.
             .onChange(of: phoneTab) { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in setKeyboard(true) }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in setKeyboard(false) }
         }
 
-        /// A tab's screens, drawn only when it is the selected one but never torn down, so its stack and drafts survive.
-        private func keptAlive(_ tab: PhoneTab, @ViewBuilder _ content: () -> some View) -> some View {
-            let selected = phoneTab == tab
-            return content()
-                .environment(\.tabIsVisible, selected)
-                .opacity(selected ? 1 : 0)
-                .allowsHitTesting(selected)
-                .accessibilityHidden(!selected)
-        }
-
-        /// Picking the tab that is already open pops it back to its first screen, as the system's bar does. A tab already
-        /// at its first screen is left alone.
-        private func pick(_ tab: PhoneTab) {
-            if tab == phoneTab {
-                if tab == .more, !morePath.isEmpty { morePath = NavigationPath() }
-                if tab == .chats, !chatsPath.isEmpty { chatsPath = [] }
-                if tab == .board, !boardPath.isEmpty { boardPath = [] }
-            }
-            phoneTab = tab
-        }
-
-        private func setKeyboard(_ up: Bool) {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { keyboardUp = up }
+        /// A tab's screens, told whether their tab is the one shown, so a hidden tab's screens stop polling.
+        private func shown(_ tab: PhoneTab, @ViewBuilder _ content: () -> some View) -> some View {
+            content().environment(\.tabIsVisible, phoneTab == tab)
         }
     #endif
 }

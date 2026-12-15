@@ -10,7 +10,7 @@ public struct GraphView: View {
     public var body: some View {
         ScrollView { GraphContent(compact: true).tapTargets() }
             .scrollContentBackground(.hidden)
-            .pageChromeA(title: "Work", fact: store.graph?.requests.first { !$0.tasks.isEmpty }.map { AgoA.short($0.at) })
+            .pageChromeA(title: "Work", fact: store.graph?.requests.first { !$0.tasks.isEmpty }.map { AgoA.short($0.at) }, figures: true)
     }
 }
 

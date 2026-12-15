@@ -67,11 +67,8 @@
         let store = try fxStore(board: board, inbox: [fxApproval("a1", "orchard", "Run database migration", "npm run migrate")],
                                  chat: fxOrchestratorChat(), graph: graph)
         let size = CGSize(width: 360, height: 694)
-        let chats = VStack(spacing: 0) {
-            PhoneChatsTab(path: .constant([]))
-            PhoneTabBarA(selection: .chats, boardCount: 1, select: { _ in }).padding(.bottom, 14)
-        }
-        .background(LookA.window).environment(store)
+        let chats = TabShellForRender(selection: .chats, boardCount: 1) { PhoneChatsTab(path: .constant([])) }
+            .background(LookA.window).environment(store)
         try snapshot(chats, size, "chats-iphone", dir)
         let kiln = try fxFeed("kiln", fxKilnEvents())
         let kilnStore = try fxStore(board: board, inbox: [fxApproval("a1", "kiln", "Run npm test", "npm test -- --filter parser")], chat: fxOrchestratorChat(), graph: graph)
@@ -94,7 +91,7 @@
         try snapshot(PushedForRender { PhoneOrchestratorChat() }.background(LookA.window).environment(store), size, "orchestrator-iphone", dir)
     }
 
-    /// The screens with the tab bar under them (PhoneShellLayout, as the app lays them out), at the size of whichever
+    /// The screens with the system's tab bar under them (as RootView's TabView lays them out), at the size of whichever
     /// simulator runs this: the orchestrator's chat pushed from the Chats list, a project chat and a Result page. Each
     /// must end above the bar. The device's name (HECATE_RENDER_DEVICE) is part of the file name.
     @MainActor
@@ -115,9 +112,9 @@
         """)
         let store = try fxStore(board: board, inbox: [fxApproval("a1", "kiln", "Run npm test", "npm test -- --filter parser")], chat: fxOrchestratorChat(), graph: graph)
         let size = UIScreen.main.bounds.size
-        // A pushed chat has no tab bar under it (RootView hides it; the design draws none); a Result page keeps it.
+        // A pushed chat or Result page has no tab bar under it (`hidesTabBarA`; the design draws none).
         func shell(_ tab: PhoneTab, barHidden: Bool = false, _ content: some View) -> some View {
-            PhoneShellLayout(selection: tab, boardCount: 1, barHidden: barHidden, select: { _ in }) { content }
+            TabShellForRender(selection: tab, boardCount: 1, barHidden: barHidden) { content }
                 .background(LookA.window).environment(store)
         }
         try snapshot(shell(.chats, barHidden: true, PhoneChatsTab(path: .constant([.orchestrator]))), size, "shell-orchestrator-\(device)", dir)
@@ -139,6 +136,30 @@
         """.utf8))
         let model = ResultModel(result: result, ships: [], holdKey: "render")
         try snapshot(shell(.chats, NavigationStack { TaskResultPage(taskId: "t1", compact: true, model: model) }), size, "shell-result-\(device)", dir)
+    }
+
+    /// The app's tab bar as RootView draws it (the system's, with Board's badge) with `content` in the picked tab and
+    /// nothing in the others; `barHidden` as under a pushed chat.
+    struct TabShellForRender<Content: View>: View {
+        let selection: PhoneTab
+        var boardCount = 0
+        var barHidden = false
+        @ViewBuilder var content: Content
+
+        var body: some View {
+            TabView(selection: .constant(selection)) {
+                ForEach(PhoneTab.allCases, id: \.self) { tab in
+                    Tab(tab.title, systemImage: tab.symbol, value: tab) {
+                        if tab == selection {
+                            content.toolbar(barHidden ? .hidden : .automatic, for: .tabBar)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .badge(tab.badge(waiting: boardCount))
+                }
+            }
+        }
     }
 
     /// A screen already pushed onto a navigation stack (a path that starts with it, so nothing animates in), as the app

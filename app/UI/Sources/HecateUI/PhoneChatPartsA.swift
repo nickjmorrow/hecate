@@ -7,50 +7,14 @@ import SwiftUI
     // MARK: The chat screens' header and the orchestrator's pieces
 
     extension View {
-        /// The chat's header, drawn as the design's (padding 8, 16, 12 and a hairline): a dot, the title and a grey
-        /// subtitle on the left, a fact at the right. The way back is the system's own back button in a clear navigation
-        /// bar above it (the design's chat sits at the top of its tabs; here it is pushed). The title is drawn in the
-        /// screen, not in the bar: the bar gave the right-hand text a glass button that recoloured it, and let the
-        /// transcript pass under the title.
-        /// `icon` is the project the title names: its icon shows beside the name.
-        func phoneChatTitle(title: String, subtitle: String?, dot: StatusMark?, live: Bool, icon: ProjectRow? = nil, @ViewBuilder trailing: () -> some View) -> some View {
-            let trailing = trailing()
-            return navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    PhoneChatHeader(title: title, subtitle: subtitle, dot: dot, live: live, icon: icon) { trailing }
-                }
-        }
-    }
-
-    struct PhoneChatHeader<Trailing: View>: View {
-        let title: String
-        let subtitle: String?
-        let dot: StatusMark?
-        let live: Bool
-        var icon: ProjectRow?
-        @ViewBuilder var trailing: Trailing
-        var body: some View {
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        if let dot { PhoneDot(mark: dot, live: live) }
-                        if let icon { ProjectIconA(project: icon, scale: ProjectIconA.titleScale) }
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(title).textRole(.secondary, weight: .semibold).foregroundStyle(PhoneLook.ink).lineLimit(1)
-                            if let subtitle { Text(subtitle).textRole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1) }
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 10)
-                    trailing
-                }
-                .padding(.horizontal, 16).padding(.vertical, 2)
-                .padding(.bottom, 8)
-                Rectangle().fill(PhoneLook.headerRule).frame(height: 1)
+        /// A chat's header, in the system's navigation bar (`phoneBarA`): its status symbol, the project's badge when
+        /// the title names a project (`icon`), the title and a grey subtitle. The back button is the bar's own; a
+        /// screen's actions (the ⋯ menu) go in its `.toolbar`.
+        func phoneChatTitle(title: String, subtitle: String?, dot: StatusMark?, live: Bool, icon: ProjectRow? = nil) -> some View {
+            phoneBarA(title: title, subtitle: subtitle) {
+                if let dot { PhoneDot(mark: dot, live: live) }
+                if let icon { ProjectIconA(project: icon, scale: ProjectIconA.titleScale) }
             }
-            .background(PhoneLook.window)
         }
     }
 

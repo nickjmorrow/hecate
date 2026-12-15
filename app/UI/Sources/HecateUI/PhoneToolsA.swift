@@ -120,7 +120,7 @@ enum PhoneToolsText {
                     }
                     if let failure { Text(failure).textRole(.footnote).foregroundStyle(PhoneLook.failed).frame(maxWidth: .infinity, alignment: .leading) }
                     HStack(spacing: 8) {
-                        FeatherIcon(name: .info, size: 14).foregroundStyle(PhoneLook.muted)
+                        Image(systemName: AppSymbol.info).font(LookA.icon(14)).foregroundStyle(PhoneLook.muted).accessibilityHidden(true)
                         Text(PhoneToolsText.note).textRole(.caption).foregroundStyle(PhoneLook.secondary)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 9)
@@ -132,16 +132,8 @@ enum PhoneToolsText {
                 .tapTargets()
             }
             .background(PhoneLook.window)
-            // The design's title bar: "Project Settings" and the project's "dot and name" at the right.
-            .phoneChatTitle(title: "Project Settings", subtitle: nil, dot: nil, live: false) {
-                if let project {
-                    HStack(spacing: 6) {
-                        PhoneDot(mark: StatusTable.mark(project.state))
-                        Text(project.name).textRole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
+            // The design's title bar: "Project Settings" and the project's dot and name, here as the bar's subtitle.
+            .phoneChatTitle(title: "Project Settings", subtitle: project?.name, dot: project.map { StatusTable.mark($0.state) }, live: false)
             .task { if all == nil { await load() } }
         }
 

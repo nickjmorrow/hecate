@@ -520,13 +520,13 @@ private extension View {
 #else
     /// The recipe pushed from a project's page on iPhone.
     struct ShipRecipePage: View {
+        @Environment(HubStore.self) private var store
         let projectId: String
 
         var body: some View {
             ScrollView { ShipRecipeView(projectId: projectId).padding(16).tapTargets() }
                 .background(RL.window)
-                .navigationTitle("Ship recipe")
-                .navigationBarTitleDisplayMode(.inline)
+                .phoneBarA(title: "Ship recipe", subtitle: store.project(projectId)?.name)
         }
     }
 #endif

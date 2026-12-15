@@ -141,28 +141,28 @@ struct PhoneBoardSections: View {
         var body: some View {
             NavigationStack(path: $path) {
                 BoardView(open: { path.append(.project($0)) })
-                    .toolbar(.hidden, for: .navigationBar)
                     .task(id: tabIsVisible) {
                         guard tabIsVisible else { return }
                         await store.refresh()
                     }
                     .navigationDestination(for: PhoneChatRoute.self) { route in
-                        if case let .project(id) = route { PhoneProjectChat(projectID: id) }
+                        if case let .project(id) = route { PhoneProjectChat(projectID: id).hidesTabBarA() }
                     }
             }
         }
     }
 
-    /// The Orchestrator tab: the global orchestrator's chat, the one the Chats list pins at its top.
+    /// The Orchestrator tab: the global orchestrator's chat, the one the Chats list pins at its top. Its title is in the
+    /// navigation bar, and the tab bar stays under its box (it is a tab's first screen, not a pushed one).
     struct PhoneOrchestratorTab: View {
         var body: some View {
             NavigationStack {
-                PhoneOrchestratorChat().toolbar(.hidden, for: .navigationBar)
+                PhoneOrchestratorChat()
             }
         }
     }
 
-    /// Inbox and Schedules, pushed from More: their own screens under a clear bar that holds the back button.
+    /// Inbox, Ideas and Schedules, pushed from More: each puts its own title and actions in the navigation bar.
     struct PhoneMorePage: View {
         let tab: AppTab
 
@@ -176,9 +176,6 @@ struct PhoneBoardSections: View {
                 }
             }
             .background(LookA.window, ignoresSafeAreaEdges: .all)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar(removing: .title)
         }
     }
 #endif

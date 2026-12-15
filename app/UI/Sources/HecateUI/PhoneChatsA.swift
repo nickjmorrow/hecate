@@ -194,8 +194,8 @@ extension HubStore {
                     .tapTargets()
                 }
                 .background(PhoneLook.window)
-                .safeAreaInset(edge: .top, spacing: 0) { header }
-                .toolbar(.hidden, for: .navigationBar)
+                // The tab's name, and the month's usage under it, in the navigation bar.
+                .phoneBarA(title: "Chats", subtitle: PhoneSubtitleA.usage(store.board.flatMap { UsageFooter.headline($0.spend) }))
                 .task(id: tabIsVisible) {
                     guard tabIsVisible else { return }
                     await store.loadGraph()
@@ -204,32 +204,12 @@ extension HubStore {
                 .sheet(item: $shownPlan) { shown in PhonePlanSheet(shown: shown) }
                 .navigationDestination(for: PhoneChatRoute.self) { route in
                     switch route {
-                    case .orchestrator: PhoneOrchestratorChat()
-                    case let .project(id): PhoneProjectChat(projectID: id)
-                    case let .chat(id): PhoneAgentChat(chatID: id)
+                    case .orchestrator: PhoneOrchestratorChat().hidesTabBarA()
+                    case let .project(id): PhoneProjectChat(projectID: id).hidesTabBarA()
+                    case let .chat(id): PhoneAgentChat(chatID: id).hidesTabBarA()
                     }
                 }
             }
-        }
-
-        /// The brand mark and name on the left, the month's spend on the right.
-        private var header: some View {
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Text("Hecate").textRole(.titleSmall)
-                        .foregroundStyle(PhoneLook.ink)
-                    Spacer(minLength: 10)
-                    if let line = store.board.flatMap({ UsageFooter.headline($0.spend) }) {
-                        Text(line)
-                            .textRole(.figureSmall).foregroundStyle(PhoneLook.header)
-                            .lineLimit(1).minimumScaleFactor(0.7)
-                            .accessibilityLabel("Usage: \(line)")
-                    }
-                }
-                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
-                Rectangle().fill(PhoneLook.headerRule).frame(height: 1)
-            }
-            .background(PhoneLook.window)
         }
 
         private func projectRow(_ p: ProjectRow, dimmed: Bool) -> some View {
@@ -297,7 +277,6 @@ extension HubStore {
                                 riskyAuto: Binding(get: { store.riskyLandAuto ?? false }, set: { on in Task { await store.setRiskyLanding(auto: on) } }),
                                 riskyLoaded: store.riskyLandAuto != nil,
                                 riskyWaits: RiskyLandingText.alwaysWaits(store.riskyAlwaysWaits))
-                    .toolbar(.hidden, for: .navigationBar)
                     .task(id: tabIsVisible) {
                         guard tabIsVisible else { return }
                         await store.loadGraph()
@@ -315,7 +294,7 @@ extension HubStore {
                         }
                     }
                     .navigationDestination(for: PhoneChatRoute.self) { route in
-                        if case let .project(id) = route { PhoneProjectChat(projectID: id) }
+                        if case let .project(id) = route { PhoneProjectChat(projectID: id).hidesTabBarA() }
                     }
             }
         }
@@ -379,7 +358,7 @@ extension HubStore {
                                   Task { await store.setOrchestratorModel(m) }
                               })
             }
-            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), live: busy) { EmptyView() }
+            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), live: busy)
             .task(id: tabIsVisible) {
                 guard tabIsVisible else { return }
                 await store.loadGraph()
@@ -553,20 +532,17 @@ extension HubStore {
                               warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil,
                               model: modelMenu(p))
             }
-            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: StatusTable.mark(p.state), live: p.state == .working || p.state == .checking, icon: p) {
-                HStack(spacing: 4) {
-                    // The Ship recipe is his ask after the designs; Connected tools is the Mac design's Project Settings list.
-                    // The model moved into the message box (conversation-1.html, A).
+            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: StatusTable.mark(p.state), live: p.state == .working || p.state == .checking, icon: p)
+            .toolbar {
+                // The Ship recipe is his ask after the designs; Connected tools is the Mac design's Project Settings list.
+                // The model moved into the message box (conversation-1.html, A). The bar's own button: 44 pt and the tint.
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        NavigationLink { ShipRecipePage(projectId: p.id) } label: { Label("Ship recipe", systemImage: "shippingbox") }
-                        NavigationLink { PhoneConnectedTools(projectID: p.id) } label: { Label("Connected tools", systemImage: "wrench.and.screwdriver") }
+                        NavigationLink { ShipRecipePage(projectId: p.id).hidesTabBarA() } label: { Label("Ship recipe", systemImage: "shippingbox") }
+                        NavigationLink { PhoneConnectedTools(projectID: p.id).hidesTabBarA() } label: { Label("Connected tools", systemImage: "wrench.and.screwdriver") }
                     } label: {
-                        Image(systemName: "ellipsis.circle").font(LookA.icon(15)).foregroundStyle(PhoneLook.secondary)
-                            .frame(width: TapTargets.minimum, height: TapTargets.minimum).contentShape(.rect)
+                        Label("Ship recipe and tools for \(p.name)", systemImage: AppSymbol.more)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, -12)
-                    .accessibilityLabel("Ship recipe and tools for \(p.name)")
                 }
             }
         }

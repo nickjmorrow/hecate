@@ -188,10 +188,10 @@ extension View {
     }
 }
 
-/// The iPhone's tabs, as the drawing's tab bar: Orchestrator, Board, Chats, More (design/juice/work-board-costs.html, 05-06).
-/// The orchestrator's chat is first and what a cold launch opens; Board is his open questions, then what is in progress
-/// and done. More holds the screens the bar has no room for (Inbox, Schedules, Work, Board, Costs, How it works).
-/// Plain, so the render test and the Mac's test host can draw them.
+/// The iPhone's tabs in the system's tab bar (RootView's `TabView`): Orchestrator, Board, Chats, More
+/// (design/juice/work-board-costs.html, 05-06). The orchestrator's chat is first and what a cold launch opens; Board is
+/// his open questions, then what is in progress and done. More holds the screens the bar has no room for (Inbox, Ideas,
+/// Schedules, Work, Costs, How it works). Plain, so the tests on the Mac can reach them.
 enum PhoneTab: String, Hashable, CaseIterable {
     case orchestrator, board, chats, more
 
@@ -204,19 +204,20 @@ enum PhoneTab: String, Hashable, CaseIterable {
         }
     }
 
-    /// The drawing's line icon.
-    var icon: FeatherIcon.Name {
+    /// The tab's SF Symbol in the system's tab bar: the Mac sidebar's symbol for the same place (`AppSymbol`).
+    var symbol: String {
         switch self {
-        case .orchestrator: .orchestrator
-        case .board: .board
-        case .chats: .chat
-        case .more: .more
+        case .orchestrator: AppSymbol.orchestrator
+        case .board: AppSymbol.board
+        case .chats: AppSymbol.chats
+        case .more: AppSymbol.more
         }
     }
 
-    /// What VoiceOver says: the tab's name, and for Board how many questions wait ("Board, 3 waiting"); nothing extra at 0.
-    func accessibilityName(waiting: Int) -> String {
-        self == .board && waiting > 0 ? "\(title), \(waiting) waiting" : title
+    /// The count on the tab's badge: on Board, how many questions wait for him; 0 (no badge) everywhere else and at
+    /// none. The system's bar draws it and VoiceOver reads it with the tab's name.
+    func badge(waiting: Int) -> Int {
+        self == .board ? max(0, waiting) : 0
     }
 
     /// The tab a cold launch opens.
@@ -239,66 +240,33 @@ enum PhoneTab: String, Hashable, CaseIterable {
     }
 }
 
-/// The drawing's tab bar: four equal tabs, icon over a 10.5 pt label, the picked one in the ink colour and the others
-/// muted, an amber dot on Board while a question waits for him, a hairline above. SwiftUI has no tab-bar trait, so each
-/// tab says "tab N of 4" as its value and the group is a container named "Tabs".
-struct PhoneTabBarA: View {
-    let selection: PhoneTab
-    /// How many questions wait on the Board: the amber dot, and the count in the tab's spoken name.
-    let boardCount: Int
-    let select: (PhoneTab) -> Void
+/// The tab bar's selection and the screens pushed in each tab's stack (RootView keeps one). The Orchestrator tab has
+/// no stack of its own. Generic over the chat route so the tests on the Mac can build one.
+struct PhoneStacks<Route: Hashable>: Equatable {
+    var tab: PhoneTab
+    var board: [Route] = []
+    var chats: [Route] = []
+    var more = NavigationPath()
 
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(PhoneTab.allCases.enumerated()), id: \.element) { index, tab in
-                Button { select(tab) } label: {
-                    VStack(spacing: 3) {
-                        FeatherIcon(name: tab.icon, size: 17, stroke: 1.8)
-                        Text(tab.title).textRole(.fine)
-                    }
-                    .foregroundStyle(tab == selection ? LookA.ink : LookA.muted)
-                    .overlay(alignment: .top) {
-                        if tab == .board, boardCount > 0 {
-                            Circle().fill(LookA.waiting).frame(width: 6, height: 6).offset(x: 18, y: -2).accessibilityHidden(true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 8).padding(.bottom, 6) // the bar's own padding, inside the item: 44 pt or more
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tab.accessibilityName(waiting: boardCount))
-                .accessibilityValue("tab \(index + 1) of \(PhoneTab.allCases.count)")
-                .accessibilityAddTraits(tab == selection ? .isSelected : [])
+    /// Picks `picked`. Picking the tab that is already open takes its stack back to its first screen, as the system's
+    /// bar does; a stack already at its first screen, and every other tab's stack, are left alone.
+    mutating func pick(_ picked: PhoneTab) {
+        if picked == tab {
+            switch picked {
+            case .board: if !board.isEmpty { board = [] }
+            case .chats: if !chats.isEmpty { chats = [] }
+            case .more: if !more.isEmpty { more = NavigationPath() }
+            case .orchestrator: break
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Tabs")
-        .padding(.horizontal, 8)
-        .background(ThemeColor.bar, ignoresSafeAreaEdges: .bottom)
-        .overlay(alignment: .top) { Rectangle().fill(ThemeExtra.rule).frame(height: 1).allowsHitTesting(false) }
+        tab = picked
     }
-}
 
-/// The screens with the tab bar under them. The bar takes its own row (a stack, not an inset on the screens): an inset
-/// on a container does not reach a NavigationStack's pushed pages, so their message boxes and action bars sat under
-/// the bar. The bar's background runs on under the home indicator. While the keyboard is up the bar steps aside and the
-/// screens take its room.
-struct PhoneShellLayout<Content: View>: View {
-    let selection: PhoneTab
-    let boardCount: Int
-    let barHidden: Bool
-    let select: (PhoneTab) -> Void
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        VStack(spacing: 0) {
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if !barHidden {
-                PhoneTabBarA(selection: selection, boardCount: boardCount, select: select)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
+    /// A `hecate://open?tab=` link: its tab, with More's stack set to the screen it opens inside More (or emptied).
+    mutating func open(_ link: AppTab) {
+        let (opened, inside) = PhoneTab.opening(link)
+        tab = opened
+        more = inside.map { NavigationPath([$0]) } ?? NavigationPath()
     }
 }
 
@@ -363,35 +331,42 @@ struct PhoneMoreScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Text("More").textRole(.titleSmall).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 10)
-                if let header = summary.header {
-                    Text(header).textRole(.figureSmall).foregroundStyle(LookA.header)
+            // On iPhone the navigation bar is the one header (`phoneBarA`); the header is drawn here only for the
+            // phone layout drawn on the Mac (the tests), which has no bar.
+            if PhoneChrome.drawsOwnHeader {
+                HStack(spacing: 10) {
+                    Text("More").textRole(.titleSmall).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 10)
+                    if let header = summary.header {
+                        Text(header).textRole(.figureSmall).foregroundStyle(LookA.header)
+                    }
                 }
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+                Rectangle().fill(LookA.headerRule).frame(height: 1)
             }
-            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
-            Rectangle().fill(LookA.headerRule).frame(height: 1)
             if scrolls { ScrollView { content } } else { content }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(LookA.window)
+        #if !os(macOS)
+            .phoneBarA(title: "More", subtitle: PhoneSubtitleA.usage(summary.header))
+        #endif
     }
 
     private var content: some View {
         VStack(spacing: 12) {
             VStack(spacing: 0) {
-                        row(.inbox, "Inbox", .inbox, summary.inboxDetail)
+                        row(.inbox, "Inbox", AppSymbol.inbox, summary.inboxDetail)
                         divider
-                        row(.ideas, "Ideas", .ideas, nil)
+                        row(.ideas, "Ideas", AppSymbol.ideas, nil)
                         divider
-                        row(.schedules, "Schedules", .clock, nil)
+                        row(.schedules, "Schedules", AppSymbol.schedules, nil)
                         divider
-                        row(.graph, "Work", .work, summary.workDetail)
+                        row(.graph, "Work", AppSymbol.work, summary.workDetail)
                         divider
-                        row(.costs, "Costs", .costs, summary.costsDetail, digits: true)
+                        row(.costs, "Costs", AppSymbol.costs, summary.costsDetail, digits: true)
                         divider
-                        row(.how, "How it works", .how, nil)
+                        row(.how, "How it works", AppSymbol.how, nil)
                     }
                     .padding(.top, 1).padding(.horizontal, 1) // the border is outside the rows, as in the CSS; the last row's point is under it
                     .background(LookA.card, in: .rect(cornerRadius: LookA.inputRadius, style: .continuous))
@@ -424,17 +399,21 @@ struct PhoneMoreScreen: View {
     /// Drawn over the last point of the row above, so the rows can be 44 pt tall and the list the height it was.
     private var divider: some View { Rectangle().fill(ThemeExtra.rule).frame(height: 1).frame(height: 0, alignment: .bottom).allowsHitTesting(false) }
 
-    private func row(_ tab: AppTab, _ title: String, _ icon: FeatherIcon.Name, _ detail: String?, digits: Bool = false) -> some View {
+    /// A row: the place's SF Symbol in the Mac sidebar's grey (`AppSymbol`, the same symbol as the sidebar's row), its
+    /// name, a detail and the system's chevron.
+    private func row(_ tab: AppTab, _ title: String, _ symbol: String, _ detail: String?, digits: Bool = false) -> some View {
         NavigationLink(value: tab) {
             HStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    FeatherIcon(name: icon, size: 15).foregroundStyle(LookA.secondary)
+                Label {
                     Text(title).textRole(.secondary).foregroundStyle(LookA.ink)
+                } icon: {
+                    Image(systemName: symbol).font(LookA.icon(15)).foregroundStyle(LookA.secondary)
                 }
+                .labelStyle(.titleAndIcon)
                 Spacer(minLength: 12)
                 HStack(spacing: 6) {
                     if let detail { Text(detail).textRole(digits ? .figureSmall : .caption).foregroundStyle(LookA.muted) }
-                    FeatherIcon(name: .chevron, size: 14, stroke: 1.8).foregroundStyle(LookA.muted)
+                    Image(systemName: "chevron.right").font(LookA.icon(13, .semibold)).foregroundStyle(LookA.muted).accessibilityHidden(true)
                 }
             }
             .frame(minHeight: 17)

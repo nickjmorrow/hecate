@@ -19,9 +19,6 @@ public struct InboxView: View {
 
     public var body: some View {
         InboxScreen(compact: true)
-        #if !os(macOS)
-            .toolbar(.hidden, for: .navigationBar)
-        #endif
     }
 }
 
@@ -37,14 +34,18 @@ struct InboxScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Text("Inbox").textRole(.titleSmall).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                    if openQuestions > 0 { UseAllSuggestions() }
+            // On iPhone the title and "Use all suggestions" are in the navigation bar (below); drawn here only for the
+            // phone layout drawn on the Mac.
+            if PhoneChrome.drawsOwnHeader {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Text("Inbox").textRole(.titleSmall).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 0)
+                        if openQuestions > 0 { UseAllSuggestions() }
+                    }
+                    .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+                    Rectangle().fill(LookA.headerRule).frame(height: 1)
                 }
-                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
-                Rectangle().fill(LookA.headerRule).frame(height: 1)
             }
             if scrolls {
                 ScrollView { list }
@@ -62,6 +63,12 @@ struct InboxScreen: View {
                 EmptyStateA("Nothing waiting", systemImage: "tray", message: "Questions and approvals from your agents show up here.") {}
             }
         }
+        #if !os(macOS)
+        .phoneBarA(title: "Inbox")
+        .toolbar {
+            if openQuestions > 0 { ToolbarItem(placement: .topBarTrailing) { UseAllSuggestions(inBar: true) } }
+        }
+        #endif
     }
 
     private var list: some View {
@@ -171,12 +178,19 @@ struct InboxList: View {
 /// "Use all suggestions": answers the open questions only, never an approval. A's small secondary button.
 struct UseAllSuggestions: View {
     @Environment(HubStore.self) private var store
+    /// In the iPhone's navigation bar: the bar's own button (its glass and the tint), not the drawn outline, with the
+    /// shorter "Use all" (VoiceOver still says "Use all suggestions").
+    var inBar = false
+
+    static let title = "Use all suggestions"
+    static let barTitle = "Use all"
 
     var body: some View {
-        Button("Use all suggestions") { Task { await store.useAllDefaults() } }
-            .buttonStyle(SchedButtonStyle(kind: .secondary))
+        let button = Button(inBar ? Self.barTitle : Self.title) { Task { await store.useAllDefaults() } }
             .disabled(store.sending.contains("all"))
+            .accessibilityLabel(Self.title)
             .accessibilityHint("Answers every open question with its suggested answer. Approvals are left for you.")
+        if inBar { button } else { button.buttonStyle(SchedButtonStyle(kind: .secondary)) }
     }
 }
 
@@ -257,7 +271,7 @@ struct ProblemRow: View {
         let shape = RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Label(problem.heading, systemImage: "info.circle").labelStyle(.titleAndIcon)
+                Label(problem.heading, systemImage: AppSymbol.info).labelStyle(.titleAndIcon)
                 Spacer(minLength: 8)
                 Text(InboxAgo.text(problem.at, compact: compact, now: now))
             }
@@ -285,7 +299,7 @@ struct NoticeRow: View {
         let shape = RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Label(store.project(item.projectId)?.name ?? "Hecate", systemImage: "info.circle").labelStyle(.titleAndIcon)
+                Label(store.project(item.projectId)?.name ?? "Hecate", systemImage: AppSymbol.project).labelStyle(.titleAndIcon)
                 Spacer(minLength: 8)
                 Text(InboxAgo.text(item.createdAt, compact: compact, now: now))
             }

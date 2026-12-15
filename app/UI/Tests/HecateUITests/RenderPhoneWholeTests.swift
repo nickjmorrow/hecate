@@ -158,7 +158,7 @@
             let store = fxStore(board: board, inbox: [], chat: [], graph: try graph())
             store.setup = try setup()
             func shell(_ tab: PhoneTab, inbox: Int = 3, barHidden: Bool = false, _ content: some View, _ s: HubStore) -> some View {
-                PhoneShellLayout(selection: tab, boardCount: inbox, barHidden: barHidden, select: { _ in }) { content }
+                TabShellForRender(selection: tab, boardCount: inbox, barHidden: barHidden) { content }
                     .background(LookA.window).environment(s)
             }
             // Inbox: open questions and approvals, then the answered ones.

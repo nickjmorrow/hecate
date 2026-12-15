@@ -149,28 +149,13 @@
             #expect(hits == ["toggle", "toggle", "toggle", "toggle", "toggle", "", ""])
         }
 
-        @Test func everyTabBarItemIsTappableOverTheBarsFullHeightAndTheBarIs44OrMore() {
-            let bar = { (taps: Taps) in
-                PhoneTabBarA(selection: .chats, boardCount: 0, select: { taps.log.append("\($0)") }).frame(width: 360)
-            }
-            let height = NSHostingView(rootView: bar(Taps()).environment(\.colorScheme, .dark)).fittingSize.height
-            #expect(height >= 44)
-            let size = CGSize(width: 360, height: height)
-            // Each tab's x (the bar is 8 pt in from each side, four items of 86), just inside the top and bottom edges.
-            let xs: [CGFloat] = [51, 137, 223, 309]
-            let top = Probe.fired(xs.map { CGPoint(x: $0, y: 1) }, size: size, bar)
-            let bottom = Probe.fired(xs.map { CGPoint(x: $0, y: height - 1) }, size: size, bar)
-            #expect(top == ["orchestrator", "board", "chats", "more"])
-            #expect(bottom == top)
-        }
+        // The tab bar is the system's (RootView's TabView, polish batch E): its items' size is iOS's own.
 
-        @Test func aGrownTargetAddsNoHeightToTheTabBarOrTheMoreScreen() {
-            // A target grows its hit area to 44 pt without taking room: the bar and the More screen are their contents'
-            // height, never 44 pt stacked on a row. Measured on the Mac, where text roles are the Mac's sizes, so this
-            // bounds the heights rather than pinning iPhone points; the 44 pt minimums are tapped out above and below.
+        @Test func aGrownTargetAddsNoHeightToTheMoreScreen() {
+            /// A target grows its hit area to 44 pt without taking room: the More screen is its contents' height, never
+            /// 44 pt stacked on a row. Measured on the Mac, where text roles are the Mac's sizes, so this bounds the
+            /// height rather than pinning iPhone points; the 44 pt minimums are tapped out above and below.
             func fit(_ v: some View) -> CGSize { NSHostingView(rootView: v.frame(width: 360).environment(\.colorScheme, .dark)).fittingSize }
-            let bar = fit(PhoneTabBarA(selection: .chats, boardCount: 3, select: { _ in })).height
-            #expect(bar >= 44 && bar < 60, "bar \(bar)")
             // Seven rows of 44-56 pt under the title: a target that took room would add 44 pt to every row.
             let more = PhoneMoreScreen(summary: PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25), notifications: .constant(true), scrolls: false)
             let height = fit(more).height

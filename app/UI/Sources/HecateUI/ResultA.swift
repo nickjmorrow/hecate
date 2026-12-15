@@ -275,7 +275,9 @@ struct TaskResultPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            // The iPhone's header is its navigation bar (below), with the brief as the page's first line; the drawn
+            // header is the Mac's, and the phone layout's only where it is drawn on the Mac.
+            if !compact || PhoneChrome.drawsOwnHeader { header }
             if let r = model.result {
                 let page = content(r).padding(.horizontal, compact ? 14 : 28).padding(.top, compact ? 14 : 24).padding(.bottom, compact ? 20 : 32).tapTargets()
                 if scrolls { ScrollView { page } } else { page.frame(maxHeight: .infinity, alignment: .top) }
@@ -311,7 +313,13 @@ struct TaskResultPage: View {
         .sheet(item: $shot) { ShotSheet(target: $0, model: model) }
         .onDisappear { model.releaseHold() }
         #if !os(macOS)
-        .navigationBarTitleDisplayMode(.inline)
+            // The project with its state's dot, and when it finished and its commit, in the navigation bar. Its Send
+            // back and Ship bar is at the bottom, so the tab bar steps aside.
+            // "2h · 3f9c2ab", the commit in the mono face (PhoneSubtitleA.result).
+            .phoneBarA(title: info?.projectName ?? "Result", subtitle: PhoneSubtitleA.result(finished: finished, commit: info?.shortCommit)) {
+                ResultDot(color: RL.stateColor(info?.state ?? "idle"))
+            }
+            .hidesTabBarA()
         #endif
     }
 
@@ -441,6 +449,11 @@ struct TaskResultPage: View {
 
     private func content(_ r: TaskResult) -> some View {
         VStack(alignment: .leading, spacing: compact ? 16 : 24) {
+            // On iPhone the brief heads the page itself (the bar holds the project), and scrolls with it.
+            if compact, !PhoneChrome.drawsOwnHeader {
+                Text(r.task.brief).textRole(.titleSmall).foregroundStyle(RL.ink).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+            }
             // The design's Send back dialog sits inline under the header, the column's width.
             // Open until the send has gone (it stays while sending, with Send disabled inside).
             if sendBackOpen, !model.wasSentBack { SendBackNote(model: model, taskId: taskId, project: info?.projectName ?? "", close: { sendBackOpen = false }) }
@@ -537,7 +550,7 @@ struct TaskResultPage: View {
 
     private func diff(_ d: TaskResult.Diff?) -> some View {
         ResultSection(title: !compact && !model.drafts.isEmpty ? "Diff · Unsent comments" : "Diff",
-                      sub: compact ? "Swipe →" : model.drafts.isEmpty ? "Hover a line to comment" : "\(model.drafts.count) not sent yet") {
+                      sub: compact ? "Swipe sideways" : model.drafts.isEmpty ? "Hover a line to comment" : "\(model.drafts.count) not sent yet") {
             VStack(alignment: .leading, spacing: 8) {
                 if model.diffFiles.isEmpty, let text = d?.text {
                     Text(text).font(LookA.mono(.callout)).foregroundStyle(RL.row).textSelection(.enabled).padding(12)

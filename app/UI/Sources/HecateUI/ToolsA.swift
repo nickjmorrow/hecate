@@ -183,7 +183,7 @@
                     }
                     if let problem { Text(problem).textRole(.callout).foregroundStyle(RL.badInk).fixedSize(horizontal: false, vertical: true) }
                     HStack(spacing: 8) {
-                        Image(systemName: "info.circle").textRole(.callout).foregroundStyle(RL.muted).frame(width: 14)
+                        Image(systemName: AppSymbol.info).textRole(.callout).foregroundStyle(RL.muted).frame(width: 14)
                         Text(ToolsText.note).textRole(.callout).foregroundStyle(RL.secondary)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 9)

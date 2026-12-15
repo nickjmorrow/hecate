@@ -369,32 +369,15 @@ struct PageBodyA<Content: View>: View {
 }
 
 extension View {
-    /// An iPhone page in look A: the A ground, an inline title and the drawing's right-hand fact in the bar. On the Mac
-    /// the shell draws the header, so this does nothing there.
-    func pageChromeA(title: String, fact: String?) -> some View {
+    /// An iPhone page in look A: the A ground, and the page's one header in the system's navigation bar (`phoneBarA`):
+    /// its title over the drawing's fact as the subtitle. On the Mac the shell draws the header, so this does nothing there.
+    /// `figures`: the fact is an amount or a time that changes ("All time $12.40", "13h ago"), set in tabular figures.
+    func pageChromeA(title: String, fact: String?, figures: Bool = false) -> some View {
         #if os(macOS)
             self
         #else
-            // The drawing's header, in the page and not in the system's bar (the bar gave the fact a glass button that
-            // recoloured it and drew the title centred): the title at the left, the fact at the right, a rule under.
-            // The bar stays for its back button only.
             background(LookA.window, ignoresSafeAreaEdges: .all)
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .toolbar(removing: .title)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(spacing: 0) {
-                        HStack(spacing: 10) {
-                            Text(title).textRole(.titleSmall).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
-                            Spacer(minLength: 0)
-                            if let fact { Text(fact).textRole(.callout).foregroundStyle(LookA.header) }
-                        }
-                        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
-                        Rectangle().fill(LookA.headerRule).frame(height: 1)
-                    }
-                    .background(LookA.window)
-                }
+                .phoneBarA(title: title, subtitle: fact.map { PhoneSubtitleA(text: $0, figures: figures) })
         #endif
     }
 

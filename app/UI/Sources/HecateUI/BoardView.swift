@@ -28,7 +28,7 @@ public struct BoardView: View {
                 LoadingOrError(loading: "Loading board…")
             }
         }
-        .pageChromeA(title: "Board", fact: fact)
+        .pageChromeA(title: "Board", fact: fact, figures: true)
         .navigationDestination(for: String.self) { ProjectDetailView(projectID: $0) }
         .refreshable { await store.refresh() }
     }
