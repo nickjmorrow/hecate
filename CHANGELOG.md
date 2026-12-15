@@ -2,6 +2,10 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-15: SharedUI 0.14.0
+
+- **SharedUI 0.14.0** (`app/UI/Package.swift` `from: "0.14.0"`, `Package.resolved` at its tag): no change in Hecate's own code; the Swift checks (490 tests) and the iPhone build pass on it.
+
 ## 2026-12-15: CI parts of equal time, and the Costs page's By project list
 
 - **CI's four Node parts take about the same time** (`scripts/test.ts`, `npm test`): node's `--test-shard` dealt the files out by name, which left one runner at 381 s of tests and another at 194 s. `TEST_SHARD=k/n` now picks part k of n parts balanced by each file's time in `test/timings.json` (longest first, each to the part with the least so far; a file with no timing counts as the median). The times are CI's own: the first balance, from this Mac's times, missed on CI (parts of 199 to 359 s), since a runner has three cores and files rank differently there. With `TEST_TIMINGS=1`, as CI sets it, each file's time goes to the log (`scripts/timing-reporter.ts`), and `gh run view <id> --log | npm test -- --timings-from -` rewrites `test/timings.json` from a run. `npm test -- --measure` times the files on the machine at hand, for a file no run has timed yet. The runner count stays four: a free account runs at most five macOS jobs at once, and the Swift job is the fifth.
