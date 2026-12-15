@@ -114,9 +114,13 @@ import SwiftUI
         @State private var attachError: String?
         @State private var dictation = Dictation()
         @Environment(\.hubOffline) private var offline
+        @Environment(\.scenePhase) private var scenePhase
 
         private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         private var canSend: Bool { MessageBox.canSend(empty: empty, busy: busy, offline: offline) }
+
+        /// Send, ending any dictation first.
+        private func submit() { MessageBox.submit(dictation, send) }
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: ComposerMetrics.phoneRadius, style: .continuous)
@@ -146,6 +150,11 @@ import SwiftUI
             .background(PhoneLook.window)
             // He left the chat: the microphone stops.
             .onDisappear { dictation.stop() }
+            // The app left the foreground (the system stops its audio): the take ends, so it never shows Listening
+            // with nothing listening. The permission prompt's own inactive moment doesn't count.
+            .onChange(of: scenePhase) { if Dictation.endsOnLeaving(active: $1 == .active, asking: dictation.isAsking) { dictation.end() } }
+            // The hub went out of reach: a take stops (keeping its last words), as nothing can be sent.
+            .onChange(of: offline) { if $1 { dictation.stop() } }
             .fileImporter(isPresented: $picking, allowedContentTypes: HubClient.OutgoingFile.pickerTypes, allowsMultipleSelection: true) { result in
                 if case let .success(urls) = result { add(urls) }
             }
@@ -170,7 +179,7 @@ import SwiftUI
                 }
                 Spacer(minLength: Space.s)
                 HStack(spacing: Space.s - 2) {
-                    if ComposerMetrics.showsMic(offline: offline) { MicButtonA(dictation: dictation, draft: $draft, iconOnly: true) }
+                    if ComposerMetrics.showsMic(offline: offline, listening: dictation.isActive) { MicButtonA(dictation: dictation, draft: $draft, iconOnly: true) }
                     if let stop {
                         Button(action: stop) { StopSquareA() }
                             .buttonStyle(ActionButtonA(kind: .stop, round: true))
@@ -179,10 +188,10 @@ import SwiftUI
                             .transition(.opacity)
                     }
                     if stop == nil || !empty {
-                        Button(action: send) { SendArrowA() }
+                        Button(action: submit) { SendArrowA() }
                             .buttonStyle(ActionButtonA(kind: .send))
                             .disabled(!canSend)
-                            .tapTarget(enabled: canSend, action: send)
+                            .tapTarget(enabled: canSend, action: submit)
                             .accessibilityLabel("Send")
                             .transition(.opacity)
                     }

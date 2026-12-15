@@ -91,9 +91,47 @@ private func plain(_ s: String) -> String { s.replacingOccurrences(of: "\u{202F}
     #expect(ComposerMetrics.lines == 6)
 }
 
-@Test func theMicrophoneShowsUnlessTheHubIsOutOfReach() {
-    #expect(ComposerMetrics.showsMic(offline: false))
-    #expect(!ComposerMetrics.showsMic(offline: true))
+@Test func theMicrophoneShowsUnlessTheHubIsOutOfReachAndNeverHidesATakeStillGoing() {
+    #expect(ComposerMetrics.showsMic(offline: false, listening: false))
+    #expect(!ComposerMetrics.showsMic(offline: true, listening: false))
+    // The hub dropped mid-take: the microphone stays, so Listening is never hidden with the take still running.
+    #expect(ComposerMetrics.showsMic(offline: true, listening: true))
+}
+
+@MainActor @Test func sendingWhileListeningEndsTheTakeFirstOnBothPlatforms() {
+    let dictation = Dictation()
+    dictation.state = .listening
+    var sentWhileListening: Bool?
+    MessageBox.submit(dictation) { sentWhileListening = dictation.isActive }
+    #expect(sentWhileListening == false, "the take ended before the message went")
+    #expect(dictation.state == .idle)
+    // A take that is finishing (released, waiting for its last words) ends too: none land in the emptied box.
+    dictation.state = .finishing
+    MessageBox.submit(dictation) {}
+    #expect(dictation.state == .idle)
+}
+
+@MainActor @Test func goingOfflineStopsATakeThatIsWaitingOnItsPermission() {
+    // The box calls stop() when the hub drops; a take with no microphone open yet goes straight back to idle.
+    let dictation = Dictation()
+    dictation.state = .listening
+    #expect(dictation.isAsking)
+    dictation.stop()
+    #expect(!dictation.isActive)
+}
+
+@Test func leavingTheForegroundEndsATakeButNotThePermissionPromptsMoment() {
+    #expect(Dictation.endsOnLeaving(active: false, asking: false), "backgrounded or interrupted: the take ends")
+    #expect(!Dictation.endsOnLeaving(active: false, asking: true), "the permission prompt made the app inactive: keep going")
+    #expect(!Dictation.endsOnLeaving(active: true, asking: false))
+}
+
+@Test func theFirstTapAfterAllowingListensOnIPhoneButTheMacKeyWaitsForTheNextPress() {
+    #if os(macOS)
+        #expect(!Dictation.listensAfterAsking, "the prompts took the keyboard, so the key's release was never seen")
+    #else
+        #expect(Dictation.listensAfterAsking, "a tap has no release to miss")
+    #endif
 }
 
 private func step(_ id: String, failed: Bool = false, running: Bool = false, at: Date? = nil) -> StepLine {

@@ -431,8 +431,9 @@ enum ComposerMetrics {
     static let lines = 6
 
     /// Whether the microphone shows: always, except while the hub can't be reached (the states sheet's offline box). It
-    /// stays beside Stop and Send while a task runs (the sheet drops it there; he talks to running tasks too).
-    static func showsMic(offline: Bool) -> Bool { !offline }
+    /// stays beside Stop and Send while a task runs (the sheet drops it there; he talks to running tasks too). A take
+    /// still going when the hub drops keeps its microphone, so it can be seen and stopped (the box also stops it).
+    static func showsMic(offline: Bool, listening: Bool) -> Bool { !offline || listening }
 
     /// Whether a box's padding is even: as much over the text as under the controls' row, and the same on both sides.
     static func evenPadding(_ insets: EdgeInsets) -> Bool { insets.top == insets.bottom && insets.leading == insets.trailing }
@@ -624,6 +625,9 @@ struct ComposerA: View {
     /// What the field says while it is empty: the caller's words, or that nothing can be sent while the hub is out of reach.
     static func prompt(_ placeholder: String, offline: Bool) -> String { MessageBox.prompt(placeholder, offline: offline) }
 
+    /// Send, ending any dictation first.
+    private func submit() { MessageBox.submit(dictation, send) }
+
     private func pickFiles() {
         guard case let .files(files) = attach else { return }
         add(AttachPanel.choose(), to: files)
@@ -652,7 +656,7 @@ struct ComposerA: View {
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) { return .ignored }
                         // Handled either way (a Return let through would add a line), so when it can't send it says why.
-                        if Self.canSend(empty: empty, busy: busy, offline: offline) { send() } else { notSent = MessageBox.notSent(empty: empty, busy: busy, offline: offline) }
+                        if Self.canSend(empty: empty, busy: busy, offline: offline) { submit() } else { notSent = MessageBox.notSent(empty: empty, busy: busy, offline: offline) }
                         return .handled
                     }
                     .onExitCommand {
@@ -666,7 +670,7 @@ struct ComposerA: View {
                     }
                     Spacer(minLength: Space.s)
                     HStack(spacing: Space.s - 2) {
-                        if ComposerMetrics.showsMic(offline: offline) { MicButtonA(dictation: dictation, draft: $draft) }
+                        if ComposerMetrics.showsMic(offline: offline, listening: dictation.isActive) { MicButtonA(dictation: dictation, draft: $draft) }
                         if let stop {
                             Button(action: stop) {
                                 HStack(spacing: Space.s - 2) {
@@ -680,7 +684,7 @@ struct ComposerA: View {
                             .transition(.opacity)
                         }
                         if stop == nil || !empty {
-                            Button(action: send) { SendArrowA() }
+                            Button(action: submit) { SendArrowA() }
                                 .buttonStyle(ActionButtonA(kind: .send))
                                 .disabled(!canSend)
                                 .help("Send (Enter)")
@@ -727,6 +731,8 @@ struct ComposerA: View {
             return true
         }
         .onChange(of: !empty || dictation.isActive, initial: true) { AppActivity.shared.mark(holdKey, $1) }
+        // The hub went out of reach: a take stops (keeping its last words), as nothing can be sent.
+        .onChange(of: offline) { if $1 { dictation.stop() } }
         // The note goes once Enter would send (the hub is back, the last message went) or the box is emptied.
         .onChange(of: Self.canSend(empty: empty, busy: busy, offline: offline) || empty) { if $1 { notSent = nil } }
         .onDisappear { AppActivity.shared.mark(holdKey, false) }

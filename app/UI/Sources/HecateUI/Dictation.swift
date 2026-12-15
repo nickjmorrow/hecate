@@ -18,7 +18,8 @@ import SwiftUI
             case finishing
         }
 
-        public private(set) var state: State = .idle
+        /// Set only here (and by the tests, which can't open a microphone).
+        public internal(set) var state: State = .idle
         /// Why it can't listen, in words he can act on; cleared when it next starts.
         public private(set) var problem: String?
         /// A neutral note (permission just given, nothing heard); cleared when it next starts.
@@ -36,6 +37,8 @@ import SwiftUI
         private var write: ((String) -> Void)?
         /// Bumped on every start, so a late result from an earlier take is ignored.
         private var take = 0
+        /// The iPhone's audio interruptions (a call, Siri, another app taking the microphone) while it listens.
+        private var interruptions: NSObjectProtocol?
 
         /// The longest one take may listen, in case a key release is never seen.
         private static let longestTake: Duration = .seconds(120)
@@ -44,6 +47,22 @@ import SwiftUI
         public init() {}
 
         public var isActive: Bool { state != .idle }
+
+        /// Shown as listening while the system asks for a permission, before the microphone is open.
+        public var isAsking: Bool { state == .listening && engine == nil }
+
+        // Whether the take that asked for the permissions listens once they are given. On the Mac the prompts took the
+        // keyboard, so the right ⌥ key's release was never seen: it doesn't (he presses again). On iPhone a tap has no
+        // release to miss: the first tap after allowing listens.
+        #if os(macOS)
+            public static let listensAfterAsking = false
+        #else
+            public static let listensAfterAsking = true
+        #endif
+
+        /// Whether leaving the foreground ends a take: the iPhone stops its audio when the app isn't active, so a take
+        /// would show Listening with a dead engine. Not while the permission prompt itself made the app inactive.
+        public nonisolated static func endsOnLeaving(active: Bool, asking: Bool) -> Bool { !active && !asking }
 
         /// The box's text with what he said added after it, on the same line with one space.
         public nonisolated static func merge(_ base: String, _ spoken: String) -> String {
@@ -81,7 +100,7 @@ import SwiftUI
                 fail(Words.notAllowed)
                 return
             }
-            if askingNow {
+            if askingNow, !Self.listensAfterAsking {
                 // The permission prompts took the keyboard, so the key's release was never seen: don't listen now.
                 notice = Words.allowed
                 if take == thisTake, state == .listening { finish() }
@@ -105,6 +124,14 @@ import SwiftUI
                 } catch {
                     fail("The microphone couldn't start: \(error.localizedDescription)")
                     return
+                }
+                // A call or another app took the audio: the engine is stopped under it, so the take ends now.
+                interruptions = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                    let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
+                    MainActor.assumeIsolated {
+                        guard began, let self, take == thisTake else { return }
+                        end()
+                    }
                 }
             #endif
             let request = SFSpeechAudioBufferRecognitionRequest()
@@ -163,6 +190,14 @@ import SwiftUI
             }
         }
 
+        /// Ends a take at once, keeping the words already in the box and waiting for no more: he sent the message, the
+        /// app left the foreground, or the audio was taken. Nothing when idle.
+        public func end() {
+            guard state != .idle else { return }
+            task?.cancel()
+            finish()
+        }
+
         /// The audio tap runs on the audio thread: it touches only the request.
         private nonisolated static func feeding(_ request: SFSpeechAudioBufferRecognitionRequest) -> AVAudioNodeTapBlock {
             { buffer, _ in request.append(buffer) }
@@ -200,6 +235,8 @@ import SwiftUI
         private func finish() {
             stopAudio()
             #if os(iOS)
+                if let interruptions { NotificationCenter.default.removeObserver(interruptions) }
+                interruptions = nil
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             #endif
             task = nil
