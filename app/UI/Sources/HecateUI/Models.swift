@@ -56,8 +56,11 @@ public struct Board: Codable, Equatable, Sendable {
         public var plan: PlanUse?
         /// What Hecate measured of the plan's use this month.
         public var planMonth: PlanMonth?
+        /// The API key's spend per UTC day this month, oldest first, days with none left out; they add up to `monthUsd`.
+        /// Nil from a hub that doesn't send it.
+        public var byDay: [DaySpend]?
 
-        enum CodingKeys: String, CodingKey { case monthUsd, monthCapUsd, totalUsd, byModel, recent, planMonthUsd, billing, plan, planMonth }
+        enum CodingKeys: String, CodingKey { case monthUsd, monthCapUsd, totalUsd, byModel, recent, planMonthUsd, billing, plan, planMonth, byDay }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -70,7 +73,14 @@ public struct Board: Codable, Equatable, Sendable {
             billing = try c.decodeIfPresent(Billing.self, forKey: .billing)
             plan = try c.decodeIfPresent(PlanUse.self, forKey: .plan)
             planMonth = try c.decodeIfPresent(PlanMonth.self, forKey: .planMonth)
+            byDay = try c.decodeIfPresent([DaySpend].self, forKey: .byDay)
         }
+    }
+
+    /// One UTC day's spend on the API key ("2026-12-03").
+    public struct DaySpend: Codable, Equatable, Sendable {
+        public var day: String
+        public var usd: Double
     }
 
     /// The plan's windows as a percent (0-100); a window that is not known is nil.

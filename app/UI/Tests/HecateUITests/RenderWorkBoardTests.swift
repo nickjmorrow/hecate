@@ -35,6 +35,8 @@
           "byModel":[{"model":"claude-sonnet-5-5","paidBy":null,"usd":2.84,"inputTokens":120000,"outputTokens":34000,"sessions":12},
                      {"model":"claude-opus-4-5","paidBy":null,"usd":1.08,"inputTokens":40000,"outputTokens":9000,"sessions":3},
                      {"model":"claude-haiku-4-5","paidBy":null,"usd":0.2,"inputTokens":9000,"outputTokens":2000,"sessions":5}],
+          "byDay":[{"day":"2026-12-01","usd":0.62},{"day":"2026-12-03","usd":1.4},{"day":"2026-12-07","usd":0.9},
+                   {"day":"2026-12-10","usd":0.75},{"day":"2026-12-14","usd":0.45}],
           "recent":[]},
          "projects":[\(project("kiln", "Kiln", "working", doing: "Fix failing parser tests", task: "t1", cost: 0.31)),
                      \(project("atlas", "Atlas", "queued", doing: "Update README test count", task: "t2", cost: 0)),
@@ -110,6 +112,7 @@
         let setup = try setup()
         let mac: CGFloat = 1006
         let phone: CGFloat = 358
+        let december = Date(timeIntervalSince1970: 1_797_249_600) // 14 Dec 2026, the fixture's month
         func page(_ title: String, _ sub: String, _ fact: String, _ body: some View) -> AnyView {
             AnyView(VStack(spacing: 0) {
                 PageHeaderA(title: title, subtitle: sub) { Text(fact) }
@@ -124,8 +127,8 @@
             ("board-mac", page("Board", "Goals and live status across your projects", "Pick a project to open its chat",
                                BoardSections(board: board, selection: pick, compact: false)), mac),
             ("board-iphone", AnyView(BoardSections(board: board, selection: pick, compact: true)), phone),
-            ("costs-mac", page("Costs", "Monthly spend, cap, and breakdown", "All time $30.50", CostsContent(board: board, compact: false)), mac),
-            ("costs-iphone", AnyView(CostsContent(board: board, compact: true)), phone),
+            ("costs-mac", page("Costs", "Monthly spend, cap, and breakdown", "All time $30.50", CostsContent(board: board, compact: false, now: december)), mac),
+            ("costs-iphone", AnyView(CostsContent(board: board, compact: true, now: december)), phone),
             ("how-mac", page("How it works", "The loop every task goes round, your current settings, models, and harness rules", "",
                              HowItWorksBody(setup: setup, compact: false)), mac),
             ("how-iphone", AnyView(HowItWorksBody(setup: setup, compact: true)), phone),
