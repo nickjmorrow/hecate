@@ -217,7 +217,9 @@ private func sample(_ id: String, project: String = "Kiln") -> Idea {
 }
 
 @Test func theIdeasIconIsALightbulbOnBothPlatforms() {
-    // The phone draws FeatherIcon.ideas, the Mac sidebar the SF Symbol "lightbulb": the same picture, not a bolt.
+    // Both draw the SF Symbol "lightbulb" now (the phone's More row since polish batch E); the Feather drawing the phone
+    // used before, still in the app, is the same picture, not a bolt.
+    #expect(AppSymbol.ideas == "lightbulb")
     let paths = FeatherIcon.Name.ideas.paths
     #expect(paths.count == 3 && !paths.contains { $0.contains("M13 2L3 14") })
     let r = SVGPathShape(paths: paths).path(in: CGRect(x: 0, y: 0, width: 24, height: 24)).boundingRect

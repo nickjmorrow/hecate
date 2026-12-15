@@ -14,12 +14,10 @@
         @State var notifications = true
 
         var body: some View {
+            // The tab bar under it is the system's on iPhone (RootView's TabView), which the Mac cannot draw.
             NavigationStack {
-                VStack(spacing: 0) {
-                    PhoneMoreScreen(summary: PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25), notifications: $notifications, scrolls: false)
-                    PhoneTabBarA(selection: tab, boardCount: 3, select: { _ in }).padding(.bottom, 14)
-                }
-                .background(LookA.window)
+                PhoneMoreScreen(summary: PhoneMoreSummary(active: 2, projects: 5, monthUsd: 4.12, capUsd: 25), notifications: $notifications, scrolls: false)
+                    .background(LookA.window)
             }
         }
     }
@@ -61,11 +59,12 @@
         #expect(PhoneMoreSummary(active: nil, projects: nil, monthUsd: nil, capUsd: nil).inboxDetail == nil)
     }
 
-    @Test func boardTabIsNamedWithItsCount() {
-        #expect(PhoneTab.board.accessibilityName(waiting: 3) == "Board, 3 waiting")
-        #expect(PhoneTab.board.accessibilityName(waiting: 0) == "Board")
-        #expect(PhoneTab.chats.accessibilityName(waiting: 3) == "Chats")
-        #expect(PhoneTab.orchestrator.accessibilityName(waiting: 3) == "Orchestrator")
+    @Test func onlyTheBoardTabCarriesABadgeAndOnlyWhileAQuestionWaits() {
+        // The system's bar draws a badge for any count above 0, and VoiceOver reads it with the tab's name.
+        #expect(PhoneTab.board.badge(waiting: 3) == 3)
+        #expect(PhoneTab.board.badge(waiting: 0) == 0)
+        #expect(PhoneTab.board.badge(waiting: -1) == 0)
+        for tab in [PhoneTab.orchestrator, .chats, .more] { #expect(tab.badge(waiting: 3) == 0, "\(tab)") }
     }
 
     @Test func tabOrderAndTitles() {
