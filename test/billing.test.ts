@@ -238,6 +238,36 @@ test("the month by day: UTC days of this month only, each day summed, the API ke
   }
 });
 
+test("the month by hour: UTC hours of this month only, each hour summed, the API key's only, adding up to the month", async () => {
+  const h = await startHub({ monthlyCapUsd: 100 });
+  try {
+    await h.app("PUT", "/v1/projects/p1", { name: "Kiln", path: scratch });
+    const start = Date.parse(monthStart());
+    const add = (ms: number, usd: number, paidBy = "api") =>
+      h.store.db.prepare("INSERT INTO costs (project_id, role, usd, paid_by, at) VALUES ('p1', 'worker', ?, ?, ?)").run(usd, paidBy, new Date(ms).toISOString());
+    add(start - 1000, 7); // 23:59:59Z on the last day of last month: left out
+    add(start, 1.5); // the 1st at 00:00:00Z
+    add(start + 59 * 60_000 + 59_000, 0.25); // the 1st at 00:59:59Z: the same hour
+    add(start + 2 * 3_600_000 + 30_000, 0.5); // the 1st at 02:00:30Z (evening of the day before, west of UTC)
+    add(start + 86_400_000 + 23 * 3_600_000 + 60_000, 2); // the 2nd at 23:01Z
+    add(start + 86_400_000 + 23 * 3_600_000 + 120_000, 9, "plan"); // the plan's: not the cap's money
+    const board = (await h.app("GET", "/v1/board")).body;
+    const hour = (ms: number) => new Date(ms).toISOString().slice(0, 13) + ":00:00Z";
+    assert.deepEqual(board.spend.byHour, [
+      { hour: hour(start), usd: 1.75 },
+      { hour: hour(start + 2 * 3_600_000), usd: 0.5 },
+      { hour: hour(start + 86_400_000 + 23 * 3_600_000), usd: 2 },
+    ]);
+    assert.match(board.spend.byHour[0].hour, /^\d{4}-\d{2}-01T00:00:00Z$/);
+    assert.equal(board.spend.monthUsd, 4.25);
+    assert.equal(board.spend.byHour.reduce((a: number, d: any) => a + d.usd, 0), board.spend.monthUsd);
+    // The days are still sent, for apps that don't read the hours, and agree with them.
+    assert.equal(board.spend.byDay.reduce((a: number, d: any) => a + d.usd, 0), board.spend.monthUsd);
+  } finally {
+    await h.stop();
+  }
+});
+
 let limited: Awaited<ReturnType<typeof startFakeModel>>;
 let roomy: Awaited<ReturnType<typeof startFakeModel>>;
 before(async () => {

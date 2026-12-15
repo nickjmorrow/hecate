@@ -242,6 +242,8 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       byModel: store.usageByModel(since),
       /** The API key's spend per UTC day this month (days with none left out); they add up to monthUsd. */
       byDay: store.spendByDay(since),
+      /** The same spend per UTC hour (hours with none left out), adding up to monthUsd: the apps group it into local days. */
+      byHour: store.spendByHour(since),
       recent: store.recentSessions(),
       billing: store.billing(),
     },

@@ -2556,6 +2556,17 @@ export class Store {
     return rows.map((r) => ({ day: String(r.day), usd: Number(r.usd) }));
   }
 
+  /**
+   * The API key's spend per UTC hour since a time ("2026-12-03T18:00:00Z"), oldest first, one entry for each hour that
+   * spent something, so they add up to `spent({ since })`. The apps group the hours into the owner's local days.
+   */
+  spendByHour(since: string): { hour: string; usd: number }[] {
+    const rows = this.db
+      .prepare("SELECT substr(at, 1, 13) AS hour, SUM(usd) AS usd FROM costs WHERE paid_by = 'api' AND at >= ? GROUP BY 1 HAVING SUM(usd) > 0 ORDER BY 1")
+      .all(since) as Row[];
+    return rows.map((r) => ({ hour: `${String(r.hour)}:00:00Z`, usd: Number(r.usd) }));
+  }
+
   /** The latest sessions' costs, newest first: which project, worker or verifier, which model, how long and how much. */
   recentSessions(limit = 10): { projectId: string; role: string; model: string | null; paidBy: string; usd: number; inputTokens: number; outputTokens: number; startedAt: string | null; at: string }[] {
     const rows = this.db
