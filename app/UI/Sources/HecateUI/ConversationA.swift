@@ -311,9 +311,22 @@ struct UserBubbleA: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("You" + (time.map { ", \(MessageTime.label($0, now: DayClock.shared.now))" } ?? "") + ": \(text)"
-            + (files.isEmpty ? "" : ". Attached: " + files.joined(separator: ", ")))
+        .accessibilityLabel(spoken)
         .accessibilityAction(named: "Copy") { MessageCopy.copy(text) }
+    }
+
+    /// What VoiceOver reads, built in steps so older compilers type-check it quickly.
+    private var spoken: String {
+        var parts = "You"
+        if let time {
+            let when: String = MessageTime.label(time, now: DayClock.shared.now)
+            parts += ", " + when
+        }
+        parts += ": " + text
+        if !files.isEmpty {
+            parts += ". Attached: " + files.joined(separator: ", ")
+        }
+        return parts
     }
 }
 
