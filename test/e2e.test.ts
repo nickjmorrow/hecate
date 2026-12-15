@@ -1163,9 +1163,11 @@ test("his Stop mid-reply: the stream ends at once, what arrived is stored once, 
 });
 
 test("a reply streaming for longer than the silence limit is still silence: deltas never reset the idle timer", { timeout: 180_000 }, async () => {
-  // One block of about 400 tokens at 80 a second: about 5 s of deltas and no finished message, against a 2 s limit.
-  const p = await paced("deltas", { ttftMs: 0, tokPerS: 80 });
-  const t = await setup("deltas", {}, { env: p.env, idleLimitMs: 2000 });
+  // One block of about 400 tokens at 30 a second: about 13 s of deltas and no finished message, against a 4 s limit.
+  // The limit leaves room for the agent to start on a busy runner (test files run side by side), so the
+  // stream has begun before the limit could fire; the stream still runs three limits past it.
+  const p = await paced("deltas", { ttftMs: 0, tokPerS: 30 });
+  const t = await setup("deltas", {}, { env: p.env, idleLimitMs: 4000 });
   const watcher = await listen(t.h.url, APP, "?live=deltas");
   try {
     await t.h.app("POST", "/v1/projects/deltas/tasks", { brief: `Write a greeting file. STUB:long Target: ${t.dir}` });
