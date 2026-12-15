@@ -7,6 +7,12 @@ enum ReplySource {
     case fixed(String)
     case live(LiveBox)
 
+    /// Still being written.
+    var isLive: Bool {
+        if case .live = self { return true }
+        return false
+    }
+
     /// Reading a live box's text here is what ties a redraw to that one row.
     @MainActor var text: String {
         switch self {

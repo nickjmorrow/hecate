@@ -77,7 +77,45 @@ private func plain(_ s: String) -> String { s.replacingOccurrences(of: "\u{202F}
         #expect(short < ConvA.bubbleWidth / 2)
         #expect(long <= ConvA.bubbleWidth && long > ConvA.bubbleWidth - 40)
     }
+
+    /// A short reply still being written keeps its time's room, so its bubble is as wide as when it is stored.
+    @MainActor @Test func aShortLiveReplyIsAsWideAsItWillBeOnceStored() {
+        func width(time: Date?, reserves: Bool) -> CGFloat {
+            let stack = BubbleStack {
+                Text("Yes.").textRole(.body)
+                MessageMetaA(time: time, copy: "Yes.", who: "the reply", reservesTime: reserves)
+            }
+            return NSHostingController(rootView: stack.sharedTheme(.hecate)).sizeThatFits(in: CGSize(width: ConvA.bubbleWidth, height: 2000)).width
+        }
+        let stored = width(time: .now, reserves: false)
+        #expect(width(time: nil, reserves: true) == stored)
+        #expect(width(time: nil, reserves: false) < stored, "without the kept room the bubble would widen when stored")
+    }
+
+    /// The measure cache never keeps an old size: a reply's bubble grows with its words as they stream in.
+    @MainActor @Test func aBubbleGrowsWithItsTextDespiteTheMeasureCache() {
+        func stack(_ text: String) -> some View {
+            BubbleStack {
+                Text(text).textRole(.body)
+                Text("Copy").textRole(.caption)
+            }
+            .sharedTheme(.hecate)
+        }
+        let host = NSHostingController(rootView: stack("Hi"))
+        let bounds = CGSize(width: ConvA.bubbleWidth, height: 2000)
+        let before = host.sizeThatFits(in: bounds)
+        host.rootView = stack(String(repeating: "The parser tests pass. ", count: 20))
+        let after = host.sizeThatFits(in: bounds)
+        #expect(after.width > before.width && after.height > before.height)
+    }
 #endif
+
+@MainActor @Test func messageTimesMoveOnWhenTheDayChanges() {
+    let clock = DayClock.shared
+    let before = clock.day
+    NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+    #expect(clock.day == before + 1, "a new day redraws every time label")
+}
 
 @Test func theBoxIsPaddedEvenlyAndItsControlsShareOneRow() {
     // As much space over the text as under the controls' row, on both platforms; the drawing's numbers.

@@ -50,19 +50,69 @@ enum ConvA {
 /// A message's quiet date and time: today's say "Today 9:41 AM", yesterday's "Yesterday 9:41 AM", older ones the day
 /// and the time ("Dec 12, 9:41 AM", with the year when it isn't this year's).
 enum MessageTime {
-    static func label(_ date: Date, now: Date = .now, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        let time = date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone))
+    /// The styles, built once for the device's settings (they follow changes to them); a test names its own calendar
+    /// and locale.
+    private struct Styles {
+        let time: Date.FormatStyle
+        let day: Date.FormatStyle
+        let dayAndYear: Date.FormatStyle
+        let full: Date.FormatStyle
+
+        init(calendar: Calendar, locale: Locale, timeZone: TimeZone) {
+            time = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: timeZone)
+            day = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone).month(.abbreviated).day()
+            dayAndYear = day.year()
+            full = Date.FormatStyle(date: .complete, time: .shortened, locale: locale, calendar: calendar, timeZone: timeZone)
+        }
+    }
+
+    private static let device = Styles(calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent, timeZone: .autoupdatingCurrent)
+
+    private static func styles(_ calendar: Calendar?, _ locale: Locale?) -> (Styles, Calendar) {
+        guard calendar != nil || locale != nil else { return (device, .autoupdatingCurrent) }
+        let calendar = calendar ?? .autoupdatingCurrent
+        return (Styles(calendar: calendar, locale: locale ?? .autoupdatingCurrent, timeZone: calendar.timeZone), calendar)
+    }
+
+    static func label(_ date: Date, now: Date = .now, calendar: Calendar? = nil, locale: Locale? = nil) -> String {
+        let (styles, calendar) = styles(calendar, locale)
+        let time = date.formatted(styles.time)
         if calendar.isDate(date, inSameDayAs: now) { return "Today \(time)" }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday \(time)" }
-        var day = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).month(.abbreviated).day()
-        if calendar.component(.year, from: date) != calendar.component(.year, from: now) { day = day.year() }
-        return "\(date.formatted(day)), \(time)"
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        return "\(date.formatted(sameYear ? styles.day : styles.dayAndYear)), \(time)"
     }
 
     /// The whole date and time, for the label's tooltip and VoiceOver.
-    static func full(_ date: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        date.formatted(Date.FormatStyle(date: .complete, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone))
+    static func full(_ date: Date, calendar: Calendar? = nil, locale: Locale? = nil) -> String {
+        date.formatted(styles(calendar, locale).0.full)
     }
+}
+
+/// Today, as the messages' times read it: it moves on at midnight (and when the clock or the time zone changes), so an
+/// open conversation's "Today" becomes "Yesterday" without a reload.
+@MainActor @Observable
+final class DayClock {
+    static let shared = DayClock()
+    /// Bumped on each change of day; reading `now` ties a view's redraw to it.
+    private(set) var day = 0
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        observers = [Notification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange, .NSSystemClockDidChange].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { DayClock.shared.tick() }
+            }
+        }
+    }
+
+    /// The time now, for a label that says Today or Yesterday.
+    var now: Date {
+        _ = day
+        return .now
+    }
+
+    func tick() { day += 1 }
 }
 
 /// What Copy puts on the clipboard: the message as written (Markdown and all), without the blank lines around it.
@@ -90,6 +140,9 @@ struct MessageMetaA: View {
     /// The pointer is over the message (Mac).
     var hovering = false
     var who: String
+    /// A reply still being written: its time comes when it is stored, so the line keeps the time's room now (an
+    /// unseen label of today's time) and the bubble doesn't widen when it lands.
+    var reservesTime = false
     @State private var copied = false
 
     #if os(macOS)
@@ -101,9 +154,14 @@ struct MessageMetaA: View {
     var body: some View {
         HStack(spacing: Space.s) {
             if let time {
-                Text(MessageTime.label(time)).textRole(.figureSmall).foregroundStyle(LookA.time)
+                Text(MessageTime.label(time, now: DayClock.shared.now)).textRole(.figureSmall).foregroundStyle(LookA.time)
                     .help(MessageTime.full(time))
                     .accessibilityLabel(MessageTime.full(time))
+                    .background(MetaSlotKey.reporter)
+            } else if reservesTime {
+                Text(MessageTime.label(DayClock.shared.now)).textRole(.figureSmall).hidden()
+                    .accessibilityHidden(true)
+                    .background(MetaSlotKey.reporter)
             }
             Spacer(minLength: Space.s)
             if !copy.isEmpty { copyButton }
@@ -139,29 +197,56 @@ struct MessageMetaA: View {
     }
 }
 
+/// Where a bubble's time sits (or the room kept for it), in the window's space: the render test reads it to check that
+/// a stored reply changes nothing but its time.
+struct MetaSlotKey: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+
+    static var reporter: some View {
+        GeometryReader { Color.clear.preference(key: MetaSlotKey.self, value: [$0.frame(in: .global)]) }
+    }
+}
+
 /// A bubble's text column and its quiet line, as wide as the wider of the two (the text wraps within what the bubble
 /// may take; the line never makes a short message wide).
 struct BubbleStack: Layout {
     var spacing: CGFloat = 6
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
-        guard subviews.count == 2 else { return .zero }
-        let w = width(proposal, subviews)
-        let along = ProposedViewSize(width: w, height: nil)
-        return CGSize(width: w, height: subviews[0].sizeThatFits(along).height + spacing + subviews[1].sizeThatFits(along).height)
+    /// Each subview's size per proposed width, so a pass measures the text (Markdown and all) once for each width it
+    /// asks about. SwiftUI makes a new cache whenever the subviews change.
+    struct Cache {
+        var sizes: [[CGFloat: CGSize]] = [[:], [:]]
     }
 
-    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+    func makeCache(subviews _: Subviews) -> Cache { Cache() }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let w = width(proposal, subviews, &cache)
+        return CGSize(width: w, height: size(0, w, subviews, &cache).height + spacing + size(1, w, subviews, &cache).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard subviews.count == 2 else { return }
         let along = ProposedViewSize(width: bounds.width, height: nil)
-        let top = subviews[0].sizeThatFits(along).height
+        let top = size(0, bounds.width, subviews, &cache).height
         subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: along)
         subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + top + spacing), anchor: .topLeading, proposal: along)
     }
 
-    private func width(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
-        let text = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)).width
-        let line = subviews[1].sizeThatFits(.unspecified).width
+    /// Subview `i`'s size at `width` (nil: its own), measured once per width.
+    private func size(_ i: Int, _ width: CGFloat?, _ subviews: Subviews, _ cache: inout Cache) -> CGSize {
+        let key = width ?? -1
+        if let known = cache.sizes[i][key] { return known }
+        let measured = subviews[i].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        cache.sizes[i][key] = measured
+        return measured
+    }
+
+    private func width(_ proposal: ProposedViewSize, _ subviews: Subviews, _ cache: inout Cache) -> CGFloat {
+        let text = size(0, proposal.width, subviews, &cache).width
+        let line = size(1, nil, subviews, &cache).width
         let wanted = max(text, line)
         guard let most = proposal.width, most.isFinite else { return wanted }
         return min(most, wanted)
@@ -176,6 +261,8 @@ struct BubbleA<Content: View>: View {
     var time: Date?
     /// What Copy puts on the clipboard; empty: no Copy (nothing written yet).
     let copy: String
+    /// Still being written: the time's room is kept (see `MessageMetaA`).
+    var reservesTime = false
     @ViewBuilder var content: Content
     @State private var hovering = false
 
@@ -186,7 +273,7 @@ struct BubbleA<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: ConvA.bubbleRadius, style: .continuous)
         BubbleStack {
             content
-            MessageMetaA(time: time, copy: copy, hovering: hovering, who: who)
+            MessageMetaA(time: time, copy: copy, hovering: hovering, who: who, reservesTime: reservesTime)
         }
         .padding(ConvA.bubbleInsets)
         .background(side == .mine ? AnyShapeStyle(ConvA.mineFill) : AnyShapeStyle(ConvA.agentFill), in: shape)
@@ -220,7 +307,7 @@ struct UserBubbleA: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("You" + (time.map { ", \(MessageTime.label($0))" } ?? "") + ": \(text)"
+        .accessibilityLabel("You" + (time.map { ", \(MessageTime.label($0, now: DayClock.shared.now))" } ?? "") + ": \(text)"
             + (files.isEmpty ? "" : ". Attached: " + files.joined(separator: ", ")))
         .accessibilityAction(named: "Copy") { MessageCopy.copy(text) }
     }
@@ -238,7 +325,7 @@ struct AgentBubbleA: View {
         if source.text.isEmpty {
             ThinkingRowA(phone: phone)
         } else {
-            BubbleA(side: .agent, time: time, copy: source.text) {
+            BubbleA(side: .agent, time: time, copy: source.text, reservesTime: source.isLive) {
                 ReplyBodyA(source: source, phone: phone, fill: false)
             }
         }
