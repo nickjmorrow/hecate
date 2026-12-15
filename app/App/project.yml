@@ -63,6 +63,9 @@ targets:
         UILaunchScreen: {}
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        # The microphone in the message box: recognised on the iPhone only (requiresOnDeviceRecognition), never sent anywhere.
+        NSMicrophoneUsageDescription: Hecate listens while you talk into the message box, to type what you say.
+        NSSpeechRecognitionUsageDescription: Hecate turns what you say into text on this iPhone; nothing you say leaves it.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nicholai.hecate

@@ -72,15 +72,20 @@
             let lines = TranscriptLine.build(items, events: events, live: store.liveRows(.chat(chatID)))
             // A project's chat counts its project's questions; a one-off chat counts its own, by the chat's id.
             let asked = (store.board?.questions ?? []).filter { q in c.projectId.map { q.projectId == $0 } ?? (q.chatId == chatID) }.count
+            // Each row's time by its event, looked up once per render rather than searched for per row.
+            let times = HubEvent.times(events)
             return ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 20) {
+                    LazyVStack(alignment: .leading, spacing: ConvA.gap) {
                         ForEach(lines) { line in
-                            TranscriptRow(item: line.item ?? .agent(id: 0, text: ""), project: c.title, resultTask: nil, live: line.live)
+                            TranscriptRow(item: line.item ?? .agent(id: 0, text: ""), project: c.title,
+                                          time: line.item.flatMap { times[$0.id] }, resultTask: nil, live: line.live)
+                                .arrivesA()
                         }
                         if asked > 0 { SyncedQuestionsChipA(count: asked) }
                         Color.clear.frame(height: 0).id("end")
                     }
+                    .arrivalsA(lines.count)
                     .frame(maxWidth: LookA.column)
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)

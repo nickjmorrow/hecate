@@ -17,9 +17,10 @@ import SwiftUI
 ///   hints are Hecate's own hints.
 /// - The sidebar adds Work, Board and How it works under Inbox, and the costs line opens Costs.
 ///
-/// The message and the message box are a later pick (13 Dec 2026): design/juice/chat-a.html, direction A. Its bubble,
-/// file chip, tool rows, thinking line and box are drawn here from that file's CSS, on the theme's roles and look A's
-/// extras. What differs from the drawing is listed in design/README.md.
+/// The message and the message box are a later pick (13 Dec 2026): design/juice/chat-a.html, direction A, then the
+/// whole conversation again (14 Dec 2026): design/juice/conversation-1.html, direction A (ConversationA.swift has its
+/// bubbles, steps and cards; the box, its controls and the single step row are here). Both are drawn on the theme's
+/// roles and look A's extras. What differs from the drawings is listed in design/README.md.
 enum LookA {
     // Grounds and fills: the .hecate theme's roles and extras (SharedUI's looks/standard.json). Hecate is dark only.
     static let window = ThemeColor.background
@@ -159,11 +160,11 @@ struct FileChipA: View {
 
     var body: some View {
         HStack(spacing: Space.xs) {
-            FeatherIcon(name: .file, size: 13).foregroundStyle(LookA.secondary)
+            Image(systemName: "doc.text").font(LookA.icon(11)).foregroundStyle(LookA.secondary).accessibilityHidden(true)
             Text(name).textRole(.callout).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.middle)
             if let remove {
                 Button(action: remove) {
-                    FeatherIcon(name: .x, size: 12, stroke: 2).foregroundStyle(LookA.secondary)
+                    Image(systemName: "xmark").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.secondary)
                         .frame(width: Space.l, height: Space.l).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -173,34 +174,6 @@ struct FileChipA: View {
         .padding(.leading, Space.m).padding(.trailing, remove == nil ? Space.m : Space.s).padding(.vertical, Space.xs)
         .background(ThemeColor.field, in: Capsule(style: .circular))
         .overlay(Capsule(style: .circular).strokeBorder(ThemeColor.line))
-    }
-}
-
-/// His message (chat-a.html `.msg-user-bubble`): an outlined bubble on the right, 12 pt corners, at most 520 wide, any
-/// files as chips over the text, and the time under it.
-struct UserBubbleA: View {
-    let text: String
-    var time: Date?
-    var files: [String] = []
-
-    var body: some View {
-        VStack(alignment: .trailing, spacing: Space.xs) {
-            VStack(alignment: .leading, spacing: Space.s) {
-                ForEach(Array(files.enumerated()), id: \.offset) { _, name in FileChipA(name: name) }
-                Text(text).textRole(.body).lineSpacing(3).foregroundStyle(LookA.ink).textSelection(.enabled)
-            }
-            .padding(.horizontal, Space.l).padding(.vertical, Space.m)
-            .background(LookA.bubble, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(LookA.inputBorder))
-            .frame(maxWidth: LookA.bubbleWidth, alignment: .trailing)
-            if let time {
-                Text(time.formatted(date: .omitted, time: .shortened)).textRole(.figureSmall)
-                    .foregroundStyle(LookA.secondary).padding(.trailing, Space.xs)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("You: \(text)" + (files.isEmpty ? "" : ". Attached: " + files.joined(separator: ", ")))
     }
 }
 
@@ -275,57 +248,77 @@ struct TaskListA: View {
     }
 }
 
-/// A's collapsible tool row (chat-a.html `.tool-row`): an outlined row at least 44 pt high with an icon and what
-/// happened, a chevron that turns when opened, and the detail in mono under a hairline.
+/// A step on its own (a check's verdict, the task's end, an answered question, a tool's input being written): A's
+/// slim step row (conversation-1.html `.step-row`) in the steps' card, an SF Symbol for what it was, a chevron that
+/// turns when there is more, and the detail in mono under a hairline. On iPhone its tap target is 44 pt.
 struct ToolRowA: View {
     let symbol: String
     let title: String
     let detail: String?
-    /// The design's own line icon (a prompt and a tick), used in place of the SF symbol when given.
-    var feather: FeatherIcon.Name?
     @State private var open: Bool
 
     /// `startOpen`: the detail shows from the start.
-    init(symbol: String, title: String, detail: String?, feather: FeatherIcon.Name? = nil, startOpen: Bool = false) {
+    init(symbol: String, title: String, detail: String?, startOpen: Bool = false) {
         self.symbol = symbol
         self.title = title
         self.detail = detail
-        self.feather = feather
-        _open = State(initialValue: startOpen && detail != nil)
+        _open = State(initialValue: startOpen && detail?.isEmpty == false)
     }
+
+    private var hasDetail: Bool { detail?.isEmpty == false }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
-            Button { if detail != nil { open.toggle() } } label: {
+            let toggle = { if hasDetail { open.toggle() } }
+            Button(action: toggle) {
                 HStack(spacing: Space.s) {
-                    Group {
-                        if let feather { FeatherIcon(name: feather, size: 15) } else { Image(systemName: symbol).font(LookA.icon(12)) }
-                    }
-                    .foregroundStyle(LookA.secondary).frame(width: Space.l)
-                    Text(title).textRole(.body).foregroundStyle(LookA.ink).lineLimit(open ? nil : 1)
+                    Image(systemName: symbol).font(LookA.icon(10, .semibold)).foregroundStyle(LookA.secondary)
+                        .frame(width: Space.m).accessibilityHidden(true)
+                    Text(title).textRole(.callout).foregroundStyle(LookA.ink).lineLimit(open ? nil : 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if detail != nil {
-                        FeatherIcon(name: .chevron, size: 14).foregroundStyle(ThemeColor.faint)
+                    if hasDetail {
+                        Image(systemName: "chevron.right").font(LookA.icon(8, .semibold)).foregroundStyle(LookA.secondary)
                             .rotationEffect(.degrees(open ? 90 : 0))
                     }
                 }
-                .padding(.horizontal, Space.m).padding(.vertical, Space.s)
-                .frame(minHeight: Target.minimum)
+                .padding(.horizontal, Space.m).padding(.vertical, Space.xs)
+                .frame(minHeight: ConvA.stepRow)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityHint(detail == nil ? "" : open ? "Hides the detail" : "Shows the detail")
+            #if !os(macOS)
+                .tapTarget(shareGap: true, enabled: hasDetail, action: toggle)
+            #endif
+                .accessibilityHint(hasDetail ? (open ? "Hides the detail" : "Shows the detail") : "")
             if open, let detail {
-                Rectangle().fill(LookA.headerRule).frame(height: 1)
-                Text(detail).font(LookA.mono(.callout)).lineSpacing(3).foregroundStyle(LookA.secondary).textSelection(.enabled)
-                    .padding(.leading, 36).padding(.trailing, Space.m).padding(.top, Space.s).padding(.bottom, Space.m)
+                Text(detail).font(LookA.mono(.caption)).lineSpacing(3).foregroundStyle(LookA.secondary).textSelection(.enabled)
+                    .padding(.leading, 32).padding(.trailing, Space.m).padding(.top, Space.s - 2).padding(.bottom, Space.s)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(LookA.window)
+                    .overlay(alignment: .top) { Rectangle().fill(ConvA.rowRule).frame(height: 1) }
+                    .transition(.opacity)
             }
         }
-        .background(LookA.bubble, in: shape)
-        .overlay(shape.strokeBorder(LookA.inputBorder))
+        .background(ConvA.groupFill, in: shape)
+        .overlay(shape.strokeBorder(ConvA.edge))
+        .clipShape(shape)
         .animate(Motion.standard, value: open)
+    }
+}
+
+/// The SF Symbol for a step on its own row: what the orchestrator did, or what a tool call was.
+enum StepSymbol {
+    static func forStep(_ step: String) -> String {
+        if step.hasPrefix("Started") { return "terminal" }
+        if step.hasPrefix("Read") || step.hasPrefix("Looked") { return "checkmark" }
+        if step.hasPrefix("Stopped") { return "stop" }
+        if step.hasPrefix("Asked") { return "questionmark" }
+        return "text.bubble"
+    }
+
+    static func forTool(_ title: String) -> String {
+        title.hasPrefix("Edit") || title.hasPrefix("Write") ? "pencil" : title.hasPrefix("Ran") || title.hasPrefix("Bash") ? "terminal" : "checkmark"
     }
 }
 
@@ -407,9 +400,9 @@ struct ApprovalButtonA: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
             .textRole(.body, weight: suggested ? .semibold : .medium)
-            .foregroundStyle(suggested ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(configuration.isPressed ? LookA.ink : LookA.secondary))
+            .foregroundStyle(suggested ? AnswerPrimaryA.ink : AnyShapeStyle(configuration.isPressed ? LookA.ink : LookA.secondary))
             .padding(.horizontal, 14).padding(.vertical, 6)
-            .background(suggested ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent) : LookA.none, in: shape)
+            .background(suggested ? AnswerPrimaryA.fill(pressed: configuration.isPressed) : LookA.none, in: shape)
             .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : AnyShapeStyle(LookA.inputBorder)))
             .opacity(isEnabled ? 1 : 0.5)
             .contentShape(shape)
@@ -417,58 +410,180 @@ struct ApprovalButtonA: ButtonStyle {
     }
 }
 
-/// The message box's Send and Stop (chat-a.html `.btn-send`, `.btn-stop`): Send is a 36 pt accent circle with an
-/// arrow (on the field colour with a faint arrow when there is nothing to send); Stop is 36 pt high on the raised colour.
+/// The message box's measures (conversation-1.html, direction A and its states sheet), shared by the Mac's box and the
+/// iPhone's: the text as far from the box's top as the controls' row from its bottom, the controls on one 32 pt row
+/// (the round Send, Stop and the microphone at its height; attach and the model at 28, centred on it).
+enum ComposerMetrics {
+    /// The capsule's padding: even top and bottom (`.d1-capsule`: 12 by 14 on the Mac, 10 by 12 on iPhone).
+    static let mac = EdgeInsets(top: Space.m, leading: 14, bottom: Space.m, trailing: 14)
+    static let phone = EdgeInsets(top: 10, leading: Space.m, bottom: 10, trailing: Space.m)
+    /// Between the text and the controls' row (10 on the Mac, 8 on iPhone).
+    static let macGap: CGFloat = 10
+    static let phoneGap: CGFloat = Space.s
+    /// The controls' row and the round controls on it.
+    static let control: CGFloat = 32
+    /// Attach and the model menu: smaller, centred on the row.
+    static let small: CGFloat = 28
+    /// The capsule's corners (22 on the Mac, 20 on iPhone).
+    static let macRadius = Radius.widget
+    static let phoneRadius = Radius.sheet
+    /// The most lines the field grows to before it scrolls (the states sheet's "grows smoothly up to 6 lines").
+    static let lines = 6
+
+    /// Whether the microphone shows: always, except while the hub can't be reached (the states sheet's offline box). It
+    /// stays beside Stop and Send while a task runs (the sheet drops it there; he talks to running tasks too). A take
+    /// still going when the hub drops keeps its microphone, so it can be seen and stopped (the box also stops it).
+    static func showsMic(offline: Bool, listening: Bool) -> Bool { !offline || listening }
+
+    /// Whether a box's padding is even: as much over the text as under the controls' row, and the same on both sides.
+    static func evenPadding(_ insets: EdgeInsets) -> Bool { insets.top == insets.bottom && insets.leading == insets.trailing }
+}
+
+/// The message box's Send and Stop (conversation-1.html `.btn-send`, `.btn-stop`): Send is a 32 pt accent circle with
+/// an arrow (the raised colour with a faint arrow when there is nothing to send); Stop is a 32 pt capsule on the raised
+/// colour, or a circle that size on iPhone.
 struct ActionButtonA: ButtonStyle {
     enum Kind { case send, stop }
     var kind: Kind
-    /// Stop as a circle the size of Send, for the iPhone's one-line box.
+    /// Stop as a circle the size of Send, for the iPhone's row.
     var round = false
     @Environment(\.isEnabled) private var isEnabled
     /// While the hub can't be reached Send looks off and takes no taps, wherever the box is drawn.
     @Environment(\.hubOffline) private var offline
+    @Environment(\.tapTargetForwardedPress) private var forwardedPress
 
-    static let size: CGFloat = 36
+    static let size = ComposerMetrics.control
 
     func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed || forwardedPress
         switch kind {
         case .send:
             let on = isEnabled && !offline
             configuration.label
                 .foregroundStyle(on ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(ThemeColor.faint))
                 .frame(width: Self.size, height: Self.size)
-                .background(on ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent) : AnyShapeStyle(ThemeColor.field), in: Circle())
+                .background(on ? AnyShapeStyle(pressed ? ThemeColor.accentBright : ThemeColor.accent) : AnyShapeStyle(ThemeColor.raised), in: Circle())
                 .contentShape(Circle())
                 .allowsHitTesting(!offline)
-                .pressScaleA(configuration.isPressed)
+                .pressScaleA(pressed)
+                .animate(Motion.press, value: on)
         case .stop:
-            let shape = RoundedRectangle(cornerRadius: round ? Self.size / 2 : Radius.control, style: .continuous)
             configuration.label
-                .textRole(.body, weight: .medium)
+                .textRole(.callout, weight: .medium)
                 .foregroundStyle(LookA.ink)
-                .padding(.horizontal, round ? 0 : Space.m)
+                .padding(.horizontal, round ? 0 : Space.m - 1)
                 .frame(width: round ? Self.size : nil, height: Self.size)
-                .background(configuration.isPressed ? AnyShapeStyle(LookA.stopPressed) : AnyShapeStyle(ThemeColor.raised), in: shape)
-                .overlay(shape.strokeBorder(LookA.stopBorder))
-                // Clipped to its own shape: the round Stop shows no square corners outside its circle.
-                .clipShape(shape)
-                .contentShape(shape)
-                .pressScaleA(configuration.isPressed)
+                .background(pressed ? AnyShapeStyle(LookA.stopPressed) : AnyShapeStyle(ThemeColor.raised), in: Capsule(style: .circular))
+                .overlay(Capsule(style: .circular).strokeBorder(LookA.stopBorder))
+                .clipShape(Capsule(style: .circular))
+                .contentShape(Capsule(style: .circular))
+                .pressScaleA(pressed)
         }
     }
 }
 
-/// Stop's square, as the drawing has it: 10 pt.
+// The box's capsules are circular: a continuous capsule's stroke showed short flat marks at its ends.
+
+/// Send's arrow, as an SF Symbol.
+struct SendArrowA: View {
+    var body: some View {
+        Image(systemName: "arrow.up").font(LookA.icon(13, .bold)).accessibilityHidden(true)
+    }
+}
+
+/// Stop's square, as the drawing has it.
 struct StopSquareA: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: Radius.xxs / 2, style: .continuous).frame(width: 10, height: 10)
+        RoundedRectangle(cornerRadius: Radius.xxs / 2, style: .continuous).frame(width: 9, height: 9)
+    }
+}
+
+/// The microphone, the box's main control (conversation-1.html `.btn-mic`): a soft violet pill (a circle on iPhone);
+/// while he talks it fills with the accent, says "Listening" beside a moving waveform and rings in the accent's tint.
+/// The waveform holds still under Reduce Motion.
+struct MicButtonA: View {
+    let dictation: Dictation
+    @Binding var draft: String
+    /// The iPhone's round button: the symbol alone.
+    var iconOnly = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.tapTargetForwardedPress) private var forwardedPress
+
+    private func toggle() {
+        if dictation.state == .listening { dictation.stop() } else {
+            Task { await dictation.start(read: { draft }, write: { draft = $0 }) }
+        }
+    }
+
+    var body: some View {
+        let on = dictation.isActive
+        Button(action: toggle) {
+            HStack(spacing: Space.s - 2) {
+                Image(systemName: on ? "waveform" : "mic.fill").font(LookA.icon(12, .semibold))
+                    .symbolEffect(.variableColor.iterative, isActive: dictation.state == .listening && !reduceMotion)
+                if !iconOnly { Text(on ? "Listening" : "Talk") }
+            }
+            .textRole(.callout, weight: .medium)
+            .foregroundStyle(on ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(ThemeColor.accentBright))
+            .padding(.horizontal, iconOnly ? 0 : Space.m)
+            .frame(width: iconOnly ? ComposerMetrics.control : nil, height: ComposerMetrics.control)
+            .background(on ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(ThemeColor.accent.soft(.chip)), in: Capsule(style: .circular))
+            .overlay(Capsule(style: .circular).strokeBorder(on ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(ThemeColor.accent.soft(.edge))))
+            .overlay { if on { Capsule(style: .circular).strokeBorder(ThemeColor.accent.soft(.mark), lineWidth: 3).padding(-3).transition(.opacity) } }
+            .contentShape(Capsule(style: .circular))
+            .pressScaleA(forwardedPress)
+            .animate(Motion.press, value: on)
+        }
+        .buttonStyle(.pressable)
+        #if !os(macOS)
+            .tapTarget(action: toggle)
+        #endif
+            .help(on ? "Stop talking" : "Talk (or hold the right ⌥ key)")
+            .accessibilityLabel(on ? "Stop talking" : "Talk")
+    }
+}
+
+/// The model menu in the box (conversation-1.html `.btn-model`): a 28 pt capsule, the model's name in the secondary
+/// grey on a faint fill with a hairline, and a chevron.
+struct ModelChipLabelA: View {
+    let label: String
+
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            Text(label).lineLimit(1)
+            Image(systemName: "chevron.down").font(LookA.icon(8, .semibold))
+        }
+        .textRole(.callout, weight: .medium).foregroundStyle(LookA.secondary)
+        .padding(.horizontal, Space.s + 2).frame(height: ComposerMetrics.small)
+        .background(LookA.hoverRow, in: Capsule(style: .circular))
+        .overlay(Capsule(style: .circular).strokeBorder(ThemeColor.line))
+        .contentShape(Capsule(style: .circular))
+    }
+}
+
+/// The capsule's outline: the accent while he types or talks, a dashed hairline while the hub is out of reach, the
+/// hairline otherwise.
+struct ComposerEdgeA: View {
+    let radius: CGFloat
+    let lit: Bool
+    let offline: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if offline {
+            shape.strokeBorder(ThemeColor.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        } else {
+            shape.strokeBorder(lit ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(ThemeColor.line))
+        }
     }
 }
 
 #if os(macOS)
-/// The message box (chat-a.html `.composer`): one 12-pt-rounded box holding any file chips, the text field, and a bar
-/// with attach, the microphone and the model on the left and Stop and the round Send on the right; hints under it.
-/// The box's outline is the accent while he types or talks.
+/// The message box (conversation-1.html, direction A `.d1-capsule`): a 22-pt-rounded capsule with even padding holding
+/// any file chips, the text field (one line, growing to six), and one 32 pt row with the small attach and the model
+/// menu on the left and the microphone (the main control), Stop and the round Send on the right; hints under it. The
+/// outline is the accent while he types or talks, dashed while the hub is out of reach (then the microphone goes and
+/// Send is off).
 struct ComposerA: View {
     @Binding var draft: String
     let placeholder: String
@@ -510,6 +625,9 @@ struct ComposerA: View {
     /// What the field says while it is empty: the caller's words, or that nothing can be sent while the hub is out of reach.
     static func prompt(_ placeholder: String, offline: Bool) -> String { MessageBox.prompt(placeholder, offline: offline) }
 
+    /// Send, ending any dictation first.
+    private func submit() { MessageBox.submit(dictation, send) }
+
     private func pickFiles() {
         guard case let .files(files) = attach else { return }
         add(AttachPanel.choose(), to: files)
@@ -522,57 +640,69 @@ struct ComposerA: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-        return VStack(alignment: .leading, spacing: Space.s) {
-            VStack(alignment: .leading, spacing: Space.m) {
+        let shape = RoundedRectangle(cornerRadius: ComposerMetrics.macRadius, style: .continuous)
+        let canSend = Self.canSend(empty: empty, busy: busy, offline: offline)
+        return VStack(alignment: .leading, spacing: Space.s - 2) {
+            VStack(alignment: .leading, spacing: ComposerMetrics.macGap) {
                 if case let .files(files) = attach, !files.wrappedValue.isEmpty { AttachmentStripA(files: files) }
                 TextField(fieldName, text: $draft, prompt: Text(Self.prompt(placeholder, offline: offline)).foregroundStyle(LookA.placeholder), axis: .vertical)
                     .textFieldStyle(.plain)
                     .textRole(.body)
+                    .lineSpacing(2)
                     .foregroundStyle(LookA.ink)
-                    .lineLimit(2...7)
-                    .frame(minHeight: Target.minimum, alignment: .topLeading)
-                    .padding(.horizontal, Space.xs)
+                    .lineLimit(1...ComposerMetrics.lines)
+                    .padding(.horizontal, Space.xxs)
                     .focused($focused)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) { return .ignored }
                         // Handled either way (a Return let through would add a line), so when it can't send it says why.
-                        if Self.canSend(empty: empty, busy: busy, offline: offline) { send() } else { notSent = MessageBox.notSent(empty: empty, busy: busy, offline: offline) }
+                        if Self.canSend(empty: empty, busy: busy, offline: offline) { submit() } else { notSent = MessageBox.notSent(empty: empty, busy: busy, offline: offline) }
                         return .handled
                     }
                     .onExitCommand {
                         if Self.escapeLeavesBox(hasHandler: onEscape != nil) { focused = false } else { onEscape?() }
                     }
-                HStack(spacing: Space.xs) {
-                    if case .hidden = attach {} else { AttachButtonA(attach: attach, pick: pickFiles) }
-                    DictationButton(dictation: dictation, draft: $draft)
-                    if let model { model }
+                // One row, one baseline: attach and the model on the left; the microphone, Stop and Send on the right.
+                HStack(spacing: Space.s) {
+                    HStack(spacing: Space.s - 2) {
+                        if case .hidden = attach {} else { AttachButtonA(attach: attach, pick: pickFiles).disabled(offline) }
+                        if let model { model.disabled(offline) }
+                    }
                     Spacer(minLength: Space.s)
-                    HStack(spacing: Space.s) {
+                    HStack(spacing: Space.s - 2) {
+                        if ComposerMetrics.showsMic(offline: offline, listening: dictation.isActive) { MicButtonA(dictation: dictation, draft: $draft) }
                         if let stop {
                             Button(action: stop) {
-                                HStack(spacing: Space.s) {
+                                HStack(spacing: Space.s - 2) {
                                     StopSquareA()
                                     Text("Stop")
                                 }
                             }
                             .buttonStyle(ActionButtonA(kind: .stop))
+                            .help("Stop (⌘.)")
                             .accessibilityLabel(stopLabel)
+                            .transition(.opacity)
                         }
                         if stop == nil || !empty {
-                            Button(action: send) { FeatherIcon(name: .sendArrow, size: 16, stroke: 2) }
+                            Button(action: submit) { SendArrowA() }
                                 .buttonStyle(ActionButtonA(kind: .send))
-                                .disabled(!Self.canSend(empty: empty, busy: busy, offline: offline))
-                                .help("Send")
+                                .disabled(!canSend)
+                                .help("Send (Enter)")
                                 .accessibilityLabel("Send")
+                                .transition(.opacity)
                         }
                     }
                 }
+                .frame(height: ComposerMetrics.control)
             }
-            .padding(Space.m)
+            .padding(ComposerMetrics.mac)
             .background(LookA.input, in: shape)
-            .overlay(shape.strokeBorder(focused || dictation.isActive ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(LookA.inputBorder)))
+            .overlay(ComposerEdgeA(radius: ComposerMetrics.macRadius, lit: focused || dictation.isActive, offline: offline))
+            .shadow(color: ThemeOverlay.shadowColor, radius: 15, y: 10)
+            .opacity(offline ? 0.72 : 1)
             .animate(Motion.press, value: focused)
+            .animate(Motion.standard, value: stop == nil)
+            .animate(Motion.standard, value: offline)
             if let warning {
                 Label(warning, systemImage: "arrow.uturn.backward.circle").textRole(.callout).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
             }
@@ -591,7 +721,7 @@ struct ComposerA: View {
             .textRole(.caption).foregroundStyle(LookA.secondary).padding(.horizontal, Space.xs)
         }
         .frame(maxWidth: LookA.column)
-        .padding(.horizontal, 28).padding(.bottom, 22)
+        .padding(.horizontal, 28).padding(.top, Space.xs).padding(.bottom, Space.m)
         .frame(maxWidth: .infinity)
         .background(GeometryReader { Color.clear.preference(key: ComposerHeightKey.self, value: $0.size.height) })
         .pushToTalk(dictation, draft: $draft)
@@ -601,6 +731,8 @@ struct ComposerA: View {
             return true
         }
         .onChange(of: !empty || dictation.isActive, initial: true) { AppActivity.shared.mark(holdKey, $1) }
+        // The hub went out of reach: a take stops (keeping its last words), as nothing can be sent.
+        .onChange(of: offline) { if $1 { dictation.stop() } }
         // The note goes once Enter would send (the hub is back, the last message went) or the box is emptied.
         .onChange(of: Self.canSend(empty: empty, busy: busy, offline: offline) || empty) { if $1 { notSent = nil } }
         .onDisappear { AppActivity.shared.mark(holdKey, false) }

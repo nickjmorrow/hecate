@@ -38,18 +38,7 @@ public enum ModelText {
         @State private var open = false
 
         var body: some View {
-            Button { open.toggle() } label: {
-                // chat-a.html `.menu-chip`: a 32 pt capsule on the field colour with a hairline.
-                HStack(spacing: Space.xs) {
-                    Text(label)
-                    Image(systemName: "chevron.up.chevron.down").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.secondary)
-                }
-                .textRole(.callout, weight: .medium).foregroundStyle(LookA.ink)
-                .padding(.horizontal, Space.m).frame(height: Space.xxl)
-                .background(ThemeColor.field, in: Capsule())
-                .overlay(Capsule().strokeBorder(ThemeColor.line))
-                .contentShape(Capsule())
-            }
+            Button { open.toggle() } label: { ModelChipLabelA(label: label) }
             .buttonStyle(.plain)
             .help(title)
             .accessibilityLabel("\(title): \(label)")

@@ -23,6 +23,15 @@ import Testing
     #expect(stuck.tone != StatusTable.mark(ProjectState.working).tone)
 }
 
+/// A task that hit a limit is orange, stuck's family (the owner's call), not waiting's yellow; its gauge tells it from stuck.
+@Test func cappedIsOrangeLikeStuckWithItsOwnSymbol() {
+    let capped = StatusTable.mark(ProjectState.capped), stuck = StatusTable.mark(ProjectState.stuck)
+    #expect(capped.word == "Hit a limit" && capped.symbol == "gauge.with.needle")
+    #expect(capped.tone == .stuck && capped.tone != StatusTable.mark(ProjectState.waiting).tone)
+    #expect(capped.symbol != stuck.symbol)
+    #expect(PageTone.of(.capped) == .stuck, "the Board's pill reads the same orange")
+}
+
 @Test func workingIsBlueFailedIsRedAndIdleAndDoneAreGreyNotGreen() {
     #expect(StatusTable.mark(ProjectState.working).tone == .working)
     #expect(StatusTable.mark(ProjectState.checking).tone == .working)

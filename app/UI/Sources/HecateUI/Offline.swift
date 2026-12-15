@@ -22,6 +22,13 @@ enum MessageBox {
         if busy { return "Not sent yet: the last message is still on its way." }
         return nil
     }
+
+    /// Sends what is written, ending any dictation first: the words heard so far go with the message, and nothing
+    /// heard after it lands in the emptied box (Mac and iPhone).
+    @MainActor static func submit(_ dictation: Dictation, _ send: () -> Void) {
+        dictation.end()
+        send()
+    }
 }
 
 extension HubStore {
