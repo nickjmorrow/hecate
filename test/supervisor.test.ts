@@ -114,7 +114,9 @@ test("the supervisor moves to a newer commit only when nothing is mid-turn, and 
     const b = commit("ok", "Second version");
     await until(() => lines("drains").length >= 4, 5000);
     assert.deepEqual(lines("started"), [a], "not moved while busy");
-    assert.equal(lines("drains").at(-1), "false", "new work is let through again while it waits");
+    // Each look drains and then lets go; the next look may already have drained again by the time this reads the file
+    // (a busy machine), so the first two looks are checked whole.
+    assert.deepEqual(lines("drains").slice(0, 4), ["true", "false", "true", "false"], "new work is let through again while it waits");
     put("busy", "0");
     await until(() => state().good === b, 8000);
     assert.deepEqual(lines("started"), [a, b]);

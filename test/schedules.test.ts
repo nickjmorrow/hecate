@@ -32,6 +32,14 @@ async function start(now = "2026-12-07T15:00:00Z", config: Partial<typeof DEFAUL
     await settleAutoShips();
     return out;
   };
+  const extra: { close: () => Promise<void> }[] = [];
+  const made = <H extends { close: () => Promise<void> }>(x: H): H => {
+    const close = x.close;
+    let closing: Promise<void> | undefined;
+    x.close = () => (closing ??= close()); // once, whoever asks first
+    extra.push(x);
+    return x;
+  };
   store.upsertProject({ id: "kiln", name: "Kiln", path: dir });
   mkdirSync(join(dir, "atlas")); // one folder, one project
   store.upsertProject({ id: "atlas", name: "Atlas", path: join(dir, "atlas") });
@@ -43,13 +51,15 @@ async function start(now = "2026-12-07T15:00:00Z", config: Partial<typeof DEFAUL
     set: (iso: string) => void (t = new Date(iso)),
     tick: () => hub.tick(),
     /** A second hub on the same database (a restart, or two ticking at once). */
-    another: (timeZone = TZ) => createHub({ store, config: { ...DEFAULTS, ...config }, auth, clock: () => t, timeZone, shipSeedRepo: null }),
+    another: (timeZone = TZ) => made(createHub({ store, config: { ...DEFAULTS, ...config }, auth, clock: () => t, timeZone, shipSeedRepo: null })),
     /** A hub with its own connection to the same file, as an old and a new process have in a reload. */
     separate: () => {
       const other = new Store(join(dir, "hub.sqlite"));
-      return { store: other, hub: createHub({ store: other, config: { ...DEFAULTS, ...config }, auth, clock: () => t, timeZone: TZ, shipSeedRepo: null }) };
+      return { store: other, hub: made(createHub({ store: other, config: { ...DEFAULTS, ...config }, auth, clock: () => t, timeZone: TZ, shipSeedRepo: null })) };
     },
     async stop() {
+      // The extra hubs too: each looks at the database every second, which must end before it is closed.
+      for (const x of extra) await x.close();
       await hub.close();
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -427,6 +437,7 @@ test("two hubs with their own connections to one file, ticking at the same momen
     assert.equal(h.tick(), 0);
     assert.equal(b.hub.tick(), 0);
     assert.equal(count(h), 1);
+    await b.hub.close();
     b.store.close();
   } finally {
     await h.stop();

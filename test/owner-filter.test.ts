@@ -106,10 +106,15 @@ test("the preview lists what would be copied and what is left out, writes nothin
   }
 });
 
-/** Linear time, whatever the machine's load: a text four times the size may cost up to about 10 times as much (a linear one costs 4, a quadratic one 16), each measured as the best of three runs. */
+/**
+ * Linear time, whatever the machine's load: a text four times the size may cost up to about 10 times as much (a linear
+ * one costs 4, a quadratic one 16), each measured as the best of three runs. Other test files run beside this one, so
+ * a busy moment can slow one run: when the bound is missed, up to three more rounds of both sizes are measured and the
+ * best times so far compared again. Best times only fall with more runs, the small one's too, so a quadratic filter
+ * (16 times, every run) still fails.
+ */
 function linear(file: string, name: string, big: string, small: string) {
-  const best = (t: string) => {
-    let b = Infinity;
+  const best = (t: string, b: number) => {
     for (let i = 0; i < 3; i++) {
       const t0 = performance.now();
       holdsSecret(file, t);
@@ -117,9 +122,13 @@ function linear(file: string, name: string, big: string, small: string) {
     }
     return b;
   };
-  const a = Math.max(best(small), 15);
-  const b = best(big);
-  assert.ok(b < a * 10, `${name} in ${file}: ${b.toFixed(0)} ms for 1 MB against ${a.toFixed(0)} ms for a quarter of it`);
+  let a = best(small, Infinity);
+  let b = best(big, Infinity);
+  for (let round = 0; round < 3 && !(b < Math.max(a, 15) * 10); round++) {
+    a = best(small, a);
+    b = best(big, b);
+  }
+  assert.ok(b < Math.max(a, 15) * 10, `${name} in ${file}: ${b.toFixed(0)} ms for 1 MB against ${a.toFixed(0)} ms for a quarter of it`);
 }
 
 test("the content filter takes linear time on adversarial text: 1 MB of a_a_, a.a. and plain runs cost no more than about 10 times what a quarter of it does", () => {

@@ -94,15 +94,19 @@ test("the assignment patterns are linear: 1 MB of adversarial input is read in u
       "api-key-spaces": "api_key" + " ".repeat(mb),
       "mixed": "passwd-token-secret-key=".repeat(mb / 24),
     };
+    // Best of three runs each: other test files run beside this one, and a busy moment can slow one run. A pattern that
+    // backtracks costs seconds on every run.
+    const best = (fn) => {
+      let b = Infinity;
+      for (let i = 0; i < 3; i++) {
+        const t = performance.now();
+        fn();
+        b = Math.min(b, performance.now() - t);
+      }
+      return Math.round(b);
+    };
     const out = {};
-    for (const [k, s] of Object.entries(cases)) {
-      let t = performance.now();
-      scanLine(s, "x");
-      const scan = performance.now() - t;
-      t = performance.now();
-      scrub(s);
-      out[k] = [Math.round(scan), Math.round(performance.now() - t)];
-    }
+    for (const [k, s] of Object.entries(cases)) out[k] = [best(() => scanLine(s, "x")), best(() => scrub(s))];
     console.log(JSON.stringify(out));
   `;
   const r = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 120_000 })) as Record<string, [number, number]>;

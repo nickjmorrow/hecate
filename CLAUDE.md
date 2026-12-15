@@ -11,11 +11,16 @@ Rules for agents (and people) changing Hecate. What the app does is in `README.m
 
 ```sh
 npm run typecheck
-npm test                 # the full node:test suite, to the end
+npm run test:related     # while iterating: only the test files that import or name a changed file
+npm test                 # the full node:test suite, to the end, once before a push
 app/scripts/check        # SwiftFormat, SwiftLint with SharedUI's rules, the Swift tests
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same on every push and pull request to main.
+- While iterating, run `npm run test:related` (`-- --list` to see the files, `-- --deep` for every test that reaches a changed file through other files, or name files: `npm run test:related -- src/runner/landing.ts`). Run the full `npm test` once before pushing.
+- `npm test` runs test files side by side (one per core but one), so every test file must stay independent: its own temp folders and port 0, no fixed names in shared places. `TEST_SHARD=2/4 npm test` runs every fourth file starting at the second, as CI does.
+- The landing suite runs as `test/landing-<k>.test.ts`, each a share of `test/landing-suite.ts` (see `test/landing-parts.ts`); new landing tests go in the suite.
+
+CI (`.github/workflows/ci.yml`) runs the same on every push and pull request to main, the Node suite in four shards at once.
 
 - Tests use made-up data and temp folders only. `test/preload.ts` points `~/.hecate` and every home-relative setting at a stand-in folder, so no test can read or write the real ones. Never import `src/hub/main.ts` in a test: it opens the real database. Build a hub with `createHub` or `startHub` from `test/helpers.ts` instead.
 - When a change adds or removes tests, update the counts in the README's Tests section.
