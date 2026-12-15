@@ -1,0 +1,8 @@
+# The pf anchor "hecate-ci" (docs/home-runner.md): connections the runner account makes to private networks (the LAN,
+# link-local, the tailnet's 100.64.0.0/10 and IPv6 ULA ranges) are refused. Only that account: every rule says
+# `user hecateci`. GitHub, npm and the other public hosts CI needs stay open; so does loopback, where the tests run.
+table <hecate_ci_private> const { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, fc00::/7, fe80::/10 }
+block return out quick proto { tcp, udp } from any to <hecate_ci_private> user hecateci
+# His own services on this Mac, on loopback: put their ports (from the listener audit) in the braces and remove the #.
+# Not all of lo0: the tests start their own servers on random loopback ports.
+#block return out quick on lo0 proto { tcp, udp } from any to any port { 1234 } user hecateci

@@ -1,6 +1,12 @@
 # Every push and pull request to main, and pushes to ci/* branches (to try a CI fix on the runner before it lands):
 # install, typecheck, the full Node suite, and the Swift checks (format, lint, UI tests). Nothing here signs, deploys
-# or pushes, and no secret is read.
+# or pushes. The only secret is the optional read-only runner-status token, and only the `route` job on GitHub reads it.
+#
+# Where it runs (docs/home-runner.md): pull requests, forks, ci/** branches and any run while the home server is off
+# go to GitHub's macOS runners as before (`node` in four shards, `swift`). A push to main in this repository, with the
+# repository variable HOME_RUNNER set to "on" (and, if the status token is set, the runner online), goes to the home
+# server instead (`home`), except the test files in SYSTEM_TESTS, which stay on GitHub (`node-system`). `ci-ok` is
+# the one check to require: it passes only if one of the two complete sets passed.
 name: CI
 
 on:
@@ -17,11 +23,61 @@ concurrency:
   group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
   cancel-in-progress: true
 
+env:
+  # Test files that create or fake users, set file flags and ACLs, sweep processes, run the checks user's root-side
+  # scripts, or need a logged-in macOS session (launchctl gui/, LaunchServices): GitHub's throwaway runners only.
+  # Every other test file runs on the home server when it is in use. The sort and its reasons: docs/home-runner.md.
+  SYSTEM_TESTS: >-
+    test/checksuser.test.ts
+    test/checksuser-cwd.test.ts
+    test/checksuser-setup.test.ts
+    test/checksuser-umask.test.ts
+    test/checksuser-wrapper.test.ts
+    test/sandboxrules.test.ts
+
 jobs:
+  # Picks GitHub or the home server for this run, on GitHub's cheapest runner, before anything is queued. "home" only
+  # for a push to main in this repository (never a pull request, so never a fork's code; not ci/** in the pilot, where
+  # agents push) with HOME_RUNNER = on; if the optional status token is set, also only when the runner is online.
+  # Anything it cannot tell means "github". It needs no GITHUB_TOKEN permission at all.
+  route:
+    name: Where the checks run
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    outputs:
+      where: ${{ steps.pick.outputs.where }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          WANT: ${{ vars.HOME_RUNNER }}
+          STATUS_TOKEN: ${{ secrets.HOME_RUNNER_STATUS_TOKEN }}
+          LABEL: hecate-home
+        run: |
+          set -u
+          where=github
+          if [ "$EVENT" = push ] && [ "$REPO" = nickjmorrow/hecate ] && [ "$REF" = refs/heads/main ] && [ "$WANT" = on ]; then
+            if [ -z "$STATUS_TOKEN" ]; then
+              where=home
+            else
+              status=$(curl -fsS --max-time 15 -H "Authorization: Bearer $STATUS_TOKEN" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/$REPO/actions/runners?per_page=100" \
+                | jq -r --arg l "$LABEL" '[.runners[] | select(any(.labels[]; .name == $l)) | .status] | if any(. == "online") then "online" else "offline" end') || status=unknown
+              if [ "$status" = online ]; then where=home; else echo "::warning::The home runner is $status: this run uses GitHub's runners."; fi
+            fi
+          fi
+          echo "where=$where" >> "$GITHUB_OUTPUT"
+          echo "Checks run on: $where"
+
   # The Node suite in four parts on four runners at once (node --test-shard: every fourth test file), each part running
   # its files side by side. macOS, since many tests use macOS tools (sandbox-exec, dscl, chflags, launchctl, lockf).
   node:
     name: Node (typecheck and npm test ${{ matrix.shard }}/4)
+    needs: route
+    if: needs.route.outputs.where == 'github'
     runs-on: macos-26
     timeout-minutes: 30
     strategy:
@@ -52,6 +108,8 @@ jobs:
 
   swift:
     name: Swift (app/scripts/check)
+    needs: route
+    if: needs.route.outputs.where == 'github'
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -83,3 +141,135 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
       # Format, lint and `swift test` on the UI package: no Xcode project, no signing.
       - run: app/scripts/check
+
+  # When the home server takes the run: the SYSTEM_TESTS files, on one GitHub macOS runner, at the same time.
+  node-system:
+    name: Node (system-tool tests, on GitHub)
+    needs: route
+    if: needs.route.outputs.where == 'home'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Git identity for test repositories
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+      - run: npm ci
+      # A listed file that no longer exists is an error, so a rename cannot drop a test from both sides. All six files
+      # at once (the runner's default would be two): checksuser-wrapper alone is the longest, so the rest fit beside it.
+      - name: npm test, system-tool files only
+        run: |
+          set -eu
+          for f in $SYSTEM_TESTS; do [ -f "$f" ] || { echo "::error::$f is in SYSTEM_TESTS but does not exist"; exit 1; }; done
+          node --import ./test/preload.ts --test --test-concurrency=6 $SYSTEM_TESTS
+
+  # The rest on the home server, in one job (one runner runs one job at a time): the Swift checks in the background
+  # while typecheck and the Node tests run, five test files at once (about half the server's cores), then all three
+  # results. The runner's root-owned hooks gate every job and clean up before and after it (.github/home-runner/).
+  home:
+    name: Home server (typecheck, Node tests, Swift checks)
+    needs: route
+    if: needs.route.outputs.where == 'home' && github.event_name == 'push' && github.repository == 'nickjmorrow/hecate' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, hecate-home]
+    timeout-minutes: 30
+    env:
+      TEST_CONCURRENCY: "5"
+    steps:
+      # A temp folder of the job's own, in the runner account's per-user temp area (as on GitHub's runners). The hooks
+      # remove it before and after every job, so tests' leftovers never carry into the next run.
+      - name: Fresh temp folder
+        run: |
+          set -eu
+          base=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)
+          [ -n "$base" ] && [ -d "$base" ] || base="$RUNNER_TEMP/"
+          t="${base}hecate-ci"
+          if [ -e "$t" ]; then /usr/bin/chflags -R 0 "$t"; /bin/chmod -R u+rwX "$t"; /bin/rm -rf "$t"; fi
+          /bin/mkdir -m 700 "$t"
+          echo "TMPDIR=$t/" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Install SwiftFormat 0.64.8 and SwiftLint 0.65.1
+        env:
+          SWIFTFORMAT_VERSION: "0.64.8"
+          SWIFTFORMAT_SHA256: 0e72c4bbd35c795723fcb1d9baf672eecac1a9569fed1bd8afc2f79f0c0ce67b
+          SWIFTLINT_VERSION: "0.65.1"
+          SWIFTLINT_SHA256: c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0
+        run: |
+          set -eu
+          bin="$RUNNER_TEMP/lint-bin"
+          mkdir -p "$bin" "$RUNNER_TEMP/dl"
+          cd "$RUNNER_TEMP/dl"
+          curl -fsSL -o swiftformat.zip "https://github.com/nicklockwood/SwiftFormat/releases/download/${SWIFTFORMAT_VERSION}/swiftformat.zip"
+          curl -fsSL -o swiftlint.zip "https://github.com/realm/SwiftLint/releases/download/${SWIFTLINT_VERSION}/portable_swiftlint.zip"
+          echo "${SWIFTFORMAT_SHA256}  swiftformat.zip" | shasum -a 256 -c -
+          echo "${SWIFTLINT_SHA256}  swiftlint.zip" | shasum -a 256 -c -
+          unzip -o -j -q swiftformat.zip swiftformat -d "$bin"
+          unzip -o -j -q swiftlint.zip swiftlint -d "$bin"
+          chmod 755 "$bin/swiftformat" "$bin/swiftlint"
+          test "$("$bin/swiftformat" --version)" = "$SWIFTFORMAT_VERSION"
+          test "$("$bin/swiftlint" version)" = "$SWIFTLINT_VERSION"
+          echo "$bin" >> "$GITHUB_PATH"
+      # The runner account's own ~/.gitconfig (nothing else uses that account).
+      - name: Git identity for test repositories
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+          git config --global init.defaultBranch main
+      # No dependency has an install script today; --ignore-scripts keeps a future one from running on the server.
+      - run: npm ci --ignore-scripts
+      # (`shell: bash` runs with -e and pipefail, so each result is caught with `|| x=$?` rather than read after.)
+      # SwiftPM's build uses every core; nice 5 keeps it behind the tests and his own programs.
+      - name: Swift checks, typecheck and Node tests side by side
+        shell: bash
+        run: |
+          set -u
+          swiftlog="$RUNNER_TEMP/swift-check.log"
+          /usr/bin/nice -n 5 app/scripts/check > "$swiftlog" 2>&1 &
+          swiftpid=$!
+          typecheck=0; npm run typecheck || typecheck=$?
+          # Every test file not in SYSTEM_TESTS (those run in node-system); a listed name that is missing is an error.
+          for f in $SYSTEM_TESTS; do [ -f "$f" ] || { echo "::error::$f is in SYSTEM_TESTS but does not exist"; exit 1; }; done
+          files=$(find test -name '*.test.ts' | LC_ALL=C sort | grep -vxF -f <(printf '%s\n' $SYSTEM_TESTS))
+          echo "$(echo "$files" | wc -l | tr -d ' ') test files here, $(echo $SYSTEM_TESTS | wc -w | tr -d ' ') on GitHub"
+          nodetests=0; node --import ./test/preload.ts --test --test-concurrency="$TEST_CONCURRENCY" $files || nodetests=$?
+          swift=0; wait "$swiftpid" || swift=$?
+          echo "::group::Swift checks (app/scripts/check)"; cat "$swiftlog"; echo "::endgroup::"
+          echo "typecheck: $typecheck, node tests: $nodetests, swift checks: $swift (0 is a pass)"
+          [ "$typecheck" = 0 ] && [ "$nodetests" = 0 ] && [ "$swift" = 0 ]
+
+  # The one check to require on main: green only if a complete set passed, GitHub's (`node` and `swift`) or the
+  # split one (`home` and `node-system`). A skipped or failed job in the set that ran makes it red.
+  ci-ok:
+    name: CI ok
+    needs: [route, node, swift, node-system, home]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - env:
+          ROUTE: ${{ needs.route.result }}
+          NODE: ${{ needs.node.result }}
+          SWIFT: ${{ needs.swift.result }}
+          NODE_SYSTEM: ${{ needs.node-system.result }}
+          HOME_JOB: ${{ needs.home.result }}
+        run: |
+          echo "route: $ROUTE; GitHub set: node $NODE, swift $SWIFT; split set: home $HOME_JOB, node-system $NODE_SYSTEM"
+          [ "$ROUTE" = success ] || exit 1
+          if [ "$NODE" = success ] && [ "$SWIFT" = success ]; then exit 0; fi
+          if [ "$HOME_JOB" = success ] && [ "$NODE_SYSTEM" = success ]; then exit 0; fi
+          exit 1

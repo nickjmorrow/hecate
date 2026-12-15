@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The home runner as a LaunchDaemon (docs/home-runner.md): the root-owned install, run as the runner account at boot,
+     restarted if it crashes, a little behind his own programs, with both job hooks. Modelled on the runner's own
+     LaunchAgent template (actions.runner.plist.template). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.hecate.ci-runner</string>
+  <key>ProgramArguments</key><array><string>/usr/local/hecate-ci/runner/runsvc.sh</string></array>
+  <key>UserName</key><string>hecateci</string>
+  <key>GroupName</key><string>staff</string>
+  <key>WorkingDirectory</key><string>/usr/local/hecate-ci/runner</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>SessionCreate</key><true/>
+  <key>ProcessType</key><string>Standard</string>
+  <key>Nice</key><integer>5</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ACTIONS_RUNNER_SVC</key><string>1</string>
+    <key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key><string>/usr/local/hecate-ci/hooks/job-started.sh</string>
+    <key>ACTIONS_RUNNER_HOOK_JOB_COMPLETED</key><string>/usr/local/hecate-ci/hooks/job-completed.sh</string>
+    <key>HOME</key><string>/Users/hecateci</string>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardOutPath</key><string>/Library/Logs/hecate-ci/runner.log</string>
+  <key>StandardErrorPath</key><string>/Library/Logs/hecate-ci/runner.log</string>
+</dict>
+</plist>

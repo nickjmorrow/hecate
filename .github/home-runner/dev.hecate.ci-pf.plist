@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Optional (docs/home-runner.md): at boot, loads /etc/pf.conf (with the hecate-ci anchor) and turns pf on. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.hecate.ci-pf</string>
+  <key>ProgramArguments</key><array><string>/sbin/pfctl</string><string>-E</string><string>-f</string><string>/etc/pf.conf</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/Library/Logs/hecate-ci/pf.log</string>
+  <key>StandardErrorPath</key><string>/Library/Logs/hecate-ci/pf.log</string>
+</dict>
+</plist>
