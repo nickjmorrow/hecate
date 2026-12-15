@@ -509,28 +509,52 @@ struct InboxChoiceA: ButtonStyle {
     }
 }
 
-/// An open question or approval in A's approval card: the suggested answer first and filled ("Deny (suggested)").
+/// An open question or approval in a conversation, as A's card (ConversationA.swift `ActionCardA`): a question's
+/// suggested answer is the one violet button, an approval's Allow green and Deny red, the rest plain; the answers share
+/// one row (a column when they don't fit). Answering shows what he chose while it is sent.
 struct InboxCardA: View {
     @Environment(HubStore.self) private var store
     let item: InboxItem
     let source: String?
+    /// The answer he tapped, shown until the card goes.
+    @State private var chosen: String?
+
+    private var approval: Bool { item.kind == .approval }
 
     var body: some View {
-        ApprovalCardA(title: item.title, source: source, command: ApprovalCommandText.shown(command: item.command, title: item.title)) {
+        ActionCardA(title: item.title, approval: approval, source: source,
+                    command: ApprovalCommandText.shown(command: item.command, title: item.title),
+                    resolved: chosen.map { AskedText.resolved(approval: approval, answer: $0) }) {
             InboxMediaA(item: item, showsDetail: false)
-} actions: {
+        } actions: {
             // When every answer has a picture, the pictures are the answers: no buttons repeating them.
-            ForEach(item.options.allSatisfy { $0.image != nil } ? [] : ordered, id: \.label) { option in
-                // The usual answer is primary; a risky item has none. Deny is a plain button like any other.
-                let usual = item.isUsual(option)
-                Button(AnswerLabel.shown(option.label, suggested: usual && item.kind == .question)) {
-                    Task { await store.answer(item, with: option.label) }
+            let buttons = item.options.allSatisfy { $0.image != nil } ? [] : ordered
+            if !buttons.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s) { ForEach(buttons, id: \.label) { choice($0) } }
+                    VStack(spacing: Space.s) { ForEach(buttons, id: \.label) { choice($0) } }
                 }
-                .buttonStyle(ApprovalButtonA(suggested: usual))
-                .disabled(store.sending.contains(item.id))
-                .help(option.text)
             }
         }
+    }
+
+    private func choice(_ option: Option) -> some View {
+        let answer = {
+            chosen = option.label
+            Task {
+                await store.answer(item, with: option.label)
+                // Refused (the hub is down): it is still open, and the buttons come back.
+                if store.inbox.contains(where: { $0.id == item.id }) { chosen = nil }
+            }
+        }
+        return Button(AnswerLabel.shown(option.label, suggested: false), action: answer)
+            .buttonStyle(ChoiceButtonA(tone: ChoiceTone.of(option.label, approval: approval, usual: item.isUsual(option))))
+            .disabled(store.sending.contains(item.id))
+        #if !os(macOS)
+            .tapTarget(enabled: !store.sending.contains(item.id), action: answer)
+        #endif
+            .help(option.text)
+            .accessibilityHint(item.isUsual(option) && !approval ? "Suggested answer" : "")
     }
 
     private var ordered: [Option] { item.answersInOrder }

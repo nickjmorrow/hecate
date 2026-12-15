@@ -7,7 +7,11 @@ import SwiftUI
 struct MarkdownBlocksView: View {
     let blocks: [MarkdownBlock]
     var phone = false
+    /// False in a bubble: text blocks take the width they need, not all there is.
+    var fill = true
     @Environment(\.self) private var environment
+
+    private var wide: CGFloat? { fill ? .infinity : nil }
 
     // Text roles: reading text is `.body`, headings `.titleSmall` or semibold `.body`, tables and code a step under
     // (`.callout`). Code keeps JetBrains Mono at the callout's code size.
@@ -25,7 +29,7 @@ struct MarkdownBlocksView: View {
         // Links take the tint: the violet accent here too, where a pushed page or sheet doesn't get the root's.
         .tint(ThemeColor.accent)
         .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: wide, alignment: .leading)
     }
 
     private func inline(_ text: String) -> AttributedString {
@@ -36,10 +40,10 @@ struct MarkdownBlocksView: View {
         switch block {
         case let .paragraph(text):
             Text(inline(text)).textRole(.body)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: wide, alignment: .leading)
         case let .heading(level, text):
             Text(inline(text)).textRole(level <= 2 ? .titleSmall : .body, weight: .semibold)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: wide, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
         case let .code(language, text):
             code(language, text)
@@ -52,7 +56,7 @@ struct MarkdownBlocksView: View {
                         Text(item.marker).textRole(.body).foregroundStyle(LookA.secondary).monospacedDigit()
                             .frame(minWidth: numbered ? 18 : 10, alignment: .trailing)
                         Text(inline(item.text)).textRole(.body)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: wide, alignment: .leading)
                     }
                     .padding(.leading, CGFloat(min(item.depth, 4)) * (phone ? 14 : 18))
                 }
@@ -63,7 +67,7 @@ struct MarkdownBlocksView: View {
             HStack(alignment: .top, spacing: 12) {
                 Rectangle().fill(LookA.rule).frame(width: 2)
                 Text(inline(text)).textRole(.body).foregroundStyle(LookA.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: wide, alignment: .leading)
             }
             .fixedSize(horizontal: false, vertical: true)
         case .rule:

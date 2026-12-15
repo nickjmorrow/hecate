@@ -100,8 +100,8 @@ import SwiftUI
                 let lines = TranscriptLine.build(items, events: events, live: store.liveRows(.chat(chatID)))
                 let note = agent.workerNote(asking: agent.question(in: store.inbox))
                 PhoneChatScroll(trailingKey: "\(events.last { $0.kind == "user_message" || $0.kind == "task_queued" }?.seq ?? 0)", empty: lines.isEmpty && note == nil,
-                                emptyTitle: "No conversation yet", emptyMessage: "Type below to message this chat.") {
-                    ForEach(lines) { line in row(line.item ?? .agent(id: 0, text: ""), live: line.live) }
+                                emptyTitle: "No conversation yet", emptyMessage: "Type below to message this chat.", arrivals: lines.count) {
+                    ForEach(lines) { line in row(line.item ?? .agent(id: 0, text: ""), live: line.live).arrivesA() }
                     if let note { Text(note).textRole(.caption).foregroundStyle(PhoneLook.muted) }
                 } composer: {
                     PhoneComposer(draft: $draft, placeholder: "Message \(agent.title)…", fieldName: "Message to \(agent.title)",
@@ -127,11 +127,14 @@ import SwiftUI
             }
         }
 
+        /// When an event happened, for a message's quiet date and time.
+        private func time(_ seq: Int) -> Date? { events.first { $0.seq == seq }?.at }
+
         @ViewBuilder private func stored(_ item: TranscriptItem, live: LiveRow?) -> some View {
             switch item {
-            case let .owner(_, text): PhoneBubble(text: text, time: nil)
-            case let .agent(_, text): ReplyBodyA(source: live.map { .live($0.box) } ?? .fixed(text), phone: true)
-            case let .tool(_, title, result, _): PhoneToolRow(symbol: PhoneToolRow.symbol(forStep: title), title: title, detail: result)
+            case let .owner(id, text): UserBubbleA(text: text, time: time(id))
+            case let .agent(id, text): AgentBubbleA(source: live.map { .live($0.box) } ?? .fixed(text), time: live == nil ? time(id) : nil, phone: true)
+            case let .tool(_, title, result, failed): ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : StepSymbol.forTool(title), title: title, detail: result)
             case let .asked(_, _, _, title, answer): Text(answer.map { "Asked: \(title) · \($0)" } ?? "Asked: \(title)").textRole(.caption).foregroundStyle(PhoneLook.muted)
             case let .verdict(_, passed, text, _): Text("Check \(passed ? "passed" : "failed"): \(text)").textRole(.caption).foregroundStyle(PhoneLook.muted)
             case let .note(_, title, detail, _): Text([title, detail].compactMap { $0 }.joined(separator: ": ")).textRole(.caption).foregroundStyle(PhoneLook.muted)

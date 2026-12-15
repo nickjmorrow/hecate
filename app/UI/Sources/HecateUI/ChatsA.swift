@@ -197,12 +197,12 @@ extension HubClient {
         private var transcript: some View {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
+                    LazyVStack(alignment: .leading, spacing: ConvA.gap) {
                         if let problem { Text(problem).textRole(.body).foregroundStyle(LookA.failed) }
                         if let d = detail {
                             ForEach(Array(d.lines.enumerated()), id: \.offset) { i, line in
                                 if i == d.newFrom { NewOutsideRuleA() }
-                                if line.fromHim { UserBubbleA(text: line.text) } else { ReplyBodyA(source: .fixed(line.text)) }
+                                if line.fromHim { UserBubbleA(text: line.text) } else { AgentBubbleA(source: .fixed(line.text)) }
                             }
                         }
                         Color.clear.frame(height: 0).id("end")

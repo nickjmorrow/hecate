@@ -54,7 +54,8 @@
         case unavailable(String)
     }
 
-    /// The paperclip at the left of the message box (chat-a.html `.icon-btn`: 44 pt, 17 pt icon, dim, a fill on hover).
+    /// The paperclip at the left of the message box, small and quiet (conversation-1.html `.btn-attach`: 28 pt, dim, a
+    /// fill on hover): he rarely attaches files.
     struct AttachButtonA: View {
         let attach: ComposerAttach
         let pick: () -> Void
@@ -64,10 +65,10 @@
 
         var body: some View {
             Button(action: pick) {
-                FeatherIcon(name: .paperclip, size: 17)
+                Image(systemName: "paperclip").font(LookA.icon(13))
                     .foregroundStyle(hovering && note == nil ? LookA.ink : LookA.secondary)
-                    .frame(width: Target.minimum, height: Target.minimum)
-                    .background(hovering && note == nil ? AnyShapeStyle(LookA.pressed) : LookA.none, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                    .frame(width: ComposerMetrics.small, height: ComposerMetrics.small)
+                    .background(hovering && note == nil ? AnyShapeStyle(LookA.pressed) : LookA.none, in: RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous))
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -94,7 +95,7 @@
                                 .clipShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                             Text(f.name).textRole(.callout).foregroundStyle(LookA.ink).lineLimit(1).truncationMode(.middle)
                             Button { files.removeAll { $0.id == f.id } } label: {
-                                FeatherIcon(name: .x, size: 12, stroke: 2).foregroundStyle(LookA.secondary)
+                                Image(systemName: "xmark").font(LookA.icon(9, .semibold)).foregroundStyle(LookA.secondary)
                                     .frame(width: Space.l, height: Space.l).contentShape(.rect)
                             }
                             .buttonStyle(.plain)

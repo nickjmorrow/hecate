@@ -328,8 +328,9 @@ extension HubStore {
 
     // MARK: Orchestrator chat
 
-    /// 04a: the orchestrator's chat. Its title, its open tasks and model above; his messages as bubbles and its replies
-    /// as flat text; what it did as tool rows; the tasks it started and their questions under each request; the box.
+    /// 04a: the orchestrator's chat, drawn as conversation-1.html's direction A. Its title and open tasks above; his
+    /// messages and its replies as bubbles with their time and Copy; what it did as one slim group of steps; the questions
+    /// of the tasks it started under each request; the box, with the model menu in it.
     struct PhoneOrchestratorChat: View {
         @Environment(HubStore.self) private var store
         @Environment(\.tabIsVisible) private var tabIsVisible
@@ -349,32 +350,36 @@ extension HubStore {
             let busy = thinking || activeCount > 0
             return PhoneChatScroll(trailingKey: store.chat.last(where: \.isOwner)?.id ?? "", empty: store.chat.isEmpty,
                                    emptyTitle: "Ask for anything",
-                                   emptyMessage: "Say what you want done. The orchestrator picks the projects, writes the briefs, starts the agents and tells you how it went.") {
+                                   emptyMessage: "Say what you want done. The orchestrator picks the projects, writes the briefs, starts the agents and tells you how it went.",
+                                   arrivals: turns.count + (thinking ? 1 : 0)) {
                 ForEach(turns) { turn in
-                    switch turn {
-                    case let .owner(m): PhoneBubble(text: m.text, time: m.at, files: m.attachments ?? [])
-                    case let .suggestion(m): SuggestionMessageA(message: m, phone: true)
-                    // A reply and its live row go through one view, so the stored reply takes the live one's place.
-                    case .reply, .live: TurnReplyA(turn: turn, phone: true)
-                    case let .work(_, tasks, steps): work(tasks, steps)
+                    Group {
+                        switch turn {
+                        case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
+                        case let .suggestion(m): SuggestionMessageA(message: m, phone: true)
+                        // A reply and its live row go through one view, so the stored reply takes the live one's place.
+                        case .reply, .live: TurnReplyA(turn: turn, phone: true)
+                        case let .work(_, tasks, steps): work(tasks, steps)
+                        }
                     }
+                    .arrivesA()
                 }
                 if thinking, store.liveRows(.orchestrator).isEmpty {
                     Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
                           systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
                         .textRole(.caption).foregroundStyle(PhoneLook.muted)
+                        .arrivesA()
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
-                              busy: store.sending.contains("chat"), stop: nil, send: send, attachments: attachments)
+                              busy: store.sending.contains("chat"), stop: nil, send: send, attachments: attachments,
+                              model: PhoneModelMenu(label: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed),
+                                                    title: "Model for the orchestrator", choice: store.models?.orchestrator ?? "auto",
+                                                    note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
+                                  Task { await store.setOrchestratorModel(m) }
+                              })
             }
-            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), live: busy) {
-                PhoneModelMenu(label: ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed),
-                               title: "Model for the orchestrator", choice: store.models?.orchestrator ?? "auto",
-                               note: "Automatic: Sonnet, or Opus when a request asks for planning, design or research.") { m in
-                    Task { await store.setOrchestratorModel(m) }
-                }
-            }
+            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), live: busy) { EmptyView() }
             .task(id: tabIsVisible) {
                 guard tabIsVisible else { return }
                 await store.loadGraph()
@@ -385,16 +390,14 @@ extension HubStore {
             .watchesLive(tabIsVisible ? .orchestrator : nil, store: store)
         }
 
-        /// What it did for a request: its steps as tool rows, the tasks it started, and their open questions.
+        /// What it did for a request: its steps folded into one slim group, then the open questions of the tasks it started.
         private func work(_ tasks: [GraphTask], _ steps: [ChatMessage]) -> some View {
-            VStack(alignment: .leading, spacing: 10) {
-                if !steps.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(steps) { PhoneToolRow(symbol: PhoneToolRow.symbol(forStep: $0.text), title: $0.text, detail: $0.detail) }
-                    }
-                }
+            VStack(alignment: .leading, spacing: ConvA.gap) {
+                if !steps.isEmpty { StepsGroupA(steps: steps.map { StepLine($0) }) }
                 // A project has one open task at a time, so an open item of a project whose task here is open is that task's.
-                ForEach(store.inbox.filter { item in tasks.contains { !$0.ended && $0.projectId == item.projectId } }) { InboxCard(item: $0) }
+                ForEach(store.inbox.filter { item in tasks.contains { !$0.ended && $0.projectId == item.projectId } }) { item in
+                    InboxCardA(item: item, source: tasks.first { $0.projectId == item.projectId }?.project).arrivesA()
+                }
             }
         }
 
@@ -490,7 +493,8 @@ extension HubStore {
                                    emptyTitle: "No conversation yet",
                                    emptyMessage: "Ask \(p.name)'s orchestrator for a change: a small edit runs in place, a bigger one becomes a task.",
                                    // What it is on (or did last), and its next steps only when there are any (src/hub/nownext.ts).
-                                   top: nowNext ? AnyView(PhoneNowNextCard(project: p)) : nil) {
+                                   top: nowNext ? AnyView(PhoneNowNextCard(project: p)) : nil,
+                                   arrivals: items.count + turns.count + (p.state.isLive ? 1 : 0)) {
                 if let suggestion = p.suggestion {
                     Text("Suggested status: \(suggestion.status.label). \(suggestion.why)").textRole(.footnote).foregroundStyle(PhoneLook.secondary)
                 }
@@ -505,39 +509,54 @@ extension HubStore {
                     }
                     .buttonStyle(.plain)
                 }
-                ForEach(showEarlier ? items : split.open) { item in row(item, project: p) }
-                // Its conversation with this project's orchestrator; a quick edit's result is posted here as a reply.
-                ForEach(turns) { turn in
-                    switch turn {
-                    case let .owner(m): PhoneBubble(text: m.text, time: m.at, files: m.attachments ?? [])
-                    case let .suggestion(m): SuggestionMessageA(message: m, phone: true)
-                    case .reply, .live: TurnReplyA(turn: turn, phone: true)
-                    case let .work(_, _, steps):
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(steps) { PhoneToolRow(symbol: PhoneToolRow.symbol(forStep: $0.text), title: $0.text, detail: $0.detail) }
+                let shown = showEarlier ? items : split.open
+                // A run of tool calls folds into one slim group of steps.
+                let entries = StepGrouping.entries(shown)
+                ForEach(entries) { entry in
+                    Group {
+                        switch entry {
+                        case let .item(item): row(item, project: p)
+                        case let .steps(calls):
+                            StepsGroupA(steps: calls.compactMap {
+                                StepGrouping.line($0, at: feed.event($0.id)?.at, live: p.state.isLive && entry.id == entries.last?.id)
+                            })
                         }
                     }
+                    .arrivesA()
                 }
-                ForEach(Transcript.unlisted(store.inbox.filter { $0.projectId == projectID }, shown: showEarlier ? items : split.open)) { InboxCard(item: $0) }
+                // Its conversation with this project's orchestrator; a quick edit's result is posted here as a reply.
+                ForEach(turns) { turn in
+                    Group {
+                        switch turn {
+                        case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
+                        case let .suggestion(m): SuggestionMessageA(message: m, phone: true)
+                        case .reply, .live: TurnReplyA(turn: turn, phone: true)
+                        case let .work(_, _, steps): StepsGroupA(steps: steps.map { StepLine($0) })
+                        }
+                    }
+                    .arrivesA()
+                }
+                ForEach(Transcript.unlisted(store.inbox.filter { $0.projectId == projectID }, shown: shown)) { InboxCardA(item: $0, source: nil).arrivesA() }
                 if p.state.isLive {
-                    HStack(spacing: 8) {
+                    HStack(spacing: Space.s) {
                         PhoneDot(mark: StatusTable.mark(p.state), live: true)
                         Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
                     }
                     .textRole(.caption).foregroundStyle(PhoneLook.muted)
+                    .arrivesA()
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask \(p.name)'s orchestrator…",
                               fieldName: "Message to \(p.name)'s orchestrator",
                               busy: store.sending.contains("message-\(projectID)"), stop: stop, send: send,
                               attachments: attachments,
-                              warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil)
+                              warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil,
+                              model: modelMenu(p))
             }
             .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: StatusTable.mark(p.state), live: p.state == .working || p.state == .checking, icon: p) {
                 HStack(spacing: 4) {
-                    // The task's model and the Ship recipe are his asks after the designs; Connected tools is the Mac design's
-                    // Project Settings list. Nothing else is drawn here.
-                    if let m = model(p) { Text(m).textRole(.caption).foregroundStyle(PhoneLook.header).lineLimit(1) }
+                    // The Ship recipe is his ask after the designs; Connected tools is the Mac design's Project Settings list.
+                    // The model moved into the message box (conversation-1.html, A).
                     Menu {
                         NavigationLink { ShipRecipePage(projectId: p.id) } label: { Label("Ship recipe", systemImage: "shippingbox") }
                         NavigationLink { PhoneConnectedTools(projectID: p.id) } label: { Label("Connected tools", systemImage: "wrench.and.screwdriver") }
@@ -552,33 +571,39 @@ extension HubStore {
             }
         }
 
-        private func model(_ p: ProjectRow) -> String? {
-            p.taskId == nil ? nil : ModelText.label(choice: p.taskModel, used: p.taskModelUsed)
+        /// The model menu in the box: the project's model for new tasks (the phone's box sends no model of its own). The
+        /// running task's model, which the header used to show, is in the menu's note.
+        private func modelMenu(_ p: ProjectRow) -> PhoneModelMenu {
+            let byDefault = p.model ?? "auto"
+            var note = "Applies to \(p.name)'s new tasks."
+            if p.taskId != nil { note += " The running task keeps \(ModelText.label(choice: p.taskModel, used: p.taskModelUsed))." }
+            return PhoneModelMenu(label: ModelName.display(byDefault), title: "Model for \(p.name)'s new tasks", choice: byDefault, note: note) { m in
+                Task { await store.setProjectModel(p.id, m) }
+            }
         }
 
         @ViewBuilder private func row(_ item: TranscriptItem, project _: ProjectRow) -> some View {
             switch item {
-            case let .owner(_, text):
-                PhoneBubble(text: text, time: nil)
-            case let .agent(_, text):
-                ReplyBodyA(source: .fixed(text), phone: true)
+            case let .owner(id, text):
+                UserBubbleA(text: text, time: feed.event(id)?.at)
+            case let .agent(id, text):
+                AgentBubbleA(source: .fixed(text), time: feed.event(id)?.at, phone: true)
             case let .tool(_, title, result, failed):
-                PhoneToolRow(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : PhoneToolRow.symbol(forTool: title), title: title, detail: result)
+                ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : StepSymbol.forTool(title), title: title, detail: result)
             case let .asked(_, itemId, approval, title, answer):
                 if answer == nil, let open = store.inbox.first(where: { $0.id == itemId }) {
-                    InboxCard(item: open)
+                    InboxCardA(item: open, source: nil)
                 } else {
-                    PhoneToolRow(symbol: approval ? "hand.raised" : "questionmark", title: "\(approval ? "Approval" : "Asked you") — \(title)",
-                                 detail: answer.map { approval ? "You chose \($0)" : "You answered \u{201C}\($0)\u{201D}" } ?? "Withdrawn")
+                    ActionCardA(title: title, approval: approval, resolved: AskedText.resolved(approval: approval, answer: answer))
                 }
             case let .verdict(id, passed, text, _):
                 VStack(alignment: .leading, spacing: 4) {
-                    PhoneToolRow(symbol: passed ? "checkmark.seal" : "xmark.seal", title: passed ? "Check passed" : "Check failed", detail: text)
+                    ToolRowA(symbol: passed ? "checkmark.seal" : "xmark.seal", title: passed ? "Check passed" : "Check failed", detail: text)
                     if let task = feed.event(id)?.taskId { openResult(task) }
                 }
             case let .note(id, title, detail, kind):
                 VStack(alignment: .leading, spacing: 4) {
-                    PhoneToolRow(symbol: Self.noteSymbol(kind), title: title, detail: detail)
+                    ToolRowA(symbol: Self.noteSymbol(kind), title: title, detail: detail)
                     if kind == "task_done" || kind == "task_failed" || kind == "task_capped", let task = feed.event(id)?.taskId { openResult(task) }
                     if let landing = feed.event(id).flatMap(Transcript.landingId) { LandingLink(landingId: landing, selected: $openLanding).padding(.leading, 10) }
                 }
@@ -632,6 +657,8 @@ extension HubStore {
         let emptyMessage: String
         /// Drawn first, outside the lazy list, so its height is known from the start (a project's Now and Next card).
         var top: AnyView?
+        /// How many rows the conversation has: a few new ones arrive with A's motion (`arrivalsA`).
+        var arrivals = 0
         @ViewBuilder var content: Content
         @ViewBuilder var composer: Composer
         private static var end: String { "end" }
@@ -639,12 +666,13 @@ extension HubStore {
         var body: some View {
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: ConvA.gap) {
                         if let top { top }
-                        LazyVStack(alignment: .leading, spacing: 14) {
+                        LazyVStack(alignment: .leading, spacing: ConvA.gap) {
                             content
                             Color.clear.frame(height: 0).id(Self.end)
                         }
+                        .arrivalsA(arrivals)
                     }
                     .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
                     .tapTargets()
@@ -663,99 +691,4 @@ extension HubStore {
         }
     }
 
-    /// The message box (chat-a.html `.iphone-composer`): one 22-pt-rounded box with an attach button, the field, and a
-    /// round Send; Stop takes Send's place while a task runs and nothing is typed, and sits beside it once he types.
-    /// Attach shows when the screen gives it `attachments`: the project chat and the orchestrator's both do.
-    struct PhoneComposer: View {
-        @Binding var draft: String
-        let placeholder: String
-        let fieldName: String
-        let busy: Bool
-        let stop: (() -> Void)?
-        let send: () -> Void
-        /// The files attached to this message; nil leaves the attach button out.
-        var attachments: Binding<[HubClient.OutgoingFile]>?
-        var warning: String?
-        @FocusState private var focused: Bool
-        @State private var picking = false
-        @State private var attachError: String?
-        @Environment(\.hubOffline) private var offline
-
-        private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        private var canSend: Bool { MessageBox.canSend(empty: empty, busy: busy, offline: offline) }
-
-        var body: some View {
-            let shape = RoundedRectangle(cornerRadius: Radius.widget, style: .continuous)
-            VStack(alignment: .leading, spacing: Space.s) {
-                if let warning = attachError ?? warning { Text(warning).textRole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, Space.xs) }
-                if let files = attachments?.wrappedValue, !files.isEmpty { chips(files) }
-                HStack(alignment: .bottom, spacing: Space.xs) {
-                    if attachments != nil {
-                        Button { picking = true } label: {
-                            FeatherIcon(name: .paperclip, size: 18).foregroundStyle(PhoneLook.secondary)
-                                .frame(width: Target.minimum, height: Target.minimum).contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Attach a file")
-                    }
-                    TextField(fieldName, text: $draft, prompt: Text(MessageBox.prompt(placeholder, offline: offline)).foregroundStyle(PhoneLook.placeholder), axis: .vertical)
-                        .textRole(.callout).foregroundStyle(PhoneLook.ink)
-                        .lineLimit(1...6)
-                        .focused($focused)
-                        .submitLabel(.send)
-                        .padding(.horizontal, Space.xs).padding(.vertical, Space.s)
-                        .frame(minHeight: Target.minimum)
-                    if let stop {
-                        Button(action: stop) { StopSquareA() }
-                            .buttonStyle(ActionButtonA(kind: .stop, round: true))
-                            .frame(height: Target.minimum)
-                            .tapTarget(action: stop)
-                            .accessibilityLabel("Stop the task")
-                    }
-                    if stop == nil || !empty {
-                        Button(action: send) { FeatherIcon(name: .sendArrow, size: 16, stroke: 2) }
-                            .buttonStyle(ActionButtonA(kind: .send))
-                            .disabled(!canSend)
-                            .frame(height: Target.minimum)
-                            .tapTarget(enabled: canSend, action: send)
-                            .accessibilityLabel("Send")
-                    }
-                }
-                .padding(.leading, attachments == nil ? Space.m : Space.s).padding(.trailing, Space.xs).padding(.vertical, Space.xs)
-                .background(PhoneLook.input, in: shape)
-                .overlay(shape.strokeBorder(focused ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(PhoneLook.inputBorder)).allowsHitTesting(false))
-                .animate(Motion.press, value: focused)
-            }
-            .padding(.horizontal, Space.m).padding(.vertical, Space.s)
-            .tapTargets()
-            .background(ThemeColor.bar)
-            .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
-            .fileImporter(isPresented: $picking, allowedContentTypes: HubClient.OutgoingFile.pickerTypes, allowsMultipleSelection: true) { result in
-                if case let .success(urls) = result { add(urls) }
-            }
-        }
-
-        /// The picked files read in (the hub checks the kinds again from their bytes); too many, too big or unreadable
-        /// ones are skipped and said so.
-        private func add(_ urls: [URL]) {
-            guard let attachments else { return }
-            let (files, problems) = HubClient.OutgoingFile.load(urls: urls, alreadyAttached: attachments.wrappedValue.count, alreadyBytes: attachments.wrappedValue.reduce(0) { $0 + $1.data.count })
-            attachments.wrappedValue += files
-            attachError = problems.isEmpty ? nil : problems.joined(separator: ". ") + "."
-        }
-
-        private func chips(_ files: [HubClient.OutgoingFile]) -> some View {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Space.s) {
-                    ForEach(Array(files.enumerated()), id: \.offset) { i, f in
-                        FileChipA(name: f.name) {
-                            if attachments?.wrappedValue.indices.contains(i) == true { attachments?.wrappedValue.remove(at: i) }
-                            attachError = nil
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, Space.xxs)
-        }
-    }
 #endif

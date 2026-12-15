@@ -16,16 +16,18 @@ enum ReplySource {
     }
 }
 
-/// An agent's reply, as chat-a.html draws it (`.msg-agent`): flat text, no bubble, 15 on 22.5 on both, its
-/// Markdown as blocks. The blocks are kept between updates (`MarkdownCache`): as live text comes only the open tail is
-/// parsed again, and when the stored reply takes the live row's place the same view (and cache) draws it.
+/// An agent's reply text: its Markdown as blocks (a conversation draws it in its bubble, `AgentBubbleA`). The blocks
+/// are kept between updates (`MarkdownCache`): as live text comes only the open tail is parsed again, and when the
+/// stored reply takes the live row's place the same view (and cache) draws it.
 struct ReplyBodyA: View {
     let source: ReplySource
     var phone = false
+    /// False in a bubble: the text takes only the width it needs, so a short reply makes a short bubble.
+    var fill = true
     @State private var cache = MarkdownCache()
 
     var body: some View {
-        MarkdownBlocksView(blocks: cache.blocks(source.text), phone: phone)
+        MarkdownBlocksView(blocks: cache.blocks(source.text), phone: phone, fill: fill)
     }
 
     /// Inline code as A draws it: monospaced with no ligatures, one step under the body (the callout's code size, the
@@ -67,12 +69,7 @@ private struct LiveToolRowA: View {
     let phone: Bool
 
     var body: some View {
-        let title = LiveText.toolTitle(row.name, bytes: row.box.bytes)
-        #if os(macOS)
-            ToolRowA(symbol: "circle.dotted", title: title, detail: nil)
-        #else
-            if phone { PhoneToolRow(symbol: "circle.dotted", title: title) } else { ToolRowA(symbol: "circle.dotted", title: title, detail: nil) }
-        #endif
+        ToolRowA(symbol: "circle.dotted", title: LiveText.toolTitle(row.name, bytes: row.box.bytes), detail: nil)
     }
 }
 
@@ -86,8 +83,8 @@ enum LiveText {
     }
 }
 
-/// An orchestrator's reply turn, stored or live: reply text always goes through the same view (`ReplyBodyA`), so the
-/// stored row replaces the live one in place.
+/// An orchestrator's reply turn, stored or live: reply text always goes through the same bubble (`AgentBubbleA`), so
+/// the stored row replaces the live one in place. A stored reply shows when it came; a live one, nothing yet.
 struct TurnReplyA: View {
     let turn: ChatTurn
     var phone = false
@@ -96,7 +93,7 @@ struct TurnReplyA: View {
         if case let .live(row) = turn, row.kind != .text {
             LiveStatusA(row: row, phone: phone)
         } else {
-            ReplyBodyA(source: turn.replySource, phone: phone)
+            AgentBubbleA(source: turn.replySource, time: turn.replyTime, phone: phone)
         }
     }
 }
@@ -111,6 +108,12 @@ extension ChatTurn {
         // Never drawn as a reply (SuggestionMessageA draws it, plain).
         case .suggestion, .work: .fixed("")
         }
+    }
+
+    /// When a stored reply came; nil while it is still being written.
+    var replyTime: Date? {
+        if case let .reply(m) = self { return m.at }
+        return nil
     }
 }
 

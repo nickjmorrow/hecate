@@ -3,8 +3,9 @@
     import SwiftUI
 
     /// One agent's conversation in look A (design/juice/orch-a.html, a project's view): A's header with the project's
-    /// state, cost and model, and Stop or Retry; the transcript (his messages as bubbles, the agent's words flat, each
-    /// tool call as a collapsible row, questions and approvals as A's amber-edged card); and A's message box. Typing to a
+    /// state, cost and model, and Stop or Retry; the transcript as conversation-1.html's direction A draws it (his
+    /// messages and the agent's as bubbles with their time and Copy, a run of tool calls folded into one slim group of
+    /// steps, questions and approvals as A's card); and A's message box. Typing to a
     /// running agent hands it the message; with no task open, the text starts a new one. Answers go through the inbox,
     /// as everywhere else: a typed message is only text to the agent and approves nothing.
     struct ConversationPane: View {
@@ -178,10 +179,13 @@
             let turns = ChatTurn.build(store.projectChats[projectID] ?? [], graph: store.graph, live: store.liveRows(.projectOrchestrator(projectID)))
             return ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 20) {
-                        // Main's turns from before this project had its own orchestrator: the latest stay open, the rest
-                        // behind "Show earlier".
-                        let split = TranscriptFold.split(items, hasTurns: !turns.isEmpty)
+                    // Main's turns from before this project had its own orchestrator: the latest stay open, the rest
+                    // behind "Show earlier"; a run of tool calls folds into one group of steps.
+                    let split = TranscriptFold.split(items, hasTurns: !turns.isEmpty)
+                    let shown = showEarlier ? items : split.open
+                    let entries = StepGrouping.entries(shown)
+                    let open = Transcript.unlisted(store.inbox.filter { $0.projectId == projectID }, shown: shown)
+                    LazyVStack(alignment: .leading, spacing: ConvA.gap) {
                         if !split.earlier.isEmpty {
                             Button { showEarlier.toggle() } label: {
                                 Text(TranscriptFold.label(earlier: split.earlier.count, expanded: showEarlier))
@@ -189,29 +193,45 @@
                             }
                             .buttonStyle(.plain)
                         }
-                        ForEach(showEarlier ? items : split.open) { item in
-                            TranscriptRow(item: item, project: p.name, resultTask: resultTask(item), landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding)
+                        ForEach(entries) { entry in
+                            Group {
+                                switch entry {
+                                case let .item(item):
+                                    TranscriptRow(item: item, project: p.name, time: feed.event(item.id)?.at, resultTask: resultTask(item),
+                                                  landingId: feed.event(item.id).flatMap(Transcript.landingId), selectedLanding: $openLanding)
+                                case let .steps(calls):
+                                    StepsGroupA(steps: calls.compactMap {
+                                        StepGrouping.line($0, at: feed.event($0.id)?.at, live: p.state.isLive && entry.id == entries.last?.id)
+                                    })
+                                }
+                            }
+                            .arrivesA()
                         }
                         // The conversation with this project's own orchestrator: his messages, its replies (a quick edit's result is
                         // posted here as a reply), and the tasks and steps for each request.
                         ForEach(turns) { turn in
-                            switch turn {
-                            case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
-                            case let .suggestion(m): SuggestionMessageA(message: m)
-                            case .reply, .live: TurnReplyA(turn: turn)
-                            case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: .constant(.project(projectID)), showsInbox: false)
+                            Group {
+                                switch turn {
+                                case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
+                                case let .suggestion(m): SuggestionMessageA(message: m)
+                                case .reply, .live: TurnReplyA(turn: turn)
+                                case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: .constant(.project(projectID)), showsInbox: false)
+                                }
                             }
+                            .arrivesA()
                         }
-                        ForEach(Transcript.unlisted(store.inbox.filter { $0.projectId == projectID }, shown: showEarlier ? items : split.open)) { InboxCardA(item: $0, source: p.name) }
+                        ForEach(open) { InboxCardA(item: $0, source: nil).arrivesA() }
                         if p.state.isLive {
-                            HStack(spacing: 8) {
+                            HStack(spacing: Space.s) {
                                 StatusGlyphA(mark: StatusTable.mark(p.state), live: true)
                                 Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
                             }
                             .textRole(.callout).foregroundStyle(LookA.muted)
+                            .arrivesA()
                         }
                         Color.clear.frame(height: 0).id(Self.end)
                     }
+                    .arrivalsA(entries.count + turns.count + open.count + (p.state.isLive ? 1 : 0))
                     .frame(maxWidth: LookA.column)
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
@@ -300,6 +320,8 @@
         @Environment(HubStore.self) private var store
         let item: TranscriptItem
         let project: String
+        /// When it was said or done (the event's time), for a message's quiet date and time.
+        var time: Date?
         /// Set on a check's verdict and a finished task: the task whose result "Open result" shows.
         var resultTask: String?
         /// Set on a Landed row: the landing whose detail (every file, and Undo) the row opens.
@@ -333,20 +355,17 @@
         @ViewBuilder private var stored: some View {
             switch item {
             case let .owner(_, text):
-                UserBubbleA(text: text)
+                UserBubbleA(text: text, time: time)
             case let .agent(_, text):
-                ReplyBodyA(source: live.map { .live($0.box) } ?? .fixed(text))
+                // A live row has no time until it is stored.
+                AgentBubbleA(source: live.map { .live($0.box) } ?? .fixed(text), time: live == nil ? time : nil)
             case let .tool(_, title, result, failed):
-                // orch-a.html's Kiln view: a finished call has the design's tick and its result open under it.
-                ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : Self.symbol(title), title: title, detail: result,
-                         feather: result != nil && !failed ? .check : nil, startOpen: true)
+                ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : StepSymbol.forTool(title), title: title, detail: result)
             case let .asked(_, itemId, approval, title, answer):
                 if answer == nil, let open = store.inbox.first(where: { $0.id == itemId }) {
-                    InboxCardA(item: open, source: project)
+                    InboxCardA(item: open, source: nil)
                 } else {
-                    ToolRowA(symbol: approval ? "hand.raised" : "questionmark",
-                             title: "\(approval ? "Approval" : "Asked you") — \(title)",
-                             detail: answer.map { approval ? "You chose \($0)" : "You answered \u{201C}\($0)\u{201D}" } ?? "Withdrawn")
+                    ActionCardA(title: title, approval: approval, resolved: AskedText.resolved(approval: approval, answer: answer))
                 }
             case let .verdict(_, passed, text, _):
                 ToolRowA(symbol: passed ? "checkmark.seal" : "xmark.seal", title: passed ? "Check passed" : "Check failed", detail: text)
@@ -362,10 +381,6 @@
             case "ship_started", "ship_done": "shippingbox"
             default: "exclamationmark.triangle"
             }
-        }
-
-        private static func symbol(_ title: String) -> String {
-            title.hasPrefix("Edit") || title.hasPrefix("Write") ? "pencil" : title.hasPrefix("Ran") || title.hasPrefix("Bash") ? "apple.terminal" : "checkmark"
         }
     }
 #endif

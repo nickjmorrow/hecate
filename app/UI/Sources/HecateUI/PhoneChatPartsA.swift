@@ -54,8 +54,9 @@ import SwiftUI
         }
     }
 
-    /// The model, as the drawing's grey name at the header's right, with a menu to pick another: Automatic first, then
-    /// each model Claude Code offers with what it is for (the Mac's list, as a menu).
+    /// The model menu in the message box (conversation-1.html's iPhone capsule): A's 28 pt chip with the model's name; a
+    /// tap opens the menu, Automatic first, then each model Claude Code offers with what it is for (the Mac's list, as a
+    /// menu). Its tap target is 44 pt.
     struct PhoneModelMenu: View {
         @Environment(HubStore.self) private var store
         let label: String
@@ -66,25 +67,19 @@ import SwiftUI
         let pick: (String) -> Void
 
         var body: some View {
-            Menu {
-                Section(title) {
-                    row("auto", "Automatic", "Hecate picks per task from the kind and size of the work")
-                    ForEach(store.models?.models ?? []) { m in row(m.value, m.displayName, m.description) }
-                    if let note { Text(note) }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(label).textRole(.caption)
-                    Image(systemName: "chevron.down").font(LookA.icon(8, .bold))
-                }
-                .foregroundStyle(PhoneLook.header)
-                .lineLimit(1)
-                .padding(.horizontal, 8).frame(minHeight: TapTargets.minimum)
-                .contentShape(.rect)
+            Menu { items } label: { ModelChipLabelA(label: label) }
+                .buttonStyle(.plain) // the system's own button look would recolour the label
+                .tapTarget(grow: .vertical(top: 8, bottom: 8)) { region in AnyView(Menu { items } label: { region }) }
+                .accessibilityLabel("\(title): \(label)")
+                .task { await store.loadModels() }
+        }
+
+        private var items: some View {
+            Section(title) {
+                row("auto", "Automatic", "Hecate picks per task from the kind and size of the work")
+                ForEach(store.models?.models ?? []) { m in row(m.value, m.displayName, m.description) }
+                if let note { Text(note) }
             }
-            .buttonStyle(.plain) // the system's own button look would recolour the label
-            .accessibilityLabel("\(title): \(label)")
-            .task { await store.loadModels() }
         }
 
         private func row(_ value: String, _ name: String, _ about: String) -> some View {
@@ -97,94 +92,125 @@ import SwiftUI
         }
     }
 
-    /// His message (chat-a.html `.msg-user-bubble`): an outlined bubble on the right, at most 88% wide, any files as
-    /// chips over the text, and the time under it.
-    struct PhoneBubble: View {
-        let text: String
-        let time: Date?
-        var files: [ChatAttachment] = []
+    /// The message box (conversation-1.html, direction A's iPhone capsule): a 20-pt-rounded capsule with even padding
+    /// holding any file chips, the field (one line, growing to six), and one 32 pt row with the small attach and the
+    /// model menu on the left and the round microphone (the main control), Stop and Send on the right. Stop shows while
+    /// a task runs, beside Send once he types. While the hub is out of reach the outline is dashed, the microphone goes
+    /// and Send is off. Attach shows when the screen gives it `attachments`; the model when it gives `model`.
+    struct PhoneComposer: View {
+        @Binding var draft: String
+        let placeholder: String
+        let fieldName: String
+        let busy: Bool
+        let stop: (() -> Void)?
+        let send: () -> Void
+        /// The files attached to this message; nil leaves the attach button out.
+        var attachments: Binding<[HubClient.OutgoingFile]>?
+        var warning: String?
+        /// The model menu in the box's row.
+        var model: PhoneModelMenu?
+        @FocusState private var focused: Bool
+        @State private var picking = false
+        @State private var attachError: String?
+        @State private var dictation = Dictation()
+        @Environment(\.hubOffline) private var offline
+
+        private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        private var canSend: Bool { MessageBox.canSend(empty: empty, busy: busy, offline: offline) }
 
         var body: some View {
-            VStack(alignment: .trailing, spacing: Space.xs) {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    ForEach(files) { FileChipA(name: $0.name) }
-                    Text(text).textRole(.secondary).foregroundStyle(PhoneLook.ink).textSelection(.enabled)
+            let shape = RoundedRectangle(cornerRadius: ComposerMetrics.phoneRadius, style: .continuous)
+            VStack(alignment: .leading, spacing: Space.s) {
+                if let warning = attachError ?? warning { Text(warning).textRole(.caption).foregroundStyle(PhoneLook.waiting).padding(.horizontal, Space.xs) }
+                DictationStatus(dictation: dictation).padding(.horizontal, Space.xs)
+                VStack(alignment: .leading, spacing: ComposerMetrics.phoneGap) {
+                    if let files = attachments?.wrappedValue, !files.isEmpty { chips(files) }
+                    TextField(fieldName, text: $draft, prompt: Text(MessageBox.prompt(placeholder, offline: offline)).foregroundStyle(PhoneLook.placeholder), axis: .vertical)
+                        .textRole(.callout).foregroundStyle(PhoneLook.ink)
+                        .lineLimit(1...ComposerMetrics.lines)
+                        .focused($focused)
+                        .submitLabel(.send)
+                        .padding(.horizontal, Space.xxs)
+                    controls.frame(height: ComposerMetrics.control)
                 }
-                .padding(.horizontal, Space.l).padding(.vertical, Space.m)
-                .background(PhoneLook.bubble, in: .rect(cornerRadius: Radius.card, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(PhoneLook.inputBorder))
-                .containerRelativeFrame(.horizontal, alignment: .trailing) { w, _ in w * 0.88 }
-                if let time {
-                    Text(time.formatted(date: .omitted, time: .shortened)).textRole(.figureSmall)
-                        .foregroundStyle(PhoneLook.secondary).padding(.trailing, Space.xs)
+                .padding(ComposerMetrics.phone)
+                .background(PhoneLook.input, in: shape)
+                .overlay(ComposerEdgeA(radius: ComposerMetrics.phoneRadius, lit: focused || dictation.isActive, offline: offline).allowsHitTesting(false))
+                .opacity(offline ? 0.72 : 1)
+                .animate(Motion.press, value: focused)
+                .animate(Motion.standard, value: stop == nil)
+                .animate(Motion.standard, value: offline)
+            }
+            .padding(.horizontal, Space.m).padding(.top, Space.xs).padding(.bottom, Space.s)
+            .tapTargets()
+            .background(PhoneLook.window)
+            // He left the chat: the microphone stops.
+            .onDisappear { dictation.stop() }
+            .fileImporter(isPresented: $picking, allowedContentTypes: HubClient.OutgoingFile.pickerTypes, allowsMultipleSelection: true) { result in
+                if case let .success(urls) = result { add(urls) }
+            }
+        }
+
+        /// One row, one baseline: attach and the model on the left; the microphone, Stop and Send on the right.
+        private var controls: some View {
+            let pick = { picking = true }
+            return HStack(spacing: Space.s) {
+                HStack(spacing: Space.s - 2) {
+                    if attachments != nil {
+                        Button(action: pick) {
+                            Image(systemName: "paperclip").font(LookA.icon(13)).foregroundStyle(PhoneLook.secondary)
+                                .frame(width: ComposerMetrics.small, height: ComposerMetrics.small).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .tapTarget(enabled: !offline, action: pick)
+                        .disabled(offline)
+                        .accessibilityLabel("Attach a file")
+                    }
+                    if let model { model.disabled(offline) }
+                }
+                Spacer(minLength: Space.s)
+                HStack(spacing: Space.s - 2) {
+                    if ComposerMetrics.showsMic(offline: offline) { MicButtonA(dictation: dictation, draft: $draft, iconOnly: true) }
+                    if let stop {
+                        Button(action: stop) { StopSquareA() }
+                            .buttonStyle(ActionButtonA(kind: .stop, round: true))
+                            .tapTarget(action: stop)
+                            .accessibilityLabel("Stop the task")
+                            .transition(.opacity)
+                    }
+                    if stop == nil || !empty {
+                        Button(action: send) { SendArrowA() }
+                            .buttonStyle(ActionButtonA(kind: .send))
+                            .disabled(!canSend)
+                            .tapTarget(enabled: canSend, action: send)
+                            .accessibilityLabel("Send")
+                            .transition(.opacity)
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("You: \(text)" + (files.isEmpty ? "" : ". Attached: " + files.map(\.name).joined(separator: ", ")))
         }
-    }
 
-    /// A tool call or step (chat-a.html `.tool-row`): an outlined row at least 44 pt high with an icon and a line, a
-    /// chevron when there is more, which opens in mono under a hairline.
-    struct PhoneToolRow: View {
-        let symbol: String
-        let title: String
-        var detail: String?
-        @State private var expanded = false
+        /// The picked files read in (the hub checks the kinds again from their bytes); too many, too big or unreadable
+        /// ones are skipped and said so.
+        private func add(_ urls: [URL]) {
+            guard let attachments else { return }
+            let (files, problems) = HubClient.OutgoingFile.load(urls: urls, alreadyAttached: attachments.wrappedValue.count, alreadyBytes: attachments.wrappedValue.reduce(0) { $0 + $1.data.count })
+            attachments.wrappedValue += files
+            attachError = problems.isEmpty ? nil : problems.joined(separator: ". ") + "."
+        }
 
-        var body: some View {
-            let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-            VStack(alignment: .leading, spacing: 0) {
-                let toggle = { if detail?.isEmpty == false { withAnimation(Motion.standard) { expanded.toggle() } } }
-                Button(action: toggle) {
-                    HStack(spacing: Space.s) {
-                        icon.foregroundStyle(PhoneLook.secondary).frame(width: Space.l)
-                        Text(title).textRole(.footnote).foregroundStyle(PhoneLook.ink).multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if detail?.isEmpty == false {
-                            FeatherIcon(name: .chevron, size: 14, stroke: 1.75).foregroundStyle(ThemeColor.faint)
-                                .rotationEffect(.degrees(expanded ? 90 : 0))
+        private func chips(_ files: [HubClient.OutgoingFile]) -> some View {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s) {
+                    ForEach(Array(files.enumerated()), id: \.offset) { i, f in
+                        FileChipA(name: f.name) {
+                            if attachments?.wrappedValue.indices.contains(i) == true { attachments?.wrappedValue.remove(at: i) }
+                            attachError = nil
                         }
                     }
-                    .padding(.horizontal, Space.m).padding(.vertical, Space.s)
-                    .frame(minHeight: Target.minimum)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .tapTarget(shareGap: true, enabled: detail?.isEmpty == false, action: toggle)
-                if expanded, let detail {
-                    Text(detail).font(LookA.mono(.caption)).foregroundStyle(PhoneLook.secondary).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 36).padding(.trailing, Space.m).padding(.top, Space.s).padding(.bottom, Space.m)
-                        .overlay(alignment: .top) { Rectangle().fill(PhoneLook.headerRule).frame(height: 1) }
                 }
             }
-            .background(PhoneLook.bubble, in: shape)
-            .overlay(shape.strokeBorder(PhoneLook.inputBorder).allowsHitTesting(false))
-            .accessibilityElement(children: .contain)
-            .accessibilityValue(detail?.isEmpty == false ? (expanded ? "Expanded" : "Collapsed") : "")
-        }
-
-        /// The design's icons where it draws one (a terminal for a started agent, a check for what it read); the rest are the system's.
-        @ViewBuilder private var icon: some View {
-            switch symbol {
-            case "terminal": FeatherIcon(name: .terminal, size: 15, stroke: 1.75)
-            case "check": FeatherIcon(name: .check, size: 15, stroke: 1.75)
-            default: Image(systemName: symbol).font(LookA.icon(12))
-            }
-        }
-
-        static func symbol(forStep step: String) -> String {
-            if step.hasPrefix("Started") { return "terminal" }
-            if step.hasPrefix("Read") || step.hasPrefix("Looked") { return "check" }
-            if step.hasPrefix("Stopped") { return "stop" }
-            if step.hasPrefix("Asked") { return "questionmark" }
-            return "text.bubble"
-        }
-
-        static func symbol(forTool title: String) -> String {
-            title.hasPrefix("Edit") || title.hasPrefix("Write") ? "pencil" : title.hasPrefix("Ran") || title.hasPrefix("Bash") ? "terminal" : "check"
+            .padding(.horizontal, Space.xxs)
         }
     }
 #endif

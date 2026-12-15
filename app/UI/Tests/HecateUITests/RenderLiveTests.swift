@@ -1,6 +1,6 @@
 // Live replies on the Mac, drawn from made-up data: a reply mid-stream (a fence closed, a table half written), the
 // thinking row, and the finished reply with a code block, a list and a table. It also checks that the stored reply draws
-// exactly as its finished live row did (no layout jump when one takes the other's place). Runs only when
+// exactly as its finished live row did, but for its time (no layout jump when one takes the other's place). Runs only when
 // HECATE_RENDER_DIR names a folder. The iPhone's are drawn in the iOS Simulator (RenderLiveIOSTests).
 import Foundation
 import SwiftUI
@@ -59,16 +59,26 @@ var midStreamText: String {
         try hosted(pane(liveOrchestratorStore(text: nil, storedReply: markdownFixture)), size, "live-finished-mac", dir)
 
         // The finished live row and the stored reply that takes its place draw the same pixels below the header (the
-        // header's dot differs: a turn is running in one).
+        // header's dot differs: a turn is running in one), but for the stored reply's time, which appears in the line
+        // already kept for it: every differing pixel lies in one short label's box, so nothing moved.
         guard let live = try bitmap(pane(liveOrchestratorStore(text: markdownFixture)), size),
               let stored = try bitmap(pane(liveOrchestratorStore(text: markdownFixture, storedReply: markdownFixture)), size),
               let a = live.bitmapData, let b = stored.bitmapData else { Issue.record("no bitmaps"); return }
         #expect(live.bytesPerRow == stored.bytesPerRow && live.pixelsHigh == stored.pixelsHigh)
-        let top = live.pixelsHigh * 60 / Int(size.height)
-        var differing = 0
+        let scale = live.pixelsHigh / Int(size.height), bytesPerPixel = live.bytesPerRow / live.pixelsWide
+        let top = 60 * scale
+        var box: (minX: Int, maxX: Int, minY: Int, maxY: Int)?
         for y in top..<live.pixelsHigh {
-            for x in 0..<live.bytesPerRow where a[y * live.bytesPerRow + x] != b[y * live.bytesPerRow + x] { differing += 1 }
+            for x in 0..<live.bytesPerRow where a[y * live.bytesPerRow + x] != b[y * live.bytesPerRow + x] {
+                let px = x / bytesPerPixel
+                box = box.map { (min($0.minX, px), max($0.maxX, px), min($0.minY, y), max($0.maxY, y)) } ?? (px, px, y, y)
+            }
         }
-        #expect(differing == 0, "the stored reply is laid out exactly where the live one was (\(differing) bytes differ)")
+        if let box {
+            let wide = (box.maxX - box.minX + 1) / scale, high = (box.maxY - box.minY + 1) / scale
+            #expect(wide <= 120 && high <= 16, "only the time label differs (\(wide)×\(high) pt differ)")
+        } else {
+            Issue.record("the stored reply shows no time")
+        }
     }
 #endif

@@ -1,12 +1,14 @@
+import AVFoundation
+import SharedUI
+import Speech
+import SwiftUI
 #if os(macOS)
     import AppKit
-    import AVFoundation
-    import SharedUI
-    import Speech
-    import SwiftUI
+#endif
 
-    /// Speech into a message box, recognised on this Mac only: nothing he says leaves it. He holds the right ⌥ key (or
-    /// clicks the microphone) to talk; the words appear in the box as he speaks and stay there for him to edit and send.
+    /// Speech into a message box, recognised on the device only: nothing he says leaves it. On the Mac he holds the
+    /// right ⌥ key (or clicks the microphone) to talk; on iPhone he taps the microphone. The words appear in the box as he
+    /// speaks and stay there for him to edit and send.
     @MainActor @Observable
     public final class Dictation {
         public enum State: Equatable {
@@ -59,7 +61,9 @@
 
         /// Starts listening. `read` gives the box's text now; `write` replaces it.
         public func start(read: @escaping () -> String, write: @escaping (String) -> Void) async {
-            Speaker.shared.stop() // the microphone would hear it
+            #if os(macOS)
+                Speaker.shared.stop() // the microphone would hear it
+            #endif
             // A new press while the last take is finishing: keep what it heard and start afresh.
             if state == .finishing {
                 task?.cancel()
@@ -74,24 +78,35 @@
             let askingNow = SFSpeechRecognizer.authorizationStatus() == .notDetermined
                 || AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
             guard await Self.allowed() else {
-                fail("Hecate can't hear you yet: allow Microphone and Speech Recognition for Hecate in System Settings › Privacy & Security.")
+                fail(Words.notAllowed)
                 return
             }
             if askingNow {
                 // The permission prompts took the keyboard, so the key's release was never seen: don't listen now.
-                notice = "Allowed. Hold the right ⌥ key, or click the microphone, to talk."
+                notice = Words.allowed
                 if take == thisTake, state == .listening { finish() }
                 return
             }
             guard take == thisTake, state == .listening else { return } // released before the permission came back
             guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
-                fail("Speech recognition isn't available for your language on this Mac.")
+                fail("Speech recognition isn't available for your language on this \(Words.device).")
                 return
             }
             guard recognizer.supportsOnDeviceRecognition else {
-                fail("On-device recognition isn't installed: turn on Dictation in System Settings › Keyboard once to download it.")
+                fail(Words.noOnDevice)
                 return
             }
+            #if os(iOS)
+                // The iPhone shares its audio: take the microphone for this take (other audio ducks), give it back after.
+                do {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+                    try session.setActive(true, options: .notifyOthersOnDeactivation)
+                } catch {
+                    fail("The microphone couldn't start: \(error.localizedDescription)")
+                    return
+                }
+            #endif
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = true
             request.shouldReportPartialResults = true
@@ -177,13 +192,16 @@
                 written = text
             }
             if final || failed {
-                if !heardAnything { notice = "Didn't catch anything. Hold the key and speak, then let go." }
+                if !heardAnything { notice = Words.heardNothing }
                 finish()
             }
         }
 
         private func finish() {
             stopAudio()
+            #if os(iOS)
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            #endif
             task = nil
             request = nil
             recognizer = nil
@@ -209,43 +227,32 @@
             SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0 == .authorized) }
         }
 
-        /// Asks for the microphone and speech recognition the first time; macOS remembers his answer.
+        /// Asks for the microphone and speech recognition the first time; the system remembers his answer.
         private static func allowed() async -> Bool {
             let speech: Bool = await withCheckedContinuation(askSpeech)
             guard speech else { return false }
             return await AVCaptureDevice.requestAccess(for: .audio)
         }
-    }
 
-    /// The microphone button beside a message box: click to talk, click again to stop.
-    struct DictationButton: View {
-        let dictation: Dictation
-        @Binding var draft: String
-
-        var body: some View {
-            Button {
-                if dictation.state == .listening { dictation.stop() } else {
-                    Task { await dictation.start(read: { draft }, write: { draft = $0 }) }
-                }
-            } label: {
-                // chat-a.html: a dim 17 pt microphone in a 44 pt button; while listening, `.mic-ring` (a 32 pt accent
-                // ring on the accent's soft tint).
-                Image(systemName: dictation.isActive ? "waveform" : "mic")
-                    .font(LookA.icon(15))
-                    .symbolEffect(.variableColor.iterative, isActive: dictation.state == .listening)
-                    .foregroundStyle(dictation.isActive ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(LookA.secondary))
-                    .frame(width: Space.xxl, height: Space.xxl)
-                    .background(dictation.isActive ? AnyShapeStyle(ThemeColor.accent.soft()) : LookA.none, in: Circle())
-                    .overlay(Circle().strokeBorder(dictation.isActive ? AnyShapeStyle(ThemeColor.accent) : LookA.none, lineWidth: 1.5))
-                    .frame(width: Target.minimum, height: Target.minimum)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.pressable)
-            .help(dictation.isActive ? "Stop talking" : "Talk (or hold the right ⌥ key)")
-            .accessibilityLabel(dictation.isActive ? "Stop talking" : "Talk")
+        /// What it says, in the words of the device he is holding: where its settings are and how he talks.
+        enum Words {
+            #if os(macOS)
+                static let device = "Mac"
+                static let notAllowed = "Hecate can't hear you yet: allow Microphone and Speech Recognition for Hecate in System Settings › Privacy & Security."
+                static let allowed = "Allowed. Hold the right ⌥ key, or click the microphone, to talk."
+                static let noOnDevice = "On-device recognition isn't installed: turn on Dictation in System Settings › Keyboard once to download it."
+                static let heardNothing = "Didn't catch anything. Hold the key and speak, then let go."
+            #else
+                static let device = "iPhone"
+                static let notAllowed = "Hecate can't hear you yet: allow Microphone and Speech Recognition for Hecate in Settings › Privacy & Security."
+                static let allowed = "Allowed. Tap the microphone to talk."
+                static let noOnDevice = "On-device recognition isn't installed: turn on Dictation in Settings › General › Keyboard once to download it."
+                static let heardNothing = "Didn't catch anything. Tap the microphone and speak."
+            #endif
         }
     }
 
+#if os(macOS)
     /// Holding the right ⌥ key talks into the box while this view is on screen; letting go stops. A short hold, or ⌥
     /// used with another key to type a character, doesn't start it (and another key stops it). Leaving the app stops it.
     struct PushToTalk: ViewModifier {
@@ -321,14 +328,14 @@
         }
     }
 
-    /// One line under the box while listening, or why it can't.
+#endif
+
+    /// One line under the box when it can't listen, or a note about it. While it listens, the box's own Listening pill says so.
     struct DictationStatus: View {
         let dictation: Dictation
 
         var body: some View {
-            if dictation.state == .listening {
-                Label("Listening…", systemImage: "waveform").textRole(.fine).foregroundStyle(ThemeColor.accent)
-            } else if let problem = dictation.problem {
+            if let problem = dictation.problem {
                 Label(problem, systemImage: "mic.slash").textRole(.fine).foregroundStyle(ThemeColor.warning)
             } else if let notice = dictation.notice {
                 Label(notice, systemImage: "mic").textRole(.fine).foregroundStyle(ThemeColor.dim)
@@ -336,6 +343,7 @@
         }
     }
 
+#if os(macOS)
     extension View {
         func pushToTalk(_ dictation: Dictation, draft: Binding<String>) -> some View {
             modifier(PushToTalk(dictation: dictation, draft: draft))

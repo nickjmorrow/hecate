@@ -74,13 +74,16 @@
             let asked = (store.board?.questions ?? []).filter { q in c.projectId.map { q.projectId == $0 } ?? (q.chatId == chatID) }.count
             return ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 20) {
+                    LazyVStack(alignment: .leading, spacing: ConvA.gap) {
                         ForEach(lines) { line in
-                            TranscriptRow(item: line.item ?? .agent(id: 0, text: ""), project: c.title, resultTask: nil, live: line.live)
+                            TranscriptRow(item: line.item ?? .agent(id: 0, text: ""), project: c.title,
+                                          time: line.item.flatMap { i in events.first { $0.seq == i.id }?.at }, resultTask: nil, live: line.live)
+                                .arrivesA()
                         }
                         if asked > 0 { SyncedQuestionsChipA(count: asked) }
                         Color.clear.frame(height: 0).id("end")
                     }
+                    .arrivalsA(lines.count)
                     .frame(maxWidth: LookA.column)
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)

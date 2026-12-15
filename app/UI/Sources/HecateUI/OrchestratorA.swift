@@ -105,7 +105,7 @@
         private var transcript: some View {
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: ConvA.gap) {
                         ForEach(turns) { turn in
                             Group {
                                 switch turn {
@@ -120,14 +120,17 @@
                                 if seen { showing.insert(turn.id) } else { showing.remove(turn.id) }
                                 Place.shared.anchors[Self.placeKey] = turns.first { showing.contains($0.id) }?.id
                             }
+                            .arrivesA()
                         }
                         if thinking, store.liveRows(.orchestrator).isEmpty {
                             Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
                                   systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
                                 .textRole(.callout).foregroundStyle(LookA.muted)
+                                .arrivesA()
                         }
                         Color.clear.frame(height: 0).id("end")
                     }
+                    .arrivalsA(turns.count + (thinking ? 1 : 0))
                     .frame(maxWidth: LookA.column)
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)
@@ -186,38 +189,19 @@
         var showsInbox = true
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: ConvA.gap) {
                 if !tasks.isEmpty {
                     TaskListA(rows: tasks.map(row), open: { id in
                         if let t = tasks.first(where: { $0.id == id }) { pick = .project(t.projectId) }
                     })
                 }
-                // What the orchestrator did for this request, folded as A draws tool rows.
-                if !steps.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(steps) { ToolRowA(symbol: Self.symbol($0.text), title: $0.text, detail: $0.detail, feather: Self.feather($0.text)) }
-                    }
-                }
+                // What the orchestrator did for this request, folded into A's one slim group.
+                if !steps.isEmpty { StepsGroupA(steps: steps.map { StepLine($0) }) }
                 // A project has one open task at a time, so an open item of a project whose task here is open is that task's.
                 ForEach(showsInbox ? store.inbox.filter { item in tasks.contains { !$0.ended && $0.projectId == item.projectId } } : []) { item in
-                    InboxCardA(item: item, source: tasks.first { $0.projectId == item.projectId }?.project)
+                    InboxCardA(item: item, source: tasks.first { $0.projectId == item.projectId }?.project).arrivesA()
                 }
             }
-        }
-
-        /// The drawing's marks (orch-a.html draws a prompt and a tick as line icons): a prompt for an agent started, a tick for progress read.
-        static func feather(_ step: String) -> FeatherIcon.Name? {
-            if step.hasPrefix("Started") { return .terminal }
-            if step.hasPrefix("Read") || step.hasPrefix("Looked") { return .check }
-            return nil
-        }
-
-        static func symbol(_ step: String) -> String {
-            if step.hasPrefix("Started") { return "chevron.forward" }
-            if step.hasPrefix("Read") || step.hasPrefix("Looked") { return "checkmark" }
-            if step.hasPrefix("Stopped") { return "stop" }
-            if step.hasPrefix("Asked") { return "questionmark" }
-            return "text.bubble"
         }
 
         private func row(_ t: GraphTask) -> TaskListA.Row {
