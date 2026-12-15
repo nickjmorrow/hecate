@@ -2,6 +2,12 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-15: the scroll-up test on macOS 26
+
+- **Why it failed on CI** (traced on the runner): the test scrolled the pane by moving AppKit's clip view, behind SwiftUI's back. The scroll landed, but SwiftUI's `ScrollPosition` stayed `.edge(.bottom)` (`isPositionedByUser` false), and on macOS 26 a later re-measure of the lazy rows put the view back at that edge, where the follower rightly followed. A wheel event through the scroll view sets the position to his (`isPositionedByUser` true), and the pane stayed put. The app's follower was not at fault.
+- **The follower's decisions are one object** (`LiveViews.swift` `ScrollFollower`: `phase`, `geometry`, `moveRuns`); `FollowBottom` only calls it. No change in behaviour.
+- **Tests** (Swift, 417 in all, 2 added): `FollowDecisionTests` play the phases and geometry traced on the macOS 26 runner through the follower on every OS: the pane opens following, a scroll up (with or without a scroll phase, the lazy list re-measuring after it) takes him off the end, a move to the end queued before his scroll does not undo it, and new text never takes him back. `aPaneHeScrolledUpInStaysPut` scrolls with wheel events and is Mac only (on the iPhone a test can only set the offset behind SwiftUI's back), and waits for the pane to report the scroll rather than an exact offset (the lazy list moves it as it measures).
+
 ## 2026-12-14: two CI flakes
 
 - **A conversation that opens follows its end** (`LiveViews.swift` `FollowBottom`): only the end of his own scroll (a scrolling phase going idle) decides whether he follows. The idle phase a pane reports as it opens, before its lazy rows have reached the end, turned following off, so a pane that opened a little short of its end never followed new text.

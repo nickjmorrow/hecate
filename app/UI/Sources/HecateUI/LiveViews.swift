@@ -180,12 +180,37 @@ enum ScrollFollow {
 
 /// What `FollowBottom` keeps between geometry changes. A class, so a change redraws nothing (a state per change made
 /// SwiftUI warn of several updates in one frame).
+/// Every decision `FollowBottom` makes is here, so the tests can play a pane's phases and geometry through it on any OS.
 @MainActor final class ScrollFollower {
     var following = true
     var scrolling = false
     var last: ScrollFollow.Geometry?
     /// A move to the end is queued for the next turn of the run loop: at most one a frame.
     var queued = false
+
+    /// His finger or the trackpad is on it, or its momentum.
+    static func isHis(_ phase: ScrollPhase) -> Bool { phase == .tracking || phase == .interacting || phase == .decelerating }
+
+    /// The scroll phase changed. Where his scroll came to rest decides whether he follows from now on. Only the end of
+    /// his own scroll: the idle phase a pane reports as it opens, before its lazy rows have taken it to the end, is not one.
+    func phase(_ phase: ScrollPhase) {
+        let was = scrolling
+        scrolling = Self.isHis(phase)
+        if was, !scrolling, let g = last { following = ScrollFollow.atBottom(g) }
+    }
+
+    /// The geometry changed: true when the view should be taken to the end.
+    func geometry(old: ScrollFollow.Geometry, new: ScrollFollow.Geometry) -> Bool {
+        last = new
+        following = ScrollFollow.next(was: following, old: old, new: new, scrolling: scrolling)
+        return ScrollFollow.follows(following: following, scrolling: scrolling, new: new)
+    }
+
+    /// A queued move to the end runs: true when it should still move (he may have scrolled since it was queued).
+    func moveRuns() -> Bool {
+        queued = false
+        return following && !scrolling
+    }
 }
 
 /// Follows a conversation's end as it grows, only while he is at the end (Mac and iPhone). `force` changing (his own
@@ -200,23 +225,13 @@ struct FollowBottom<Key: Equatable>: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scrollPosition($position)
-            .onScrollPhaseChange { _, phase in
-                let f = follower
-                let was = f.scrolling
-                f.scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-                // Where his scroll came to rest decides whether he follows from now on. Only the end of his own scroll:
-                // the idle phase a pane reports as it opens, before its lazy rows have taken it to the end, is not one.
-                if was, !f.scrolling, let g = f.last { f.following = ScrollFollow.atBottom(g) }
-            }
+            .onScrollPhaseChange { _, phase in follower.phase(phase) }
             .onScrollGeometryChange(for: ScrollFollow.Geometry.self) { g in
                 // Whole points: a change of a fraction of a point (a layout settling) is not a change worth an update.
                 ScrollFollow.Geometry(contentHeight: (g.contentSize.height + g.contentInsets.bottom).rounded(), visibleBottom: g.visibleRect.maxY.rounded(),
                                       offset: g.contentOffset.y.rounded())
             } action: { old, new in
-                let f = follower
-                f.last = new
-                f.following = ScrollFollow.next(was: f.following, old: old, new: new, scrolling: f.scrolling)
-                if ScrollFollow.follows(following: f.following, scrolling: f.scrolling, new: new) { toEnd() }
+                if follower.geometry(old: old, new: new) { toEnd() }
             }
             .onChange(of: force) {
                 follower.following = true
@@ -233,8 +248,7 @@ struct FollowBottom<Key: Equatable>: ViewModifier {
         let position = $position
         RunLoop.main.perform(inModes: [.common]) {
             MainActor.assumeIsolated {
-                f.queued = false
-                guard f.following, !f.scrolling else { return }
+                guard f.moveRuns() else { return }
                 // The content's bottom edge, not a row's id: a lazy list finds an id from estimated heights and
                 // creeps towards it; the edge is exact. No animation, so nothing is left half way.
                 var t = Transaction()

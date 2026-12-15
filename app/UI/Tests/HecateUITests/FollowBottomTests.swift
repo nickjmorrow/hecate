@@ -109,20 +109,23 @@ private struct Pane: View {
         #endif
     }
 
-    /// His wheel or a programmatic scroll: the scroll view itself moved up, with no scroll phase and nothing else changing.
-    private func scrollUp(_ host: HostView, to y: CGFloat) -> Bool {
-        #if os(macOS)
+    #if os(macOS)
+        /// His mouse wheel: real scroll-wheel events through the scroll view, `notches` of 100 pt up, so SwiftUI sees a
+        /// scroll by him (its phases and its scroll position) as it does in the app. Moving the clip view instead
+        /// scrolls behind SwiftUI's back: its `ScrollPosition` stays `.edge(.bottom)`, and on macOS 26 a later
+        /// re-measure of the lazy rows put the view back at that edge (traced on the CI runner).
+        private func wheelUp(_ host: HostView, notches: Int) async -> Bool {
             func find(_ v: NSView) -> NSScrollView? { (v as? NSScrollView) ?? v.subviews.lazy.compactMap(find).first }
             guard let s = find(host) else { return false }
-            s.contentView.scroll(to: NSPoint(x: 0, y: y))
-            s.reflectScrolledClipView(s.contentView)
-        #else
-            func find(_ v: UIView) -> UIScrollView? { (v as? UIScrollView) ?? v.subviews.lazy.compactMap(find).first }
-            guard let s = find(host) else { return false }
-            s.setContentOffset(CGPoint(x: 0, y: y), animated: false)
-        #endif
-        return true
-    }
+            for _ in 0..<notches {
+                guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 100, wheel2: 0, wheel3: 0),
+                      let e = NSEvent(cgEvent: cg) else { return false }
+                s.scrollWheel(with: e)
+                await settle(host)
+            }
+            return true
+        }
+    #endif
 
     @Test func aLongReplyStreamedIntoALazyListKeepsTheEndInView() async {
         let model = FollowModel()
@@ -141,25 +144,101 @@ private struct Pane: View {
         #expect(worst < ScrollFollow.slack, "the end stayed in view (worst \(worst) pt below it): \(trace)")
     }
 
-    @Test func aPaneHeScrolledUpInStaysPut() async {
-        let model = FollowModel()
-        let host = window(model)
-        model.text = String(reply.prefix(400))
-        // At the end and following, so the scroll up is what takes him off it. Scrolling at a fixed time instead could
-        // come before the pane's own move to the end on a slow runner, which then undid the scroll.
-        #expect(await opened(host, model), "it opens at the end (\(model.distance) pt above it)")
-        #expect(scrollUp(host, to: 600))
-        #expect(await settle(host, until: { abs(model.offset - 600) < 1 }), "the pane saw the scroll (at \(model.offset))")
-        await settle(host)
-        let start = model.offset
-        #expect(model.distance > 200, "he is well above the end")
-        var i = reply.index(reply.startIndex, offsetBy: 400)
-        for _ in 0..<30 {
-            i = reply.index(i, offsetBy: 60, limitedBy: reply.endIndex) ?? reply.endIndex
-            model.text = String(reply[..<i])
+    // Mac only: a test can scroll the Mac's pane the way he does (wheel events, above), but not the iPhone's. There
+    // `setContentOffset` is the only way in, and like the Mac's clip view it moves the view behind SwiftUI's scroll
+    // position. `FollowDecisionTests` covers this behaviour on every OS.
+    #if os(macOS)
+        @Test func aPaneHeScrolledUpInStaysPut() async {
+            let model = FollowModel()
+            let host = window(model)
+            model.text = String(reply.prefix(400))
+            // At the end and following, so the scroll up is what takes him off it.
+            #expect(await opened(host, model), "it opens at the end (\(model.distance) pt above it)")
+            let end = model.offset
+            #expect(await wheelUp(host, notches: 25))
+            #expect(await settle(host, until: { model.offset < end - 2000 }), "the pane saw the scroll (from \(end) to \(model.offset))")
             await settle(host)
+            let start = model.offset
+            #expect(model.distance > 200, "he is well above the end")
+            var i = reply.index(reply.startIndex, offsetBy: 400)
+            for _ in 0..<30 {
+                i = reply.index(i, offsetBy: 60, limitedBy: reply.endIndex) ?? reply.endIndex
+                model.text = String(reply[..<i])
+                await settle(host)
+            }
+            #expect(abs(model.offset - start) < 1, "new text left him where he was (moved \(model.offset - start) pt)")
+            #expect(model.distance > 1000)
         }
-        #expect(abs(model.offset - start) < 1, "new text left him where he was (moved \(model.offset - start) pt)")
-        #expect(model.distance > 1000)
+    #endif
+}
+
+/// The follower's decisions, played with the phases and geometry a pane reported on the macOS 26 CI runner (traced
+/// there): on every OS, a pane he scrolled up in is never taken back to the end while text streams in.
+@MainActor struct FollowDecisionTests {
+    private typealias Geo = ScrollFollow.Geometry
+
+    /// Plays geometry changes through the follower: whether any of them asked to go to the end.
+    private func play(_ f: ScrollFollower, _ steps: [(CGFloat, CGFloat, CGFloat)], from start: inout Geo) -> Bool {
+        var asked = false
+        for (h, vb, o) in steps {
+            let new = Geo(contentHeight: h, visibleBottom: vb, offset: o)
+            if f.geometry(old: start, new: new) {
+                asked = true
+                f.queued = true
+            }
+            start = new
+        }
+        return asked
+    }
+
+    /// The pane opening as it did on the runner: an idle phase before the lazy rows reach the end, then the follower's
+    /// moves taking it there.
+    private func opened() -> (ScrollFollower, Geo) {
+        let f = ScrollFollower()
+        var g = Geo(contentHeight: 3060, visibleBottom: 2748, offset: 2228)
+        _ = f.geometry(old: g, new: g)
+        f.phase(.idle)
+        #expect(play(f, [(3060, 3037, 2517), (3397, 3037, 2517)], from: &g), "it opens following the end")
+        #expect(f.moveRuns())
+        _ = play(f, [(3397, 3397, 2877), (3335, 3397, 2877), (3335, 3335, 2815)], from: &g)
+        #expect(f.following && ScrollFollow.atBottom(g))
+        return (f, g)
+    }
+
+    /// The new text after he scrolled up: the content grows below him, his offset doesn't move.
+    private func streamed(_ f: ScrollFollower, from g: inout Geo) -> Bool {
+        let grows = (1...30).map { (g.contentHeight + CGFloat($0) * 40, g.visibleBottom, g.offset) }
+        return play(f, grows, from: &g)
+    }
+
+    @Test func aScrollWithNoPhaseThatRevealsUnmeasuredRowsTakesHimOffTheEnd() {
+        var (f, g) = opened()
+        // A move to the end was still queued when he scrolled (the runner had not turned since): it must not run.
+        f.queued = true
+        // The scroll, then the lazy list measuring the rows it revealed and moving the offset to keep them in place.
+        _ = play(f, [(3335, 1120, 600), (5792, 1120, 600), (5593, 1120, 600), (5593, 742, 222)], from: &g)
+        #expect(!f.following, "his scroll took him off the end")
+        #expect(!f.moveRuns(), "the move queued before his scroll does not undo it")
+        #expect(!streamed(f, from: &g), "new text leaves him where he is")
+    }
+
+    @Test func aWheelOrTrackpadScrollTakesHimOffTheEnd() {
+        var (f, g) = opened()
+        f.queued = true
+        f.phase(.interacting)
+        #expect(!f.moveRuns(), "never pulled away under his hand")
+        let notches: [(CGFloat, CGFloat, CGFloat)] = (1...10).map { n in
+            let up = CGFloat(n) * 100
+            return (3335, 3335 - up, 2815 - up)
+        }
+        _ = play(f, notches, from: &g)
+        f.phase(.idle)
+        #expect(!f.following)
+        #expect(!streamed(f, from: &g), "new text leaves him where he is")
+        // Back down to the end: he follows again.
+        f.phase(.interacting)
+        _ = play(f, [(g.contentHeight, g.contentHeight, g.contentHeight - 520)], from: &g)
+        f.phase(.idle)
+        #expect(f.following)
     }
 }
