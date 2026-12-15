@@ -151,6 +151,10 @@ struct MessageMetaA: View {
         private let phone = true
     #endif
 
+    /// How far the iPhone's Copy region may grow past the small label, so it is a full 44 pt tall: up over the line's
+    /// 6 pt gap into the last line of text (a tap there does nothing else), down through the bubble's 12 pt padding.
+    static let copyGrowth = TapTargets.Growth(top: 14, bottom: 14)
+
     var body: some View {
         HStack(spacing: Space.s) {
             if let time {
@@ -190,7 +194,7 @@ struct MessageMetaA: View {
         .animate(Motion.press, value: hovering)
         .animate(Motion.press, value: copied)
         #if !os(macOS)
-            .tapTarget(grow: .vertical(top: 6, bottom: 12), action: action)
+            .tapTarget(grow: Self.copyGrowth, action: action)
         #endif
             .help("Copy the message")
             .accessibilityLabel(copied ? "Copied" : "Copy \(who)")

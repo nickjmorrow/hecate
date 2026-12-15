@@ -117,6 +117,14 @@ private func plain(_ s: String) -> String { s.replacingOccurrences(of: "\u{202F}
     #expect(clock.day == before + 1, "a new day redraws every time label")
 }
 
+@Test func theIPhonesCopyIsAFullTapTarget() {
+    // The Copy label is a caption with 2 pt over and under it (16 to 20 pt tall): its region reaches 44 by 44.
+    for height in [16.0, 18, 20] {
+        let region = TapTargets.resolve([.init(rect: CGRect(x: 300, y: 100, width: 38, height: height), growth: MessageMetaA.copyGrowth)])[0]
+        #expect(region.height >= TapTargets.minimum && region.width >= TapTargets.minimum, "\(height) pt tall: \(region.size)")
+    }
+}
+
 @Test func theBoxIsPaddedEvenlyAndItsControlsShareOneRow() {
     // As much space over the text as under the controls' row, on both platforms; the drawing's numbers.
     #expect(ComposerMetrics.evenPadding(ComposerMetrics.mac) && ComposerMetrics.evenPadding(ComposerMetrics.phone))
