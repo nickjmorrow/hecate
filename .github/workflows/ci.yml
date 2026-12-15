@@ -12,15 +12,22 @@ on:
 permissions:
   contents: read
 
+# A newer push to a branch or pull request cancels its run still going. On main every commit keeps its own result.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
   cancel-in-progress: true
 
 jobs:
+  # The Node suite in four parts on four runners at once (node --test-shard: every fourth test file), each part running
+  # its files side by side. macOS, since many tests use macOS tools (sandbox-exec, dscl, chflags, launchctl, lockf).
   node:
-    name: Node (typecheck and npm test)
+    name: Node (typecheck and npm test ${{ matrix.shard }}/4)
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,8 +44,11 @@ jobs:
           git config --global init.defaultBranch main
       - run: npm ci
       - run: npm run typecheck
+        if: matrix.shard == 1
       # test/preload.ts points every home-relative setting at a stand-in folder, so no test reads a real ~/.hecate.
       - run: npm test
+        env:
+          TEST_SHARD: ${{ matrix.shard }}/4
 
   swift:
     name: Swift (app/scripts/check)

@@ -2,6 +2,14 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-15: faster tests, locally and on CI
+
+- **Test files run side by side** (`npm test` no longer passes `--test-concurrency=1`; node:test runs one file per core but one). Every file already worked in its own temp folders on port 0; the whole suite passed with 8 and 15 files at once. On a 16-core Mac the suite took 19.5 minutes one file at a time and about 3.5 minutes side by side.
+- **The landing suite runs in eight parts.** At 8.5 minutes on a Mac (13 on a CI runner) it alone set the floor once files ran side by side. Its tests are unchanged in `test/landing-suite.ts` (renamed from `landing.test.ts`); `test/landing-1.test.ts` to `landing-8.test.ts` each run every eighth of them (`test/landing-parts.ts`), and a part refuses to run if any part's file is missing, so every test runs in exactly one part.
+- **`npm run test:related`** (`scripts/test-related.ts`) runs only the test files that import or name a changed file (`--deep`: every test that reaches it through other files; `--list` to see them). A change to package.json, the lockfile, tsconfig.json or `test/preload.ts` runs everything. CLAUDE.md says to use it while iterating and run the full suite once before a push.
+- **CI runs the Node suite in four shards at once** (`TEST_SHARD=k/4`, node's `--test-shard`), each on its own macOS runner with its files side by side; the typecheck runs in the first. A newer push cancels a branch's or pull request's run still going; on main every commit keeps its own result. The Node tests stay on macOS: many use macOS tools (`sandbox-exec`, `dscl`, `chflags`, `launchctl`, `lockf`, `sysadminctl`).
+- **Tests** (1022 in 74 files, none added or removed): the content filter's linear-time checks measure up to three more rounds when a busy moment slows one run, keeping the best times so far; a quadratic filter still fails every round.
+
 ## 2026-12-15: the scroll-up test on macOS 26
 
 - **Why it failed on CI** (traced on the runner): the test scrolled the pane by moving AppKit's clip view, behind SwiftUI's back. The scroll landed, but SwiftUI's `ScrollPosition` stayed `.edge(.bottom)` (`isPositionedByUser` false), and on macOS 26 a later re-measure of the lazy rows put the view back at that edge, where the follower rightly followed. A wheel event through the scroll view sets the position to his (`isPositionedByUser` true), and the pane stayed put. The app's follower was not at fault.

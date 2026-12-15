@@ -2,7 +2,9 @@
 // through every gate, one at a time per project in the order chats became ready; catch-up turns when his branch moved;
 // stop-and-ask when it can't; Undo as a revert through the same queue; a crash mid-land finished or undone. Made-up
 // projects in stand-in folders, the real Agent SDK on the stand-in model, nothing pushed anywhere.
-import { test, before, after } from "node:test";
+// It runs as the files test/landing-<k>.test.ts, side by side, each with its share of the tests (test/landing-parts.ts).
+import { before, after } from "node:test";
+import { test } from "./landing-parts.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
