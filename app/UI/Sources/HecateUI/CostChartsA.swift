@@ -43,6 +43,66 @@ enum CostCharts {
         }
     }
 
+    /// The month's days in the owner's time zone, and the footnote that says which edge day is partial (nil when none is).
+    struct LocalDays: Equatable {
+        let bars: [Bar]
+        let note: String?
+    }
+
+    /// The hub's hours grouped into the owner's local days: every day of the local month that has the UTC month's number
+    /// (the cap's month, the one `now` falls in), a bar each, the days with no spend at zero. The month stays the UTC
+    /// month, so its edges fall inside local days, and the rule is to fold, never drop: west of UTC the hours before the
+    /// local 1st (the evening before) count in day 1; east of UTC day 1 starts when the UTC month does, and the hours
+    /// after the local last day (the next morning) count in the last day. So the bars add up to the month's spend, and
+    /// `note` says so whenever a day holds folded spend or day 1 starts late. (West of UTC the last day ends early too,
+    /// but the month ends there, so no spend can be missing from it while it is this month.) An hour counts in the local
+    /// day its start falls in. Hours outside the UTC month are left out.
+    static func localDays(_ byHour: [Board.HourSpend], now: Date, calendar owner: Calendar = .current) -> LocalDays {
+        let none = LocalDays(bars: [], note: nil)
+        // The owner's time zone on the Gregorian calendar the hub's month is on, whatever calendar the device shows.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = owner.timeZone
+        guard let month = utc.dateInterval(of: .month, for: now) else { return none }
+        let ym = utc.dateComponents([.year, .month], from: now)
+        guard let year = ym.year, let number = ym.month,
+              let start = calendar.date(from: DateComponents(year: year, month: number, day: 1)),
+              let end = calendar.date(byAdding: .month, value: 1, to: start),
+              let count = calendar.range(of: .day, in: .month, for: start)?.count, count > 0 else { return none }
+        var spent = Array(repeating: 0.0, count: count)
+        var before = 0.0, after = 0.0
+        for h in byHour {
+            guard let at = hourParser.date(from: h.hour), at >= month.start, at < month.end else { continue }
+            if at < start {
+                before += h.usd
+                spent[0] += h.usd
+            } else if at >= end {
+                after += h.usd
+                spent[count - 1] += h.usd
+            } else {
+                let day = calendar.component(.day, from: at)
+                spent[min(max(day, 1), count) - 1] += h.usd
+            }
+        }
+        let prefix = String(format: "%04d-%02d-", year, number)
+        let bars = (1...count).map { n in Bar(id: prefix + String(format: "%02d", n), label: "\(n)", usd: spent[n - 1]) }
+
+        // The footnote, in the owner's zone: "Dec 1 includes $0.40 spent on Nov 30 from 5:00 PM, when the cap's month began
+        // (midnight UTC)."
+        let dayName = formatter("MMM d", calendar), clock = formatter("h:mm a", calendar)
+        var notes: [String] = []
+        if before > 0 {
+            notes.append("\(dayName.string(from: start)) includes \(Money.usd(before)) spent on \(dayName.string(from: month.start)) from "
+                + "\(clock.string(from: month.start)), when the cap's month began (midnight UTC).")
+        } else if month.start > start {
+            notes.append("\(dayName.string(from: start)) counts from \(clock.string(from: month.start)), when the cap's month began (midnight UTC).")
+        }
+        if after > 0, let last = calendar.date(byAdding: .day, value: count - 1, to: start) {
+            notes.append("\(dayName.string(from: last)) includes \(Money.usd(after)) spent on \(dayName.string(from: end)) before "
+                + "\(clock.string(from: month.end)), when the cap's month ended (midnight UTC).")
+        }
+        return LocalDays(bars: bars, note: notes.isEmpty ? nil : notes.joined(separator: " "))
+    }
+
     static func total(_ bars: [Bar]) -> Double { bars.reduce(0) { $0 + $1.usd } }
 
     /// The days the axis names: 1, 8, 15, 22 and 29.
@@ -70,6 +130,25 @@ enum CostCharts {
     }()
 
     private static func dayKey(_ date: Date) -> String { dayParser.string(from: date) }
+
+    /// The hub's hour keys, "2026-12-03T18:00:00Z".
+    private static let hourParser: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = utc
+        f.timeZone = utc.timeZone
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        return f
+    }()
+
+    private static func formatter(_ format: String, _ calendar: Calendar) -> DateFormatter {
+        let f = DateFormatter()
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = format
+        return f
+    }
 }
 
 /// The month's spend against the cap, as the meter shows it.
@@ -136,6 +215,8 @@ struct ChartCardA<Chart: View>: View {
     var sub: String?
     var compact = false
     let empty: String?
+    /// A quiet line under the chart (the day chart's partial days), or nil.
+    var note: String?
     @ViewBuilder var chart: Chart
 
     var body: some View {
@@ -146,6 +227,9 @@ struct ChartCardA<Chart: View>: View {
                     .frame(maxWidth: .infinity, minHeight: compact ? 60 : 90, alignment: .center)
             } else {
                 chart
+                if let note {
+                    Text(note).textRole(.caption).foregroundStyle(LookA.muted).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(.horizontal, compact ? 14 : 18).padding(.vertical, compact ? 13 : 16)

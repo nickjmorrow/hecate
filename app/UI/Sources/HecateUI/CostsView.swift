@@ -32,6 +32,8 @@ struct CostsContent: View {
     private var spend: Board.Spend { board.spend }
     private var meter: CapMeter { CapMeter(spent: spend.monthUsd, cap: spend.monthCapUsd) }
     private var pays: (title: String, detail: String, limited: Bool) { PaidBy.status(spend.billing, planMonthUsd: spend.planMonthUsd) }
+    /// Whether the hub sends the month by hour or by day (a hub too old for either leaves the day chart out).
+    private var hasDays: Bool { spend.byHour != nil || spend.byDay != nil }
 
     var body: some View {
         PageBodyA(compact: compact) {
@@ -45,14 +47,14 @@ struct CostsContent: View {
                 // The phone's drawing has no Who pays card: its This month card names the credential. The card stays
                 // when the plan is in play, because it then says what the plan has left.
                 if (spend.billing?.plan ?? "none") != "none" { whoPays }
-                if spend.byDay != nil { days }
+                if hasDays { days }
             } else {
                 WeightedRow(weights: [1.4, 1], spacing: 14) {
                     month
                     whoPays
                 }
                 // The month by day beside the projects' shares; a hub that sends no days leaves the projects whole.
-                if spend.byDay != nil {
+                if hasDays {
                     WeightedRow(weights: [1.4, 1], spacing: 14) {
                         days
                         projectsChart
@@ -103,11 +105,20 @@ struct CostsContent: View {
     }
 
     /// This month by day (the API key's spend, as the cap counts it): every day of the month, a bar each.
+    /// The days are this device's local days, grouped from the hub's hours; a hub that sends only UTC days gets those.
     private var days: some View {
         // The hub's month (its clock when it made the board), so the days can't disagree with This month.
+        if let byHour = spend.byHour {
+            let local = CostCharts.localDays(byHour, now: board.at, calendar: .current)
+            return dayCard(local.bars, sub: compact ? "by day" : "API key, this month, by day", note: local.note)
+        }
         let bars = CostCharts.days(spend.byDay ?? [], now: board.at)
-        return ChartCardA(title: "Spend by day", sub: compact ? "by UTC day" : "API key, this month, by UTC day", compact: compact,
-                          empty: CostCharts.total(bars) > 0 ? nil : "No API key spend this month yet.") {
+        return dayCard(bars, sub: compact ? "by UTC day" : "API key, this month, by UTC day", note: nil)
+    }
+
+    private func dayCard(_ bars: [CostCharts.Bar], sub: String, note: String?) -> some View {
+        ChartCardA(title: "Spend by day", sub: sub, compact: compact,
+                   empty: CostCharts.total(bars) > 0 ? nil : "No API key spend this month yet.", note: note) {
             DaysChartA(bars: bars, compact: compact)
         }
     }

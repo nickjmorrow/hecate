@@ -59,8 +59,10 @@ public struct Board: Codable, Equatable, Sendable {
         /// The API key's spend per UTC day this month, oldest first, days with none left out; they add up to `monthUsd`.
         /// Nil from a hub that doesn't send it.
         public var byDay: [DaySpend]?
+        /// The same per UTC hour, for the owner's local days; nil from an older hub (the chart then uses `byDay`).
+        public var byHour: [HourSpend]?
 
-        enum CodingKeys: String, CodingKey { case monthUsd, monthCapUsd, totalUsd, byModel, recent, planMonthUsd, billing, plan, planMonth, byDay }
+        enum CodingKeys: String, CodingKey { case monthUsd, monthCapUsd, totalUsd, byModel, recent, planMonthUsd, billing, plan, planMonth, byDay, byHour }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -74,8 +76,12 @@ public struct Board: Codable, Equatable, Sendable {
             plan = try c.decodeIfPresent(PlanUse.self, forKey: .plan)
             planMonth = try c.decodeIfPresent(PlanMonth.self, forKey: .planMonth)
             byDay = try c.decodeIfPresent([DaySpend].self, forKey: .byDay)
+            byHour = try c.decodeIfPresent([HourSpend].self, forKey: .byHour)
         }
     }
+
+    /// One UTC hour's spend on the API key ("2026-12-03T18:00:00Z").
+    public struct HourSpend: Codable, Equatable, Sendable { public var hour: String; public var usd: Double }
 
     /// One UTC day's spend on the API key ("2026-12-03").
     public struct DaySpend: Codable, Equatable, Sendable {

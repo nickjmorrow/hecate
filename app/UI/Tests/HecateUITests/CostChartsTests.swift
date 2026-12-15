@@ -138,6 +138,118 @@ private let december = Date(timeIntervalSince1970: 1_797_249_600)
     }
 #endif
 
+#if os(macOS)
+    /// With the hours, the day chart groups them into this device's local days and drops "UTC" from its subtitle; the
+    /// UTC days are the fallback for a hub that sends no hours.
+    @Test func theDayChartUsesLocalDaysFromTheHoursAndFallsBackToTheUTCDays() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/HecateUI/CostsView.swift")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.contains("if let byHour = spend.byHour"))
+        #expect(text.contains("CostCharts.localDays(byHour, now: board.at, calendar: .current)"))
+        #expect(text.contains(#"compact ? "by day" : "API key, this month, by day""#))
+        #expect(text.contains(#"compact ? "by UTC day" : "API key, this month, by UTC day""#))
+        #expect(text.contains("spend.byHour != nil || spend.byDay != nil"))
+    }
+#endif
+
+// MARK: Local days
+
+private func zone(_ id: String) -> Calendar {
+    var c = Calendar(identifier: .gregorian)
+    c.timeZone = TimeZone(identifier: id)!
+    return c
+}
+
+private func utcTime(_ iso: String) -> Date { ISO8601DateFormatter().date(from: iso)! }
+
+private func hours(_ list: [(String, Double)]) -> [Board.HourSpend] { list.map { Board.HourSpend(hour: $0.0, usd: $0.1) } }
+
+/// West of UTC (made-up data in America/Denver, UTC-7 in December): a 02:00Z cost is the evening before, locally; the
+/// UTC month's first hours (the evening of Nov 30) fold into day 1, and the footnote says so.
+@Test func westOfUTCAnEarlyUTCHourLandsOnThePreviousLocalDayAndTheMonthsFirstEveningFoldsIntoDayOne() throws {
+    let s = try spend(month: 4, cap: 25)
+    let byHour = hours([("2026-12-01T02:00:00Z", 0.5), // Nov 30, 7 PM: before the local month, into day 1
+                        ("2026-12-01T07:00:00Z", 2), // Dec 1, midnight
+                        ("2026-12-14T02:00:00Z", 1.25), // Dec 13, 7 PM: the UTC 14th, the local 13th
+                        ("2026-12-31T23:00:00Z", 0.25)]) // Dec 31, 4 PM
+    let local = CostCharts.localDays(byHour, now: december, calendar: zone("America/Denver"))
+    #expect(local.bars.count == 31)
+    #expect(local.bars.first?.id == "2026-12-01" && local.bars.last?.id == "2026-12-31" && local.bars.last?.label == "31")
+    #expect(local.bars[0].usd == 2.5)
+    #expect(local.bars[12].usd == 1.25 && local.bars[13].usd == 0)
+    #expect(local.bars[30].usd == 0.25)
+    #expect(CostCharts.total(local.bars) == s.monthUsd)
+    #expect(local.note == "Dec 1 includes $0.50 spent on Nov 30 from 5:00 PM, when the cap's month began (midnight UTC).")
+
+    // No spend in those first hours: no day holds anything from outside it, so no footnote.
+    let plain = CostCharts.localDays(Array(byHour.dropFirst()), now: december, calendar: zone("America/Denver"))
+    #expect(plain.note == nil)
+    #expect(CostCharts.total(plain.bars) == 3.5)
+}
+
+/// East of UTC (Asia/Tokyo, UTC+9): day 1 starts at 9 AM, when the UTC month does; a late UTC hour is the next local
+/// day; the UTC month's last hours (the morning of Jan 1) fold into day 31.
+@Test func eastOfUTCDayOneStartsLateAndTheNextMonthsMorningFoldsIntoTheLastDay() {
+    let byHour = hours([("2026-12-01T00:00:00Z", 1), // Dec 1, 9 AM
+                        ("2026-12-13T16:00:00Z", 0.75), // Dec 14, 1 AM: the UTC 13th, the local 14th
+                        ("2026-12-31T14:00:00Z", 0.25), // Dec 31, 11 PM
+                        ("2026-12-31T15:00:00Z", 0.5)]) // Jan 1, midnight: after the local month, into day 31
+    let lastHour = utcTime("2026-12-31T15:30:00Z")
+    let local = CostCharts.localDays(byHour, now: lastHour, calendar: zone("Asia/Tokyo"))
+    #expect(local.bars.count == 31)
+    #expect(local.bars[0].usd == 1)
+    #expect(local.bars[12].usd == 0 && local.bars[13].usd == 0.75)
+    #expect(local.bars[30].usd == 0.75)
+    #expect(CostCharts.total(local.bars) == 2.5)
+    #expect(local.note == "Dec 1 counts from 9:00 AM, when the cap's month began (midnight UTC). "
+        + "Dec 31 includes $0.50 spent on Jan 1 before 9:00 AM, when the cap's month ended (midnight UTC).")
+}
+
+/// A day the clocks change: in America/Denver, 1 Nov 2026 has 25 hours (1 AM twice), and its last hour is 06:00Z on the
+/// 2nd, not 05:00Z; the evening before the UTC month (Oct 31 from 6 PM, still daylight time) folds into day 1.
+@Test func aDayTheClocksGoBackHasItsTwentyFifthHour() {
+    let byHour = hours([("2026-11-01T05:00:00Z", 0.5), // Oct 31, 11 PM MDT: into day 1
+                        ("2026-11-01T07:00:00Z", 1), // Nov 1, 1 AM MDT
+                        ("2026-11-01T08:00:00Z", 1), // Nov 1, 1 AM MST, the hour again
+                        ("2026-11-02T06:00:00Z", 0.25), // Nov 1, 11 PM MST (midnight on the 2nd, were it still MDT)
+                        ("2026-11-02T07:00:00Z", 2)]) // Nov 2, midnight MST
+    let local = CostCharts.localDays(byHour, now: utcTime("2026-11-20T12:00:00Z"), calendar: zone("America/Denver"))
+    #expect(local.bars.count == 30)
+    #expect(local.bars[0].usd == 2.75 && local.bars[1].usd == 2)
+    #expect(CostCharts.total(local.bars) == 4.75)
+    #expect(local.note == "Nov 1 includes $0.50 spent on Oct 31 from 6:00 PM, when the cap's month began (midnight UTC).")
+}
+
+/// The bars add up to the month's spend; hours of other UTC months are left out; in UTC the local days are the hub's.
+@Test func theLocalDaysAddUpToTheMonthLeaveOtherMonthsOutAndMatchTheUTCDaysInUTC() throws {
+    let s = try spend(month: 6.75, cap: 25, byDay: #"[{"day":"2026-12-01","usd":1.5},{"day":"2026-12-03","usd":2},{"day":"2026-12-14","usd":3.25}]"#)
+    let byHour = hours([("2026-11-30T23:00:00Z", 9), // last UTC month: out
+                        ("2026-12-01T00:00:00Z", 1), ("2026-12-01T23:00:00Z", 0.5),
+                        ("2026-12-03T12:00:00Z", 2), ("2026-12-14T11:00:00Z", 3.25),
+                        ("2027-01-01T00:00:00Z", 4)]) // next UTC month: out
+    let inUTC = CostCharts.localDays(byHour, now: december, calendar: zone("UTC"))
+    #expect(inUTC.bars == CostCharts.days(s.byDay ?? [], now: december))
+    #expect(inUTC.note == nil)
+    #expect(CostCharts.total(inUTC.bars) == s.monthUsd)
+    for id in ["America/Denver", "America/Los_Angeles", "Asia/Tokyo", "Asia/Kolkata", "Pacific/Auckland"] {
+        let local = CostCharts.localDays(byHour, now: december, calendar: zone(id))
+        #expect(local.bars.count == 31, "\(id)")
+        #expect(abs(CostCharts.total(local.bars) - s.monthUsd) < 1e-9, "\(id)")
+    }
+}
+
+/// A hub that sends no hours is told apart from a month with none, and its days are still read.
+@Test func aHubThatSendsNoHoursFallsBackToItsDays() throws {
+    let old = try spend(month: 2, cap: 25, byDay: #"[{"day":"2026-12-03","usd":2}]"#)
+    #expect(old.byHour == nil)
+    #expect(CostCharts.total(CostCharts.days(old.byDay ?? [], now: december)) == 2)
+    let new = try fxDecode(Board.Spend.self, #"{"monthUsd":0,"monthCapUsd":25,"totalUsd":0,"byDay":[],"byHour":[]}"#)
+    #expect(new.byHour == [])
+    let empty = CostCharts.localDays(new.byHour ?? [], now: december, calendar: zone("America/Denver"))
+    #expect(empty.bars.count == 31 && CostCharts.total(empty.bars) == 0 && empty.note == nil)
+}
+
 /// A board made on the last day of a month draws that month's days, whatever the app's clock says.
 @Test func theDaysFollowTheMonthTheyAreGivenNotTheAppsClock() throws {
     let s = try spend(month: 2, cap: 25, byDay: #"[{"day":"2027-01-31","usd":2}]"#)
