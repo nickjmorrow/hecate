@@ -129,8 +129,8 @@ import SwiftUI
                 interruptions = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
                     let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
                     MainActor.assumeIsolated {
-                        guard began, let self, take == thisTake else { return }
-                        end()
+                        guard began, let self, self.take == thisTake else { return }
+                        self.end()
                     }
                 }
             #endif
