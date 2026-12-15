@@ -40,7 +40,8 @@
                               Task { await store.setOrchestratorModel(m) }
                           },
                           stop: stop,
-                          busy: store.sending.contains("chat"), hints: "Hold right ⌥ to talk · ⇧↩ new line", send: send,
+                          busy: store.sending.contains("chat"),
+                          hints: stop == nil ? "Hold right ⌥ to talk · ⇧↩ new line" : "⌘. to stop this turn · hold right ⌥ to talk", send: send,
                           onEscape: { Speaker.shared.stop() },
                           attach: .files($files),
                           stopLabel: "Stop the orchestrator")
@@ -68,10 +69,8 @@
 
         /// Stop, as orch-a.html shows it: it ends the orchestrator's own turn, and shows only while the hub says a turn is
         /// running (not the moment he sends, so a quick second click can't land on it).
-        private var stop: (() -> Void)? {
-            guard store.board?.orchestrator?.running == true, !store.sending.contains("stop-orchestrator") else { return nil }
-            return { Task { await store.stopOrchestrator() } }
-        }
+        /// Its box's Stop; ⌘. does the same here (`HubStore.stopAction(for:)`).
+        private var stop: (() -> Void)? { store.stopOrchestratorTurn() }
 
         /// Statuses Hecate suggests (first run, quiet projects, ones set aside that came back), pinned above the chat
         /// until he has accepted or skipped them.

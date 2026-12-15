@@ -706,6 +706,12 @@ public final class HubStore {
 
     /// Stop on the orchestrator's box: ends its current turn. Its reply so far stays, frozen here at once; the hub keeps it
     /// with "(stopped)" after it.
+    /// The orchestrator's Stop (its box's button and ⌘.): there while its turn runs and no stop is on its way.
+    func stopOrchestratorTurn() -> (() -> Void)? {
+        guard board?.orchestrator?.running == true, !sending.contains("stop-orchestrator") else { return nil }
+        return { Task { await self.stopOrchestrator() } }
+    }
+
     public func stopOrchestrator() async {
         freezeLive { $0.owner.scope == "" }
         await send("stop-orchestrator") { try await $0.stopOrchestrator() }

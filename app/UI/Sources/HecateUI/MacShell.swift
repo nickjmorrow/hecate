@@ -135,17 +135,11 @@
 
         /// What the menu bar's shortcuts do here (MacShortcuts.swift).
         var actions: ShellActions {
-            var stop: (() -> Void)?
+            let stop = store.stopAction(for: pick)
             var retry: (() -> Void)?
             if case let .project(id) = pick, let p = store.project(id), let task = p.taskId {
                 let open = p.state.isLive || p.state == .queued || p.state == .stuck
-                if open, !store.sending.contains("stop-\(task)") { stop = { Task { await store.stop(task: task) } } }
                 if !open, p.state.canRetry, !store.sending.contains("retry-\(task)") { retry = { Task { await store.retry(task: task) } } }
-            }
-            // A worker's or one-off chat: ⌘. stops that turn (the chat box's own hint says so).
-            if case let .chat(id) = pick {
-                if let f = store.freeChat(id) { stop = store.stopTurn(state: f.state, task: f.task?.id) }
-                else if let c = store.chat(id) { stop = store.stopTurn(state: c.state, task: c.task?.id) }
             }
             var actions = ShellActions(projects: store.board?.projects ?? [], go: { pick = $0 },
                                        newRequest: newChat,
@@ -369,6 +363,29 @@
             .padding(.horizontal, 8)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Usage: \(UsageFooter.lines(spend).joined(separator: ", "))")
+        }
+    }
+
+    extension HubStore {
+        /// What ⌘. stops on the screen shown, the same thing as that screen's Stop button (whose tooltip names ⌘.): a
+        /// project's open task, a worker's or one-off chat's turn, or the orchestrator's running turn. Nil where there
+        /// is nothing to stop.
+        func stopAction(for pick: MacPick) -> (() -> Void)? {
+            switch pick {
+            case let .project(id):
+                guard let p = project(id), let task = p.taskId else { return nil }
+                let open = p.state.isLive || p.state == .queued || p.state == .stuck
+                guard open, !sending.contains("stop-\(task)") else { return nil }
+                return { Task { await self.stop(task: task) } }
+            case let .chat(id):
+                if let f = freeChat(id) { return stopTurn(state: f.state, task: f.task?.id) }
+                if let c = chat(id) { return stopTurn(state: c.state, task: c.task?.id) }
+                return nil
+            case .tab(.orchestrator):
+                return stopOrchestratorTurn()
+            case .tab:
+                return nil
+            }
         }
     }
 #endif

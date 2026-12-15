@@ -83,7 +83,7 @@
             case .talk: "Start or stop talking into the message box"
             case .modelPicker: "Open the model picker by the message box"
             case .readAloud: "Turn reading replies aloud on or off"
-            case .stopTask: "Stop the shown project's task"
+            case .stopTask: "Stop the shown task, or the chat's or orchestrator's turn"
             case .retryTask: "Retry the shown project's task"
             case .nextWaiting: "Go to the next question or approval"
             case .previousWaiting: "Go to the previous question or approval"
@@ -188,7 +188,7 @@
         var focusBox: (() -> Void)?
         var talk: (() -> Void)?
         var pickModel: (() -> Void)?
-        /// Set when the screen is a project with a task that can be stopped, or retried.
+        /// Set when the screen has something to stop (`HubStore.stopAction(for:)`); retry: a project with a task to retry.
         var stop: (() -> Void)?
         var retry: (() -> Void)?
         /// Set while something waits on him.
