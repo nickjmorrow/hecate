@@ -194,8 +194,8 @@ extension HubStore {
                     .tapTargets()
                 }
                 .background(PhoneLook.window)
-                // The app's name, and the month's usage under it, in the navigation bar.
-                .phoneBarA(title: "Hecate", subtitle: store.board.flatMap { UsageFooter.headline($0.spend) })
+                // The tab's name, and the month's usage under it, in the navigation bar.
+                .phoneBarA(title: "Chats", subtitle: PhoneSubtitleA.usage(store.board.flatMap { UsageFooter.headline($0.spend) }))
                 .task(id: tabIsVisible) {
                     guard tabIsVisible else { return }
                     await store.loadGraph()

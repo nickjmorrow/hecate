@@ -12,16 +12,22 @@ public struct RootView: View {
         /// The tab he is on, kept per scene (`PhoneTab.rawValue`). Empty on a cold launch, which opens the orchestrator;
         /// coming back from the background, or the system restoring the scene, keeps his tab.
         @SceneStorage("hecate.phoneTab") private var savedPhoneTab = ""
-        /// The screen pushed inside More (a link to Inbox, Schedules, Work, Costs or How it works opens it).
-        @State private var morePath = NavigationPath()
-        /// The chats pushed in the Chats tab, popped when its tab is picked again.
-        @State private var chatsPath: [PhoneChatRoute] = []
-        /// The project chats opened from the Board tab, popped the same way.
-        @State private var boardPath: [PhoneChatRoute] = []
+        /// The screens pushed in Board, Chats and More (`PhoneStacks`): picking a tab again pops its stack, and a link
+        /// to Inbox, Schedules, Work, Costs or How it works sets More's. Its `tab` follows `phoneTab`, which the scene keeps.
+        @State private var stacks = PhoneStacks<PhoneChatRoute>(tab: .coldLaunch)
 
         private var phoneTab: PhoneTab {
             get { PhoneTab.start(restored: savedPhoneTab) }
             nonmutating set { savedPhoneTab = newValue.rawValue }
+        }
+
+        /// Runs `change` on the stacks with the tab the scene kept, then keeps the tab it leaves.
+        private func update(_ change: (inout PhoneStacks<PhoneChatRoute>) -> Void) {
+            var next = stacks
+            next.tab = phoneTab
+            change(&next)
+            if next != stacks { stacks = next }
+            if next.tab != phoneTab { phoneTab = next.tab }
         }
     #endif
 
@@ -47,9 +53,7 @@ public struct RootView: View {
             if let p = Pairing(url: url) { store.pair(p) } else if let t = AppTab(url: url) {
                 tab = t
                 #if !os(macOS)
-                    let (opened, inside) = PhoneTab.opening(t)
-                    phoneTab = opened
-                    morePath = inside.map { NavigationPath([$0]) } ?? NavigationPath()
+                    update { $0.open(t) }
                 #endif
             }
         }
@@ -63,19 +67,20 @@ public struct RootView: View {
         /// page (`hidesTabBarA`), which have their own box or action bar at the bottom.
         private var tabs: some View {
             let waiting = PhoneBoard.waiting(inbox: store.inbox, projects: store.board?.projects ?? []).count
-            return TabView(selection: Binding(get: { phoneTab }, set: { pick($0) })) {
+            // Every pick goes through the stacks, so picking the open tab again pops it (PhoneStacks.pick).
+            return TabView(selection: Binding(get: { phoneTab }, set: { tab in update { $0.pick(tab) } })) {
                 Tab(PhoneTab.orchestrator.title, systemImage: PhoneTab.orchestrator.symbol, value: PhoneTab.orchestrator) {
                     shown(.orchestrator) { PhoneOrchestratorTab() }
                 }
                 Tab(PhoneTab.board.title, systemImage: PhoneTab.board.symbol, value: PhoneTab.board) {
-                    shown(.board) { PhoneBoardTab(path: $boardPath) }
+                    shown(.board) { PhoneBoardTab(path: $stacks.board) }
                 }
                 .badge(PhoneTab.board.badge(waiting: waiting))
                 Tab(PhoneTab.chats.title, systemImage: PhoneTab.chats.symbol, value: PhoneTab.chats) {
-                    shown(.chats) { PhoneChatsTab(path: $chatsPath) }
+                    shown(.chats) { PhoneChatsTab(path: $stacks.chats) }
                 }
                 Tab(PhoneTab.more.title, systemImage: PhoneTab.more.symbol, value: PhoneTab.more) {
-                    shown(.more) { PhoneMoreTab(path: $morePath) }
+                    shown(.more) { PhoneMoreTab(path: $stacks.more) }
                 }
             }
             // While the hub can't be reached: one notice at the top, and Send off in every message box below it.
@@ -88,21 +93,6 @@ public struct RootView: View {
         /// A tab's screens, told whether their tab is the one shown, so a hidden tab's screens stop polling.
         private func shown(_ tab: PhoneTab, @ViewBuilder _ content: () -> some View) -> some View {
             content().environment(\.tabIsVisible, phoneTab == tab)
-        }
-
-        /// Picking the tab that is already open pops it back to its first screen, as the system's bar does. A tab already
-        /// at its first screen is left alone.
-        private func pick(_ tab: PhoneTab) {
-            let picked = PhoneTab.pick(tab, current: phoneTab)
-            if picked.popsToRoot {
-                switch picked.tab {
-                case .more: if !morePath.isEmpty { morePath = NavigationPath() }
-                case .chats: if !chatsPath.isEmpty { chatsPath = [] }
-                case .board: if !boardPath.isEmpty { boardPath = [] }
-                case .orchestrator: break
-                }
-            }
-            phoneTab = picked.tab
         }
     #endif
 }

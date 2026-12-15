@@ -147,6 +147,8 @@ public enum AppSymbol {
     public static let more = "ellipsis.circle"
     /// A note that explains something.
     public static let info = "info.circle"
+    /// A project, named beside it (a notice's source line).
+    public static let project = "folder"
     /// Starts something new (a chat, a schedule).
     public static let new = "plus"
     public static let filter = "line.3.horizontal.decrease"

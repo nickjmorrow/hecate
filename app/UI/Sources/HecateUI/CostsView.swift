@@ -18,7 +18,7 @@ public struct CostsView: View {
                 LoadingOrError(loading: "Loading costs…")
             }
         }
-        .pageChromeA(title: "Costs", fact: store.board.map { "All time \(Money.usd($0.spend.totalUsd))" })
+        .pageChromeA(title: "Costs", fact: store.board.map { "All time \(Money.usd($0.spend.totalUsd))" }, figures: true)
         .refreshable { await store.refresh() }
     }
 }
@@ -144,7 +144,7 @@ struct CostsContent: View {
 
     private var footnote: some View {
         HStack(alignment: .center, spacing: 8) {
-            if !compact { Image(systemName: "info.circle").font(LookA.icon(12)).foregroundStyle(LookA.muted).accessibilityHidden(true) }
+            if !compact { Image(systemName: AppSymbol.info).font(LookA.icon(12)).foregroundStyle(LookA.muted).accessibilityHidden(true) }
             Text("Estimates from the Agent SDK, not your bill. The runner enforces the cap on the API key's spend.")
                 .textRole(compact ? .caption : .callout).foregroundStyle(LookA.secondary)
                 .fixedSize(horizontal: false, vertical: true)

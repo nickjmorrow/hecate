@@ -315,15 +315,12 @@ struct TaskResultPage: View {
         #if !os(macOS)
             // The project with its state's dot, and when it finished and its commit, in the navigation bar. Its Send
             // back and Ship bar is at the bottom, so the tab bar steps aside.
-            .phoneBarA(title: info?.projectName ?? "Result", subtitle: barSubtitle) { ResultDot(color: RL.stateColor(info?.state ?? "idle")) }
+            // "2h · 3f9c2ab", the commit in the mono face (PhoneSubtitleA.result).
+            .phoneBarA(title: info?.projectName ?? "Result", subtitle: PhoneSubtitleA.result(finished: finished, commit: info?.shortCommit)) {
+                ResultDot(color: RL.stateColor(info?.state ?? "idle"))
+            }
             .hidesTabBarA()
         #endif
-    }
-
-    /// The iPhone bar's subtitle: "2h · 3f9c2ab", either part alone, or nothing.
-    private var barSubtitle: String? {
-        let parts = [finished, info?.shortCommit].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     // MARK: Header

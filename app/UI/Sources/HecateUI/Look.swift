@@ -371,12 +371,13 @@ struct PageBodyA<Content: View>: View {
 extension View {
     /// An iPhone page in look A: the A ground, and the page's one header in the system's navigation bar (`phoneBarA`):
     /// its title over the drawing's fact as the subtitle. On the Mac the shell draws the header, so this does nothing there.
-    func pageChromeA(title: String, fact: String?) -> some View {
+    /// `figures`: the fact is an amount or a time that changes ("All time $12.40", "13h ago"), set in tabular figures.
+    func pageChromeA(title: String, fact: String?, figures: Bool = false) -> some View {
         #if os(macOS)
             self
         #else
             background(LookA.window, ignoresSafeAreaEdges: .all)
-                .phoneBarA(title: title, subtitle: fact)
+                .phoneBarA(title: title, subtitle: fact.map { PhoneSubtitleA(text: $0, figures: figures) })
         #endif
     }
 

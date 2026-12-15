@@ -220,12 +220,6 @@ enum PhoneTab: String, Hashable, CaseIterable {
         self == .board ? max(0, waiting) : 0
     }
 
-    /// Picking `tab` while `current` is open: the tab to show, and whether its stack goes back to its first screen
-    /// (picking the open tab again, as the system's bar does everywhere).
-    static func pick(_ tab: PhoneTab, current: PhoneTab) -> (tab: PhoneTab, popsToRoot: Bool) {
-        (tab, tab == current)
-    }
-
     /// The tab a cold launch opens.
     static let coldLaunch = PhoneTab.orchestrator
 
@@ -243,6 +237,36 @@ enum PhoneTab: String, Hashable, CaseIterable {
         case .board: (.board, nil)
         case .inbox, .ideas, .schedules, .graph, .costs, .how: (.more, tab)
         }
+    }
+}
+
+/// The tab bar's selection and the screens pushed in each tab's stack (RootView keeps one). The Orchestrator tab has
+/// no stack of its own. Generic over the chat route so the tests on the Mac can build one.
+struct PhoneStacks<Route: Hashable>: Equatable {
+    var tab: PhoneTab
+    var board: [Route] = []
+    var chats: [Route] = []
+    var more = NavigationPath()
+
+    /// Picks `picked`. Picking the tab that is already open takes its stack back to its first screen, as the system's
+    /// bar does; a stack already at its first screen, and every other tab's stack, are left alone.
+    mutating func pick(_ picked: PhoneTab) {
+        if picked == tab {
+            switch picked {
+            case .board: if !board.isEmpty { board = [] }
+            case .chats: if !chats.isEmpty { chats = [] }
+            case .more: if !more.isEmpty { more = NavigationPath() }
+            case .orchestrator: break
+            }
+        }
+        tab = picked
+    }
+
+    /// A `hecate://open?tab=` link: its tab, with More's stack set to the screen it opens inside More (or emptied).
+    mutating func open(_ link: AppTab) {
+        let (opened, inside) = PhoneTab.opening(link)
+        tab = opened
+        more = inside.map { NavigationPath([$0]) } ?? NavigationPath()
     }
 }
 
@@ -325,7 +349,7 @@ struct PhoneMoreScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(LookA.window)
         #if !os(macOS)
-            .phoneBarA(title: "More", subtitle: summary.header)
+            .phoneBarA(title: "More", subtitle: PhoneSubtitleA.usage(summary.header))
         #endif
     }
 

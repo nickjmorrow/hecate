@@ -178,12 +178,17 @@ struct InboxList: View {
 /// "Use all suggestions": answers the open questions only, never an approval. A's small secondary button.
 struct UseAllSuggestions: View {
     @Environment(HubStore.self) private var store
-    /// In the iPhone's navigation bar: the bar's own button (its glass and the tint), not the drawn outline.
+    /// In the iPhone's navigation bar: the bar's own button (its glass and the tint), not the drawn outline, with the
+    /// shorter "Use all" (VoiceOver still says "Use all suggestions").
     var inBar = false
 
+    static let title = "Use all suggestions"
+    static let barTitle = "Use all"
+
     var body: some View {
-        let button = Button("Use all suggestions") { Task { await store.useAllDefaults() } }
+        let button = Button(inBar ? Self.barTitle : Self.title) { Task { await store.useAllDefaults() } }
             .disabled(store.sending.contains("all"))
+            .accessibilityLabel(Self.title)
             .accessibilityHint("Answers every open question with its suggested answer. Approvals are left for you.")
         if inBar { button } else { button.buttonStyle(SchedButtonStyle(kind: .secondary)) }
     }
@@ -266,7 +271,7 @@ struct ProblemRow: View {
         let shape = RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Label(problem.heading, systemImage: "info.circle").labelStyle(.titleAndIcon)
+                Label(problem.heading, systemImage: AppSymbol.info).labelStyle(.titleAndIcon)
                 Spacer(minLength: 8)
                 Text(InboxAgo.text(problem.at, compact: compact, now: now))
             }
@@ -294,7 +299,7 @@ struct NoticeRow: View {
         let shape = RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Label(store.project(item.projectId)?.name ?? "Hecate", systemImage: "info.circle").labelStyle(.titleAndIcon)
+                Label(store.project(item.projectId)?.name ?? "Hecate", systemImage: AppSymbol.project).labelStyle(.titleAndIcon)
                 Spacer(minLength: 8)
                 Text(InboxAgo.text(item.createdAt, compact: compact, now: now))
             }
