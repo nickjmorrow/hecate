@@ -580,8 +580,9 @@ struct SchedulesScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // The Mac's header is the window's toolbar (window-b.html); the phone keeps its own.
-            if compact { header }
+            // The Mac's header is the window's toolbar (window-b.html); the iPhone's is its navigation bar (below). The
+            // drawn header is only for the phone layout drawn on the Mac.
+            if compact, PhoneChrome.drawsOwnHeader { header }
             if scrolls {
                 ScrollView { list }.scrollBounceBehavior(.basedOnSize)
             } else {
@@ -597,6 +598,14 @@ struct SchedulesScreen: View {
                     .help("A task an agent runs on its own, on the days and times you pick")
             }
         }
+        #if !os(macOS)
+        .phoneBarA(title: "Schedules")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { editor = ScheduleEditor() } label: { Label("New Schedule", systemImage: AppSymbol.new) }
+            }
+        }
+        #endif
         .sheet(item: $editor) { ScheduleEditorSheet(editor: $0).environment(store) }
         .confirmationDialog("Delete this schedule?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { s in
             Button("Delete", role: .destructive) { Task { await store.deleteSchedule(s.id) } }
@@ -617,7 +626,8 @@ struct SchedulesScreen: View {
             HStack(spacing: 16) {
                 Text("Schedules").schedText(.titleSmall).foregroundStyle(SchedLook.ink).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Button("+ New") { editor = ScheduleEditor() }.buttonStyle(SchedButtonStyle(kind: .secondary)).tapTarget { editor = ScheduleEditor() }
+                Button { editor = ScheduleEditor() } label: { Label("New", systemImage: AppSymbol.new).labelStyle(.titleAndIcon) }
+                    .buttonStyle(SchedButtonStyle(kind: .secondary)).tapTarget { editor = ScheduleEditor() }
             }
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
             .tapTargets()

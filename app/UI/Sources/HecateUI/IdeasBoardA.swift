@@ -113,8 +113,9 @@ struct IdeasScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // The Mac's header is the window's toolbar (window-b.html); the phone keeps its own.
-            if compact { header }
+            // The Mac's header is the window's toolbar (window-b.html); the iPhone's is its navigation bar (below). The
+            // drawn header is only for the phone layout drawn on the Mac.
+            if compact, PhoneChrome.drawsOwnHeader { header }
             if scrolls {
                 ScrollView { content }.scrollBounceBehavior(.basedOnSize)
             } else {
@@ -127,6 +128,9 @@ struct IdeasScreen: View {
         .pageToolbar("Ideas", subtitle: macSubtitle, on: !compact) {
             ToolbarItem { RunNowMenus() }
         }
+        #if !os(macOS)
+        .phoneBarA(title: "Ideas")
+        #endif
         .watchesIdeas()
         .task { await store.loadIdeas() }
     }
@@ -199,10 +203,10 @@ struct IdeasScreen: View {
                 Button("All projects") { project = nil }
                 ForEach(projects, id: \.id) { p in Button(p.name) { project = p.id } }
             } label: {
-                // The Mac's menus carry SF Symbol chevrons (polish D, finding 27); the phone keeps its drawn ▾ until batch E.
+                // A menu carries an SF Symbol chevron on both platforms (polish D and E, finding 27).
                 HStack(spacing: 4) {
                     Text(projects.first { $0.id == project }?.name ?? "All projects")
-                    if compact { Text("▾") } else { Image(systemName: "chevron.down").font(LookA.icon(9, .semibold)) }
+                    Image(systemName: "chevron.down").font(LookA.icon(9, .semibold))
                 }
                 .textRole(.callout, weight: .medium).foregroundStyle(SchedLook.secondary)
                     .padding(.horizontal, 10).padding(.vertical, 4)
@@ -298,17 +302,12 @@ struct IdeasScreen: View {
         if !dismissed.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Button { dismissedOpen.toggle() } label: {
-                    Group {
-                        if compact {
-                            Text("Dismissed ideas \(dismissedOpen ? "⌄" : "›")")
-                        } else {
-                            HStack(spacing: 4) {
-                                Text("Dismissed ideas")
-                                Image(systemName: "chevron.right").font(LookA.icon(9, .semibold)).rotationEffect(.degrees(dismissedOpen ? 90 : 0))
-                            }
-                        }
+                    HStack(spacing: 4) {
+                        Text("Dismissed ideas")
+                        Image(systemName: "chevron.right").font(LookA.icon(9, .semibold)).rotationEffect(.degrees(dismissedOpen ? 90 : 0))
                     }
                     .textRole(.callout).foregroundStyle(SchedLook.muted)
+                    .frame(minHeight: compact ? TapTargets.minimum : nil)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)

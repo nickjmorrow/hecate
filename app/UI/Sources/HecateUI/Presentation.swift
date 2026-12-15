@@ -127,7 +127,7 @@ public enum BoardSubtitle {
 }
 
 /// The SF Symbols that stand for Hecate's places and actions, one meaning each, on the Mac and the iPhone alike (polish
-/// batch D, finding 27). The iPhone's shell (batch E) takes its tab symbols from here too.
+/// batch D, finding 27). The iPhone's shell (batch E) takes its tab bar, More rows and toolbar symbols from here too.
 public enum AppSymbol {
     /// The orchestrator: points joined into one plan. Only the orchestrator uses it.
     public static let orchestrator = "point.3.connected.trianglepath.dotted"
@@ -140,6 +140,13 @@ public enum AppSymbol {
     public static let how = "questionmark.circle"
     /// A chat of his own, not tied to a project.
     public static let chat = "bubble.left"
+    /// Every conversation: the iPhone's Chats tab (the orchestrator, the projects and their workers).
+    public static let chats = "bubble.left.and.bubble.right"
+    /// More places or actions than fit: the iPhone's More tab and a screen's ⋯ menu. Not the bare "ellipsis", which
+    /// the conversation's "Thinking…" line uses.
+    public static let more = "ellipsis.circle"
+    /// A note that explains something.
+    public static let info = "info.circle"
     /// Starts something new (a chat, a schedule).
     public static let new = "plus"
     public static let filter = "line.3.horizontal.decrease"

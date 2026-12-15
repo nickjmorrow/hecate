@@ -110,7 +110,7 @@ import SwiftUI
                                   busy: store.sending.contains("message-\(chatID)"), stop: store.stopTurn(state: agent.state, task: agent.task?.id), send: send)
                 }
                 .phoneChatTitle(title: agent.title, subtitle: agent.workerState.word, dot: StatusTable.mark(agent),
-                                live: agent.state == .working && !agent.queued) { EmptyView() }
+                                live: agent.state == .working && !agent.queued)
                 .watchesLive(.chat(chatID), store: store)
                 .task(id: "\(chatID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
                     if let client = store.client, let e = try? await client.chatEvents(chat: chatID) { events = e }
