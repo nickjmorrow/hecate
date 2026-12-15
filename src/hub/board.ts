@@ -240,6 +240,8 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       /** How full his plan's 5-hour and 7-day windows are, as Claude Code last reported them, or null. */
       plan: store.planUsage(now),
       byModel: store.usageByModel(since),
+      /** The API key's spend per UTC day this month (days with none left out); they add up to monthUsd. */
+      byDay: store.spendByDay(since),
       recent: store.recentSessions(),
       billing: store.billing(),
     },

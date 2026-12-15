@@ -191,6 +191,9 @@ test("the hub records who paid; the caps count the API key's spend only", async 
     const board = (await h.app("GET", "/v1/board")).body;
     assert.equal(board.spend.monthUsd, 0.25);
     assert.equal(board.spend.planMonthUsd, 5);
+    // The month by day counts the API key only, and adds up to the month's figure.
+    const apiDay = board.spend.recent.find((r: any) => r.paidBy === "api").at.slice(0, 10);
+    assert.deepEqual(board.spend.byDay, [{ day: apiDay, usd: 0.25 }]);
     assert.deepEqual(board.spend.recent.map((r: any) => r.paidBy), ["api", "plan"]);
     // $5 of plan use leaves the $1 cap with $0.75.
     assert.equal((await h.app("GET", "/v1/budget?projectId=p1")).body.remainingUsd, 0.75);

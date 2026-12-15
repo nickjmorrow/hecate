@@ -2545,6 +2545,17 @@ export class Store {
     return rows.map((r) => ({ model: String(r.model), paidBy: String(r.paid), usd: Number(r.usd), inputTokens: Number(r.i), outputTokens: Number(r.o), sessions: Number(r.n) }));
   }
 
+  /**
+   * The API key's spend per day since a time, oldest first, one entry for each day that spent something. Days are UTC,
+   * as the month's start is, so the days add up to `spent({ since })`.
+   */
+  spendByDay(since: string): { day: string; usd: number }[] {
+    const rows = this.db
+      .prepare("SELECT substr(at, 1, 10) AS day, SUM(usd) AS usd FROM costs WHERE paid_by = 'api' AND at >= ? GROUP BY 1 HAVING SUM(usd) > 0 ORDER BY 1")
+      .all(since) as Row[];
+    return rows.map((r) => ({ day: String(r.day), usd: Number(r.usd) }));
+  }
+
   /** The latest sessions' costs, newest first: which project, worker or verifier, which model, how long and how much. */
   recentSessions(limit = 10): { projectId: string; role: string; model: string | null; paidBy: string; usd: number; inputTokens: number; outputTokens: number; startedAt: string | null; at: string }[] {
     const rows = this.db
