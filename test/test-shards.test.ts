@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parseShard, shards, testFiles } from "../scripts/test.ts";
+import { parseShard, shards, testFiles, timingsFromLog } from "../scripts/test.ts";
 
 test("every test file is in exactly one part, for any number of parts", () => {
   const files = testFiles();
@@ -30,6 +30,16 @@ test("a file with no timing counts as the median, and the same files always make
   const parts = shards(files, seconds, 2);
   assert.deepEqual(parts, [["a.test.ts", "c.test.ts"], ["b.test.ts", "new.test.ts"]]);
   assert.deepEqual(shards([...files].reverse(), seconds, 2), parts);
+});
+
+test("the timings are read from a CI log's test-timing lines, whatever comes before them on the line", () => {
+  const log = [
+    "Node (typecheck and npm test 1/4)\tRun npm test\t2026-12-15T14:50:01.1Z test-timing\ttest/e2e-1.test.ts\t61.5",
+    "Node (typecheck and npm test 2/4)\tRun npm test\t2026-12-15T14:50:02.2Z test-timing\ttest/live.test.ts\t7",
+    "✔ a test that mentions test-timing in its name (3ms)",
+    "test-timing\tsrc/not-a-test.ts\t9",
+  ].join("\n");
+  assert.deepEqual(timingsFromLog(log), { "test/e2e-1.test.ts": 61.5, "test/live.test.ts": 7 });
 });
 
 test("TEST_SHARD is k/n with 1 ≤ k ≤ n, or an error", () => {
