@@ -35,6 +35,8 @@
           "byModel":[{"model":"claude-sonnet-5-5","paidBy":null,"usd":2.84,"inputTokens":120000,"outputTokens":34000,"sessions":12},
                      {"model":"claude-opus-4-5","paidBy":null,"usd":1.08,"inputTokens":40000,"outputTokens":9000,"sessions":3},
                      {"model":"claude-haiku-4-5","paidBy":null,"usd":0.2,"inputTokens":9000,"outputTokens":2000,"sessions":5}],
+          "byDay":[{"day":"2026-12-01","usd":0.62},{"day":"2026-12-03","usd":1.4},{"day":"2026-12-07","usd":0.9},
+                   {"day":"2026-12-10","usd":0.75},{"day":"2026-12-14","usd":0.45}],
           "recent":[]},
          "projects":[\(project("kiln", "Kiln", "working", doing: "Fix failing parser tests", task: "t1", cost: 0.31)),
                      \(project("atlas", "Atlas", "queued", doing: "Update README test count", task: "t2", cost: 0)),

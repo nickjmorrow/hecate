@@ -9,6 +9,7 @@ import { Billing, PLAN_RETRY_MS, PlanUsageWatch, USAGE_ASK_MS, planLimitIn, plan
 import { startFakeModel } from "../src/stub/fake-model.ts";
 import { sessionEnv, startRunner } from "../src/runner/main.ts";
 import { RULES } from "../src/shared/models.ts";
+import { monthStart } from "../src/hub/board.ts";
 import { RUNNER, startHub, until } from "./helpers.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "hecate-billing-"));
@@ -191,6 +192,9 @@ test("the hub records who paid; the caps count the API key's spend only", async 
     const board = (await h.app("GET", "/v1/board")).body;
     assert.equal(board.spend.monthUsd, 0.25);
     assert.equal(board.spend.planMonthUsd, 5);
+    // The month by day counts the API key only, and adds up to the month's figure.
+    const apiDay = board.spend.recent.find((r: any) => r.paidBy === "api").at.slice(0, 10);
+    assert.deepEqual(board.spend.byDay, [{ day: apiDay, usd: 0.25 }]);
     assert.deepEqual(board.spend.recent.map((r: any) => r.paidBy), ["api", "plan"]);
     // $5 of plan use leaves the $1 cap with $0.75.
     assert.equal((await h.app("GET", "/v1/budget?projectId=p1")).body.remainingUsd, 0.75);
@@ -204,6 +208,31 @@ test("the hub records who paid; the caps count the API key's spend only", async 
     assert.equal((await h.app("GET", "/v1/board")).body.spend.billing.plan, "ready");
     assert.equal((await h.app("PUT", "/v1/runner/billing", { plan: "ready" })).status, 403);
     assert.equal((await h.runner("PUT", "/v1/runner/billing", { plan: "free" })).status, 400);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the month by day: UTC days of this month only, each day summed, the API key's only, adding up to the month", async () => {
+  const h = await startHub({ monthlyCapUsd: 100 });
+  try {
+    await h.app("PUT", "/v1/projects/p1", { name: "Kiln", path: scratch });
+    const start = Date.parse(monthStart());
+    const add = (ms: number, usd: number, paidBy = "api") =>
+      h.store.db.prepare("INSERT INTO costs (project_id, role, usd, paid_by, at) VALUES ('p1', 'worker', ?, ?, ?)").run(usd, paidBy, new Date(ms).toISOString());
+    add(start - 1000, 7); // 23:59:59Z on the last day of last month: left out
+    add(start, 1.5); // the 1st at 00:00:00Z
+    add(start + 13 * 3_600_000, 0.5); // the 1st again
+    add(start + 86_400_000 + 60_000, 2); // the 2nd
+    add(start + 86_400_000 + 120_000, 9, "plan"); // the plan's: not the cap's money
+    const board = (await h.app("GET", "/v1/board")).body;
+    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    assert.deepEqual(board.spend.byDay, [
+      { day: day(start), usd: 2 },
+      { day: day(start + 86_400_000), usd: 2 },
+    ]);
+    assert.equal(board.spend.monthUsd, 4);
+    assert.equal(board.spend.byDay.reduce((a: number, d: any) => a + d.usd, 0), board.spend.monthUsd);
   } finally {
     await h.stop();
   }

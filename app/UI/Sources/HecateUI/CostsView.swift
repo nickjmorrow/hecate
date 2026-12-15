@@ -30,30 +30,42 @@ struct CostsContent: View {
     var compact = PagePlatform.compact
 
     private var spend: Board.Spend { board.spend }
-    private var used: Double { spend.monthCapUsd > 0 ? min(spend.monthUsd / spend.monthCapUsd, 1) : 0 }
+    private var meter: CapMeter { CapMeter(spent: spend.monthUsd, cap: spend.monthCapUsd) }
     private var pays: (title: String, detail: String, limited: Bool) { PaidBy.status(spend.billing, planMonthUsd: spend.planMonthUsd) }
 
     var body: some View {
         PageBodyA(compact: compact) {
-            if spend.monthCapUsd > 0, spend.monthUsd >= spend.monthCapUsd * 0.8 {
-                NoteA(title: spend.monthUsd >= spend.monthCapUsd ? "Monthly cap reached" : "Near the monthly cap",
-                      message: "New tasks stop when the cap is reached.", tone: spend.monthUsd >= spend.monthCapUsd ? .failed : .waiting)
+            // The same reading as the meter: amber from 80%, red at the cap (any spend against a $0 cap included).
+            if meter.level != .normal {
+                NoteA(title: meter.level == .reached ? "Monthly cap reached" : "Near the monthly cap",
+                      message: "New tasks stop when the cap is reached.", tone: meter.level == .reached ? .failed : .waiting)
             }
             if compact {
                 month
                 // The phone's drawing has no Who pays card: its This month card names the credential. The card stays
                 // when the plan is in play, because it then says what the plan has left.
                 if (spend.billing?.plan ?? "none") != "none" { whoPays }
+                if spend.byDay != nil { days }
             } else {
                 WeightedRow(weights: [1.4, 1], spacing: 14) {
                     month
                     whoPays
                 }
+                // The month by day beside the projects' shares; a hub that sends no days leaves the projects whole.
+                if spend.byDay != nil {
+                    WeightedRow(weights: [1.4, 1], spacing: 14) {
+                        days
+                        projectsChart
+                    }
+                } else {
+                    projectsChart
+                }
             }
             if compact {
                 ForEach(cards, id: \.title) { $0 }
             } else if !cards.isEmpty {
-                WeightedRow(weights: [1, 1, 1], spacing: 14) { ForEach(cards, id: \.title) { $0 } }
+                // As many even columns as there are cards, so two fill the width as three do.
+                WeightedRow(weights: Array(repeating: 1, count: cards.count), spacing: 14) { ForEach(cards, id: \.title) { $0 } }
             }
             if !spend.recent.isEmpty {
                 BreakdownCardA(title: "Recent sessions", compact: compact, rows: spend.recent.enumerated().map { i, r in
@@ -90,20 +102,35 @@ struct CostsContent: View {
         return cards
     }
 
-    /// The month's spend against the cap: the figure, a bar (grey, amber from 80%, red at the cap), what is left.
+    /// This month by day (the API key's spend, as the cap counts it): every day of the month, a bar each.
+    private var days: some View {
+        // The hub's month (its clock when it made the board), so the days can't disagree with This month.
+        let bars = CostCharts.days(spend.byDay ?? [], now: board.at)
+        return ChartCardA(title: "Spend by day", sub: compact ? "by UTC day" : "API key, this month, by UTC day", compact: compact,
+                          empty: CostCharts.total(bars) > 0 ? nil : "No API key spend this month yet.") {
+            DaysChartA(bars: bars, compact: compact)
+        }
+    }
+
+    /// The projects' shares, biggest first (the By project card below has each one's cap).
+    private var projectsChart: some View {
+        let bars = CostCharts.projects(board.projects)
+        return ChartCardA(title: "Spend by project", sub: "all time", compact: compact, empty: bars.isEmpty ? "No project has spent anything yet." : nil) {
+            ProjectsChartA(bars: bars)
+        }
+    }
+
+    /// The month's spend against the cap: the figure, the meter (grey, amber from 80%, red at the cap), what is left.
     private var month: some View {
-        let bar = used >= 1 ? AnyShapeStyle(LookA.failed) : used >= 0.8 ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(LookA.secondary)
-        return VStack(alignment: .leading, spacing: compact ? 8 : 10) {
-            SectionHeadA(title: "This month", sub: String(format: "%.1f%% used", used * 100))
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+            SectionHeadA(title: "This month", sub: meter.usedText)
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(Money.usd(spend.monthUsd)).textRole(.figureLarge).foregroundStyle(LookA.white)
                 Text(" of \(Money.usd(spend.monthCapUsd))").textRole(.figure).foregroundStyle(LookA.secondary)
             }
-            Capsule().fill(PageA.track).frame(height: 5)
-                .overlay(alignment: .leading) { GeometryReader { g in Capsule().fill(bar).frame(width: g.size.width * used) } }
-                .accessibilityElement().accessibilityLabel("Monthly cap used").accessibilityValue(String(format: "%.1f%%", used * 100))
+            CapMeterA(meter: meter)
             HStack {
-                Text("\(Money.usd(max(spend.monthCapUsd - spend.monthUsd, 0))) left")
+                Text(meter.leftText).foregroundStyle(meter.over ? AnyShapeStyle(LookA.failed) : AnyShapeStyle(LookA.secondary))
                 Spacer()
                 Text(compact ? (spend.billing?.plan == "ready" ? "Plan pays first" : "API key") : "Cap enforced by runner")
             }

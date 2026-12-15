@@ -146,7 +146,7 @@
             }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animate(Motion.press, value: hovering)
             .accessibilityLabel("\(title), \(count)")
             .accessibilityAddTraits(on ? .isSelected : [])
         }
@@ -184,7 +184,7 @@
                 .accessibilityValue(open ? "open" : "folded")
                 if open { rows }
             }
-            .animation(.easeOut(duration: 0.15), value: open)
+            .animate(Motion.standard, value: open)
             .padding(.top, 6)
             .overlay(alignment: .top) { Rectangle().fill(LookA.rule).frame(height: 1) }
             .padding(.top, 6)

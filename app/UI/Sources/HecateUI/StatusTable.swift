@@ -95,22 +95,18 @@ enum StatusTable {
     }
 }
 
-/// A status's symbol in its colour, pulsing while it is live. Spoken as the word.
+/// A status's symbol in its colour, steady; a change of status swaps the symbol in place (`statusChangeA`). Only the
+/// orchestrator's pulses (`pulse`). Spoken as the word.
 struct StatusGlyphA: View {
     let mark: StatusMark
-    var live = false
+    var pulse = false
     var size: CGFloat = 11
-    @State private var dim = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Image(systemName: mark.symbol).font(LookA.icon(size, .bold)).foregroundStyle(mark.color)
+            .statusChangeA(mark.symbol)
             .frame(width: size + 4, height: size + 4)
-            .opacity(live && dim ? 0.45 : 1)
-            .onAppear {
-                guard live, !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { dim = true }
-            }
+            .pulseA(pulse)
             .accessibilityLabel(mark.word)
     }
 }

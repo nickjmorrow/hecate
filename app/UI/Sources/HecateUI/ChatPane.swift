@@ -52,7 +52,7 @@
             .pageToolbar(chat?.title ?? "Chat", subtitle: chat?.crumb) {
                 if let c = chat {
                     ToolbarItem(placement: .navigation) {
-                        DotA(color: color(c), live: c.state == .working && !c.queued).frame(width: 6, height: 6)
+                        DotA(color: color(c)).frame(width: 6, height: 6)
                             .accessibilityLabel(c.state.word)
                     }
                     if let context = c.context { ToolbarItem { ContextPillA(context: context) } }

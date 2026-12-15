@@ -270,7 +270,7 @@ struct SchedSwitch: View {
                         .padding(.leading, 3)
                         .offset(x: on ? 16 : 0)
                 }
-                .animation(.easeOut(duration: 0.16), value: on)
+                .animate(Motion.standard, value: on)
                 .contentShape(Capsule(style: .circular))
         }
         .buttonStyle(.plain)

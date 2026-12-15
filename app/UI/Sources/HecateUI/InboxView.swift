@@ -127,9 +127,11 @@ struct InboxList: View {
                             Rectangle().fill(ThemeExtra.rule).frame(height: 1)
                         }
                     }
-                    InboxCard(item: item, isMarked: item.id == marked, compact: compact, now: now).id(item.id)
+                    InboxCard(item: item, isMarked: item.id == marked, compact: compact, now: now).id(item.id).enters()
                 }
             }
+            // A question or approval that arrives slides in, an answered one leaves with a fade; never the first load.
+            .arrivals((lock.frozen ?? store.inbox).map(\.id), ready: store.board != nil)
             .environment(lock)
             if !store.notices.isEmpty {
                 // Information from the hub: nothing to answer, never counted; one tap and it goes.

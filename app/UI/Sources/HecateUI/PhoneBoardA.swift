@@ -57,6 +57,7 @@ struct PhoneBoardSections: View {
     @Environment(HubStore.self) private var store
     @State private var lock = InboxLock()
     @State private var inactiveOpen = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // While an answer settles the list stays as it was, so a second tap cannot land on the card that slides up.
@@ -80,13 +81,14 @@ struct PhoneBoardSections: View {
             }
             if !s.inactive.isEmpty { inactive(s.inactive) }
         }
+        .arrivals(BoardMotion.ids(questions: s.questions.map(\.id), sections: [("in", s.inProgress), ("done", s.done), ("inactive", s.inactive)]))
         .environment(lock)
     }
 
     /// Folded until he opens it.
     private func inactive(_ rows: [ProjectRow]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            let toggle = { withAnimation(.easeOut(duration: 0.15)) { inactiveOpen.toggle() } }
+            let toggle = { MotionA.run(reduceMotion: reduceMotion) { inactiveOpen.toggle() } }
             Button(action: toggle) {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right").font(LookA.icon(11, .semibold)).rotationEffect(.degrees(inactiveOpen ? 90 : 0))
@@ -101,6 +103,7 @@ struct PhoneBoardSections: View {
             .tapTarget(action: toggle)
             .accessibilityValue(inactiveOpen ? "Showing" : "Hidden")
             if inactiveOpen {
+                // No `.enters()` here: the fold opens as one (a fade), not every folded card sliding in.
                 VStack(spacing: 10) {
                     ForEach(rows) { p in ProjectCardA(project: p, compact: true, picked: false) { open?(p.id) } }
                 }
@@ -114,7 +117,7 @@ struct PhoneBoardSections: View {
             if items.isEmpty {
                 Text("Nothing is waiting on you.").textRole(.footnote).foregroundStyle(LookA.muted)
             } else {
-                VStack(spacing: 12) { ForEach(items) { InboxCard(item: $0, compact: true).id($0.id) } }
+                VStack(spacing: 12) { ForEach(items) { InboxCard(item: $0, compact: true).id($0.id).enters() } }
             }
         }
     }
@@ -124,7 +127,7 @@ struct PhoneBoardSections: View {
             VStack(alignment: .leading, spacing: 10) {
                 SectionHeadA(title: section.title, sub: "\(rows.count)")
                 VStack(spacing: 10) {
-                    ForEach(rows) { p in ProjectCardA(project: p, compact: true, picked: false) { open?(p.id) } }
+                    ForEach(rows) { p in ProjectCardA(project: p, compact: true, picked: false) { open?(p.id) }.enters() }
                 }
             }
         }

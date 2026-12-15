@@ -104,30 +104,22 @@ extension ThemeExtra {
     static let lineStrong = ThemeExtra("lineStrong")
 }
 
-/// A's status dot: 8 pt, pulsing (opacity 1 → 0.45 over 2.2 s) while live.
+/// A's status dot: 8 pt, steady. `pulse` only for the orchestrator's while it works (`PulseA`).
 struct DotA<Style: ShapeStyle>: View {
     let color: Style
-    var live = false
-    @State private var dim = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var pulse = false
 
     var body: some View {
         Circle().fill(color).frame(width: LookA.dot, height: LookA.dot)
-            .opacity(live && dim ? 0.45 : 1)
-            .onAppear {
-                guard live, !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { dim = true }
-            }
+            .pulseA(pulse)
             .accessibilityHidden(true)
     }
 }
 
-/// A's chat header: 52 pt high, 28 pt in, a dot, the title, a grey subtitle, and a fact on the right.
+/// A's chat header: 52 pt high, 28 pt in, the title, a grey subtitle, and a fact on the right.
 struct HeaderA<Trailing: View>: View {
     let title: String
     var subtitle: String?
-    var dot: AnyShapeStyle?
-    var live = false
     /// Beside the title: a project's status pill (status.html).
     var pill: AnyView?
     /// Before the title: a project's icon, the sidebar's at a title bar's size.
@@ -137,7 +129,6 @@ struct HeaderA<Trailing: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
-                if let dot { DotA(color: dot, live: live) }
                 if let icon { icon }
                 Text(title).textRole(.body, weight: .medium).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                 if let pill { pill }
@@ -206,7 +197,6 @@ struct TaskListA: View {
     struct Row: Identifiable {
         let id: String
         let dot: AnyShapeStyle
-        let live: Bool
         let project: String
         let what: String
         let meta: String
@@ -235,7 +225,7 @@ struct TaskListA: View {
     private func line(_ r: Row) -> some View {
                 HStack(spacing: 12) {
                     HStack(spacing: 9) {
-                        DotA(color: r.dot, live: r.live)
+                        DotA(color: r.dot)
                         Text(r.project).textRole(.body, weight: .medium).foregroundStyle(r.quiet ? LookA.secondary : LookA.ink)
                         Text("—").textRole(.body).foregroundStyle(LookA.muted)
                         Text(r.what).textRole(.body).foregroundStyle(r.quiet ? AnyShapeStyle(LookA.muted) : AnyShapeStyle(LookA.row)).lineLimit(1).truncationMode(.tail)

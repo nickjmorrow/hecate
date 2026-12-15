@@ -113,25 +113,13 @@ extension HubStore {
         static func color(_ state: ProjectState) -> AnyShapeStyle { StatusTable.mark(state).color }
     }
 
-    /// A status mark on the phone: the table's symbol in its colour, 8 pt dot-sized slot grown to the symbol, pulsing while
-    /// live. The symbol is read as the word, so a status is never colour alone.
+    /// A status mark on the phone: the table's symbol in its colour, 8 pt dot-sized slot grown to the symbol, steady.
+    /// Only the orchestrator's pulses (`pulse`, `PulseA`). The symbol is read as the word, so a status is never colour alone.
     struct PhoneDot: View {
         let mark: StatusMark
-        var live = false
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        /// Set by the render tests: a still frame is drawn (a pulsing layer renders at the wrong place in a snapshot).
-        @MainActor static var still = false
-        private var glyph: some View { StatusGlyphA(mark: mark, live: false, size: 11) }
+        var pulse = false
 
-        var body: some View {
-            if live && !reduceMotion && !Self.still {
-                // The pulse changes the mark's opacity and nothing else: a repeating animation put on the view itself
-                // also took the header's layout settling and left the mark drifting.
-                glyph.phaseAnimator([1.0, 0.45]) { content, phase in content.opacity(phase) } animation: { _ in .easeInOut(duration: 1.1) }
-            } else {
-                glyph
-            }
-        }
+        var body: some View { StatusGlyphA(mark: mark, pulse: pulse, size: 11) }
     }
 
     /// Where a push in the Chats tab goes.
@@ -151,6 +139,7 @@ extension HubStore {
         @Binding var path: [PhoneChatRoute]
         @Environment(\.tabIsVisible) private var tabIsVisible
         @State private var archivedOpen = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
         /// Projects whose workers he opened (or folded) against the default.
         @State private var chosen: [String: Bool] = [:]
         /// The plan whose steps he tapped open.
@@ -162,7 +151,7 @@ extension HubStore {
             return NavigationStack(path: $path) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        row(.orchestrator, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), live: busy,
+                        row(.orchestrator, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), pulse: busy,
                             name: "Orchestrator", time: store.chat.last.map { PhoneChatLine.short($0.at) },
                             preview: PhoneChatLine.orchestratorPreview(store.chat), pinned: true,
                             plan: orchestrator?.plan.map { PhonePlanShown(title: "Orchestrator", plan: $0, strain: orchestrator?.strain) })
@@ -172,7 +161,7 @@ extension HubStore {
                         let (shown, archived) = SidebarOrder.split(store.board?.projects ?? [], filter: nil)
                         ForEach(shown) { projectRow($0, dimmed: $0.shownStatus.resting) }
                         if !archived.isEmpty {
-                            let toggleArchived = { withAnimation(.easeOut(duration: 0.15)) { archivedOpen.toggle() } }
+                            let toggleArchived = { MotionA.run(reduceMotion: reduceMotion) { archivedOpen.toggle() } }
                             Button(action: toggleArchived) {
                                 HStack(spacing: 6) {
                                     Image(systemName: "chevron.right").font(LookA.icon(11, .semibold))
@@ -216,7 +205,7 @@ extension HubStore {
             let asking = store.inbox.first { $0.projectId == p.id }
             let agents = p.agents ?? []
             return VStack(alignment: .leading, spacing: 4) {
-                row(.project(p.id), dot: StatusTable.mark(p.state), live: p.state == .working || p.state == .checking,
+                row(.project(p.id), dot: StatusTable.mark(p.state),
                     name: p.name, time: PhoneChatLine.time(p).map { PhoneChatLine.short($0) },
                     preview: PhoneChatLine.preview(p, asking: asking), pinned: false, project: p,
                     plan: p.plan.map { PhonePlanShown(title: p.name, plan: $0, strain: p.strain) })
@@ -228,12 +217,12 @@ extension HubStore {
             .opacity(dimmed ? 0.6 : 1)
         }
 
-        private func row(_ route: PhoneChatRoute, dot: StatusMark, live: Bool, name: String, time: String?, preview: String, pinned: Bool, project: ProjectRow? = nil, plan: PhonePlanShown? = nil) -> some View {
+        private func row(_ route: PhoneChatRoute, dot: StatusMark, pulse: Bool = false, name: String, time: String?, preview: String, pinned: Bool, project: ProjectRow? = nil, plan: PhonePlanShown? = nil) -> some View {
             NavigationLink(value: route) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         HStack(spacing: 8) {
-                            PhoneDot(mark: dot, live: live)
+                            PhoneDot(mark: dot, pulse: pulse)
                             if let project { ProjectIconA(project: project) }
                             Text(name).textRole(.secondary, weight: .medium).foregroundStyle(PhoneLook.ink).lineLimit(1)
                         }
@@ -358,7 +347,7 @@ extension HubStore {
                                   Task { await store.setOrchestratorModel(m) }
                               })
             }
-            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), live: busy)
+            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), pulse: busy)
             .task(id: tabIsVisible) {
                 guard tabIsVisible else { return }
                 await store.loadGraph()
@@ -518,7 +507,7 @@ extension HubStore {
                 ForEach(Transcript.unlisted(store.inbox.filter { $0.projectId == projectID }, shown: shown)) { InboxCardA(item: $0, source: nil).arrivesA() }
                 if p.state.isLive {
                     HStack(spacing: Space.s) {
-                        PhoneDot(mark: StatusTable.mark(p.state), live: true)
+                        PhoneDot(mark: StatusTable.mark(p.state))
                         Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
                     }
                     .textRole(.caption).foregroundStyle(PhoneLook.muted)
@@ -532,7 +521,7 @@ extension HubStore {
                               warning: returned ? "Not sent: the task stopped before the agent read it. Send it again, or edit it first." : nil,
                               model: modelMenu(p))
             }
-            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: StatusTable.mark(p.state), live: p.state == .working || p.state == .checking, icon: p)
+            .phoneChatTitle(title: p.name, subtitle: detail?.label.lowercased(), dot: StatusTable.mark(p.state), icon: p)
             .toolbar {
                 // The Ship recipe is his ask after the designs; Connected tools is the Mac design's Project Settings list.
                 // The model moved into the message box (conversation-1.html, A). The bar's own button: 44 pt and the tint.

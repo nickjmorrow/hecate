@@ -173,7 +173,7 @@
         var body: some View {
             HStack(alignment: .top, spacing: 6) {
                 // The mark comes before the name, as in the design.
-                DotA(color: TreeLook.color(agent), live: agent.state == .working && !agent.queued)
+                DotA(color: TreeLook.color(agent))
                     .frame(width: 6, height: 6).padding(.top, 4)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
@@ -231,7 +231,7 @@
                     Image(systemName: AppSymbol.chat).foregroundStyle(LookA.secondary)
                 }
                 Spacer(minLength: 6)
-                DotA(color: TreeLook.color(chat.state), live: chat.state == .working && !chat.queued)
+                DotA(color: TreeLook.color(chat.state))
                     .frame(width: 6, height: 6)
             }
             .accessibilityElement(children: .ignore)

@@ -210,7 +210,7 @@ private struct PressScaleA: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scaleEffect(pressed && !reduceMotion ? Motion.pressScale : 1)
-            .animation(Motion.press, value: pressed)
+            .animate(Motion.press, value: pressed)
     }
 }
 

@@ -133,7 +133,7 @@ enum PhoneToolsText {
             }
             .background(PhoneLook.window)
             // The design's title bar: "Project Settings" and the project's dot and name, here as the bar's subtitle.
-            .phoneChatTitle(title: "Project Settings", subtitle: project?.name, dot: project.map { StatusTable.mark($0.state) }, live: false)
+            .phoneChatTitle(title: "Project Settings", subtitle: project?.name, dot: project.map { StatusTable.mark($0.state) })
             .task { if all == nil { await load() } }
         }
 

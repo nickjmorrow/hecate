@@ -157,6 +157,8 @@
                     }
                 }
                 .listStyle(.sidebar)
+                // A project or chat that comes or goes slides in or out; the first load and a filter come at once.
+                .arrivals(rowOrder, ready: store.board != nil)
                 // The selection's fill is the theme's accent, not the Mac's own accent colour.
                 .tint(ThemeColor.accent)
                 .sidebarScrollEdge()
@@ -217,7 +219,7 @@
                 // How far its plan for his work has got ("3/8"), only when it has one.
                 StrainMarkA(strain: store.board?.orchestrator?.strain)
                 PlanCountA(plan: store.board?.orchestrator?.plan, title: "Orchestrator", strain: store.board?.orchestrator?.strain)
-                if thinking || open { DotA(color: LookA.working, live: true).frame(width: 6, height: 6).accessibilityLabel("working") }
+                if thinking || open { DotA(color: LookA.working, pulse: true).frame(width: 6, height: 6).accessibilityLabel("working") }
             }
         }
 
@@ -303,7 +305,7 @@
                 VStack(alignment: .leading, spacing: 8) {
                     if reconnecting {
                         HStack(spacing: 8) {
-                            DotA(color: LookA.waiting, live: true)
+                            DotA(color: LookA.waiting)
                             Text("Reconnecting to the hub…").textRole(.caption).foregroundStyle(LookA.waiting)
                         }
                         .accessibilityElement(children: .combine)

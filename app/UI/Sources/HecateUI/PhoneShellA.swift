@@ -496,7 +496,7 @@ struct PhoneSwitchA: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .animation(.easeOut(duration: 0.16), value: isOn)
+        .animate(Motion.standard, value: isOn)
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? "on" : "off")
         .accessibilityAddTraits(.isToggle)
