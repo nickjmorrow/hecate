@@ -13,7 +13,7 @@ struct StatusMark: Equatable {
 }
 
 /// The one table behind every status mark. Working is look A's blue; waiting on him is yellow with a raised hand;
-/// stuck is orange with an exclamation mark; failed is red; idle, done, queued, paused and stopped are neutral grey.
+/// stuck is orange with an exclamation mark, and a task that hit a limit is the same orange with a gauge; failed is red; idle, done, queued, paused and stopped are neutral grey.
 /// Each is a theme role or extra (the .hecate theme in SharedUI).
 enum StatusTable {
     /// The table's five colours.
@@ -56,7 +56,8 @@ enum StatusTable {
         case .working: StatusMark(word: "Working", symbol: "hammer", tone: working)
         case .checking: StatusMark(word: "Checking", symbol: "checklist", tone: working)
         case .waiting: StatusMark(word: "Waiting on you", symbol: "hand.raised", tone: waiting)
-        case .capped: StatusMark(word: "Hit a limit", symbol: "gauge.with.needle", tone: waiting)
+        // Orange, stuck's family: it stopped by itself and wants a look, not an answer (the owner's call, 15 Dec 2026).
+        case .capped: StatusMark(word: "Hit a limit", symbol: "gauge.with.needle", tone: stuck)
         case .stuck: StatusMark(word: "Stuck", symbol: "exclamationmark", tone: stuck)
         case .failed: StatusMark(word: "Failed", symbol: "xmark.octagon", tone: failed)
         case .queued: StatusMark(word: "Queued", symbol: "clock", tone: neutral)
