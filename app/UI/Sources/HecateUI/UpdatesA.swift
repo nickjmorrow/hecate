@@ -269,7 +269,7 @@
                     Circle().fill(.white).frame(width: 14, height: 14).shadow(color: ThemeOverlay.shadowColor, radius: 1, y: 1).padding(2)
                 }
                 .frame(width: 36, height: 20)
-                .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.16), value: on)
+                .animate(Motion.standard, value: on)
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)

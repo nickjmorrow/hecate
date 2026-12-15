@@ -49,6 +49,14 @@ enum BoardList {
     static func count(_ projects: [ProjectRow]) -> Int { shown(projects).count }
 }
 
+/// What a Board's motion watches: its questions' and cards' ids, a card's tagged with its section, so a card that moves
+/// from In progress to Done is one leaving and one arriving (and animates), and a new card or answered question too.
+enum BoardMotion {
+    static func ids(questions: [String], sections: [(name: String, rows: [ProjectRow])]) -> [String] {
+        questions.map { "q:\($0)" } + sections.flatMap { s in s.rows.map { "\(s.name):\($0.id)" } }
+    }
+}
+
 /// Goals, then projects as cards. On iPhone a card pushes its page; on the Mac (`selection` set) it opens the
 /// project's chat beside the sidebar.
 struct BoardSections: View {
@@ -75,6 +83,7 @@ struct BoardSections: View {
                         ForEach(questions) { q in
                             // Only a project on the board has a chat to open; a free-standing chat's question is answered in the inbox.
                             QuestionCardA(question: q, compact: compact, open: q.projectId.flatMap { id in board.projects.contains { $0.id == id } ? { selection?.wrappedValue = id } : nil })
+                                .enters()
                         }
                     }
                 }
@@ -95,10 +104,12 @@ struct BoardSections: View {
                 }
             }
         }
+        .arrivals(BoardMotion.ids(questions: (board.questions ?? []).map(\.id), sections: [("projects", projects)]))
     }
 
     private func card(_ p: ProjectRow) -> some View {
         ProjectCardA(project: p, compact: compact, picked: selection?.wrappedValue == p.id) { selection?.wrappedValue = p.id }
+            .enters()
     }
 }
 
@@ -153,7 +164,7 @@ struct ProjectCardA: View {
                 let state = w.workerState
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 7) {
-                        DotA(color: WorkerLook.color(w), live: w.state == .working && !w.queued).frame(width: 6, height: 6)
+                        DotA(color: WorkerLook.color(w)).frame(width: 6, height: 6)
                         Text(w.title).textRole(.callout).foregroundStyle(LookA.row).lineLimit(1)
                         Spacer(minLength: 6)
                         Text(state.word).textRole(.caption, weight: .medium).foregroundStyle(WorkerLook.wordColor(state)).lineLimit(1)
@@ -237,13 +248,15 @@ struct ProjectCardA: View {
         .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity, alignment: .topLeading)
         .pageCard(border: picked ? AnyShapeStyle(LookA.denyBorder) : hovering ? AnyShapeStyle(ThemeExtra.lineStrong) : AnyShapeStyle(LookA.cardBorder))
         .pageEdge(edge)
+        // A change of state (working to done, a question arriving) eases across: the pill, the edge, the lines.
+        .animate(Motion.standard, value: project.state)
         .contentShape(.rect)
     }
 
     private var top: some View {
         // The whole row (glyph, name, the word, cost) when it fits; else the glyph and the name with room for it, the
         // glyph alone carrying the status. The name is never squeezed to a letter.
-        let glyph = StatusGlyphA(mark: StatusTable.mark(project.state), live: project.state == .working || project.state == .checking)
+        let glyph = StatusGlyphA(mark: StatusTable.mark(project.state))
         let name = Text(project.name).textRole(.body, weight: .semibold).foregroundStyle(LookA.ink)
             .lineLimit(1).truncationMode(.tail)
         return ViewThatFits(in: .horizontal) {
@@ -379,7 +392,7 @@ private struct HoverLift: ViewModifier {
     func body(content: Content) -> some View {
         content
             .offset(y: hovering && !reduceMotion ? -1 : 0)
-            .animation(Motion.resolved(Motion.press, reduceMotion: reduceMotion), value: hovering)
+            .animate(Motion.press, value: hovering)
     }
 }
 

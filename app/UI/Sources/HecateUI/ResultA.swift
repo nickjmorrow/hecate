@@ -236,7 +236,7 @@ struct FoldRow: View {
             }
         }
         .modifier(BareOrCard(bare: bare))
-        .animation(.easeOut(duration: 0.16), value: open)
+        .animate(Motion.standard, value: open)
     }
 
     private struct BareOrCard: ViewModifier {

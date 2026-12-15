@@ -223,7 +223,7 @@
                         ForEach(open) { InboxCardA(item: $0, source: nil).arrivesA() }
                         if p.state.isLive {
                             HStack(spacing: Space.s) {
-                                StatusGlyphA(mark: StatusTable.mark(p.state), live: true)
+                                StatusGlyphA(mark: StatusTable.mark(p.state))
                                 Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
                             }
                             .textRole(.callout).foregroundStyle(LookA.muted)

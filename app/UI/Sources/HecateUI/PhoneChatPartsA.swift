@@ -10,9 +10,9 @@ import SwiftUI
         /// A chat's header, in the system's navigation bar (`phoneBarA`): its status symbol, the project's badge when
         /// the title names a project (`icon`), the title and a grey subtitle. The back button is the bar's own; a
         /// screen's actions (the ⋯ menu) go in its `.toolbar`.
-        func phoneChatTitle(title: String, subtitle: String?, dot: StatusMark?, live: Bool, icon: ProjectRow? = nil) -> some View {
+        func phoneChatTitle(title: String, subtitle: String?, dot: StatusMark?, pulse: Bool = false, icon: ProjectRow? = nil) -> some View {
             phoneBarA(title: title, subtitle: subtitle) {
-                if let dot { PhoneDot(mark: dot, live: live) }
+                if let dot { PhoneDot(mark: dot, pulse: pulse) }
                 if let icon { ProjectIconA(project: icon, scale: ProjectIconA.titleScale) }
             }
         }

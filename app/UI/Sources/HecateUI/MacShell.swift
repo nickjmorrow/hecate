@@ -269,7 +269,8 @@
                 Group {
                     if scrolls { ScrollView { feed } } else { feed.frame(maxHeight: .infinity, alignment: .top) }
                 }
-                    .onChange(of: marked) { if let marked { withAnimation { proxy.scrollTo(marked, anchor: .center) } } }
+                    // A keyboard move scrolls at once: an animated scroll lags behind a held arrow key.
+                    .onChange(of: marked) { if let marked { MotionA.instantly { proxy.scrollTo(marked, anchor: .center) } } }
                     // The mark stays on its item: one that arrives at the top doesn't take it over.
                     .onChange(of: marked, initial: true) { if InboxCursor.shared.current != marked { InboxCursor.shared.current = marked } }
             }

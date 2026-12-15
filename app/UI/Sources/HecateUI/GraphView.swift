@@ -305,7 +305,7 @@ private struct TaskRowA: View {
 
     private var project: some View {
         HStack(spacing: 7) {
-            DotA(color: dot.color, live: dot.live)
+            DotA(color: dot.color)
             Text(task.project).textRole(.body, weight: .semibold).foregroundStyle(LookA.ink)
         }
     }

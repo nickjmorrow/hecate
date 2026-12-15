@@ -373,6 +373,7 @@ struct SuggestionMessageA: View {
         let project: ProjectRow
         let card: NextCard
         @State private var offset: CGFloat = 0
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
             let busy = store.sending.contains("next-\(card.key)")
@@ -408,7 +409,7 @@ struct SuggestionMessageA: View {
                 if v.translation.width < -90, abs(v.translation.width) > abs(v.translation.height) * 1.5 {
                     dismiss()
                 } else {
-                    withAnimation(.easeOut(duration: 0.15)) { offset = 0 }
+                    MotionA.run(Motion.press, reduceMotion: reduceMotion) { offset = 0 }
                 }
             })
             .contextMenu { Button("Dismiss", systemImage: "xmark") { dismiss() } }

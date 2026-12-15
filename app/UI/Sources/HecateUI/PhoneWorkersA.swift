@@ -56,7 +56,7 @@ import SwiftUI
             let worker = agent.workerState
             let note = agent.workerNote(asking: asking)
             HStack(alignment: .top, spacing: 8) {
-                PhoneDot(mark: StatusTable.mark(agent), live: agent.state == .working && !agent.queued).padding(.top, 5)
+                PhoneDot(mark: StatusTable.mark(agent)).padding(.top, 5)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(agent.title).textRole(.secondary).foregroundStyle(PhoneLook.secondary).lineLimit(1)
@@ -109,8 +109,7 @@ import SwiftUI
                     PhoneComposer(draft: $draft, placeholder: "Message \(agent.title)…", fieldName: "Message to \(agent.title)",
                                   busy: store.sending.contains("message-\(chatID)"), stop: store.stopTurn(state: agent.state, task: agent.task?.id), send: send)
                 }
-                .phoneChatTitle(title: agent.title, subtitle: agent.workerState.word, dot: StatusTable.mark(agent),
-                                live: agent.state == .working && !agent.queued)
+                .phoneChatTitle(title: agent.title, subtitle: agent.workerState.word, dot: StatusTable.mark(agent))
                 .watchesLive(.chat(chatID), store: store)
                 .task(id: "\(chatID)-\(store.board?.seq ?? 0)-\(store.board?.epoch ?? "")") {
                     if let client = store.client, let e = try? await client.chatEvents(chat: chatID) { events = e }

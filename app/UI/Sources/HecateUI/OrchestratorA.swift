@@ -205,14 +205,14 @@
 
         private func row(_ t: GraphTask) -> TaskListA.Row {
             let stage = t.current
-            let (word, color, live): (String, AnyShapeStyle, Bool) = switch (stage?.key, stage?.status) {
-            case (_, .waiting?): ("waiting on you", AnyShapeStyle(LookA.waiting), false)
-            case (.done?, .done?): ("done", AnyShapeStyle(LookA.stopped), false) // done is the neutral grey, as in StatusTable
-            case (_, .failed?): ("failed", AnyShapeStyle(LookA.failed), false)
-            case (_, .halted?): ("stopped", AnyShapeStyle(LookA.stopped), false)
-            case (.check?, _): ("checking", AnyShapeStyle(LookA.working), true)
-            case (.work?, .active?): ("working", AnyShapeStyle(LookA.working), true)
-            default: ("queued", AnyShapeStyle(LookA.stopped), false)
+            let (word, color): (String, AnyShapeStyle) = switch (stage?.key, stage?.status) {
+            case (_, .waiting?): ("waiting on you", AnyShapeStyle(LookA.waiting))
+            case (.done?, .done?): ("done", AnyShapeStyle(LookA.stopped)) // done is the neutral grey, as in StatusTable
+            case (_, .failed?): ("failed", AnyShapeStyle(LookA.failed))
+            case (_, .halted?): ("stopped", AnyShapeStyle(LookA.stopped))
+            case (.check?, _): ("checking", AnyShapeStyle(LookA.working))
+            case (.work?, .active?): ("working", AnyShapeStyle(LookA.working))
+            default: ("queued", AnyShapeStyle(LookA.stopped))
             }
             // orch-a.html: "working · 3 min · $0.31" and "queued" (a queued task has no cost yet).
             var meta = [word]
@@ -225,7 +225,7 @@
                 meta.append(ConversationPane.elapsed(start))
             }
             if t.costUsd > 0 || word != "queued" { meta.append(Money.usd(t.costUsd)) }
-            return .init(id: t.id, dot: color, live: live, project: t.project, what: t.objective,
+            return .init(id: t.id, dot: color, project: t.project, what: t.objective,
                          meta: meta.joined(separator: " · "), quiet: word == "queued")
         }
     }
