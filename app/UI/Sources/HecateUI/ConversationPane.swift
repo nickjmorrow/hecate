@@ -231,7 +231,7 @@
                         }
                         Color.clear.frame(height: 0).id(Self.end)
                     }
-                    .arrivalsA(entries.count + turns.count + open.count + (p.state.isLive ? 1 : 0))
+                    .arrivalsA(entries.count + turns.count + open.count + (p.state.isLive ? 1 : 0), earlier: showEarlier)
                     .frame(maxWidth: LookA.column)
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 20)
                     .frame(maxWidth: .infinity)

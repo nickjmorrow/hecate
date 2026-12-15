@@ -245,6 +245,14 @@ private func step(_ id: String, failed: Bool = false, running: Bool = false, at:
     #expect(ArrivalMotion.value(count: 9, settled: 10) == 10)
 }
 
+@Test func showEarlierNeverAnimatesHoweverFewRowsItOpensOrCloses() {
+    // Two earlier rows opening would pass as "a few arriving"; the toggle that brought them says otherwise.
+    #expect(ArrivalMotion.value(count: 12, settled: 10, quiet: true) == 10)
+    #expect(ArrivalMotion.value(count: 8, settled: 10, quiet: true) == 10)
+    // The same two rows arriving on their own still animate.
+    #expect(ArrivalMotion.value(count: 12, settled: 10, quiet: false) == 12)
+}
+
 @Test func theUsualAnswerIsTheOneVioletPrimaryAndDenyIsPlain() {
     // A question: its suggested answer is the primary, with the "Suggested" tag; the rest plain.
     let question = [true, false, false].map { ChoiceTone.of(usual: $0) }

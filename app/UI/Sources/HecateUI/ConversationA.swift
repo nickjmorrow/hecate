@@ -575,9 +575,11 @@ enum StepGrouping {
 enum ArrivalMotion {
     static let most = 3
 
-    /// The value the conversation's animation watches: it changes with the count only when a few rows arrive.
-    static func value(count: Int, settled: Int?) -> Int {
+    /// The value the conversation's animation watches: it changes with the count only when a few rows arrive, and never
+    /// when he opened or closed "Show earlier" (`quiet`: that toggle changed in this update), however few rows it shows.
+    static func value(count: Int, settled: Int?, quiet: Bool = false) -> Int {
         guard let settled, count != settled else { return count }
+        if quiet { return settled }
         return count > settled && count - settled <= most ? count : settled
     }
 }
@@ -594,13 +596,21 @@ private struct ArriveA: ViewModifier {
 
 private struct ArrivalsA: ViewModifier {
     let count: Int
+    /// "Show earlier" is open: rows it brings or takes away come without motion.
+    let earlier: Bool
     @State private var settled: Int?
+    @State private var settledEarlier: Bool?
 
     func body(content: Content) -> some View {
+        let quiet = settledEarlier.map { $0 != earlier } ?? false
         content
-            .animate(Motion.standard, value: ArrivalMotion.value(count: count, settled: settled))
-            .onAppear { settled = count }
+            .animate(Motion.standard, value: ArrivalMotion.value(count: count, settled: settled, quiet: quiet))
+            .onAppear {
+                settled = count
+                settledEarlier = earlier
+            }
             .onChange(of: count) { settled = count }
+            .onChange(of: earlier) { settledEarlier = earlier }
     }
 }
 
@@ -611,7 +621,8 @@ extension View {
     /// Animates a conversation's rows in as they arrive (`count` is how many there are): a few at a time only, never
     /// on the first appearance. New rows come in at the end, below his view when he has scrolled up, so nothing he is
     /// reading moves; the follower takes him to the end only while he is there.
-    func arrivalsA(_ count: Int) -> some View { modifier(ArrivalsA(count: count)) }
+    /// `earlier`: whether "Show earlier" is open, where the conversation has it; toggling it never animates.
+    func arrivalsA(_ count: Int, earlier: Bool = false) -> some View { modifier(ArrivalsA(count: count, earlier: earlier)) }
 }
 
 // MARK: Questions and approvals

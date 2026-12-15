@@ -494,7 +494,7 @@ extension HubStore {
                                    emptyMessage: "Ask \(p.name)'s orchestrator for a change: a small edit runs in place, a bigger one becomes a task.",
                                    // What it is on (or did last), and its next steps only when there are any (src/hub/nownext.ts).
                                    top: nowNext ? AnyView(PhoneNowNextCard(project: p)) : nil,
-                                   arrivals: items.count + turns.count + (p.state.isLive ? 1 : 0)) {
+                                   arrivals: items.count + turns.count + (p.state.isLive ? 1 : 0), earlier: showEarlier) {
                 if let suggestion = p.suggestion {
                     Text("Suggested status: \(suggestion.status.label). \(suggestion.why)").textRole(.footnote).foregroundStyle(PhoneLook.secondary)
                 }
@@ -659,6 +659,8 @@ extension HubStore {
         var top: AnyView?
         /// How many rows the conversation has: a few new ones arrive with A's motion (`arrivalsA`).
         var arrivals = 0
+        /// Whether "Show earlier" is open, where the conversation has it: toggling it never animates.
+        var earlier = false
         @ViewBuilder var content: Content
         @ViewBuilder var composer: Composer
         private static var end: String { "end" }
@@ -672,7 +674,7 @@ extension HubStore {
                             content
                             Color.clear.frame(height: 0).id(Self.end)
                         }
-                        .arrivalsA(arrivals)
+                        .arrivalsA(arrivals, earlier: earlier)
                     }
                     .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 20)
                     .tapTargets()
