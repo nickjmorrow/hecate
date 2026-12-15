@@ -161,14 +161,19 @@ private func step(_ id: String, failed: Bool = false, running: Bool = false, at:
     #expect(ArrivalMotion.value(count: 9, settled: 10) == 10)
 }
 
-@Test func aQuestionHasOneVioletSuggestedAnswerAndAnApprovalIsGreenAndRed() {
-    let question = [("Keep both", true), ("Use the new one", false), ("Ask me later", false)]
-        .map { ChoiceTone.of($0.0, approval: false, usual: $0.1) }
-    #expect(question.count(where: { $0 == .suggested }) == 1)
-    #expect(question.allSatisfy { $0 == .suggested || $0 == .plain })
-    let approval = [("Allow", true), ("Deny", false), ("Allow always", false)].map { ChoiceTone.of($0.0, approval: true, usual: $0.1) }
-    #expect(approval == [.allow, .deny, .allow])
-    #expect(!approval.contains(.suggested))
+@Test func theUsualAnswerIsTheOneVioletPrimaryAndDenyIsPlain() {
+    // A question: its suggested answer is the primary, with the "Suggested" tag; the rest plain.
+    let question = [true, false, false].map { ChoiceTone.of(usual: $0) }
+    #expect(question == [.suggested, .plain, .plain])
+    #expect(ChoiceTone.tagged(.suggested, approval: false) && !ChoiceTone.tagged(.plain, approval: false))
+    // An approval: the usual answer is the same primary (no tag, as in the Inbox); Deny is a plain button like any other.
+    let approval = [("Allow", true), ("Deny", false), ("Allow always", false)].map { ChoiceTone.of(usual: $0.1) }
+    #expect(approval == [.suggested, .plain, .plain])
+    #expect(!ChoiceTone.tagged(.suggested, approval: true))
+    // Where Deny is the usual answer it is the primary, and Allow is plain: nothing is coloured by its words.
+    #expect([("Allow", false), ("Deny", true)].map { ChoiceTone.of(usual: $0.1) } == [.plain, .suggested])
+    // A risky item has no usual answer: nothing is prominent.
+    #expect([false, false].map { ChoiceTone.of(usual: $0) }.allSatisfy { $0 == .plain })
 }
 
 @Test func anAnsweredCardSaysWhatHeChose() {

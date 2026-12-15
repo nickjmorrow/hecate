@@ -525,51 +525,52 @@ extension View {
 
 // MARK: Questions and approvals
 
-/// How an answer's button looks in A's card: a question's suggested answer is the one violet button; an approval's
-/// Allow is green and Deny red; everything else is plain.
-enum ChoiceTone: Equatable {
-    case suggested, plain, allow, deny
-
-    static func of(_ label: String, approval: Bool, usual: Bool) -> ChoiceTone {
-        if approval {
-            if label.hasPrefix("Allow") { return .allow }
-            if label.hasPrefix("Deny") { return .deny }
-            return .plain
-        }
-        return usual ? .suggested : .plain
-    }
+/// The one primary answer, the same everywhere an answer is offered (the Inbox's buttons, the Board's, a conversation's
+/// card): the solid accent with the on-accent ink, the brighter accent while pressed.
+enum AnswerPrimaryA {
+    static func fill(pressed: Bool) -> AnyShapeStyle { AnyShapeStyle(pressed ? ThemeColor.accentBright : ThemeColor.accent) }
+    static let ink = AnyShapeStyle(ThemeColor.onAccent)
 }
 
-/// A's answer button (`.choice-btn`, `.btn-allow`, `.btn-deny`): 36 pt high, 10-pt corners, as wide as its share of
-/// the row; the suggested one says so beside its label.
+/// How an answer's button looks in A's card: the usual answer (a question's suggested one, an approval's usual one) is
+/// the one violet primary; everything else is plain. A risky item has no usual answer, so nothing is prominent. Deny is
+/// a plain button like any other: no colour comes from an answer's words.
+enum ChoiceTone: Equatable {
+    case suggested, plain
+
+    static func of(usual: Bool) -> ChoiceTone { usual ? .suggested : .plain }
+
+    /// The "Suggested" tag beside the label: a question's suggested answer only (an approval's usual answer is just the
+    /// primary, as in the Inbox).
+    static func tagged(_ tone: ChoiceTone, approval: Bool) -> Bool { tone == .suggested && !approval }
+}
+
+/// A's answer button (`.choice-btn`): 36 pt high, 10-pt corners, as wide as its share of the row; the suggested one is
+/// the solid primary (`AnswerPrimaryA`), and a question's says so beside its label.
 struct ChoiceButtonA: ButtonStyle {
     let tone: ChoiceTone
+    var tagged = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.tapTargetForwardedPress) private var forwardedPress
 
     private func fill(_ pressed: Bool) -> AnyShapeStyle {
         switch tone {
-        case .suggested: AnyShapeStyle(ThemeColor.accent.soft(pressed ? .mark : .callout))
-        case .allow: AnyShapeStyle(ThemeColor.done.soft(pressed ? .mark : .callout))
-        case .deny: AnyShapeStyle(ThemeColor.danger.soft(pressed ? .chip : .callout))
+        case .suggested: AnswerPrimaryA.fill(pressed: pressed)
         case .plain: AnyShapeStyle(pressed ? ThemeColor.raised : ThemeColor.field)
         }
     }
 
     private var edge: AnyShapeStyle {
         switch tone {
-        case .suggested: AnyShapeStyle(ThemeColor.accent.soft(.edge))
-        case .allow: AnyShapeStyle(ThemeColor.done.soft(.edge))
-        case .deny: AnyShapeStyle(ThemeExtra.lineStrong)
+        case .suggested: AnyShapeStyle(Color.clear)
         case .plain: AnyShapeStyle(ThemeColor.line)
         }
     }
 
     private var ink: AnyShapeStyle {
         switch tone {
-        case .allow: AnyShapeStyle(ThemeColor.done)
-        case .deny: AnyShapeStyle(ThemeColor.danger)
-        case .suggested, .plain: AnyShapeStyle(LookA.ink)
+        case .suggested: AnswerPrimaryA.ink
+        case .plain: AnyShapeStyle(LookA.ink)
         }
     }
 
@@ -578,9 +579,9 @@ struct ChoiceButtonA: ButtonStyle {
         let pressed = configuration.isPressed || forwardedPress
         HStack(spacing: Space.s - 2) {
             configuration.label
-            if tone == .suggested { Text("Suggested").textRole(.caption, weight: .medium).foregroundStyle(ThemeColor.accentBright) }
+            if tagged { Text("Suggested").textRole(.caption, weight: .medium).foregroundStyle(AnswerPrimaryA.ink) }
         }
-        .textRole(.callout, weight: .medium)
+        .textRole(.callout, weight: tone == .suggested ? .semibold : .medium)
         .foregroundStyle(ink)
         .lineLimit(1)
         .padding(.horizontal, Space.m)

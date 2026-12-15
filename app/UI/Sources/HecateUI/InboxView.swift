@@ -497,10 +497,10 @@ struct InboxChoiceA: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
             .textRole(.callout, weight: suggested ? .semibold : .medium)
-            .foregroundStyle(suggested ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(LookA.ink))
+            .foregroundStyle(suggested ? AnswerPrimaryA.ink : AnyShapeStyle(LookA.ink))
             .padding(.horizontal, 11).padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(suggested ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent)
+            .background(suggested ? AnswerPrimaryA.fill(pressed: configuration.isPressed)
                 : AnyShapeStyle(configuration.isPressed ? SchedLook.pressed : SchedLook.buttonFill), in: shape)
             .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : AnyShapeStyle(SchedLook.buttonBorder)))
             .opacity(isEnabled ? 1 : 0.5)
@@ -510,7 +510,7 @@ struct InboxChoiceA: ButtonStyle {
 }
 
 /// An open question or approval in a conversation, as A's card (ConversationA.swift `ActionCardA`): a question's
-/// suggested answer is the one violet button, an approval's Allow green and Deny red, the rest plain; the answers share
+/// usual answer is the one solid violet primary (as in the Inbox and on the Board), the rest plain; the answers share
 /// one row (a column when they don't fit). Answering shows what he chose while it is sent.
 struct InboxCardA: View {
     @Environment(HubStore.self) private var store
@@ -547,8 +547,10 @@ struct InboxCardA: View {
                 if store.inbox.contains(where: { $0.id == item.id }) { chosen = nil }
             }
         }
+        // The usual answer is the primary; a risky item has none. Deny is a plain button like any other.
+        let tone = ChoiceTone.of(usual: item.isUsual(option))
         return Button(AnswerLabel.shown(option.label, suggested: false), action: answer)
-            .buttonStyle(ChoiceButtonA(tone: ChoiceTone.of(option.label, approval: approval, usual: item.isUsual(option))))
+            .buttonStyle(ChoiceButtonA(tone: tone, tagged: ChoiceTone.tagged(tone, approval: approval)))
             .disabled(store.sending.contains(item.id))
         #if !os(macOS)
             .tapTarget(enabled: !store.sending.contains(item.id), action: answer)

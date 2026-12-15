@@ -400,9 +400,9 @@ struct ApprovalButtonA: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
             .textRole(.body, weight: suggested ? .semibold : .medium)
-            .foregroundStyle(suggested ? AnyShapeStyle(ThemeColor.onAccent) : AnyShapeStyle(configuration.isPressed ? LookA.ink : LookA.secondary))
+            .foregroundStyle(suggested ? AnswerPrimaryA.ink : AnyShapeStyle(configuration.isPressed ? LookA.ink : LookA.secondary))
             .padding(.horizontal, 14).padding(.vertical, 6)
-            .background(suggested ? AnyShapeStyle(configuration.isPressed ? ThemeColor.accentBright : ThemeColor.accent) : LookA.none, in: shape)
+            .background(suggested ? AnswerPrimaryA.fill(pressed: configuration.isPressed) : LookA.none, in: shape)
             .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : AnyShapeStyle(LookA.inputBorder)))
             .opacity(isEnabled ? 1 : 0.5)
             .contentShape(shape)
