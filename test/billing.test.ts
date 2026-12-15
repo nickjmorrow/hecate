@@ -268,6 +268,31 @@ test("the month by hour: UTC hours of this month only, each hour summed, the API
   }
 });
 
+test("each project's sessions, all time: one per session started (worker, verifier, role run), not per cost row, none for a project that ran none", async () => {
+  const h = await startHub({ monthlyCapUsd: 100 });
+  try {
+    await h.app("PUT", "/v1/projects/p1", { name: "Kiln", path: scratch });
+    const moss = join(scratch, "moss");
+    mkdirSync(moss, { recursive: true });
+    assert.equal((await h.app("PUT", "/v1/projects/p2", { name: "Moss", path: moss })).status, 200);
+    const a = h.store.addSession({ projectId: "p1", taskId: null, role: "worker" });
+    h.store.addSession({ projectId: "p1", taskId: null, role: "verifier" });
+    h.store.addSession({ projectId: "p1", taskId: null, role: "role" });
+    const cost = (sessionId: string | null, paidBy = "api") =>
+      h.store.db.prepare("INSERT INTO costs (project_id, session_id, role, usd, paid_by) VALUES ('p1', ?, 'worker', 0.1, ?)").run(sessionId, paidBy);
+    cost(a);
+    cost(a); // the same session, a second turn
+    cost(a, "plan"); // the plan's: the same session still
+    cost(null); // spend with no session (an auto-model decision, a role run's share): no session of its own
+    h.store.db.prepare("INSERT INTO costs (project_id, session_id, role, usd) VALUES (NULL, 's-orch', 'orchestrator', 0.1)").run(); // no project
+    const board = (await h.app("GET", "/v1/board")).body;
+    const sessions = Object.fromEntries(board.projects.map((p: any) => [p.id, p.sessions]));
+    assert.deepEqual(sessions, { p1: 3, p2: 0 });
+  } finally {
+    await h.stop();
+  }
+});
+
 let limited: Awaited<ReturnType<typeof startFakeModel>>;
 let roomy: Awaited<ReturnType<typeof startFakeModel>>;
 before(async () => {

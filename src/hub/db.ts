@@ -2588,6 +2588,15 @@ export class Store {
   }
 
   /** What was spent: by default the API key's money only (what the caps limit); "plan" for what his plan covered, valued at API prices. */
+  /**
+   * How many sessions each project has run, all time (workers, verifiers and role runs, whoever paid), from the sessions
+   * table: one row per session started. Not from costs, where one session has many rows and some spend has none.
+   */
+  sessionsByProject(): Map<string, number> {
+    const rows = this.db.prepare("SELECT project_id AS p, COUNT(*) AS n FROM sessions GROUP BY 1").all() as Row[];
+    return new Map(rows.map((r) => [String(r.p), Number(r.n)]));
+  }
+
   spent(where: { projectId?: string; goalId?: string; taskId?: string; since?: string; paidBy?: "api" | "plan" }): number {
     const clauses: string[] = ["paid_by = ?"];
     const args: string[] = [where.paidBy ?? "api"];

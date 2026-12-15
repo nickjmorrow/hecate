@@ -18,8 +18,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The Node suite in four parts on four runners at once (node --test-shard: every fourth test file), each part running
-  # its files side by side. macOS, since many tests use macOS tools (sandbox-exec, dscl, chflags, launchctl, lockf).
+  # The Node suite in four parts on four runners at once (scripts/test.ts: parts of about equal time, from
+  # test/timings.json), each part running its files side by side. Four, since a free account runs at most five macOS
+  # jobs at once and the Swift job is the fifth. macOS, since many tests use macOS tools (sandbox-exec, dscl, chflags,
+  # launchctl, lockf).
   node:
     name: Node (typecheck and npm test ${{ matrix.shard }}/4)
     runs-on: macos-26

@@ -3,7 +3,8 @@
 // process sweep is aimed at a uid nobody has, or at a stand-in `ps` that lists only the test's own marked children.
 // Every fail-closed case must end with the command NOT run (a marker file it would write stays absent) and with
 // "cannot" or "refused" in the result file, never "ran".
-import { test } from "node:test";
+// It runs in parts, test/checksuser-wrapper-1.test.ts to -3.test.ts (how: test/suite-parts.ts); new tests go here.
+import { test } from "./checksuser-wrapper-parts.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

@@ -82,37 +82,50 @@ test("past 500 warnings in a line a secret after them is still refused, and the 
   assert.equal(hard(keys).length, 400, "every hard hit is found, none dropped");
 });
 
-test("the assignment patterns are linear: 1 MB of adversarial input is read in under 200 ms, and so is scrub on it", () => {
+test("the assignment patterns are linear: 16 times the adversarial input (64 KB to 1 MB) takes well under 256 times as long, for the scan and for scrub", () => {
+  // Judged by growth, not by a wall-clock budget: other test files run beside this one, so a fixed number of ms fails on
+  // a busy machine. Linear work grows 16 times (up to about twice that, measured, from caches and the collector); a
+  // pattern that backtracks grows 256 times or more (and takes seconds).
   const script = `
     import { scanLine, scrub } from ${JSON.stringify(RULES_TS)};
-    const mb = 1 << 20;
-    const cases = {
-      "secret-secret": "secret-secret-".repeat(mb / 14),
-      "token_": "my_token_".repeat(mb / 9),
-      "secret=": "secret=".repeat(mb / 7),
-      "quoted": "'secret' ".repeat(mb / 9),
-      "api-key-spaces": "api_key" + " ".repeat(mb),
-      "mixed": "passwd-token-secret-key=".repeat(mb / 24),
-    };
-    // Best of three runs each: other test files run beside this one, and a busy moment can slow one run. A pattern that
-    // backtracks costs seconds on every run.
-    const best = (fn) => {
-      let b = Infinity;
-      for (let i = 0; i < 3; i++) {
-        const t = performance.now();
-        fn();
-        b = Math.min(b, performance.now() - t);
+    const inputs = (size) => ({
+      "secret-secret": "secret-secret-".repeat(size / 14),
+      "token_": "my_token_".repeat(size / 9),
+      "secret=": "secret=".repeat(size / 7),
+      "quoted": "'secret' ".repeat(size / 9),
+      "api-key-spaces": "api_key" + " ".repeat(size),
+      "mixed": "passwd-token-secret-key=".repeat(size / 24),
+    });
+    const small = inputs(1 << 16);
+    const large = inputs(1 << 20);
+    // Best of five each, the small and large runs taken in turn, so a busy moment slows both alike.
+    const pair = (fn, a, b) => {
+      let x = Infinity;
+      let y = Infinity;
+      for (let i = 0; i < 5; i++) {
+        let t = performance.now();
+        fn(a);
+        x = Math.min(x, performance.now() - t);
+        t = performance.now();
+        fn(b);
+        y = Math.min(y, performance.now() - t);
       }
-      return Math.round(b);
+      return [x, y];
     };
     const out = {};
-    for (const [k, s] of Object.entries(cases)) out[k] = [best(() => scanLine(s, "x")), best(() => scrub(s))];
+    for (const k of Object.keys(small)) {
+      out[k] = { scan: pair((s) => scanLine(s, "x"), small[k], large[k]), scrub: pair((s) => scrub(s), small[k], large[k]) };
+    }
     console.log(JSON.stringify(out));
   `;
-  const r = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 120_000 })) as Record<string, [number, number]>;
-  for (const [k, [scan, scrubMs]] of Object.entries(r)) {
-    assert.ok(scan < 200, `scanLine on ${k} took ${scan} ms`);
-    assert.ok(scrubMs < 200, `scrub on ${k} took ${scrubMs} ms`);
+  const r = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 120_000 })) as Record<string, Record<string, [number, number]>>;
+  const MAX_GROWTH = 64; // linear is 16; quadratic is 256
+  const FLOOR_MS = 1; // a small run faster than this is timer noise, not a base to divide by
+  for (const [k, fns] of Object.entries(r)) {
+    for (const [fn, [smallMs, largeMs]] of Object.entries(fns)) {
+      const growth = largeMs / Math.max(smallMs, FLOOR_MS);
+      assert.ok(growth < MAX_GROWTH, `${fn} on ${k}: 64 KB took ${smallMs.toFixed(1)} ms, 1 MB took ${largeMs.toFixed(1)} ms (${growth.toFixed(1)} times)`);
+    }
   }
 });
 

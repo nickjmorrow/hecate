@@ -137,6 +137,7 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
   const since = monthStart(new Date(now));
   const proposed = suggestions(store);
   const global = globalPlan(store); // the main plan, read once for every project's Now and Next
+  const sessions = store.sessionsByProject();
   const projects = store.projects().map((p) => {
     const open = store.openCount(p.id);
     const d = derive(store.stateEvents(p.id), open, online);
@@ -176,6 +177,8 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
       openItems: open,
       costUsd: store.spent({ projectId: p.id }),
       monthCostUsd: store.spent({ projectId: p.id, since }),
+      /** How many sessions it has run, all time, whoever paid: the Costs page's By project list (the chart has the dollars). */
+      sessions: sessions.get(p.id) ?? 0,
       budgetUsd: p.budgetUsd,
       /** The model its new tasks start on ("auto" or an id); its latest task's choice and the model it really ran on. */
       model: p.model,

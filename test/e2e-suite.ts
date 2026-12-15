@@ -1,6 +1,8 @@
 // End to end with the real Agent SDK and Claude Code engine, against the stand-in model:
 // hub + runner + session, a question and an approval through the inbox, the verifier, the caps.
-import { test, before, after } from "node:test";
+// It runs in parts, test/e2e-1.test.ts to e2e-3.test.ts (how: test/suite-parts.ts); new tests go here.
+import { before, after } from "node:test";
+import { test } from "./e2e-parts.ts";
 import assert from "node:assert/strict";
 import type { MemorySettings } from "../src/runner/memory.ts";
 import { RULES } from "../src/shared/models.ts";
