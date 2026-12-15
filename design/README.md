@@ -37,3 +37,17 @@ Built on the theme's roles (`field`, `line`, `raised`, `accent`, `onAccent`, `fa
 7. On iPhone, Stop is a round button the size of Send: alone while a task runs and nothing is typed, beside Send once he types (the drawing's iPhone shows Send only).
 8. A picture attached on the Mac keeps its thumbnail in the chip.
 9. The task list and the approval card in the drawing are not built in this pass: they are shared with the Inbox and keep look A's drawing.
+
+## The conversation, look A (conversation-1.html, direction A): differences from the drawing
+
+Built on SharedUI's roles and Motion tokens, with the states sheet and the motion spec. The Inbox page keeps its own cards. The window shell (batch D) is unchanged.
+
+1. **Motion** uses SharedUI's tokens, not the spec's milliseconds: arrivals and a group of steps opening take `Motion.standard` (280 ms; the spec says 320 and 240), presses `Motion.press` (150; the spec says 140). A new row comes in 8 pt up with a fade, as the spec has it. Only one to three new rows animate. A conversation opening, or "Show earlier", does not. Under Reduce Motion it is a plain fade, and the waveform holds still.
+2. **A folded group of steps says "done", "failed" or "running"**, not "passed": Hecate doesn't know that a step was a test that passed. Groups are folded by default on both platforms. The time beside the badge runs from the first step to the last, and shows only for a second or more.
+3. **A message's time** uses the theme's small figures (10 pt on the Mac; the drawing has 11) in the secondary grey, not the faint one, so it stays readable. A reply that is still being written has no time until it is stored. Its line is kept, so nothing moves when the time appears.
+4. **The microphone stays beside Stop and Send while a task runs** (the states sheet drops it there): he talks to running tasks too. On the Mac it reads "Talk" (the drawing has "Mic"). On iPhone it is a round button. Dictation on the iPhone is new: it runs on the device, as on the Mac.
+5. **The Mac's box stays below the transcript** rather than floating over it, so the follower's rules for the end of a conversation are unchanged. It has the drawing's shadow.
+6. **Attach is the secondary grey**, not the faint one (a control has to be readable). It is still the small 28 pt button.
+7. **The iPhone's model menu is in the box** as in the drawing. In a project's chat it sets the project's model for new tasks; the running task's model is in the menu's note.
+8. **Workers' chats** (the Mac's chat pane and sheet, the iPhone's worker chat) get the bubbles, the times and Copy. Their tool calls are single slim rows, one per call. They are not folded into groups in this pass: their rows mix stored and live lines.
+9. **The box's capsules are drawn circular**, not continuous: a continuous capsule's outline showed short flat marks at its ends.
