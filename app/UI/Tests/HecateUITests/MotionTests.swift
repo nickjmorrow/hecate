@@ -81,8 +81,14 @@ import Testing
         for root in ["UI/Sources", "App"] {
             let dir = app.appendingPathComponent(root)
             guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil) else { continue }
-            for case let url as URL in e where url.pathExtension == "swift" && !url.path.contains(".build") && !url.path.contains(".xcodeproj") {
-                out.append((url.lastPathComponent, code(try String(contentsOf: url, encoding: .utf8))))
+            for case let url as URL in e {
+                // Build folders (`.build`, `build-sim.noindex` with its package checkouts) and the project are not the app's code.
+                let name = url.lastPathComponent
+                if name.hasPrefix(".") || name.hasSuffix(".noindex") || name.hasSuffix(".xcodeproj") || name == "build" {
+                    e.skipDescendants()
+                    continue
+                }
+                if url.pathExtension == "swift" { out.append((name, code(try String(contentsOf: url, encoding: .utf8)))) }
             }
         }
         return out.sorted { $0.0 < $1.0 }
