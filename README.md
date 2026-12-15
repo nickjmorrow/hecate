@@ -127,7 +127,7 @@ A test keeps these three byte-identical to what the dry runs print once the real
 ## Tests
 
 ```sh
-npm test                                # node:test: 1029 tests in 79 files, run side by side
+npm test                                # node:test: 1030 tests in 79 files, run side by side
 npm run test:related                    # only the test files that import or name a changed file
 npm run typecheck
 app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 490 Swift tests

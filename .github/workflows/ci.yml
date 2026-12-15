@@ -51,6 +51,8 @@ jobs:
       - run: npm test
         env:
           TEST_SHARD: ${{ matrix.shard }}/4
+          # Each file's time in the log, for test/timings.json (scripts/test.ts --timings-from).
+          TEST_TIMINGS: "1"
 
   swift:
     name: Swift (app/scripts/check)

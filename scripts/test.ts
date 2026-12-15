@@ -3,8 +3,11 @@
 // the parts balanced by how long each file takes (test/timings.json), so no runner waits on another: node's own
 // --test-shard deals the files out by name, which put 410 s on one runner and 230 s on another.
 //
-// npm test -- --measure: times every file on its own (several at once) and rewrites test/timings.json. Run it after
-// adding a slow test file or changing how long one takes; a file missing from timings.json counts as a middling one.
+// The times are CI's own: a runner has three cores, so files rank differently there than on a bigger Mac. With
+// TEST_TIMINGS=1 (CI sets it) each file's time is printed to the log (scripts/timing-reporter.ts), and
+// `gh run view <id> --log | npm test -- --timings-from -` rewrites test/timings.json from a run's four parts. Do that
+// after adding a slow test file or changing how long one takes; a file missing from timings.json counts as a middling one.
+// npm test -- --measure times every file on this machine instead (several at once), for when no CI run has it yet.
 import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -87,9 +90,34 @@ async function measure(): Promise<void> {
   }
 }
 
+/** The "test-timing<TAB>file<TAB>seconds" lines in a log (CI's prefixes before them are fine), file → seconds. */
+export function timingsFromLog(log: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const m of log.matchAll(/test-timing\t(\S+\.test\.ts)\t(\d+(?:\.\d+)?)/g)) out[m[1]] = Number(m[2]);
+  return out;
+}
+
+function fromLog(source: string): void {
+  const found = timingsFromLog(readFileSync(source === "-" ? 0 : source, "utf8"));
+  const files = testFiles();
+  const missing = files.filter((f) => !(f in found));
+  if (!Object.keys(found).length) {
+    console.error("no test-timing lines in that log: was it a run with TEST_TIMINGS=1, all four parts?");
+    process.exit(1);
+  }
+  // Only files that still exist; one the log lacks keeps its old time (or none, and counts as the median).
+  const old = readTimings();
+  const merged = Object.fromEntries(files.filter((f) => f in found || f in old).map((f) => [f, found[f] ?? old[f]]));
+  writeFileSync(TIMINGS, JSON.stringify(merged, null, 2) + "\n");
+  console.log(`wrote ${relative(root, TIMINGS)}: ${Object.keys(found).length} files from the log${missing.length ? `; not in it: ${missing.join(", ")}` : ""}`);
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  if (args.includes("--measure")) {
+  const from = args.indexOf("--timings-from");
+  if (from >= 0) {
+    fromLog(args[from + 1] ?? "-");
+  } else if (args.includes("--measure")) {
     await measure();
   } else {
     let files = testFiles();
@@ -101,7 +129,10 @@ if (import.meta.main) {
     }
     // node --test with no files would run its default set: a part with none has nothing to run.
     if (!files.length) process.exit(0);
-    const r = spawnSync(process.execPath, ["--import", "./test/preload.ts", "--test", ...args, ...files], { cwd: root, stdio: "inherit" });
+    const timing = process.env.TEST_TIMINGS === "1"
+      ? ["--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=./scripts/timing-reporter.ts", "--test-reporter-destination=stderr"]
+      : [];
+    const r = spawnSync(process.execPath, ["--import", "./test/preload.ts", "--test", ...timing, ...args, ...files], { cwd: root, stdio: "inherit" });
     process.exit(r.status ?? 1);
   }
 }
