@@ -1,5 +1,5 @@
 // What the agents are told about their own limits, the report tool's hub side, the "capped" outcome, the
-// orchestrator's prompt and the reasoning effort per role. The stand-in model runs of these are in e2e.test.ts.
+// orchestrator's prompt and the reasoning effort per role. The stand-in model runs of these are in e2e-suite.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

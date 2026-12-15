@@ -7,7 +7,7 @@
     "node": ">=26"
   },
   "scripts": {
-    "test": "node --import ./test/preload.ts --test ${TEST_SHARD:+--test-shard=$TEST_SHARD} 'test/**/*.test.ts'",
+    "test": "node scripts/test.ts",
     "test:related": "node scripts/test-related.ts",
     "typecheck": "tsc --noEmit",
     "hub": "node src/hub/main.ts",

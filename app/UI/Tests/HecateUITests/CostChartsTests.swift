@@ -52,6 +52,33 @@ private let december = Date(timeIntervalSince1970: 1_797_249_600)
     #expect(Set(bars.map(\.id)) == ["a", "b"])
 }
 
+// MARK: The By project list
+
+/// A project row with the hub's session count (or none, as an older hub sends) and a cap.
+private func projectRow(sessions: Int?, cap: Double?) throws -> ProjectRow {
+    let n = sessions.map { #","sessions":\#($0)"# } ?? ""
+    let budget = cap.map { "\($0)" } ?? "null"
+    return try fxDecode(ProjectRow.self, #"{"id":"p1","name":"Kiln","state":"done","needsYou":false,"openItems":0,"costUsd":4.5,"monthCostUsd":1,"budgetUsd":\#(budget)\#(n)}"#)
+}
+
+@Test func besideTheProjectChartTheListGivesSessionsAndTheCapNotTheChartsDollars() throws {
+    let line = CostsContent.projectLine(try projectRow(sessions: 12, cap: 20), besideChart: true)
+    #expect(line.value == "12 sessions")
+    #expect(line.meta == "cap $20.00")
+    #expect(!line.value.contains("$"), "the dollars are the chart's")
+    #expect(CostsContent.projectLine(try projectRow(sessions: 1, cap: nil), besideChart: true).value == "1 session")
+    #expect(CostsContent.projectLine(try projectRow(sessions: 0, cap: nil), besideChart: true).meta == nil)
+}
+
+@Test func withoutTheChartOrFromAnOlderHubTheListKeepsTheDollars() throws {
+    // The phone has no Spend by project chart: the list is the only place its dollars show.
+    let phone = CostsContent.projectLine(try projectRow(sessions: 12, cap: 20), besideChart: false)
+    #expect(phone.value == "$4.50" && phone.meta == "of $20.00 cap")
+    // A hub too old to count sessions.
+    let old = CostsContent.projectLine(try projectRow(sessions: nil, cap: nil), besideChart: true)
+    #expect(old.value == "$4.50" && old.meta == nil)
+}
+
 // MARK: By day
 
 @Test func theDaysCoverTheWholeMonthAndAddUpToTheMonthsSpend() throws {

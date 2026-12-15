@@ -85,9 +85,7 @@ struct CostsContent: View {
         let projects = board.projects.sorted { $0.costUsd > $1.costUsd }.filter { !compact || $0.costUsd > 0 }
         var cards: [BreakdownCardA] = []
         if !projects.isEmpty {
-            cards.append(BreakdownCardA(title: "By project", compact: compact, rows: projects.map {
-                CostLine(id: $0.id, title: $0.name, dot: StatusTable.mark($0.state), value: Money.usd($0.costUsd), meta: $0.budgetUsd.map { "of \(Money.usd($0)) cap" })
-            }))
+            cards.append(BreakdownCardA(title: "By project", compact: compact, rows: projects.map { Self.projectLine($0, besideChart: !compact) }))
         }
         if !compact, !board.goals.isEmpty {
             cards.append(BreakdownCardA(title: "By goal", compact: compact, rows: board.goals.map { g in
@@ -123,7 +121,7 @@ struct CostsContent: View {
         }
     }
 
-    /// The projects' shares, biggest first (the By project card below has each one's cap).
+    /// The projects' shares, biggest first (the By project card below has each one's sessions and cap).
     private var projectsChart: some View {
         let bars = CostCharts.projects(board.projects)
         return ChartCardA(title: "Spend by project", sub: "all time", compact: compact, empty: bars.isEmpty ? "No project has spent anything yet." : nil) {
@@ -194,6 +192,17 @@ struct CostsContent: View {
     }
 
     /// "Sonnet 5.5 · check · 4 min · 2 min ago".
+    /// A By project row. Beside the Spend by project chart (the Mac), which has its dollars, the row gives its sessions
+    /// and its cap instead. The phone has no such chart, and a hub too old to count sessions has nothing else to give: the
+    /// row keeps the dollars.
+    static func projectLine(_ p: ProjectRow, besideChart: Bool) -> CostLine {
+        let cap = p.budgetUsd.map { "cap \(Money.usd($0))" }
+        guard besideChart, let n = p.sessions else {
+            return CostLine(id: p.id, title: p.name, dot: StatusTable.mark(p.state), value: Money.usd(p.costUsd), meta: p.budgetUsd.map { "of \(Money.usd($0)) cap" })
+        }
+        return CostLine(id: p.id, title: p.name, dot: StatusTable.mark(p.state), value: "\(n) \(n == 1 ? "session" : "sessions")", meta: cap)
+    }
+
     static func sessionLine(_ r: Board.SessionUse) -> String {
         var parts = [ModelName.display(r.model)]
         if r.role == "verifier" { parts.append("check") }

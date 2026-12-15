@@ -180,6 +180,8 @@ public struct ProjectRow: Codable, Equatable, Identifiable, Sendable {
     public var openItems: Int
     public var costUsd: Double
     public var monthCostUsd: Double
+    /// How many sessions it has run, all time, whoever paid; nil from an older hub.
+    public var sessions: Int?
     public var budgetUsd: Double?
     /// The newest task, to stop or retry it.
     public var taskId: String?
