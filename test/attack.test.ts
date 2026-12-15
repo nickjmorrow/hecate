@@ -1327,6 +1327,8 @@ describe("class 1, live replies: only the runner's own token, only its claimed t
       await until(() => watcher.live().find((f) => f.sid === sidOf(mine)));
       // ...until it ends: then it is refused too.
       endTask(h, mine);
+      // The task's end closes its live stream: wait for that frame, so it isn't counted against the refusal below.
+      await until(() => watcher.live().find((f) => f.sid === sidOf(mine) && f.ops.some((o: any) => o.op === "end")));
       const after = `task:${mine}/msg_made_up/1`;
       await refusedQuietly(h, [watcher], () => h.runner("POST", "/v1/live", { projectId: "alpha", taskId: mine, ops: liveOps(after, "late") }), 403, after);
     } finally {
