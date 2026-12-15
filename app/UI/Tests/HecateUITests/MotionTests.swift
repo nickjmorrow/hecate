@@ -62,6 +62,17 @@ import Testing
     #expect(ListMotion.value(["c", "b", "a"], settled: three) == three)
 }
 
+@Test func theFirstPopulationNeverAnimatesHoweverFewRowsItBrings() {
+    // An empty list, or one whose data has not come, is not primed: one or two rows arriving keep the watched value.
+    #expect(ListMotion.value(["a"], settled: [], primed: false) == [])
+    #expect(ListMotion.value(["tab", "p1"], settled: ["tab"], primed: false) == ["tab"])
+    #expect(!ListMotion.primes([String](), ready: true))
+    #expect(!ListMotion.primes(["tab"], ready: false), "the sidebar's fixed rows before the board has come")
+    #expect(ListMotion.primes(["a"], ready: true))
+    // Once primed, the next arrival animates.
+    #expect(ListMotion.value(["a", "b"], settled: ["a"], primed: true) == ["a", "b"])
+}
+
 @Test func aCardThatChangesSectionIsOneLeavingAndOneArriving() throws {
     let p = try #require(try fxBoard([fxProject("p1", "Kiln", "working")]).projects.first)
     let before = BoardMotion.ids(questions: ["q1"], sections: [("in", [p]), ("done", [])])
@@ -111,7 +122,8 @@ import Testing
         /// Raw animation calls and curves that bypass `Motion` (and its Reduce Motion fallback).
         static let banned = [#"withAnimation\b"#, #"\.animation\("#, #"repeatForever"#, #"phaseAnimator"#, #"keyframeAnimator"#,
                              #"\.easeIn(Out)?\("#, #"\.easeOut\("#, #"\.timingCurve\("#, #"\.spring\b"#, #"\.bouncy\b"#,
-                             #"\.interpolatingSpring\("#, #"\.linear\(duration"#]
+                             #"\.interpolatingSpring\("#, #"\.linear\(duration"#, #"\.snappy\("#, #"\.smooth\("#,
+                             #"withTransaction\b"#, #"\banimation\s*=[^=]"#]
 
         @Test func noRawAnimationCallIsLeftOutsideMotionA() throws {
             var found: [String] = []
@@ -130,10 +142,13 @@ import Testing
 
         @Test func theBanCatchesWhatItShould() {
             let hits = ["withAnimation(.easeOut(duration: 0.15)) { x = 0 }", "withAnimation { proxy.scrollTo(id) }", ".animation(.default, value: x)",
-                        ".repeatForever(autoreverses: true)", "glyph.phaseAnimator([1, 0.4])", ".spring(duration: 0.3)", ".timingCurve(0.2, 1, 0.3, 1, duration: 0.2)"]
+                        ".repeatForever(autoreverses: true)", "glyph.phaseAnimator([1, 0.4])", ".spring(duration: 0.3)", ".timingCurve(0.2, 1, 0.3, 1, duration: 0.2)",
+                        "Animation.snappy(duration: 0.2)", ".smooth(duration: 0.4)", "withTransaction(t) { x = 1 }", "t.animation = .default",
+                        "transaction.animation = nil"]
             for h in hits { #expect(Self.banned.contains { h.range(of: $0, options: .regularExpression) != nil }, "\(h)") }
             let fine = [".animate(Motion.standard, value: x)", ".enters(from: .bottom)", "MotionA.run(reduceMotion: r) { x.toggle() }",
-                        ".transition(.opacity)", "ArrivalMotion.value(count: 2, settled: 1)"]
+                        ".transition(.opacity)", "ArrivalMotion.value(count: 2, settled: 1)", "MotionA.instantly { proxy.scrollTo(id) }",
+                        "if animation == nil { }"]
             for f in fine { #expect(!Self.banned.contains { f.range(of: $0, options: .regularExpression) != nil }, "\(f)") }
         }
 
@@ -178,8 +193,18 @@ import Testing
             #expect(file("BoardView.swift").contains(".arrivals(BoardMotion.ids("))
             #expect(file("BoardView.swift").contains(".animate(Motion.standard, value: project.state)"))
             #expect(file("PhoneBoardA.swift").contains(".arrivals(BoardMotion.ids("))
-            #expect(file("InboxView.swift").contains(".arrivals((lock.frozen ?? store.inbox).map(\\.id))"))
-            #expect(file("SidebarA.swift").contains(".arrivals(rowOrder)"))
+            // The Inbox and the sidebar exist before their data comes: they wait for it before anything animates.
+            #expect(file("InboxView.swift").contains(".arrivals((lock.frozen ?? store.inbox).map(\\.id), ready: store.board != nil)"))
+            #expect(file("SidebarA.swift").contains(".arrivals(rowOrder, ready: store.board != nil)"))
+            // The iPhone's Inactive fold opens as one: its cards don't each slide in.
+            let phone = file("PhoneBoardA.swift")
+            if let fold = phone.range(of: "if inactiveOpen {"), let end = phone.range(of: "private func questions") {
+                #expect(!phone[fold.upperBound..<end.lowerBound].contains(".enters()"))
+            } else {
+                Issue.record("the Inactive fold moved")
+            }
+            // The conversation's follower still moves without animation, through the one route.
+            #expect(file("LiveViews.swift").contains("MotionA.instantly { position.wrappedValue.scrollTo(edge: .bottom) }"))
             for n in ["BoardView.swift", "PhoneBoardA.swift", "InboxView.swift"] { #expect(file(n).contains(".enters()"), "\(n)") }
             // The sidebar keeps the theme's accent for its selection.
             #expect(file("SidebarA.swift").contains(".tint(ThemeColor.accent)"))

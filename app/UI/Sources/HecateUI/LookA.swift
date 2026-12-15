@@ -116,13 +116,10 @@ struct DotA<Style: ShapeStyle>: View {
     }
 }
 
-/// A's chat header: 52 pt high, 28 pt in, a dot, the title, a grey subtitle, and a fact on the right.
+/// A's chat header: 52 pt high, 28 pt in, the title, a grey subtitle, and a fact on the right.
 struct HeaderA<Trailing: View>: View {
     let title: String
     var subtitle: String?
-    var dot: AnyShapeStyle?
-    /// Only the orchestrator's dot pulses.
-    var pulse = false
     /// Beside the title: a project's status pill (status.html).
     var pill: AnyView?
     /// Before the title: a project's icon, the sidebar's at a title bar's size.
@@ -132,7 +129,6 @@ struct HeaderA<Trailing: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
-                if let dot { DotA(color: dot, pulse: pulse) }
                 if let icon { icon }
                 Text(title).textRole(.body, weight: .medium).foregroundStyle(LookA.ink).accessibilityAddTraits(.isHeader)
                 if let pill { pill }

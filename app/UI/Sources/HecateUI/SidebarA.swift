@@ -158,7 +158,7 @@
                 }
                 .listStyle(.sidebar)
                 // A project or chat that comes or goes slides in or out; the first load and a filter come at once.
-                .arrivals(rowOrder)
+                .arrivals(rowOrder, ready: store.board != nil)
                 // The selection's fill is the theme's accent, not the Mac's own accent colour.
                 .tint(ThemeColor.accent)
                 .sidebarScrollEdge()

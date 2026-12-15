@@ -112,7 +112,6 @@
         let setup = try setup()
         let mac: CGFloat = 1006
         let phone: CGFloat = 358
-        let december = Date(timeIntervalSince1970: 1_797_249_600) // 14 Dec 2026, the fixture's month
         func page(_ title: String, _ sub: String, _ fact: String, _ body: some View) -> AnyView {
             AnyView(VStack(spacing: 0) {
                 PageHeaderA(title: title, subtitle: sub) { Text(fact) }
@@ -127,8 +126,8 @@
             ("board-mac", page("Board", "Goals and live status across your projects", "Pick a project to open its chat",
                                BoardSections(board: board, selection: pick, compact: false)), mac),
             ("board-iphone", AnyView(BoardSections(board: board, selection: pick, compact: true)), phone),
-            ("costs-mac", page("Costs", "Monthly spend, cap, and breakdown", "All time $30.50", CostsContent(board: board, compact: false, now: december)), mac),
-            ("costs-iphone", AnyView(CostsContent(board: board, compact: true, now: december)), phone),
+            ("costs-mac", page("Costs", "Monthly spend, cap, and breakdown", "All time $30.50", CostsContent(board: board, compact: false)), mac),
+            ("costs-iphone", AnyView(CostsContent(board: board, compact: true)), phone),
             ("how-mac", page("How it works", "The loop every task goes round, your current settings, models, and harness rules", "",
                              HowItWorksBody(setup: setup, compact: false)), mac),
             ("how-iphone", AnyView(HowItWorksBody(setup: setup, compact: true)), phone),

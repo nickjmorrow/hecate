@@ -260,9 +260,7 @@ struct FollowBottom<Key: Equatable>: ViewModifier {
                 guard f.moveRuns() else { return }
                 // The content's bottom edge, not a row's id: a lazy list finds an id from estimated heights and
                 // creeps towards it; the edge is exact. No animation, so nothing is left half way.
-                var t = Transaction()
-                t.disablesAnimations = true
-                withTransaction(t) { position.wrappedValue.scrollTo(edge: .bottom) }
+                MotionA.instantly { position.wrappedValue.scrollTo(edge: .bottom) }
             }
         }
     }

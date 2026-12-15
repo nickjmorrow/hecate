@@ -33,6 +33,19 @@ private let december = Date(timeIntervalSince1970: 1_797_249_600)
     #expect(CostCharts.total(bars) == (1...11).reduce(0.0) { $0 + Double($1) })
 }
 
+@Test func aProjectCalledOtherIsNotTakenForTheOtherBar() throws {
+    // Ten projects, the smallest two folded into "Other"; one of the charted ones has the id "other".
+    var rows = (1...9).map { fxProject("p\($0)", "Project \($0)", "done", cost: Double($0)) }
+    rows.append(fxProject("other", "Other things", "done", cost: 20))
+    let bars = CostCharts.projects(try fxBoard(rows).projects)
+    #expect(bars.count == 9)
+    #expect(Set(bars.map(\.id)).count == bars.count, "every bar's id is its own")
+    #expect(bars.first?.id == "other" && bars.first?.label == "Other things")
+    #expect(bars.last?.id == CostCharts.otherID && bars.last?.label == "Other (2)")
+    // The hub's project ids match ^[a-z0-9][a-z0-9-]*$; the Other bar's id never can.
+    #expect(CostCharts.otherID.range(of: "^[a-z0-9][a-z0-9-]*$", options: .regularExpression) == nil)
+}
+
 @Test func twoProjectsOfOneNameAreTwoBars() throws {
     let board = try fxBoard([fxProject("a", "Site", "done", cost: 1), fxProject("b", "Site", "done", cost: 2)])
     let bars = CostCharts.projects(board.projects)
@@ -88,10 +101,20 @@ private let december = Date(timeIntervalSince1970: 1_797_249_600)
     #expect(over.usedText == "104.0% used")
     #expect(over.leftText == "$1.00 over the cap")
 
-    let none = CapMeter(spent: 3, cap: 0)
-    #expect(none.fraction == 0 && !none.over && none.usedText == "0.0% used")
-
     #expect(CapMeter(spent: -1, cap: 25).fraction == 0)
+}
+
+/// The hub reads a $0 cap as nothing allowed (the budget is the cap less what was spent), so spend against it is red.
+@Test func spendAgainstAZeroCapReadsAsOverIt() {
+    let spent = CapMeter(spent: 3, cap: 0)
+    #expect(spent.fraction == 1 && spent.over && spent.level == .reached)
+    #expect(spent.usedText == "Over the $0.00 cap")
+    #expect(spent.leftText == "$3.00 over the cap")
+    #expect(CapMeter(spent: 3, cap: -5).level == .reached)
+
+    let idle = CapMeter(spent: 0, cap: 0)
+    #expect(idle.fraction == 0 && !idle.over && idle.level == .normal)
+    #expect(idle.usedText == "0.0% used" && idle.leftText == "$0.00 left")
 }
 
 #if os(macOS)
@@ -103,4 +126,22 @@ private let december = Date(timeIntervalSince1970: 1_797_249_600)
         #expect(text.contains("WeightedRow(weights: Array(repeating: 1, count: cards.count)"))
         #expect(!text.contains("WeightedRow(weights: [1, 1, 1]"))
     }
+
+    /// The day chart's month is the hub's (the board's time), not the app's clock, and it says its days are UTC.
+    @Test func theDayChartTakesTheHubsMonthAndSaysItsDaysAreUTC() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/HecateUI/CostsView.swift")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.contains("CostCharts.days(spend.byDay ?? [], now: board.at)"))
+        #expect(!text.contains("Date.now") && !text.contains("= .now"))
+        #expect(text.contains("by UTC day"))
+    }
 #endif
+
+/// A board made on the last day of a month draws that month's days, whatever the app's clock says.
+@Test func theDaysFollowTheMonthTheyAreGivenNotTheAppsClock() throws {
+    let s = try spend(month: 2, cap: 25, byDay: #"[{"day":"2027-01-31","usd":2}]"#)
+    let jan31 = Date(timeIntervalSince1970: 1_801_436_400) // 31 Jan 2027, 23:00 UTC
+    let bars = CostCharts.days(s.byDay ?? [], now: jan31)
+    #expect(bars.count == 31 && bars.last?.usd == 2)
+}

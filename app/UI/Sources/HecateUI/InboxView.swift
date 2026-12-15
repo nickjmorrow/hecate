@@ -131,7 +131,7 @@ struct InboxList: View {
                 }
             }
             // A question or approval that arrives slides in, an answered one leaves with a fade; never the first load.
-            .arrivals((lock.frozen ?? store.inbox).map(\.id))
+            .arrivals((lock.frozen ?? store.inbox).map(\.id), ready: store.board != nil)
             .environment(lock)
             if !store.notices.isEmpty {
                 // Information from the hub: nothing to answer, never counted; one tap and it goes.

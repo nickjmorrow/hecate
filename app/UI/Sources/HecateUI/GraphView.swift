@@ -228,14 +228,14 @@ private struct TaskRowA: View {
         @State private var opened = false
     #endif
 
-    private var dot: (color: AnyShapeStyle, live: Bool) {
+    private var dot: AnyShapeStyle {
         switch (task.current?.key, task.current?.status) {
-        case (_, .waiting?): (StatusTable.mark(ProjectState.waiting).color, false)
-        case (.done?, .done?): (StatusTable.mark(ProjectState.done).color, false)
-        case (_, .failed?): (StatusTable.mark(ProjectState.failed).color, false)
-        case (_, .halted?): (StatusTable.mark(ProjectState.stopped).color, false)
-        case (.check?, _), (.work?, .active?): (StatusTable.mark(ProjectState.working).color, true)
-        default: (StatusTable.mark(ProjectState.stopped).color, false)
+        case (_, .waiting?): StatusTable.mark(ProjectState.waiting).color
+        case (.done?, .done?): StatusTable.mark(ProjectState.done).color
+        case (_, .failed?): StatusTable.mark(ProjectState.failed).color
+        case (_, .halted?): StatusTable.mark(ProjectState.stopped).color
+        case (.check?, _), (.work?, .active?): StatusTable.mark(ProjectState.working).color
+        default: StatusTable.mark(ProjectState.stopped).color
         }
     }
 
@@ -305,7 +305,7 @@ private struct TaskRowA: View {
 
     private var project: some View {
         HStack(spacing: 7) {
-            DotA(color: dot.color)
+            DotA(color: dot)
             Text(task.project).textRole(.body, weight: .semibold).foregroundStyle(LookA.ink)
         }
     }

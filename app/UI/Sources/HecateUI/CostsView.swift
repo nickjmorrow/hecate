@@ -29,17 +29,16 @@ struct CostsContent: View {
     let board: Board
     var compact = PagePlatform.compact
 
-    var now: Date = .now
-
     private var spend: Board.Spend { board.spend }
     private var meter: CapMeter { CapMeter(spent: spend.monthUsd, cap: spend.monthCapUsd) }
     private var pays: (title: String, detail: String, limited: Bool) { PaidBy.status(spend.billing, planMonthUsd: spend.planMonthUsd) }
 
     var body: some View {
         PageBodyA(compact: compact) {
-            if spend.monthCapUsd > 0, spend.monthUsd >= spend.monthCapUsd * 0.8 {
-                NoteA(title: spend.monthUsd >= spend.monthCapUsd ? "Monthly cap reached" : "Near the monthly cap",
-                      message: "New tasks stop when the cap is reached.", tone: spend.monthUsd >= spend.monthCapUsd ? .failed : .waiting)
+            // The same reading as the meter: amber from 80%, red at the cap (any spend against a $0 cap included).
+            if meter.level != .normal {
+                NoteA(title: meter.level == .reached ? "Monthly cap reached" : "Near the monthly cap",
+                      message: "New tasks stop when the cap is reached.", tone: meter.level == .reached ? .failed : .waiting)
             }
             if compact {
                 month
@@ -105,8 +104,9 @@ struct CostsContent: View {
 
     /// This month by day (the API key's spend, as the cap counts it): every day of the month, a bar each.
     private var days: some View {
-        let bars = CostCharts.days(spend.byDay ?? [], now: now)
-        return ChartCardA(title: "Spend by day", sub: compact ? nil : "API key, this month", compact: compact,
+        // The hub's month (its clock when it made the board), so the days can't disagree with This month.
+        let bars = CostCharts.days(spend.byDay ?? [], now: board.at)
+        return ChartCardA(title: "Spend by day", sub: compact ? "by UTC day" : "API key, this month, by UTC day", compact: compact,
                           empty: CostCharts.total(bars) > 0 ? nil : "No API key spend this month yet.") {
             DaysChartA(bars: bars, compact: compact)
         }

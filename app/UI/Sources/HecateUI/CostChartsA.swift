@@ -14,6 +14,8 @@ enum CostCharts {
 
     /// The most projects charted; the rest are one "Other" bar, so the bars still add up to the projects' total.
     static let mostProjects = 8
+    /// The "Other" bar's id: a project's id is lowercase letters, digits and dashes, so none can be this.
+    static let otherID = "~other"
 
     /// The projects that spent something, biggest first, as the By project card lists them; past `most`, one "Other".
     static func projects(_ projects: [ProjectRow], most: Int = mostProjects) -> [Bar] {
@@ -21,7 +23,7 @@ enum CostCharts {
         var bars = spent.prefix(most).map { Bar(id: $0.id, label: $0.name, usd: $0.costUsd) }
         let rest = spent.dropFirst(most)
         if !rest.isEmpty {
-            bars.append(Bar(id: "other", label: "Other (\(rest.count))", usd: rest.reduce(0) { $0 + $1.costUsd }))
+            bars.append(Bar(id: otherID, label: "Other (\(rest.count))", usd: rest.reduce(0) { $0 + $1.costUsd }))
         }
         return bars
     }
@@ -77,17 +79,22 @@ struct CapMeter: Equatable {
 
     enum Level { case normal, near, reached }
 
-    /// How much of the cap is used, unclamped (1.04 when $1 over a $25 cap); 0 with no cap.
-    var share: Double { cap > 0 ? max(spent / cap, 0) : 0 }
+    /// How much of the cap is used, unclamped (1.04 when $1 over a $25 cap). A cap of $0 allows nothing (the hub's
+    /// budget is the cap less what was spent), so any spend against it is a whole cap and more; none is 0.
+    var share: Double {
+        guard cap > 0 else { return spent > 0 ? .infinity : 0 }
+        return max(spent / cap, 0)
+    }
+
     /// The meter's fill: the share held to 0…1.
     var fraction: Double { min(max(share, 0), 1) }
-    var over: Bool { cap > 0 && spent > cap }
+    var over: Bool { spent > max(cap, 0) }
     /// Grey, amber from 80%, red at the cap.
     var level: Level { fraction >= 1 ? .reached : fraction >= 0.8 ? .near : .normal }
-    /// "41.2% used"; past the cap the true share ("104.0% used").
-    var usedText: String { String(format: "%.1f%% used", share * 100) }
+    /// "41.2% used"; past the cap the true share ("104.0% used"); spend against a $0 cap "Over the $0.00 cap".
+    var usedText: String { share.isFinite ? String(format: "%.1f%% used", share * 100) : "Over the \(Money.usd(0)) cap" }
     /// "$14.70 left", or past the cap "$1.00 over the cap".
-    var leftText: String { over ? "\(Money.usd(spent - cap)) over the cap" : "\(Money.usd(max(cap - spent, 0))) left" }
+    var leftText: String { over ? "\(Money.usd(spent - max(cap, 0))) over the cap" : "\(Money.usd(max(cap - spent, 0))) left" }
 }
 
 /// The cap as a meter: SwiftUI's `Gauge` (so it is one, to VoiceOver too) drawn in look A: a 5 pt capsule on the field's
@@ -161,8 +168,8 @@ struct DaysChartA: View {
                 .accessibilityHidden(bar.usd == 0)
         }
         .chartXAxis {
-            // Every day has a slot; only a week's first ones are named.
-            AxisMarks { value in
+            // Every day has a slot; only a week's first ones are named, and always those.
+            AxisMarks(values: bars.map(\.label).filter(CostCharts.namesDay)) { value in
                 AxisValueLabel {
                     let day = value.as(String.self) ?? ""
                     Text(CostCharts.namesDay(day) ? day : "").textRole(.figureSmall).foregroundStyle(LookA.muted)

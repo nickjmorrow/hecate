@@ -103,8 +103,9 @@ struct PhoneBoardSections: View {
             .tapTarget(action: toggle)
             .accessibilityValue(inactiveOpen ? "Showing" : "Hidden")
             if inactiveOpen {
+                // No `.enters()` here: the fold opens as one (a fade), not every folded card sliding in.
                 VStack(spacing: 10) {
-                    ForEach(rows) { p in ProjectCardA(project: p, compact: true, picked: false) { open?(p.id) }.enters() }
+                    ForEach(rows) { p in ProjectCardA(project: p, compact: true, picked: false) { open?(p.id) } }
                 }
             }
         }

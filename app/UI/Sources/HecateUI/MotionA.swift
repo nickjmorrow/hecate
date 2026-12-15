@@ -2,7 +2,7 @@ import SharedUI
 import SwiftUI
 
 /// Motion in both apps, on SharedUI's `Motion` tokens. This file is the one place a raw animation call may appear
-/// (`MotionLintTests` checks): views use `.animate(_:value:)`, `.enters(from:)`, `.arrivals(_:)` and the helpers here,
+/// (`MotionSourceTests` checks): views use `.animate(_:value:)`, `.enters(from:)`, `.arrivals(_:)` and the helpers here,
 /// all of which fall back to a short fade, or nothing, under Reduce Motion.
 enum MotionA {
     /// `Motion.standard`, or SharedUI's short fade under Reduce Motion: for a `withAnimation` he caused (a fold opening).
@@ -15,7 +15,8 @@ enum MotionA {
         withAnimation(Self.animation(animation, reduceMotion: reduceMotion), body)
     }
 
-    /// Runs `body` with no animation at all, even inside an animated update: a keyboard move's scroll lands at once.
+    /// Runs `body` with no animation at all, even inside an animated update: a keyboard move's scroll lands at once,
+    /// and the conversation's follower moves to the end with nothing left half way.
     @MainActor static func instantly(_ body: () -> Void) {
         var t = Transaction()
         t.disablesAnimations = true
@@ -60,23 +61,39 @@ enum ListMotion {
     static let most = 3
 
     /// The value a list's animation watches: the new ids when at most `most` rows came or went since the last
-    /// settled ids, else the settled ones (so nothing animates). Nil `settled` (the first appearance) animates nothing.
-    static func value<ID: Hashable>(_ ids: [ID], settled: [ID]?) -> [ID] {
-        guard let settled, ids != settled else { return ids }
+    /// settled ids, else the settled ones (so nothing animates). Before the list is `primed` (its first population
+    /// seen) the watched value never changes, so the first load comes at once however few rows it brings.
+    static func value<ID: Hashable>(_ ids: [ID], settled: [ID]?, primed: Bool = true) -> [ID] {
+        guard let settled else { return ids }
+        guard primed else { return settled }
+        guard ids != settled else { return ids }
         let changed = Set(ids).symmetricDifference(settled).count
         return changed > 0 && changed <= most ? ids : settled
     }
+
+    /// Whether a list has had its first population: its data is in (`ready`, e.g. the board has come) and it showed
+    /// something. Changes after that animate; the population itself does not.
+    static func primes<ID>(_ ids: [ID], ready: Bool) -> Bool { ready && !ids.isEmpty }
 }
 
 private struct ListArrivals<ID: Hashable>: ViewModifier {
     let ids: [ID]
+    let ready: Bool
     @State private var settled: [ID]?
+    @State private var primed = false
 
     func body(content: Content) -> some View {
         content
-            .animate(Motion.standard, value: ListMotion.value(ids, settled: settled))
-            .onAppear { settled = ids }
-            .onChange(of: ids) { settled = ids }
+            .animate(Motion.standard, value: ListMotion.value(ids, settled: settled, primed: primed))
+            .onAppear {
+                settled = ids
+                primed = ListMotion.primes(ids, ready: ready)
+            }
+            .onChange(of: ids) {
+                settled = ids
+                if !primed { primed = ListMotion.primes(ids, ready: ready) }
+            }
+            .onChange(of: ready) { if !primed { primed = ListMotion.primes(ids, ready: ready) } }
     }
 }
 
@@ -84,8 +101,9 @@ extension View {
     /// Pulses this dot while `on` (only the orchestrator's live dot asks); see `PulseA`.
     func pulseA(_ on: Bool) -> some View { modifier(PulseA(on: on)) }
 
-    /// Animates a list's rows in and out (they carry `.enters(from:)`) when a few arrive or leave; see `ListMotion`.
-    func arrivals<ID: Hashable>(_ ids: [ID]) -> some View { modifier(ListArrivals(ids: ids)) }
+    /// Animates a list's rows in and out (they carry `.enters(from:)`) when a few arrive or leave, once its first
+    /// population has come (`ready`: its data has loaded); see `ListMotion`.
+    func arrivals<ID: Hashable>(_ ids: [ID], ready: Bool = true) -> some View { modifier(ListArrivals(ids: ids, ready: ready)) }
 
     /// A status symbol that changes (working to done) swaps in place, its colour easing across; a fade under
     /// Reduce Motion.
