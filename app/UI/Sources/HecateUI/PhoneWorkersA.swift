@@ -99,9 +99,11 @@ import SwiftUI
                 // Its stored rows, then its replies still being written; a stored reply keeps its live row's identity.
                 let lines = TranscriptLine.build(items, events: events, live: store.liveRows(.chat(chatID)))
                 let note = agent.workerNote(asking: agent.question(in: store.inbox))
+                // Each row's time by its event, looked up once per render rather than searched for per row.
+                let times = HubEvent.times(events)
                 PhoneChatScroll(trailingKey: "\(events.last { $0.kind == "user_message" || $0.kind == "task_queued" }?.seq ?? 0)", empty: lines.isEmpty && note == nil,
                                 emptyTitle: "No conversation yet", emptyMessage: "Type below to message this chat.", arrivals: lines.count) {
-                    ForEach(lines) { line in row(line.item ?? .agent(id: 0, text: ""), live: line.live).arrivesA() }
+                    ForEach(lines) { line in row(line.item ?? .agent(id: 0, text: ""), live: line.live, times: times).arrivesA() }
                     if let note { Text(note).textRole(.caption).foregroundStyle(PhoneLook.muted) }
                 } composer: {
                     PhoneComposer(draft: $draft, placeholder: "Message \(agent.title)…", fieldName: "Message to \(agent.title)",
@@ -119,21 +121,19 @@ import SwiftUI
         }
 
         /// A line: reply text (stored or live) always through the same view; thinking or a tool's input as live rows.
-        @ViewBuilder private func row(_ item: TranscriptItem, live: LiveRow?) -> some View {
+        /// `times`: when each event happened, for a message's quiet date and time (`HubEvent.times`).
+        @ViewBuilder private func row(_ item: TranscriptItem, live: LiveRow?, times: [Int: Date]) -> some View {
             if let live, live.kind != .text {
                 LiveStatusA(row: live, phone: true)
             } else {
-                stored(item, live: live)
+                stored(item, live: live, times: times)
             }
         }
 
-        /// When an event happened, for a message's quiet date and time.
-        private func time(_ seq: Int) -> Date? { events.first { $0.seq == seq }?.at }
-
-        @ViewBuilder private func stored(_ item: TranscriptItem, live: LiveRow?) -> some View {
+        @ViewBuilder private func stored(_ item: TranscriptItem, live: LiveRow?, times: [Int: Date]) -> some View {
             switch item {
-            case let .owner(id, text): UserBubbleA(text: text, time: time(id))
-            case let .agent(id, text): AgentBubbleA(source: live.map { .live($0.box) } ?? .fixed(text), time: live == nil ? time(id) : nil, phone: true)
+            case let .owner(id, text): UserBubbleA(text: text, time: times[id])
+            case let .agent(id, text): AgentBubbleA(source: live.map { .live($0.box) } ?? .fixed(text), time: live == nil ? times[id] : nil, phone: true)
             case let .tool(_, title, result, failed): ToolRowA(symbol: result == nil ? "circle.dotted" : failed ? "xmark" : StepSymbol.forTool(title), title: title, detail: result)
             case let .asked(_, _, _, title, answer): Text(answer.map { "Asked: \(title) · \($0)" } ?? "Asked: \(title)").textRole(.caption).foregroundStyle(PhoneLook.muted)
             case let .verdict(_, passed, text, _): Text("Check \(passed ? "passed" : "failed"): \(text)").textRole(.caption).foregroundStyle(PhoneLook.muted)

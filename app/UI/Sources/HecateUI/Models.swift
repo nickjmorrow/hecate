@@ -380,6 +380,13 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+extension HubEvent {
+    /// When each event happened, by its seq (the first, should one repeat): built once for a transcript's rows.
+    static func times(_ events: [HubEvent]) -> [Int: Date] {
+        Dictionary(events.map { ($0.seq, $0.at) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
 public struct HubEvent: Codable, Equatable, Identifiable, Sendable {
     public var seq: Int
     public var at: Date
