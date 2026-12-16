@@ -261,6 +261,9 @@ export class HubClient {
   orchestratorStop(taskId: string) {
     return this.call("POST", `/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/stop`, {});
   }
+  orchestratorCloseWorker(chatId: string) {
+    return this.call("POST", `/v1/orchestrator/chats/${encodeURIComponent(chatId)}/close`, {});
+  }
   orchestratorRetry(taskId: string) {
     return this.call("POST", `/v1/orchestrator/tasks/${encodeURIComponent(taskId)}/retry`, {});
   }

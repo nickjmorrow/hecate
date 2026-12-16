@@ -366,6 +366,32 @@ test("an agent that goes quiet, or past its work-time limit, is stopped and reco
   }
 });
 
+test("a task waiting on his answer pauses and keeps its state: a session slow to end after it asked is not stopped as stuck", { timeout: 180_000 }, async () => {
+  // Its model call after it asks takes 60 s, with a 5 s silence limit: before, that capped the task ("without any
+  // output"). Now the session is stopped cleanly 5 s after it asked and, still running, closed 15 s after that, with
+  // the question left open. The limit is loose enough that a busy machine's slow first reply is not silence.
+  const t = await setup("parkslow", {}, { idleLimitMs: 5000 });
+  try {
+    await t.h.app("POST", "/v1/projects/parkslow/tasks", { brief: `Write a greeting file. STUB:park-slow Target: ${t.dir}` });
+    const q = await t.openItem("question");
+    const asked = Date.now();
+    // The run ends one way or the other: it waits for him (its state kept), or it is capped as stuck.
+    const outcome = await until(async () => {
+      const kinds = (await t.h.app("GET", "/v1/projects/parkslow/events")).body.map((e: any) => e.kind);
+      return kinds.find((k: string) => k === "task_waiting" || k === "task_capped") ?? null;
+    }, 70_000);
+    assert.equal(outcome, "task_waiting", "it waits for him, not capped as stuck");
+    assert.ok(Date.now() - asked < 45_000, `a session held open is closed, not waited on (${Date.now() - asked} ms)`);
+    assert.equal((await t.h.app("GET", "/v1/inbox")).body.find((i: any) => i.id === q.id)?.status ?? "open", "open", "his question stays open");
+    assert.equal((await t.row()).state, "waiting");
+    await t.h.app("POST", `/v1/inbox/${q.id}/answer`, { answer: "Hello (Recommended)" });
+    const row = await answerUntilEnd(t, "parkslow");
+    assert.equal(row.state, "done", row.endReason ?? "");
+  } finally {
+    await t.stop();
+  }
+});
+
 test("an agent sees its limits in its brief and a status line with its tool results, and is warned near the work-time limit", { timeout: 180_000 }, async () => {
   // 10 min of work in all. Once the stand-in asks for its 1 s sleep, the work clock jumps 8.5 min (past 80%), so its
   // result carries the warning, and the stand-in still has 90 s of real time to write the greeting and quote what it
