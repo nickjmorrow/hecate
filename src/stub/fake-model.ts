@@ -209,8 +209,9 @@ export function nextTurn(body: any): { kind: string; step: string; content: Bloc
   }
 
   // Hecate ends the session while it waits for the owner, and resumes it with the answer.
+  // STUB:park-slow: the session takes 4 s to end after it parks, silent all the while (as one with a background shell does).
   if (result?.is_error && /Hecate has put this to the owner/.test(textOf(result.content))) {
-    return { kind: "worker", step: "parked", content: [{ type: "text", text: "Waiting for the owner's answer." }] };
+    return { kind: "worker", step: "parked", content: [{ type: "text", text: "Waiting for the owner's answer." }], ...(/STUB:park-slow/.test(allText) ? { delayMs: 4000 } : {}) };
   }
 
   if (!result) {

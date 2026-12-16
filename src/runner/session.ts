@@ -54,6 +54,8 @@ import { attachmentNote, committedHecate, fetchAttachments, isAttachmentPath, wr
 
 /** How long a stopped session gets to end its turn before it is aborted. */
 const STOP_GRACE_MS = 15_000;
+/** How long a session that asked him something (parked) has to end by itself before it is stopped cleanly to wait. */
+const PARK_GRACE_MS = 60_000;
 /** How often to retry handing unread messages back to the hub (a restart takes a few seconds). */
 const GIVE_BACK_TRIES = 30;
 const STOPPED = "This task was stopped (by the owner, or at its time limit). Do nothing more: end your turn now.";
@@ -595,7 +597,7 @@ async function runSession(
     abort: AbortController;
     conversation?: Conversation;
     /** Given a function that stops this session cleanly: its turn ends with a result, so its cost is known. */
-    onStoppable?: (stop: () => Promise<void>) => void;
+    onStoppable?: (stop: (keepAsks?: boolean) => Promise<void>) => void;
     /** True once he pressed Stop: from then on no tool runs, whatever the session tries before it ends. */
     isStopped?: () => boolean;
     /** The call he allowed while the task waited: run once without asking again, if the agent makes it exactly. */
@@ -625,6 +627,8 @@ async function runSession(
     record?: () => Promise<string>;
     /** The hub answered a live reply's ops with "stop" (he pressed Stop): stop now, not at the next poll. */
     onLiveStop?: () => void;
+    /** It asked him something and waits (parked): no limit applies from now, and the session should end soon. */
+    onParked?: () => void;
   },
 ): Promise<SessionResult> {
   const { hub } = s;
@@ -643,6 +647,7 @@ async function runSession(
   const park = (p: Park) => {
     parked = p;
     opts.conversation?.close();
+    opts.onParked?.();
   };
   const isGranted = async (tool: string, input: Record<string, unknown>, useId: string | undefined) => {
     const g = opts.grant;
@@ -858,8 +863,9 @@ async function runSession(
 
   // A clean stop: withdraw its inbox items (the hook's wait then returns), end the input and interrupt the turn. The
   // SDK still sends the turn's result, whose running total includes the call that was cut short.
-  opts.onStoppable?.(async () => {
-    await hub.cancelOpen(hubSessionId).catch(() => {});
+  // keepAsks: a parked session is ended to wait for him, so what it asked him stays open.
+  opts.onStoppable?.(async (keepAsks = false) => {
+    if (!keepAsks) await hub.cancelOpen(hubSessionId).catch(() => {});
     opts.conversation?.close();
     await q.interrupt().catch(() => {});
   });
@@ -1084,7 +1090,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   // His stop and his messages, checked while the task runs. Messages go to the worker session that is open; any
   // that arrive while none is (during the check) stay in the hub and start the next task.
   let conversation: Conversation | null = null;
-  let stopSession: (() => Promise<void>) | null = null;
+  let stopSession: ((keepAsks?: boolean) => Promise<void>) | null = null;
   let stoppedByOwner = false;
   /** The check files as they were at the start (or as he last accepted them). */
   let checkBaseline: { files: CheckFiles | null } = { files: null };
@@ -1100,6 +1106,12 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   let workedBefore = 0;
   const workNow = s.workClock ?? Date.now;
   let lastSign = 0;
+  /**
+   * When the session asked him something and parked (0: it hasn't). A parked session is waiting for him, not stuck: no
+   * limit applies, and one that hasn't ended PARK_GRACE_MS later (a background shell can hold it open) is stopped cleanly,
+   * so the task waits with its state kept instead of being capped.
+   */
+  let parkedAt = 0;
   /** His Stop, seen on a poll or in the hub's answer to a live reply's ops (which comes sooner). */
   const ownerStop = () => {
     if (stoppedByOwner) return;
@@ -1111,7 +1123,13 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     } else abort.abort();
   };
   const poll = setInterval(async () => {
-    if (conversation && runStarted && !limitHit && !stoppedByOwner) {
+    if (conversation && runStarted && parkedAt && !stoppedByOwner) {
+      if (Date.now() - parkedAt > Math.min(PARK_GRACE_MS, s.idleLimitMs) && stopSession) {
+        const stop = stopSession;
+        stopSession = null;
+        void stop(true);
+      }
+    } else if (conversation && runStarted && !limitHit && !stoppedByOwner) {
       if (Date.now() - lastSign > s.idleLimitMs) {
         limitHit = `It went ${minutes(s.idleLimitMs)} without any output, so it was stopped as stuck.`;
         limitCap = "silence";
@@ -1269,6 +1287,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       workedBefore = state.activeMs ?? 0;
       runStarted = workNow();
       lastSign = Date.now();
+      parkedAt = 0;
       // Cost is recorded turn by turn as the running total grows, so a crash loses at most the turn in progress.
       let last: number | null = null;
       let spent = 0;
@@ -1286,6 +1305,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         stopText: () => (limitHit && !stoppedByOwner ? `Hecate stopped this task at a limit: ${limitHit} Do nothing more: end your turn now.` : null),
         onMessage: () => (lastSign = Date.now()),
         onLiveStop: ownerStop,
+        onParked: () => (parkedAt = Date.now()),
         doneCheck: checkedBy && !chat ? doneCheck : undefined,
         chat,
         tools,
