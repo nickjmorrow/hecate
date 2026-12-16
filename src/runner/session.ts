@@ -863,11 +863,14 @@ async function runSession(
 
   // A clean stop: withdraw its inbox items (the hook's wait then returns), end the input and interrupt the turn. The
   // SDK still sends the turn's result, whose running total includes the call that was cut short.
-  // keepAsks: a parked session is ended to wait for him, so what it asked him stays open.
+  // keepAsks: a parked session is ended to wait for him, so what it asked him stays open. An interrupt lets a model call
+  // in flight finish first; one still running STOP_GRACE_MS later is closed outright (its result is made up below).
+  let finished = false;
   opts.onStoppable?.(async (keepAsks = false) => {
     if (!keepAsks) await hub.cancelOpen(hubSessionId).catch(() => {});
     opts.conversation?.close();
     await q.interrupt().catch(() => {});
+    if (keepAsks) setTimeout(() => !finished && q.close(), STOP_GRACE_MS).unref();
   });
 
   let result: SessionResult | null = null;
@@ -970,6 +973,9 @@ async function runSession(
       result = { sdkSessionId, totalCostUsd: null, subtype: "error_during_execution", isError: true, text: String(e instanceof Error ? e.message : e).slice(0, 500), structured: null, inputTokens: 0, outputTokens: 0, model: usedModel, parked: null, paidBy: cred.paidBy, planLimited };
     }
   }
+  finished = true;
+  // Closed while it waited for him, before any result: no result came, and none is owed (its cost so far was recorded turn by turn).
+  result ??= { sdkSessionId, totalCostUsd: null, subtype: "error_during_execution", isError: true, text: "Closed while it waited for the owner.", structured: null, inputTokens: 0, outputTokens: 0, model: usedModel, parked: null, paidBy: cred.paidBy, planLimited };
   opts.conversation?.close();
   await live?.close();
   // Its items stay open while it waits for him; otherwise anything still open is withdrawn.
