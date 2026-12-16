@@ -37,7 +37,9 @@ function world() {
   writeFileSync(join(home, ".hecate", "versions", "abc", "src", "main.ts"), "export const running = true;\n");
   symlinkSync(join(home, ".ssh"), join(moss, "ssh-link"));
   symlinkSync(join(home, ".hecate", "anthropic-api-key"), join(moss, "src", "notes.txt"));
-  const access = new FileAccess([{ path: projects, label: "projects" }, { path: join(home, ".hecate", "versions", "abc"), label: "Hecate's code" }], home);
+  mkdirSync(join(moss, "config"), { recursive: true });
+  writeFileSync(join(moss, "config", "secrets.yml"), "db_pass: made-up\n");
+  const access = new FileAccess([{ path: projects, label: "projects" }, { path: join(home, ".hecate", "versions", "abc"), label: "Hecate's code", code: true }], home);
   return { home, projects, moss, access };
 }
 
@@ -60,16 +62,18 @@ test("reading never reaches his logins and keys: private home paths, Hecate's ke
   refuses(() => access.read("moss/../../.ssh/config"), /outside the folders|private/, "a way up");
   refuses(() => access.read(join(home, ".ssh", "config")), /outside the folders|private/, "~/.ssh");
   refuses(() => access.read("~/.hecate/anthropic-api-key"), /outside the folders/, "Hecate's keys, beside its readable code");
-  // Given his whole home folder, the private paths in it are still closed.
-  const wide = new FileAccess([{ path: home, label: "home" }], home);
-  for (const p of ["~/.hecate/anthropic-api-key", "~/.hecate/versions/abc/src/main.ts", "~/.ssh/config"]) refuses(() => wide.read(p), /private folder/, `${p}, with the home folder open`);
-  refuses(() => wide.read("~/.claude.json.bak"), /logins/, "a copy of ~/.claude.json, with the home folder open");
-  assert.match(wide.read("~/Projects/moss/README.md"), /# Moss/);
+  // His home folder, a folder above it, or a private folder given as a project is never opened; Hecate's code is, only when marked as such.
+  for (const wide of [home, join(home, ".."), "/", join(home, ".ssh"), join(home, ".hecate", "versions", "abc")]) {
+    refuses(() => new FileAccess([{ path: wide, label: "too wide" }], home).read("~/Projects/moss/README.md"), /No folders are open/, wide);
+  }
+  // Names his disk folds to a closed one ("ſ" is "s", "ß" is "ss", a "K" sign is "k"): refused, as is any name outside ASCII.
+  for (const p of ["moss/config/ſecrets.yml", "moss/.keyſ/deploy.txt", "moss/.Keys/deploy.txt", "moss/ssh-link/../.ßh/config"]) refuses(() => access.read(p), /outside ASCII|outside the folders|private/, p);
+  refuses(() => access.list("moss/.keyſ"), /outside ASCII/, "listing a keys folder spelled with a long s");
+  refuses(() => access.read("moss/config/secrets.yml"), /named like a secret/, "the same file by its own name");
   refuses(() => access.read("~/.claude.json.bak"), /outside the folders|logins/, "a copy of ~/.claude.json");
   for (const p of ["moss/.env", "moss/.ENV.local", "moss/id_rsa", "moss/.git/config", "moss/.GIT/config", "moss/.keys/deploy.txt"]) refuses(() => access.read(p), /named like a secret|git's own/, p);
   refuses(() => access.read("moss/ssh-link/config"), /outside the folders|private/, "a link to ~/.ssh");
   refuses(() => access.read(join(moss, "src", "notes.txt")), /outside the folders|private folder/, "a file linked to Hecate's key");
-  refuses(() => new FileAccess([{ path: home, label: "home" }], home).read("Projects/moss/src/notes.txt"), /private folder/, "a file linked to Hecate's key, with the home folder open");
   refuses(() => access.list("moss/ssh-link"), /outside the folders|private/, "listing through a link");
   for (const n of [".env", ".Env.production", "credentials.json", "server.pem", "github_token", ".git", ".keys", "settings.local.json"]) assert.ok(closedName(n), n);
   for (const n of ["README.md", "keyboard.ts", "design-tokens.md", "src"]) assert.ok(!closedName(n), n);
@@ -80,8 +84,22 @@ test("a listing or a search skips links, hidden entries and secret files, and hi
   const listed = access.list("moss", 4);
   for (const hidden of [".env", "id_rsa", ".git", ".keys", "ssh-link", "notes.txt"]) assert.ok(!listed.includes(hidden), `${hidden} is not listed`);
   assert.match(access.search("made-up", "moss"), /^No match/, "nothing from .env, git's config, the keys folder or a link");
-  assert.doesNotMatch(access.search("sk-ant", "moss"), /sk-ant-api03/, "a key in a source file is hidden");
+  // A secret line is hidden when read, and never a search match: a hit, even hidden, would confirm a guess at it.
   assert.match(access.read("moss/src/water.ts"), /2\t\[line hidden by Hecate: it looks like a secret\]/);
+  for (const guess of ["sk-ant", `sk-ant-api03-${"x".repeat(20)}`, "apiKey"]) assert.match(access.search(guess, "moss"), /^No match/, guess);
+  assert.match(access.search("EVERY_DAYS", "moss/src/water.ts"), /water\.ts:1:/, "the other lines of that file still match");
+});
+
+test("a search's file-name pattern is matched without backtracking, and its length is capped", () => {
+  const { access, moss } = world();
+  writeFileSync(join(moss, `${"a".repeat(60)}.txt`), "made-up\n");
+  const evil = `${"*a".repeat(12)}*b`;
+  const t0 = Date.now();
+  assert.match(access.search("made-up", "moss", evil), /^No match/);
+  assert.ok(Date.now() - t0 < 1000, `${Date.now() - t0} ms for a pattern that backtracks in a regular expression`);
+  refuses(() => access.search("x", "moss", "*".repeat(101)), /longer than 100/, "a pattern too long");
+  assert.match(access.search("EVERY_DAYS", "moss", "*.TS"), /water\.ts:1:/, "a pattern matches in any case");
+  assert.match(access.search("Moss", "moss", "read?e.md"), /README\.md:1:/, "? is one character");
 });
 
 test("its prompt: it reads, answers first and briefly, looks things up in the turn, acts on small things, hands him no chores", () => {

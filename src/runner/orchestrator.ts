@@ -725,7 +725,7 @@ export function readingFor(hubRoots: string[], scoped: boolean): ReadingSetting 
   // A project folder inside his projects folder is already open: listed once.
   const outer = hubRoots.filter((r) => !hubRoots.some((o) => o !== r && r.startsWith(o.replace(/\/$/, "") + "/")));
   const roots: ReadRoot[] = outer.map((path, i) => ({ path, label: scoped ? "this project's folder" : i === 0 ? "his projects folder" : "a project's folder" }));
-  roots.push({ path: HECATE_CODE, label: "Hecate's own code, the version running now (its Mac and iPhone app is under app/UI)" });
+  roots.push({ path: HECATE_CODE, label: "Hecate's own code, the version running now (its Mac and iPhone app is under app/UI)", code: true });
   return { roots, guide: screenGuide() };
 }
 
