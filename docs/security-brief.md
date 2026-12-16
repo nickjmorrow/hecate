@@ -34,6 +34,10 @@ An idea a role files (`src/hub/roles.ts`) is untrusted text. Only the runner's t
 
 The runner's side (`src/runner/roles.ts`) is the verifier's scope with less: a role session has Read, Glob and Grep and nothing else (no MCP server, none of his settings or the project's own), works in a read-only snapshot of the run's commit with links left out, and may read only inside it (a PreToolUse hook compares real paths, case-folded, besides the engine's own block); anything else is refused, and its answer is a JSON schema the runner checks again before the hub checks the evidence. Tests: `test/roles-runner.test.ts`.
 
+## The orchestrator's reading
+
+The orchestrator has no built-in tools; it reads through `read_file`, `list_files` and `search_files`, which run in the runner, outside any sandbox, so `src/runner/orchestrator-files.ts` is the whole guard. The folders come from the hub (his projects folder and each project's; a project's own orchestrator only its project's) plus Hecate's running code. A path is judged by its real path, case-folded, and must lie in one of them; everything under the private home paths (`HOME_SECRETS`, `~/.claude.json` and its copies, Hecate's home) is refused unless the folder given lies in there itself (Hecate's code does), and so is any name that reads as a secret (`SECRETISH`), git's folder, `.keys`, and `*.local.*` at any depth. Listings and searches never follow links and skip hidden entries; a line that looks like a secret by its text is hidden in what it returns; any error is a refusal. Tests: `test/orchestrator-reading.test.ts`.
+
 ## How to add an attack
 
 Add the exploit to `test/attack.test.ts` first, in its class's `describe`, and watch it fail. Commit it red. Then fix, and commit it green. The registry at the end of that file fails if a test named here is renamed or removed.

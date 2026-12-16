@@ -451,6 +451,10 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       // Several workers per project: whether start_task runs in clones, and how many per project. Its prompt says so.
       clones: config.orchestratorClones !== false,
       workersPerProject: config.chatsPerProject,
+      // The folders it may read (read_file, list_files, search_files): a project's own orchestrator its project's
+      // folder; the main one his projects folder and every project's folder. The runner adds Hecate's own code and
+      // keeps his credentials out of all of them.
+      readRoots: scope ? [store.project(scope)!.path] : [...new Set([expand(config.projectsDir), ...store.projects().map((p) => p.path)])],
     };
   });
   /**
@@ -787,6 +791,23 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     if (by !== scope) step(`The main orchestrator stopped the task in ${nameOf(task.projectId)}`, task.brief.split("\n")[0], by);
     return { ok: true };
   }, ofTask);
+  /**
+   * Closes a worker it started that has nothing running and no checked work waiting to land (a stale one whose task
+   * failed, was stopped or capped), so a retry or a new worker isn't held behind it. His own chats, Main, a chat with a
+   * task still open (stop it first) and one whose work waits to land are refused: those are his to decide.
+   */
+  route("POST", "/v1/orchestrator/chats/:id/close", ["orchestrator"], (_r, _b, p, _u, _role, token) => {
+    const scope = token ?? "";
+    const c = store.chat(p.id) ?? fail(404, "no such worker");
+    if (scope && c.projectId !== scope) fail(404, "no such worker");
+    if (c.startedBy !== "orchestrator") fail(403, "that chat is the owner's: only he can close it");
+    const by = db.prepare("SELECT orch_scope FROM tasks WHERE chat_id = ? AND origin = 'orchestrator' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(c.id) as Row | undefined;
+    if (by && String(by.orch_scope) !== scope && scope) fail(403, "another orchestrator started that worker, so only it (or he) can close it");
+    if (["ready", "catching_up"].includes(c.state)) fail(409, "its work is checked and waiting to land: closing it would drop that, so ask him");
+    const closed = store.closeChat(c.id);
+    step(`Closed a stale worker in ${nameOf(c.projectId)}`, c.title, scope);
+    return { chatId: closed.id, state: closed.state };
+  }, { scopeOf: (p: Record<string, string>) => store.chat(p.id ?? "")?.projectId ?? null });
   route("POST", "/v1/orchestrator/tasks/:id/retry", ["orchestrator"], (_r, _b, p, _u, _role, token) => {
     const scope = token ?? "";
     const task = ownTask(p.id, scope, "steer");
