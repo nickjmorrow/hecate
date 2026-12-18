@@ -102,6 +102,63 @@ test("only an app token can answer; the runner's wait wakes on the answer", asyn
   }
 });
 
+test("a question can be answered in his own words (from the board); approvals, risky and landing questions still need one of their answers", async () => {
+  const h = await startHub();
+  try {
+    await h.app("PUT", "/v1/projects/demo", { name: "Demo", path: "/tmp/demo" });
+    const ask = async (extra: Record<string, unknown> = {}) =>
+      (
+        await h.runner("POST", "/v1/inbox", {
+          projectId: "demo",
+          kind: "question",
+          title: "Which glaze?",
+          options: [
+            { label: "Celadon", text: "" },
+            { label: "Tenmoku", text: "" },
+          ],
+          defaultLabel: "Celadon",
+          ...extra,
+        })
+      ).body;
+    const q = await ask();
+    const waiting = h.runner("GET", `/v1/inbox/${q.id}/wait?timeout=10`);
+    for (const text of ["", "   ", "x".repeat(1001), 7]) {
+      assert.equal((await h.app("POST", `/v1/inbox/${q.id}/answer`, { text })).status, 400, JSON.stringify(text).slice(0, 20));
+    }
+    const out = await h.app("POST", `/v1/inbox/${q.id}/answer`, { text: "  Neither: try a shino on one test tile first  " });
+    assert.equal(out.status, 200);
+    assert.equal(out.body.answer, "Neither: try a shino on one test tile first", "trimmed, and given to the agent as his answer");
+    assert.equal((await waiting).body.answer, "Neither: try a shino on one test tile first");
+    assert.equal(out.body.usedDefault, false);
+
+    // An approval, a risky question (a ship) and a landing question are read by their options: no words of his own.
+    const approval = (
+      await h.runner("POST", "/v1/inbox", {
+        projectId: "demo",
+        kind: "approval",
+        title: "Run a command",
+        command: "npm run deploy",
+        options: [
+          { label: "Allow", text: "" },
+          { label: "Deny", text: "" },
+        ],
+        defaultLabel: "Deny",
+      })
+    ).body;
+    assert.equal((await h.app("POST", `/v1/inbox/${approval.id}/answer`, { text: "Allow" })).status, 400);
+    // A risky question is the hub's own (a ship's): made risky here as the hub makes it.
+    const risky = await ask();
+    h.store.db.prepare("UPDATE inbox SET risky = 1 WHERE id = ?").run(risky.id);
+    assert.equal((await h.app("POST", `/v1/inbox/${risky.id}/answer`, { text: "Ship it anyway" })).status, 400);
+    const landing = await ask({ group: "land:c1" });
+    assert.equal((await h.app("POST", `/v1/inbox/${landing.id}/answer`, { text: "Redo it" })).status, 400);
+    assert.equal(h.store.item(approval.id)?.status, "open");
+    assert.equal(h.store.item(landing.id)?.status, "open");
+  } finally {
+    await h.stop();
+  }
+});
+
 test("the hub decides what is risky; a risky flag in the body is ignored", async () => {
   const h = await startHub();
   try {

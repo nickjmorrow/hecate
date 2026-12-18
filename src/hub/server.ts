@@ -45,6 +45,8 @@ import { CHAT_ENDS, EVENT_KINDS, TASK_ENDS, type Budget, type BriefSpec, type Ev
 
 /** The longest message he can type to an agent. */
 const MAX_MESSAGE = 20_000;
+/** The longest answer to a question in his own words. */
+const MAX_TYPED_ANSWER = 1000;
 
 export interface HubOptions {
   store: Store;
@@ -812,6 +814,16 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     // A default is only ever a question's suggestion: it never answers an approval.
     if (usedDefault && item.kind !== "question") fail(409, "only a question can be answered with its suggestion");
     if (usedDefault && item.risky) fail(409, "a risky question has no suggestion");
+    // His own words (`text`), for a question an agent or the orchestrator reads as text. An approval, a risky question and
+    // a landing question are read by which option he picked, so they take only one of their answers.
+    if (b.text !== undefined) {
+      if (item.kind !== "question" || item.risky || item.group?.startsWith("land:")) fail(400, "this one takes one of its answers, not words of your own");
+      const text = typeof b.text === "string" ? b.text.trim() : "";
+      if (!text || text.length > MAX_TYPED_ANSWER) fail(400, `an answer in your own words is 1 to ${MAX_TYPED_ANSWER} characters`);
+      const out = store.answer(p.id, text, false, true);
+      wake(p.id);
+      return { ...out, ...originOf(store, out) };
+    }
     const answer = usedDefault ? item.defaultLabel : b.answer;
     if (typeof answer !== "string") fail(400, "answer is required");
     const out = store.answer(p.id, answer, usedDefault);

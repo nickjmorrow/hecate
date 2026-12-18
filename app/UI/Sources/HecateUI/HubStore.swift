@@ -493,6 +493,12 @@ public final class HubStore {
         await send(item.id) { try await $0.answer(item.id, with: label) }
     }
 
+    /// Answers a question in his own words; false if the hub refused (the words stay where he typed them).
+    @discardableResult
+    public func answer(_ id: String, inWords text: String) async -> Bool {
+        await send(id) { try await $0.answer(id, inWords: text) }
+    }
+
     public func useDefault(_ item: InboxItem) async {
         await send(item.id) { try await $0.useDefault(item.id) }
     }

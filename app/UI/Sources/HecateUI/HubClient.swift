@@ -182,6 +182,10 @@ public struct HubClient: Sendable {
     public func answer(_ id: String, with label: String) async throws -> InboxItem {
         try await send(request("POST", "/v1/inbox/\(id)/answer", body: ["answer": label]), as: InboxItem.self)
     }
+    /// A question answered in his own words (the hub refuses it for an approval, a risky question or a landing question).
+    public func answer(_ id: String, inWords text: String) async throws -> InboxItem {
+        try await send(request("POST", "/v1/inbox/\(id)/answer", body: ["text": text]), as: InboxItem.self)
+    }
     public func useDefault(_ id: String) async throws -> InboxItem {
         try await send(request("POST", "/v1/inbox/\(id)/answer", body: ["useDefault": true]), as: InboxItem.self)
     }

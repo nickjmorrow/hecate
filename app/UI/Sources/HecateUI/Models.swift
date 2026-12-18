@@ -344,12 +344,18 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     public var risky: Bool?
     /// The task that asked (nil from an older hub): which worker of the project the question belongs to.
     public var taskId: String?
+    /// The hub's group for the item ("land:<chat>" for a landing question, read by which answer he picks).
+    public var group: String?
+
+    /// Whether he may answer in his own words: a question an agent or the orchestrator reads as text. An approval, a
+    /// risky question and a landing question take one of their answers (the hub refuses words for them too).
+    public var takesWords: Bool { kind == .question && !isRisky && !(group?.hasPrefix("land:") ?? false) }
 
     /// What the item's heading calls where it came from when no project of his is named.
     public var fallbackName: String { chatId != nil ? "Chats" : projectId }
 
     private enum Keys: String, CodingKey {
-        case id, projectId, chatId, kind, title, detail, command, options, defaultLabel, status, answer, usedDefault, createdAt, answeredAt, image, snoozedUntil, risky, taskId
+        case id, projectId, chatId, kind, title, detail, command, options, defaultLabel, status, answer, usedDefault, createdAt, answeredAt, image, snoozedUntil, risky, taskId, group
     }
 
     /// projectId is optional on the wire (a one-off chat's item has none; an older hub always sent one).
@@ -373,6 +379,7 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
         snoozedUntil = try c.decodeIfPresent(Date.self, forKey: .snoozedUntil)
         risky = try c.decodeIfPresent(Bool.self, forKey: .risky)
         taskId = try c.decodeIfPresent(String.self, forKey: .taskId)
+        group = try c.decodeIfPresent(String.self, forKey: .group)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -395,6 +402,7 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(snoozedUntil, forKey: .snoozedUntil)
         try c.encodeIfPresent(risky, forKey: .risky)
         try c.encodeIfPresent(taskId, forKey: .taskId)
+        try c.encodeIfPresent(group, forKey: .group)
     }
 }
 
