@@ -49,7 +49,7 @@
                           attach: .files($files),
                           stopLabel: "Stop the orchestrator")
             }
-            .background(LookA.window)
+            .diagramBackdrop()
             .pageToolbar("Orchestrator", subtitle: subtitle) {
                 ToolbarItem { SpeakerToggle() }
             }

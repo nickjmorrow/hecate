@@ -663,7 +663,7 @@ extension HubStore {
                 .overlay { if empty { EmptyStateA(emptyTitle, systemImage: "bubble.left.and.bubble.right", message: emptyMessage) {} } }
                 .onAppear { proxy.scrollTo(Self.end, anchor: .bottom) }
             }
-            .background(PhoneLook.window)
+            .diagramBackdrop()
             .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         }
     }

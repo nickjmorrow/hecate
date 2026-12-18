@@ -49,7 +49,7 @@
                     composer(p)
                 }
             }
-            .background(LookA.window)
+            .diagramBackdrop()
             .pageToolbar(store.project(projectID)?.name ?? projectID, subtitle: store.project(projectID).map(Self.subtitle)) {
                 if let back {
                     ToolbarItem(placement: .navigation) {
