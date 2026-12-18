@@ -68,22 +68,16 @@ struct ChatDraftTests {
         #expect(store.drafts["kiln"] == "refused\n\nnew text")
     }
 
-    @Test func aRefusedOrchestratorSendGivesBackTheTextAndTheFilesToTheStoresDraft() async {
+    /// A refused send now stays in the conversation, marked Not sent; Edit gives the text and files back
+    /// (OutgoingMessageTests).
+    @Test func editingARefusedSendGivesBackTheTextAndTheFilesAheadOfWhatWasAddedSince() async {
         let store = HubStore(board: nil, inbox: []) // no hub: every send is refused
-        let file = HubClient.OutgoingFile(name: "notes.txt", type: "text/plain", data: Data("kiln".utf8))
-        let sent = await store.sendOrchestratorBox("Look at this", files: [file])
-        #expect(!sent)
-        #expect(store.drafts[HubStore.orchestratorDraftKey] == "Look at this")
-        #expect(store.draftFiles[HubStore.orchestratorDraftKey] == [file])
-    }
-
-    @Test func aRefusedProjectSendGivesBackTheTextAndTheFilesAheadOfWhatWasAddedSince() async {
-        let store = HubStore(board: nil, inbox: [])
         let first = HubClient.OutgoingFile(name: "a.txt", type: "text/plain", data: Data("a".utf8))
         let later = HubClient.OutgoingFile(name: "b.txt", type: "text/plain", data: Data("b".utf8))
+        #expect(await !store.sendProjectBox("kiln", text: "refused", files: [first]))
         store.drafts["kiln"] = "typed since"
         store.draftFiles["kiln"] = [later]
-        #expect(await !store.sendProjectBox("kiln", text: "refused", files: [first]))
+        store.edit(store.projectChats["kiln"]![0].id)
         #expect(store.drafts["kiln"] == "refused\n\ntyped since")
         #expect(store.draftFiles["kiln"] == [first, later])
     }

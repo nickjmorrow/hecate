@@ -298,11 +298,28 @@ struct BubbleA<Content: View>: View {
 
 /// His message: any files as chips over the text.
 struct UserBubbleA: View {
+    @Environment(HubStore.self) private var store: HubStore?
     let text: String
     var time: Date?
     var files: [String] = []
+    /// The message's id: one the hub hasn't stored yet (`HubStore.outgoing`) is drawn on its way, or "Not sent" with Retry and Edit.
+    var id: String?
+
+    private var outgoing: HubStore.Outgoing? { id.flatMap { store?.outgoing[$0] } }
 
     var body: some View {
+        if outgoing?.failed == true, let id, let store {
+            VStack(alignment: .trailing, spacing: Space.xs) {
+                bubble
+                NotSentA(retry: { Task { await store.retry(id) } }, edit: { store.edit(id) })
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        } else {
+            bubble
+        }
+    }
+
+    private var bubble: some View {
         BubbleA(side: .mine, time: time, copy: text) {
             VStack(alignment: .leading, spacing: Space.s) {
                 ForEach(Array(files.enumerated()), id: \.offset) { _, name in FileChipA(name: name) }
@@ -310,6 +327,9 @@ struct UserBubbleA: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        // On its way: a touch fainter until the hub has it (usually a blink), so nothing jumps when it lands.
+        .opacity(outgoing?.failed == false ? 0.6 : 1)
+        .animate(Motion.standard, value: outgoing == nil)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
         .accessibilityAction(named: "Copy") { MessageCopy.copy(text) }
@@ -326,7 +346,23 @@ struct UserBubbleA: View {
         if !files.isEmpty {
             parts += ". Attached: " + files.joined(separator: ", ")
         }
+        if outgoing?.failed == true { parts += ". Not sent" }
         return parts
+    }
+}
+
+/// Under his message when the hub refused it: what happened, Retry (sends it again, in its place) and Edit (back into the box).
+struct NotSentA: View {
+    let retry: () -> Void
+    let edit: () -> Void
+
+    var body: some View {
+        HStack(spacing: Space.s) {
+            Label("Not sent", systemImage: "exclamationmark.circle").foregroundStyle(LookA.failed)
+            Button("Retry", action: retry).buttonStyle(.borderless).foregroundStyle(ThemeColor.accent)
+            Button("Edit", action: edit).buttonStyle(.borderless).foregroundStyle(ThemeColor.accent)
+        }
+        .textRole(.caption, weight: .medium)
     }
 }
 
@@ -651,13 +687,24 @@ enum AnswerPrimaryA {
 /// the one violet primary; everything else is plain. A risky item has no usual answer, so nothing is prominent. Deny is
 /// a plain button like any other: no colour comes from an answer's words.
 enum ChoiceTone: Equatable {
-    case suggested, plain
+    /// The usual answer: filled, on Return. `careful`: the go-ahead on an item with no default, outlined in the waiting colour.
+    case suggested, plain, careful
 
     static func of(usual: Bool) -> ChoiceTone { usual ? .suggested : .plain }
 
     /// The "Suggested" tag beside the label: a question's suggested answer only (an approval's usual answer is just the
     /// primary, as in the Inbox).
     static func tagged(_ tone: ChoiceTone, approval: Bool) -> Bool { tone == .suggested && !approval }
+}
+
+/// The line over a risky item's answers: why nothing is picked for him, in the waiting colour with a raised hand.
+struct RiskNoteA: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "hand.raised").textRole(.caption, weight: .medium).foregroundStyle(LookA.waiting)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 /// A's answer button (`.choice-btn`): 36 pt high, 10-pt corners, as wide as its share of the row; the suggested one is
@@ -671,7 +718,7 @@ struct ChoiceButtonA: ButtonStyle {
     private func fill(_ pressed: Bool) -> AnyShapeStyle {
         switch tone {
         case .suggested: AnswerPrimaryA.fill(pressed: pressed)
-        case .plain: AnyShapeStyle(pressed ? ThemeColor.raised : ThemeColor.field)
+        case .plain, .careful: AnyShapeStyle(pressed ? ThemeColor.raised : ThemeColor.field)
         }
     }
 
@@ -679,6 +726,7 @@ struct ChoiceButtonA: ButtonStyle {
         switch tone {
         case .suggested: AnyShapeStyle(Color.clear)
         case .plain: AnyShapeStyle(ThemeColor.line)
+        case .careful: AnyShapeStyle(LookA.waiting)
         }
     }
 
@@ -686,6 +734,7 @@ struct ChoiceButtonA: ButtonStyle {
         switch tone {
         case .suggested: AnswerPrimaryA.ink
         case .plain: AnyShapeStyle(LookA.ink)
+        case .careful: AnyShapeStyle(LookA.waiting)
         }
     }
 

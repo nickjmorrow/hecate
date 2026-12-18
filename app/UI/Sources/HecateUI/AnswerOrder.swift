@@ -41,6 +41,19 @@ public extension InboxItem {
 
     /// Whether this answer is the one shown as primary (and on Return).
     func isUsual(_ option: Option) -> Bool { usualAnswer?.label == option.label }
+
+    /// How an answer's button looks: the usual one filled (and on Return); on a risky approval, Allow (what lets it run)
+    /// outlined in the waiting colour, so no default reads as a choice made on purpose, not two buttons alike.
+    internal func tone(for option: Option) -> ChoiceTone {
+        if isUsual(option) { return .suggested }
+        return isRisky && kind == .approval && option.label == "Allow" ? .careful : .plain
+    }
+
+    /// The line over a risky item's answers, saying why none is picked for him; nil when one is.
+    var riskNote: String? {
+        guard isRisky else { return nil }
+        return kind == .approval ? "Your call: no default. Hecate can't check what this runs, so read it first." : "Your call: no default."
+    }
 }
 
 public extension BoardQuestion {

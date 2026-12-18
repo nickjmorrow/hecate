@@ -392,7 +392,7 @@ struct ShotImage: View {
             } else if failed {
                 Image(systemName: "photo.badge.exclamationmark").foregroundStyle(RL.muted)
             } else {
-                ProgressView().controlSize(.small)
+                WaitDotsA().foregroundStyle(RL.muted)
             }
         }
         .task(id: id) {

@@ -77,18 +77,95 @@ public final class HubStore {
         if !files.isEmpty { draftFiles[key] = files + (draftFiles[key] ?? []) }
     }
 
-    /// Sends the orchestrator's box (text and files); if the hub refuses, both go back into the box (this store's draft).
+    /// Sends the orchestrator's box (text and files): his message shows at once; refused, it stays marked "Not sent".
     public func sendOrchestratorBox(_ text: String, files: [HubClient.OutgoingFile]) async -> Bool {
-        let sent = await say(text, files: files)
-        if !sent { putBack(text, files: files, chat: Self.orchestratorDraftKey) }
-        return sent
+        await post(text, files: files, chat: Self.orchestratorDraftKey)
     }
 
-    /// Sends a project's box to that project's own orchestrator (a project's chat is one); if the hub refuses, text and files go back into the box.
+    /// Sends a project's box to that project's own orchestrator (a project's chat is one), as `sendOrchestratorBox` does.
     public func sendProjectBox(_ project: String, text: String, files: [HubClient.OutgoingFile]) async -> Bool {
-        let sent = await say(text, files: files, in: project)
-        if !sent { putBack(text, files: files, chat: project) }
-        return sent
+        await post(text, files: files, chat: project)
+    }
+
+    /// One of his messages the hub hasn't stored yet: on its way, or refused (`failed`), with the files to send again.
+    public struct Outgoing: Equatable, Sendable {
+        public var chat: String
+        public var files: [HubClient.OutgoingFile]
+        public var failed: Bool
+    }
+
+    /// His messages shown before the hub stored them, by their local id (`local-…`).
+    public private(set) var outgoing: [String: Outgoing] = [:]
+
+    /// A chat's messages by its box's key: the orchestrator's (`orchestratorDraftKey`) or a project's (its id).
+    func messages(_ key: String) -> [ChatMessage] { key == Self.orchestratorDraftKey ? chat : projectChats[key] ?? [] }
+
+    private func setMessages(_ key: String, _ list: [ChatMessage]) {
+        if key == Self.orchestratorDraftKey { chat = list } else { projectChats[key] = list }
+    }
+
+    /// A chat read from the hub, with his messages it hasn't stored yet kept at the end.
+    private func withOutgoing(_ read: [ChatMessage], _ key: String) -> [ChatMessage] {
+        read + messages(key).filter { outgoing[$0.id]?.chat == key && !read.contains($0) }
+    }
+
+    /// He wrote last and no reply has come yet; a message the hub refused is not waiting on a reply.
+    public func awaitsReply(_ key: String) -> Bool { messages(key).filter { outgoing[$0.id]?.failed != true }.awaitsReply }
+
+    /// What the chat's waiting row says: "Sending…" until the hub has his message, then "Thinking…".
+    public func waitWord(_ key: String) -> String {
+        outgoing.values.contains { $0.chat == key && !$0.failed } ? "Sending…" : "Thinking…"
+    }
+
+    /// Sends his message to a chat (`orchestratorDraftKey`, or a project's id): it is in the conversation the moment he
+    /// presses Return, so the thinking row and the scroll follow at once; the hub's copy takes its place when it answers.
+    /// Refused, it stays, marked "Not sent", for Retry or Edit. False if refused.
+    public func post(_ text: String, files: [HubClient.OutgoingFile] = [], chat key: String) async -> Bool {
+        let local = ChatMessage(id: "local-\(UUID().uuidString)", at: Date(), from: "owner", text: text, detail: nil,
+                                attachments: files.isEmpty ? nil : files.enumerated().map { i, f in
+                                    ChatAttachment(id: "local-\(i)", name: f.name, type: f.type, size: f.data.count)
+                                })
+        outgoing[local.id] = Outgoing(chat: key, files: files, failed: false)
+        setMessages(key, messages(key) + [local])
+        return await deliver(local.id)
+    }
+
+    /// Sends a refused message again, in its place.
+    @discardableResult
+    public func retry(_ id: String) async -> Bool { await deliver(id) }
+
+    /// Takes a refused message out of the conversation and back into its box (ahead of anything typed since), to change it.
+    public func edit(_ id: String) {
+        guard let o = outgoing[id], o.failed, let m = messages(o.chat).first(where: { $0.id == id }) else { return }
+        outgoing[id] = nil
+        setMessages(o.chat, messages(o.chat).filter { $0.id != id })
+        putBack(m.text, files: o.files, chat: o.chat)
+    }
+
+    private func deliver(_ id: String) async -> Bool {
+        guard var o = outgoing[id], let m = messages(o.chat).first(where: { $0.id == id }) else { return false }
+        o.failed = false
+        outgoing[id] = o
+        let key = o.chat == Self.orchestratorDraftKey ? "chat" : "message-\(o.chat)"
+        sending.insert(key)
+        defer { sending.remove(key) }
+        do {
+            guard let client else { throw HubClient.Failure.http(0, "Not connected to the hub.") }
+            let stored = try await client.chat(text: m.text, files: o.files, scope: o.chat == Self.orchestratorDraftKey ? nil : o.chat)
+            outgoing[id] = nil
+            var list = messages(o.chat)
+            if let i = list.firstIndex(where: { $0.id == id }) {
+                if list.contains(where: { $0.id == stored.id }) { list.remove(at: i) } else { list[i] = stored }
+            }
+            setMessages(o.chat, list)
+            lastError = nil
+        } catch {
+            outgoing[id]?.failed = true
+            lastError = error.localizedDescription
+            return false
+        }
+        if o.chat == Self.orchestratorDraftKey { await refresh() } else { await loadProjectChat(o.chat) }
+        return true
     }
     /// Pictures in questions, by id: a picture never changes once stored, so each is fetched once.
     @ObservationIgnored private var pictures: [String: Data] = [:]
@@ -386,7 +463,8 @@ public final class HubStore {
             async let talk = client.chat()
             let (board, everything, answered, chat) = try await (b, open, done, talk)
             let (inbox, notices) = InboxItem.split(everything)
-            if chat != self.chat { self.chat = chat }
+            let shown = withOutgoing(chat, Self.orchestratorDraftKey)
+            if shown != self.chat { self.chat = shown }
             for project in projectChatWatchers.keys { await loadProjectChat(project) }
             // `at` and `runner.lastSeen` change on every read and are drawn nowhere: ignoring them, an unchanged
             // board is not assigned, so views reading it are not redrawn for nothing.
@@ -455,7 +533,8 @@ public final class HubStore {
     /// A project chat's conversation, read from the hub (an older hub that has no project chats leaves it empty).
     public func loadProjectChat(_ project: String) async {
         guard let client, let c = try? await client.chat(scope: project) else { return }
-        if c != projectChats[project] { projectChats[project] = c }
+        let shown = withOutgoing(c, project)
+        if shown != projectChats[project] { projectChats[project] = shown }
     }
 
     /// A project chat's page opened (`true`) or closed: while open, its conversation is re-read with the board.

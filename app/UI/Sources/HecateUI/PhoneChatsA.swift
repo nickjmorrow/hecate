@@ -146,12 +146,12 @@ extension HubStore {
         @State private var shownPlan: PhonePlanShown?
 
         var body: some View {
-            let busy = store.chat.awaitsReply || store.openTaskCount > 0
+            let busy = store.awaitsReply(HubStore.orchestratorDraftKey) || store.openTaskCount > 0
             let orchestrator = store.board?.orchestrator
             return NavigationStack(path: $path) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        row(.orchestrator, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), pulse: busy,
+                        row(.orchestrator, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle),
                             name: "Orchestrator", time: store.chat.last.map { PhoneChatLine.short($0.at) },
                             preview: PhoneChatLine.orchestratorPreview(store.chat), pinned: true,
                             plan: orchestrator?.plan.map { PhonePlanShown(title: "Orchestrator", plan: $0, strain: orchestrator?.strain) })
@@ -304,7 +304,7 @@ extension HubStore {
         @Environment(\.tabIsVisible) private var tabIsVisible
         private var draft: Binding<String> { Binding(get: { store.drafts[HubStore.orchestratorDraftKey] ?? "" }, set: { store.drafts[HubStore.orchestratorDraftKey] = $0.isEmpty ? nil : $0 }) }
 
-        private var thinking: Bool { store.chat.awaitsReply }
+        private var thinking: Bool { store.awaitsReply(HubStore.orchestratorDraftKey) }
         /// Files he attached to the message being written; the orchestrator can pass them on to the tasks it starts. Kept
         /// in the store with the text, so a refused send after the chat closed doesn't lose them.
         private var attachments: Binding<[HubClient.OutgoingFile]> {
@@ -323,7 +323,7 @@ extension HubStore {
                 ForEach(turns) { turn in
                     Group {
                         switch turn {
-                        case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
+                        case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name), id: m.id)
                         case let .suggestion(m): SuggestionMessageA(message: m, phone: true)
                         // A reply and its live row go through one view, so the stored reply takes the live one's place.
                         case .reply, .live: TurnReplyA(turn: turn, phone: true)
@@ -333,10 +333,15 @@ extension HubStore {
                     .arrivesA()
                 }
                 if thinking, store.liveRows(.orchestrator).isEmpty {
-                    Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
-                          systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
-                        .textRole(.caption).foregroundStyle(PhoneLook.muted)
-                        .arrivesA()
+                    Group {
+                        if store.board?.runner.online == false {
+                            Label("The runner is off: it will answer once it's back", systemImage: "pause.circle")
+                                .textRole(.caption).foregroundStyle(PhoneLook.muted)
+                        } else {
+                            WaitRowA(text: store.waitWord(HubStore.orchestratorDraftKey), role: .caption)
+                        }
+                    }
+                    .arrivesA()
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
@@ -347,7 +352,7 @@ extension HubStore {
                                   Task { await store.setOrchestratorModel(m) }
                               })
             }
-            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), pulse: busy)
+            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle))
             .task(id: tabIsVisible) {
                 guard tabIsVisible else { return }
                 await store.loadGraph()
@@ -496,7 +501,7 @@ extension HubStore {
                 ForEach(turns) { turn in
                     Group {
                         switch turn {
-                        case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
+                        case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name), id: m.id)
                         case let .suggestion(m): SuggestionMessageA(message: m, phone: true)
                         case .reply, .live: TurnReplyA(turn: turn, phone: true)
                         case let .work(_, _, steps): StepsGroupA(steps: steps.map { StepLine($0) })
@@ -505,13 +510,18 @@ extension HubStore {
                     .arrivesA()
                 }
                 ForEach(Transcript.unlisted(store.inbox.filter { $0.projectId == projectID }, shown: shown)) { InboxCardA(item: $0, source: nil).arrivesA() }
-                if p.state.isLive {
+                if p.state == .waiting {
+                    // Not a wait on the agent: on him. A still mark, as in the sidebar.
                     HStack(spacing: Space.s) {
                         PhoneDot(mark: StatusTable.mark(p.state))
-                        Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
+                        Text("Waiting on you")
                     }
                     .textRole(.caption).foregroundStyle(PhoneLook.muted)
                     .arrivesA()
+                } else if p.state.isLive {
+                    WaitRowA(text: p.state == .checking ? "Checking the work…" : "Working…", role: .caption).arrivesA()
+                } else if store.awaitsReply(projectID), store.liveRows(.projectOrchestrator(projectID)).isEmpty {
+                    WaitRowA(text: store.waitWord(projectID), role: .caption).arrivesA()
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask \(p.name)'s orchestrator…",

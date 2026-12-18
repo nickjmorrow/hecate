@@ -284,8 +284,15 @@ struct ShipRecipeView: View {
     private var list: some View {
         VStack(spacing: 0) {
             if steps.isEmpty {
-                Text(loaded ? "No commands yet." : "Loading…").textRole(.callout).foregroundStyle(RL.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
+                Group {
+                    if loaded {
+                        Text("No commands yet.").foregroundStyle(RL.muted)
+                    } else {
+                        WaitRowA(text: "Loading…", role: .callout)
+                    }
+                }
+                .textRole(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 12)
             }
             ForEach(Array(steps.enumerated()), id: \.element.id) { i, _ in
                 if i > 0 { Rectangle().fill(ThemeExtra.rule).frame(height: 1) }

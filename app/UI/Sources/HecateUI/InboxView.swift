@@ -378,6 +378,7 @@ struct InboxCard: View {
                           : EdgeInsets(top: 15, leading: 16, bottom: 15, trailing: 16),
                       radius: LookA.inputRadius, marked: isMarked, inlineCommand: shape == .inline) {
             InboxMediaA(item: item, detail: lines, detailRole: compact ? .callout : .body)
+            if let note = item.riskNote { RiskNoteA(text: note) }
         } actions: {
             if !buttons.isEmpty {
                 if compact {
@@ -429,11 +430,11 @@ struct InboxCard: View {
                         if usual, item.kind == .question { Text("Suggested").textRole(.caption).foregroundStyle(ThemeColor.onAccent) }
                     }
                 }
-                .buttonStyle(InboxChoiceA(suggested: usual))
+                .buttonStyle(InboxChoiceA(suggested: usual, careful: item.tone(for: option) == .careful))
                 .keyboardShortcut(usual && isMarked ? .defaultAction : nil)
             } else {
                 Button(AnswerLabel.shown(option.label, suggested: false)) { send() }
-                    .buttonStyle(ApprovalButtonA(suggested: usual))
+                    .buttonStyle(ApprovalButtonA(suggested: usual, careful: item.tone(for: option) == .careful))
                     .keyboardShortcut(usual && isMarked ? .defaultAction : nil)
             }
         }
@@ -507,18 +508,20 @@ struct InboxMediaA: View {
 /// dark with an outline. (The Mac uses ApprovalButtonA, which is updates.html's small button.)
 struct InboxChoiceA: ButtonStyle {
     var suggested: Bool
+    /// The go-ahead on a risky approval: outlined in the waiting colour (`ChoiceTone.careful`).
+    var careful = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
         configuration.label
             .textRole(.callout, weight: suggested ? .semibold : .medium)
-            .foregroundStyle(suggested ? AnswerPrimaryA.ink : AnyShapeStyle(LookA.ink))
+            .foregroundStyle(suggested ? AnswerPrimaryA.ink : careful ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(LookA.ink))
             .padding(.horizontal, 11).padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(suggested ? AnswerPrimaryA.fill(pressed: configuration.isPressed)
                 : AnyShapeStyle(configuration.isPressed ? SchedLook.pressed : SchedLook.buttonFill), in: shape)
-            .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : AnyShapeStyle(SchedLook.buttonBorder)))
+            .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : careful ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(SchedLook.buttonBorder)))
             .opacity(isEnabled ? 1 : 0.5)
             .contentShape(shape)
             .pressScaleA(configuration.isPressed)
@@ -545,6 +548,7 @@ struct InboxCardA: View {
         } actions: {
             // When every answer has a picture, the pictures are the answers: no buttons repeating them.
             let buttons = item.options.allSatisfy { $0.image != nil } ? [] : ordered
+            if let note = item.riskNote { RiskNoteA(text: note) }
             if !buttons.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.s) { ForEach(buttons, id: \.label) { choice($0) } }
@@ -563,8 +567,8 @@ struct InboxCardA: View {
                 if store.inbox.contains(where: { $0.id == item.id }) { chosen = nil }
             }
         }
-        // The usual answer is the primary; a risky item has none. Deny is a plain button like any other.
-        let tone = ChoiceTone.of(usual: item.isUsual(option))
+        // The usual answer is the primary; a risky item has none, and its Allow is outlined in the waiting colour.
+        let tone = item.tone(for: option)
         return Button(AnswerLabel.shown(option.label, suggested: false), action: answer)
             .buttonStyle(ChoiceButtonA(tone: tone, tagged: ChoiceTone.tagged(tone, approval: approval)))
             .disabled(store.sending.contains(item.id))

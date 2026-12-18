@@ -171,21 +171,40 @@ struct FileChipA: View {
 /// "Thinking…" with three dots that take turns lighting (chat-a.html `.thinking-row`); still under Reduce Motion.
 struct ThinkingRowA: View {
     var phone = false
+
+    var body: some View { WaitRowA(text: "Thinking…") }
+}
+
+/// Hecate's one mark for something on its way (sending, thinking, working, checking, loading): three dots that take turns
+/// lighting. Every wait in the app draws it, so a wait always looks the same; still under Reduce Motion.
+struct WaitDotsA: View {
+    var size: CGFloat = Space.xs
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: Space.s) {
-            Text("Thinking…").textRole(.body)
-            TimelineView(.periodic(from: .now, by: 0.35)) { context in
-                let lit = reduceMotion ? -1 : Int(context.date.timeIntervalSinceReferenceDate / 0.35) % 4
-                HStack(spacing: 3) {
-                    ForEach(0..<3, id: \.self) { i in
-                        Circle().frame(width: Space.xs, height: Space.xs).opacity(i == lit ? 1 : 0.3)
-                    }
+        TimelineView(.periodic(from: .now, by: 0.35)) { context in
+            let lit = reduceMotion ? -1 : Int(context.date.timeIntervalSinceReferenceDate / 0.35) % 4
+            HStack(spacing: size * 0.75) {
+                ForEach(0..<3, id: \.self) { i in
+                    Circle().frame(width: size, height: size).opacity(i == lit ? 1 : 0.3)
                 }
-                .animate(Motion.standard, value: lit)
             }
-            .accessibilityHidden(true)
+            .animate(Motion.standard, value: lit)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The one waiting row: what is happening, in a word or three, and the dots ("Sending…", "Thinking…", "Working…",
+/// "Checking the work…", "Loading…").
+struct WaitRowA: View {
+    let text: String
+    var role: TextRole = .body
+
+    var body: some View {
+        HStack(spacing: Space.s) {
+            Text(text).textRole(role)
+            WaitDotsA()
         }
         .foregroundStyle(LookA.secondary)
         .accessibilityElement(children: .combine)
@@ -384,16 +403,19 @@ extension ApprovalCardA where Media == EmptyView {
 /// A's answer buttons in an approval: the suggested one is the one primary (the accent fill), the other outlined.
 struct ApprovalButtonA: ButtonStyle {
     var suggested: Bool
+    /// The go-ahead on a risky approval: outlined in the waiting colour (`ChoiceTone.careful`).
+    var careful = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
+        let ink = careful ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(configuration.isPressed ? LookA.ink : LookA.secondary)
         configuration.label
             .textRole(.body, weight: suggested ? .semibold : .medium)
-            .foregroundStyle(suggested ? AnswerPrimaryA.ink : AnyShapeStyle(configuration.isPressed ? LookA.ink : LookA.secondary))
+            .foregroundStyle(suggested ? AnswerPrimaryA.ink : ink)
             .padding(.horizontal, 14).padding(.vertical, 6)
             .background(suggested ? AnswerPrimaryA.fill(pressed: configuration.isPressed) : LookA.none, in: shape)
-            .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : AnyShapeStyle(LookA.inputBorder)))
+            .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : careful ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(LookA.inputBorder)))
             .opacity(isEnabled ? 1 : 0.5)
             .contentShape(shape)
             .pressScaleA(configuration.isPressed)

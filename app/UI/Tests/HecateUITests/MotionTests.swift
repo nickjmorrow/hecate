@@ -152,9 +152,9 @@ import Testing
             for f in fine { #expect(!Self.banned.contains { f.range(of: $0, options: .regularExpression) != nil }, "\(f)") }
         }
 
-        /// Only the orchestrator's dot asks to pulse: the sidebar's Orchestrator row, and on the iPhone its row in Chats
-        /// and its chat's title.
-        @Test func onlyTheOrchestratorsLiveDotPulses() throws {
+        /// No status mark asks to pulse: a state is a still mark, and a wait is the one waiting row (`WaitRowA`, see
+        /// WaitLookTests). Before, the orchestrator's dot alone pulsed (the sidebar's row, the iPhone's row and title).
+        @Test func noStatusMarkPulses() throws {
             var asks: [(file: String, line: String, index: Int)] = []
             let sources = try appSources()
             for (name, lines) in sources {
@@ -165,13 +165,7 @@ import Testing
                     asks.append((name, line, i))
                 }
             }
-            #expect(asks.map(\.file).sorted() == ["PhoneChatsA.swift", "PhoneChatsA.swift", "SidebarA.swift"], "\(asks.map(\.line))")
-            for a in asks where a.file == "PhoneChatsA.swift" { #expect(a.line.contains("orchestrator") || a.line.contains("Orchestrator"), "\(a.line)") }
-            // The sidebar's lives in its Orchestrator row.
-            if let sidebar = sources.first(where: { $0.name == "SidebarA.swift" }), let ask = asks.first(where: { $0.file == "SidebarA.swift" }) {
-                let above = sidebar.lines[..<ask.index].last { $0.contains("private var ") || $0.contains("private func ") }
-                #expect(above?.contains("orchestratorRow") == true, "\(above ?? "")")
-            }
+            #expect(asks.isEmpty, "\(asks.map(\.line))")
             // Nothing pulses by itself any more: no hand-made repeating animation in the dots.
             let dots = sources.filter { ["LookA.swift", "StatusTable.swift", "PhoneChatsA.swift"].contains($0.name) }.flatMap(\.lines)
             #expect(!dots.contains { $0.contains("live && dim") })

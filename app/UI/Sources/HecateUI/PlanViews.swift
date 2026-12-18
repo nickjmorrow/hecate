@@ -135,11 +135,11 @@ struct PlanStepsA: View {
         var body: some View {
             if let plan {
                 HStack(spacing: 3) {
-                    // The quiet mark: a re-plan dropped unfinished steps (grey, never an alarm); hover names them.
-                    // A small pencil keeps the row's name in view where a word wouldn't fit.
+                    // The quiet mark: a re-plan dropped unfinished steps (grey, never an alarm); the hover card names them.
+                    // A small pencil keeps the row's name in view where a word wouldn't fit. No system tooltip here
+                    // or on the count: the hover card is the one tooltip.
                     if plan.droppedWork {
                         Image(systemName: "pencil.line").textRole(.caption).foregroundStyle(LookA.muted)
-                            .help("Plan changed: \(plan.dropped.count) unfinished step\(plan.dropped.count == 1 ? "" : "s") dropped")
                     }
                     Text(plan.short).textRole(.caption, weight: .medium).monospacedDigit()
                         .foregroundStyle(plan.finished ? LookA.done : LookA.time)
@@ -151,8 +151,7 @@ struct PlanStepsA: View {
                     .popover(isPresented: $hovering, arrowEdge: .trailing) {
                         PlanStepsA(plan: plan, title: title, strain: strain).padding(12).frame(width: 260, alignment: .leading)
                     }
-                    .help(plan.spoken)
-                    .accessibilityLabel(plan.spoken)
+                    .accessibilityLabel(plan.droppedWork ? "\(plan.spoken). Plan changed: \(plan.dropped.count) unfinished step\(plan.dropped.count == 1 ? "" : "s") dropped" : plan.spoken)
             }
         }
     }

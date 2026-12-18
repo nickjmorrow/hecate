@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { derive } from "../src/hub/board.ts";
+import { DEMO_GOAL_ID, derive } from "../src/hub/board.ts";
 import { graphView, stagesFor } from "../src/hub/graph.ts";
 import type { HubEvent } from "../src/shared/types.ts";
 import { APP, RUNNER, pngOf, startHub } from "./helpers.ts";
@@ -278,6 +278,19 @@ test("board is derived from events, and the spend caps are computed by the hub",
       ["demo", "worker", "claude-sonnet-5-5", 0.3],
     ]);
     assert.equal((await h.runner("POST", "/v1/events", { projectId: "demo", kind: "state_set" })).status, 400);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("the goal `hecate demo` makes is not on the board; his own goals are, and the demo goal's row is kept", async () => {
+  const h = await startHub({});
+  try {
+    await h.app("PUT", "/v1/projects/demo", { name: "Demo", path: "/tmp/demo" });
+    await h.app("PUT", `/v1/goals/${DEMO_GOAL_ID}`, { title: "The demo has a greeting", projectIds: ["demo"], budgetUsd: 1 });
+    await h.app("PUT", "/v1/goals/g1", { title: "A calmer header", projectIds: ["demo"] });
+    assert.deepEqual((await h.app("GET", "/v1/board")).body.goals.map((g: any) => g.id), ["g1"]);
+    assert.ok(h.store.goal(DEMO_GOAL_ID), "the demo goal is hidden, not deleted");
   } finally {
     await h.stop();
   }

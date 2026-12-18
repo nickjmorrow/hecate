@@ -286,7 +286,7 @@ struct TaskResultPage: View {
                 if let error = model.loadError {
                     Text(error).textRole(.body).foregroundStyle(RL.badInk).padding(28)
                 } else {
-                    ProgressView().controlSize(.small)
+                    WaitRowA(text: "Loading…")
                 }
                 Spacer()
             }

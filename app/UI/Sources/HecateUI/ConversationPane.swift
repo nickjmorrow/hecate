@@ -212,7 +212,7 @@
                         ForEach(turns) { turn in
                             Group {
                                 switch turn {
-                                case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
+                                case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name), id: m.id)
                                 case let .suggestion(m): SuggestionMessageA(message: m)
                                 case .reply, .live: TurnReplyA(turn: turn)
                                 case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: .constant(.project(projectID)), showsInbox: false)
@@ -221,14 +221,7 @@
                             .arrivesA()
                         }
                         ForEach(open) { InboxCardA(item: $0, source: nil).arrivesA() }
-                        if p.state.isLive {
-                            HStack(spacing: Space.s) {
-                                StatusGlyphA(mark: StatusTable.mark(p.state))
-                                Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
-                            }
-                            .textRole(.callout).foregroundStyle(LookA.muted)
-                            .arrivesA()
-                        }
+                        waitRow(p).arrivesA()
                         Color.clear.frame(height: 0).id(Self.end)
                     }
                     .arrivalsA(entries.count + turns.count + open.count + (p.state.isLive ? 1 : 0), earlier: showEarlier)
@@ -287,6 +280,23 @@
         }
 
         /// A message the agent never read comes back into the box, once, ahead of anything he has typed since.
+        /// The one waiting row at the end: the task working or being checked, or his message on its way to this project's
+        /// orchestrator and its answer; "Waiting on you" is not a wait on the agent, so it keeps the still status mark.
+        @ViewBuilder
+        private func waitRow(_ p: ProjectRow) -> some View {
+            if p.state == .waiting {
+                HStack(spacing: Space.s) {
+                    StatusGlyphA(mark: StatusTable.mark(p.state))
+                    Text("Waiting on you")
+                }
+                .textRole(.body).foregroundStyle(LookA.muted)
+            } else if p.state.isLive {
+                WaitRowA(text: p.state == .checking ? "Checking the work…" : "Working…")
+            } else if store.awaitsReply(projectID), store.liveRows(.projectOrchestrator(projectID)).isEmpty {
+                WaitRowA(text: store.waitWord(projectID))
+            }
+        }
+
         private func putBackUnsent() {
             guard let unsent = Transcript.unsent(feed.events) else { return }
             let fresh = unsent.seqs.filter { !store.returnedUnsent.contains($0) }
@@ -303,15 +313,11 @@
             draft = ""
             files = []
             returned = false
-            Task {
-                // Refused (the hub is down, the text is too long, a file is refused): give the text and files back so nothing is lost.
-                let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
-                // To this project's orchestrator (POST /v1/chat?scope=): a small edit runs in place, a bigger one becomes a task.
-                if await !store.say(text, files: out, in: projectID) {
-                    draft = text
-                    files = sending + files
-                } else { nextModel = nil }
-            }
+            // To this project's orchestrator (POST /v1/chat?scope=): a small edit runs in place, a bigger one becomes a task.
+            // In the conversation at once; refused (the hub is down, the text is too long, a file is refused), it stays
+            // marked "Not sent" with Retry and Edit.
+            let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
+            Task { if await store.post(text, files: out, chat: projectID) { nextModel = nil } }
         }
     }
 
