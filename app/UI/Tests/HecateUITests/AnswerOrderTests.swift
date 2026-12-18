@@ -37,6 +37,33 @@ private func labels(_ options: [Option]) -> [String] { options.map(\.label) }
         #expect(item.options.allSatisfy { !item.isUsual($0) }, "no button is prominent, so none is the Return key's")
     }
 
+    // MARK: How the two cases look
+
+    @Test func anOrdinaryApprovalsAllowIsTheFilledButtonAndNothingWarns() throws {
+        let item = try make("approval", ["Deny", "Allow"], default: "Deny", risky: false)
+        #expect(item.tone(for: Option(label: "Allow", text: "")) == .suggested)
+        #expect(item.tone(for: Option(label: "Deny", text: "")) == .plain)
+        #expect(item.riskNote == nil)
+    }
+
+    @Test func aRiskyApprovalLooksLikeAChoiceOnPurpose() throws {
+        // No default, but not two buttons alike: Allow (what lets it run) is outlined in the waiting colour, Deny plain,
+        // and a line says why nothing is picked for him.
+        let item = try make("approval", ["Deny", "Allow"], default: "Deny", risky: true)
+        #expect(item.tone(for: Option(label: "Allow", text: "")) == .careful)
+        #expect(item.tone(for: Option(label: "Deny", text: "")) == .plain)
+        #expect(item.options.allSatisfy { item.tone(for: $0) != .suggested }, "nothing is filled, so nothing is on Return")
+        #expect(item.riskNote?.hasPrefix("Your call: no default.") == true)
+        // An older hub that doesn't say: an approval counts as risky, so it looks the same.
+        #expect(try make("approval", ["Deny", "Allow"], default: "Deny", risky: nil).tone(for: Option(label: "Allow", text: "")) == .careful)
+    }
+
+    @Test func aRiskyQuestionSaysSoButOutlinesNothing() throws {
+        let item = try make("question", ["Slow", "Fast"], default: "Slow", risky: true)
+        #expect(item.options.allSatisfy { item.tone(for: $0) == .plain })
+        #expect(item.riskNote == "Your call: no default.")
+    }
+
     @Test func aRiskyQuestionHasNoUsualAnswerAndNoSuggestion() throws {
         let item = try make("question", ["Land it", "Leave it", "Close"], default: "Leave it", risky: true)
         #expect(labels(item.answersInOrder) == ["Leave it", "Land it", "Close"])

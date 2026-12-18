@@ -403,16 +403,19 @@ extension ApprovalCardA where Media == EmptyView {
 /// A's answer buttons in an approval: the suggested one is the one primary (the accent fill), the other outlined.
 struct ApprovalButtonA: ButtonStyle {
     var suggested: Bool
+    /// The go-ahead on a risky approval: outlined in the waiting colour (`ChoiceTone.careful`).
+    var careful = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: LookA.smallRadius, style: .continuous)
+        let ink = careful ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(configuration.isPressed ? LookA.ink : LookA.secondary)
         configuration.label
             .textRole(.body, weight: suggested ? .semibold : .medium)
-            .foregroundStyle(suggested ? AnswerPrimaryA.ink : AnyShapeStyle(configuration.isPressed ? LookA.ink : LookA.secondary))
+            .foregroundStyle(suggested ? AnswerPrimaryA.ink : ink)
             .padding(.horizontal, 14).padding(.vertical, 6)
             .background(suggested ? AnswerPrimaryA.fill(pressed: configuration.isPressed) : LookA.none, in: shape)
-            .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : AnyShapeStyle(LookA.inputBorder)))
+            .overlay(shape.strokeBorder(suggested ? AnyShapeStyle(Color.clear) : careful ? AnyShapeStyle(LookA.waiting) : AnyShapeStyle(LookA.inputBorder)))
             .opacity(isEnabled ? 1 : 0.5)
             .contentShape(shape)
             .pressScaleA(configuration.isPressed)

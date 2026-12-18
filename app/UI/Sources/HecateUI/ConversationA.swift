@@ -329,7 +329,7 @@ struct UserBubbleA: View {
         }
         // On its way: a touch fainter until the hub has it (usually a blink), so nothing jumps when it lands.
         .opacity(outgoing?.failed == false ? 0.6 : 1)
-        .animation(Motion.standard, value: outgoing == nil)
+        .animate(Motion.standard, value: outgoing == nil)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
         .accessibilityAction(named: "Copy") { MessageCopy.copy(text) }
@@ -687,13 +687,24 @@ enum AnswerPrimaryA {
 /// the one violet primary; everything else is plain. A risky item has no usual answer, so nothing is prominent. Deny is
 /// a plain button like any other: no colour comes from an answer's words.
 enum ChoiceTone: Equatable {
-    case suggested, plain
+    /// The usual answer: filled, on Return. `careful`: the go-ahead on an item with no default, outlined in the waiting colour.
+    case suggested, plain, careful
 
     static func of(usual: Bool) -> ChoiceTone { usual ? .suggested : .plain }
 
     /// The "Suggested" tag beside the label: a question's suggested answer only (an approval's usual answer is just the
     /// primary, as in the Inbox).
     static func tagged(_ tone: ChoiceTone, approval: Bool) -> Bool { tone == .suggested && !approval }
+}
+
+/// The line over a risky item's answers: why nothing is picked for him, in the waiting colour with a raised hand.
+struct RiskNoteA: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "hand.raised").textRole(.caption, weight: .medium).foregroundStyle(LookA.waiting)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 /// A's answer button (`.choice-btn`): 36 pt high, 10-pt corners, as wide as its share of the row; the suggested one is
@@ -707,7 +718,7 @@ struct ChoiceButtonA: ButtonStyle {
     private func fill(_ pressed: Bool) -> AnyShapeStyle {
         switch tone {
         case .suggested: AnswerPrimaryA.fill(pressed: pressed)
-        case .plain: AnyShapeStyle(pressed ? ThemeColor.raised : ThemeColor.field)
+        case .plain, .careful: AnyShapeStyle(pressed ? ThemeColor.raised : ThemeColor.field)
         }
     }
 
@@ -715,6 +726,7 @@ struct ChoiceButtonA: ButtonStyle {
         switch tone {
         case .suggested: AnyShapeStyle(Color.clear)
         case .plain: AnyShapeStyle(ThemeColor.line)
+        case .careful: AnyShapeStyle(LookA.waiting)
         }
     }
 
@@ -722,6 +734,7 @@ struct ChoiceButtonA: ButtonStyle {
         switch tone {
         case .suggested: AnswerPrimaryA.ink
         case .plain: AnyShapeStyle(LookA.ink)
+        case .careful: AnyShapeStyle(LookA.waiting)
         }
     }
 
