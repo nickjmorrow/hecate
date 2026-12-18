@@ -219,7 +219,8 @@
                 // How far its plan for his work has got ("3/8"), only when it has one.
                 StrainMarkA(strain: store.board?.orchestrator?.strain)
                 PlanCountA(plan: store.board?.orchestrator?.plan, title: "Orchestrator", strain: store.board?.orchestrator?.strain)
-                if thinking || open { DotA(color: LookA.working, pulse: true).frame(width: 6, height: 6).accessibilityLabel("working") }
+                // The same still status mark a working project's row has: the moving dots are kept for the waits in a conversation.
+                if thinking || open { StatusGlyphA(mark: StatusTable.mark(ProjectState.working), size: 9) }
             }
         }
 

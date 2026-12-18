@@ -112,6 +112,11 @@ public final class HubStore {
     /// He wrote last and no reply has come yet; a message the hub refused is not waiting on a reply.
     public func awaitsReply(_ key: String) -> Bool { messages(key).filter { outgoing[$0.id]?.failed != true }.awaitsReply }
 
+    /// What the chat's waiting row says: "Sending…" until the hub has his message, then "Thinking…".
+    public func waitWord(_ key: String) -> String {
+        outgoing.values.contains { $0.chat == key && !$0.failed } ? "Sending…" : "Thinking…"
+    }
+
     /// Sends his message to a chat (`orchestratorDraftKey`, or a project's id): it is in the conversation the moment he
     /// presses Return, so the thinking row and the scroll follow at once; the hub's copy takes its place when it answers.
     /// Refused, it stays, marked "Not sent", for Retry or Edit. False if refused.

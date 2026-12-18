@@ -26,7 +26,7 @@
         /// The toolbar's subtitle: its open tasks, or that it is answering.
         private var subtitle: String? {
             if open > 0 { return open == 1 ? "1 active task" : "\(open) active tasks" }
-            return thinking ? "Answering…" : nil
+            return nil // its waiting row in the conversation says when it is thinking
         }
 
         var body: some View {
@@ -122,10 +122,16 @@
                             .arrivesA()
                         }
                         if thinking, store.liveRows(.orchestrator).isEmpty {
-                            Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
-                                  systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
-                                .textRole(.callout).foregroundStyle(LookA.muted)
-                                .arrivesA()
+                            Group {
+                                if store.board?.runner.online == false {
+                                    // Not a wait that is moving: a still mark, and why.
+                                    Label("The runner is off: it will answer once it's back", systemImage: "pause.circle")
+                                        .textRole(.body).foregroundStyle(LookA.muted)
+                                } else {
+                                    WaitRowA(text: store.waitWord(HubStore.orchestratorDraftKey))
+                                }
+                            }
+                            .arrivesA()
                         }
                         Color.clear.frame(height: 0).id("end")
                     }

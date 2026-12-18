@@ -458,8 +458,7 @@ struct LoadingOrError: View {
                     Button("Try again") { Task { await store.refresh() } }.buttonStyle(SmallButtonA(kind: .secondary))
                 }
             } else {
-                ProgressView(loading).controlSize(.regular).foregroundStyle(LookA.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                WaitRowA(text: loading).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         // The shell's notice would repeat this error, so while it is shown (in a visible tab) the shell keeps its own away.

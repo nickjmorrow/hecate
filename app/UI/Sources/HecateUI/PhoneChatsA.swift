@@ -333,10 +333,15 @@ extension HubStore {
                     .arrivesA()
                 }
                 if thinking, store.liveRows(.orchestrator).isEmpty {
-                    Label(store.board?.runner.online == false ? "The runner is off: it will answer once it's back" : "Thinking…",
-                          systemImage: store.board?.runner.online == false ? "pause.circle" : "ellipsis")
-                        .textRole(.caption).foregroundStyle(PhoneLook.muted)
-                        .arrivesA()
+                    Group {
+                        if store.board?.runner.online == false {
+                            Label("The runner is off: it will answer once it's back", systemImage: "pause.circle")
+                                .textRole(.caption).foregroundStyle(PhoneLook.muted)
+                        } else {
+                            WaitRowA(text: store.waitWord(HubStore.orchestratorDraftKey), role: .caption)
+                        }
+                    }
+                    .arrivesA()
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask the orchestrator…", fieldName: "Message to the orchestrator",
@@ -505,13 +510,18 @@ extension HubStore {
                     .arrivesA()
                 }
                 ForEach(Transcript.unlisted(store.inbox.filter { $0.projectId == projectID }, shown: shown)) { InboxCardA(item: $0, source: nil).arrivesA() }
-                if p.state.isLive {
+                if p.state == .waiting {
+                    // Not a wait on the agent: on him. A still mark, as in the sidebar.
                     HStack(spacing: Space.s) {
                         PhoneDot(mark: StatusTable.mark(p.state))
-                        Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
+                        Text("Waiting on you")
                     }
                     .textRole(.caption).foregroundStyle(PhoneLook.muted)
                     .arrivesA()
+                } else if p.state.isLive {
+                    WaitRowA(text: p.state == .checking ? "Checking the work…" : "Working…", role: .caption).arrivesA()
+                } else if store.awaitsReply(projectID), store.liveRows(.projectOrchestrator(projectID)).isEmpty {
+                    WaitRowA(text: store.waitWord(projectID), role: .caption).arrivesA()
                 }
             } composer: {
                 PhoneComposer(draft: draft, placeholder: "Ask \(p.name)'s orchestrator…",

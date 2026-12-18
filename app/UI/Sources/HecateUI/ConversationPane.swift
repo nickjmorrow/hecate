@@ -221,14 +221,7 @@
                             .arrivesA()
                         }
                         ForEach(open) { InboxCardA(item: $0, source: nil).arrivesA() }
-                        if p.state.isLive {
-                            HStack(spacing: Space.s) {
-                                StatusGlyphA(mark: StatusTable.mark(p.state))
-                                Text(p.state == .checking ? "Checking the work…" : p.state == .waiting ? "Waiting on you" : "Working…")
-                            }
-                            .textRole(.callout).foregroundStyle(LookA.muted)
-                            .arrivesA()
-                        }
+                        waitRow(p).arrivesA()
                         Color.clear.frame(height: 0).id(Self.end)
                     }
                     .arrivalsA(entries.count + turns.count + open.count + (p.state.isLive ? 1 : 0), earlier: showEarlier)
@@ -287,6 +280,23 @@
         }
 
         /// A message the agent never read comes back into the box, once, ahead of anything he has typed since.
+        /// The one waiting row at the end: the task working or being checked, or his message on its way to this project's
+        /// orchestrator and its answer; "Waiting on you" is not a wait on the agent, so it keeps the still status mark.
+        @ViewBuilder
+        private func waitRow(_ p: ProjectRow) -> some View {
+            if p.state == .waiting {
+                HStack(spacing: Space.s) {
+                    StatusGlyphA(mark: StatusTable.mark(p.state))
+                    Text("Waiting on you")
+                }
+                .textRole(.body).foregroundStyle(LookA.muted)
+            } else if p.state.isLive {
+                WaitRowA(text: p.state == .checking ? "Checking the work…" : "Working…")
+            } else if store.awaitsReply(projectID), store.liveRows(.projectOrchestrator(projectID)).isEmpty {
+                WaitRowA(text: store.waitWord(projectID))
+            }
+        }
+
         private func putBackUnsent() {
             guard let unsent = Transcript.unsent(feed.events) else { return }
             let fresh = unsent.seqs.filter { !store.returnedUnsent.contains($0) }

@@ -93,7 +93,8 @@ private final class ChatHub: URLProtocol, @unchecked Sendable {
         #expect(store.chat.count == 1)
         #expect(store.chat.last?.isOwner == true)
         #expect(store.outgoing[store.chat.last!.id]?.failed == false, "on its way")
-        #expect(store.awaitsReply(key), "the thinking row shows at once")
+        #expect(store.awaitsReply(key), "the waiting row shows at once")
+        #expect(store.waitWord(key) == "Sending…")
         // A refresh while it is on its way keeps it (the hub's chat doesn't have it yet).
         await store.refresh()
         #expect(store.chat.map(\.text) == ["Glaze the mugs blue"])
@@ -101,6 +102,7 @@ private final class ChatHub: URLProtocol, @unchecked Sendable {
         #expect(await sending.value)
         #expect(store.chat.map(\.id) == ["m-1"], "the hub's copy took its place, once")
         #expect(store.outgoing.isEmpty)
+        #expect(store.waitWord(key) == "Thinking…", "the hub has it: now it is the orchestrator's turn")
     }
 
     @Test func aRefusedMessageStaysMarkedNotSentAndRetrySendsItAgainInItsPlace() async {

@@ -30,7 +30,7 @@ struct PictureView: View {
                         if failed {
                             Image(systemName: "photo.badge.exclamationmark").foregroundStyle(ThemeColor.dim)
                         } else {
-                            ProgressView().controlSize(.small)
+                            WaitDotsA().foregroundStyle(ThemeColor.dim)
                         }
                     }
                     .frame(height: maxHeight / 2)
