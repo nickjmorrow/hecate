@@ -298,11 +298,28 @@ struct BubbleA<Content: View>: View {
 
 /// His message: any files as chips over the text.
 struct UserBubbleA: View {
+    @Environment(HubStore.self) private var store: HubStore?
     let text: String
     var time: Date?
     var files: [String] = []
+    /// The message's id: one the hub hasn't stored yet (`HubStore.outgoing`) is drawn on its way, or "Not sent" with Retry and Edit.
+    var id: String?
+
+    private var outgoing: HubStore.Outgoing? { id.flatMap { store?.outgoing[$0] } }
 
     var body: some View {
+        if outgoing?.failed == true, let id, let store {
+            VStack(alignment: .trailing, spacing: Space.xs) {
+                bubble
+                NotSentA(retry: { Task { await store.retry(id) } }, edit: { store.edit(id) })
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        } else {
+            bubble
+        }
+    }
+
+    private var bubble: some View {
         BubbleA(side: .mine, time: time, copy: text) {
             VStack(alignment: .leading, spacing: Space.s) {
                 ForEach(Array(files.enumerated()), id: \.offset) { _, name in FileChipA(name: name) }
@@ -310,6 +327,9 @@ struct UserBubbleA: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        // On its way: a touch fainter until the hub has it (usually a blink), so nothing jumps when it lands.
+        .opacity(outgoing?.failed == false ? 0.6 : 1)
+        .animation(Motion.standard, value: outgoing == nil)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
         .accessibilityAction(named: "Copy") { MessageCopy.copy(text) }
@@ -326,7 +346,23 @@ struct UserBubbleA: View {
         if !files.isEmpty {
             parts += ". Attached: " + files.joined(separator: ", ")
         }
+        if outgoing?.failed == true { parts += ". Not sent" }
         return parts
+    }
+}
+
+/// Under his message when the hub refused it: what happened, Retry (sends it again, in its place) and Edit (back into the box).
+struct NotSentA: View {
+    let retry: () -> Void
+    let edit: () -> Void
+
+    var body: some View {
+        HStack(spacing: Space.s) {
+            Label("Not sent", systemImage: "exclamationmark.circle").foregroundStyle(LookA.failed)
+            Button("Retry", action: retry).buttonStyle(.borderless).foregroundStyle(ThemeColor.accent)
+            Button("Edit", action: edit).buttonStyle(.borderless).foregroundStyle(ThemeColor.accent)
+        }
+        .textRole(.caption, weight: .medium)
     }
 }
 

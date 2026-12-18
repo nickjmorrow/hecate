@@ -213,7 +213,7 @@
 
         private var orchestratorRow: some View {
             // Blue while it is answering or any task it started is open, as its toolbar says.
-            let thinking = store.chat.awaitsReply
+            let thinking = store.awaitsReply(HubStore.orchestratorDraftKey)
             let open = ((store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])).contains { !$0.ended }
             return navRow(.orchestrator, "Orchestrator", AppSymbol.orchestrator) {
                 // How far its plan for his work has got ("3/8"), only when it has one.

@@ -146,7 +146,7 @@ extension HubStore {
         @State private var shownPlan: PhonePlanShown?
 
         var body: some View {
-            let busy = store.chat.awaitsReply || store.openTaskCount > 0
+            let busy = store.awaitsReply(HubStore.orchestratorDraftKey) || store.openTaskCount > 0
             let orchestrator = store.board?.orchestrator
             return NavigationStack(path: $path) {
                 ScrollView {
@@ -304,7 +304,7 @@ extension HubStore {
         @Environment(\.tabIsVisible) private var tabIsVisible
         private var draft: Binding<String> { Binding(get: { store.drafts[HubStore.orchestratorDraftKey] ?? "" }, set: { store.drafts[HubStore.orchestratorDraftKey] = $0.isEmpty ? nil : $0 }) }
 
-        private var thinking: Bool { store.chat.awaitsReply }
+        private var thinking: Bool { store.awaitsReply(HubStore.orchestratorDraftKey) }
         /// Files he attached to the message being written; the orchestrator can pass them on to the tasks it starts. Kept
         /// in the store with the text, so a refused send after the chat closed doesn't lose them.
         private var attachments: Binding<[HubClient.OutgoingFile]> {
@@ -323,7 +323,7 @@ extension HubStore {
                 ForEach(turns) { turn in
                     Group {
                         switch turn {
-                        case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
+                        case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name), id: m.id)
                         case let .suggestion(m): SuggestionMessageA(message: m, phone: true)
                         // A reply and its live row go through one view, so the stored reply takes the live one's place.
                         case .reply, .live: TurnReplyA(turn: turn, phone: true)
@@ -496,7 +496,7 @@ extension HubStore {
                 ForEach(turns) { turn in
                     Group {
                         switch turn {
-                        case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
+                        case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name), id: m.id)
                         case let .suggestion(m): SuggestionMessageA(message: m, phone: true)
                         case .reply, .live: TurnReplyA(turn: turn, phone: true)
                         case let .work(_, _, steps): StepsGroupA(steps: steps.map { StepLine($0) })

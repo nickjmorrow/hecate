@@ -212,7 +212,7 @@
                         ForEach(turns) { turn in
                             Group {
                                 switch turn {
-                                case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
+                                case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name), id: m.id)
                                 case let .suggestion(m): SuggestionMessageA(message: m)
                                 case .reply, .live: TurnReplyA(turn: turn)
                                 case let .work(_, tasks, steps): TasksForRequest(tasks: tasks, steps: steps, pick: .constant(.project(projectID)), showsInbox: false)
@@ -303,15 +303,11 @@
             draft = ""
             files = []
             returned = false
-            Task {
-                // Refused (the hub is down, the text is too long, a file is refused): give the text and files back so nothing is lost.
-                let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
-                // To this project's orchestrator (POST /v1/chat?scope=): a small edit runs in place, a bigger one becomes a task.
-                if await !store.say(text, files: out, in: projectID) {
-                    draft = text
-                    files = sending + files
-                } else { nextModel = nil }
-            }
+            // To this project's orchestrator (POST /v1/chat?scope=): a small edit runs in place, a bigger one becomes a task.
+            // In the conversation at once; refused (the hub is down, the text is too long, a file is refused), it stays
+            // marked "Not sent" with Retry and Edit.
+            let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
+            Task { if await store.post(text, files: out, chat: projectID) { nextModel = nil } }
         }
     }
 

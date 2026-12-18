@@ -16,7 +16,7 @@
         @State private var resumeAt: String?
         private static let placeKey = "orchestrator"
 
-        private var thinking: Bool { store.chat.awaitsReply }
+        private var thinking: Bool { store.awaitsReply(HubStore.orchestratorDraftKey) }
 
         private var open: Int {
             let all = (store.graph?.requests.flatMap(\.tasks) ?? []) + (store.graph?.unprompted ?? [])
@@ -108,7 +108,7 @@
                         ForEach(turns) { turn in
                             Group {
                                 switch turn {
-                                case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name))
+                                case let .owner(m): UserBubbleA(text: m.text, time: m.at, files: (m.attachments ?? []).map(\.name), id: m.id)
                                 case let .suggestion(m): SuggestionMessageA(message: m)
                                 // A reply and its live row go through one view, so the stored reply takes the live one's place.
                                 case .reply, .live: TurnReplyA(turn: turn)
@@ -167,14 +167,9 @@
             draft = ""
             files = []
             Speaker.shared.stop()
-            Task {
-                // Refused (the hub is down, a file is refused): give the text and files back so nothing is lost.
-                let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
-                if await !store.say(text, files: out) {
-                    draft = text
-                    files = sending + files
-                }
-            }
+            // In the conversation at once; refused (the hub is down, a file is refused), it stays marked "Not sent" with Retry and Edit.
+            let out = sending.map { HubClient.OutgoingFile(name: $0.name, type: $0.type, data: $0.data) }
+            Task { _ = await store.post(text, files: out, chat: HubStore.orchestratorDraftKey) }
         }
     }
 
