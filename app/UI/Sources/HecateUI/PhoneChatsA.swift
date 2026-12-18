@@ -151,7 +151,7 @@ extension HubStore {
             return NavigationStack(path: $path) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        row(.orchestrator, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), pulse: busy,
+                        row(.orchestrator, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle),
                             name: "Orchestrator", time: store.chat.last.map { PhoneChatLine.short($0.at) },
                             preview: PhoneChatLine.orchestratorPreview(store.chat), pinned: true,
                             plan: orchestrator?.plan.map { PhonePlanShown(title: "Orchestrator", plan: $0, strain: orchestrator?.strain) })
@@ -352,7 +352,7 @@ extension HubStore {
                                   Task { await store.setOrchestratorModel(m) }
                               })
             }
-            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle), pulse: busy)
+            .phoneChatTitle(title: "Orchestrator", subtitle: subtitle, dot: StatusTable.mark(busy ? ProjectState.working : ProjectState.idle))
             .task(id: tabIsVisible) {
                 guard tabIsVisible else { return }
                 await store.loadGraph()
