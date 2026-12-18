@@ -117,7 +117,15 @@ struct PhoneBoardSections: View {
             if items.isEmpty {
                 Text("Nothing is waiting on you.").textRole(.footnote).foregroundStyle(LookA.muted)
             } else {
-                VStack(spacing: 12) { ForEach(items) { InboxCard(item: $0, compact: true).id($0.id).enters() } }
+                VStack(spacing: 12) {
+                    ForEach(items) { item in
+                        VStack(alignment: .leading, spacing: Space.s) {
+                            InboxCard(item: item, compact: true)
+                            if item.takesWords { WordsAnswerA(item: item) }
+                        }
+                        .id(item.id).enters()
+                    }
+                }
             }
         }
     }

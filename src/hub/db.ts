@@ -2472,14 +2472,16 @@ export class Store {
   }
 
   /** Records his answer. Only the hub's app-facing route calls this; the runner has no way to. */
-  answer(id: string, answer: string, usedDefault: boolean): InboxItem {
+  /** `typed`: his own words for a question (the route checks which questions take them), not one of its options. */
+  answer(id: string, answer: string, usedDefault: boolean, typed = false): InboxItem {
     return this.tx(() => {
       const item = this.item(id);
       if (!item) throw new HttpError(404, "no such item");
       if (item.status !== "open") throw new HttpError(409, `item is ${item.status}`);
       if (item.kind === "harness") throw new HttpError(400, "agent-setup changes are decided one by one in the review, not answered here");
       if (item.kind === "information") throw new HttpError(400, "an information item has nothing to answer: dismiss it");
-      if (!item.options.some((o) => o.label === answer)) throw new HttpError(400, "answer must be one of the options");
+      if (typed && item.kind !== "question") throw new HttpError(400, "only a question takes an answer in his own words");
+      if (!typed && !item.options.some((o) => o.label === answer)) throw new HttpError(400, "answer must be one of the options");
       this.db
         .prepare("UPDATE inbox SET status = 'answered', answer = ?, used_default = ?, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
         .run(answer, usedDefault ? 1 : 0, id);
@@ -2488,7 +2490,7 @@ export class Store {
         taskId: item.taskId,
         sessionId: item.sessionId,
         kind: "inbox_answered",
-        data: { itemId: id, answer, usedDefault, kind: item.kind },
+        data: { itemId: id, answer, usedDefault, kind: item.kind, ...(typed ? { typed: true } : {}) },
       });
       return this.item(id)!;
     });

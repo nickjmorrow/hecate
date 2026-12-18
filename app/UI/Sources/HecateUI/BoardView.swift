@@ -60,6 +60,7 @@ enum BoardMotion {
 /// Goals, then projects as cards. On iPhone a card pushes its page; on the Mac (`selection` set) it opens the
 /// project's chat beside the sidebar.
 struct BoardSections: View {
+    @Environment(HubStore.self) private var store
     let board: Board
     var selection: Binding<String?>?
     var compact = PagePlatform.compact
@@ -76,7 +77,20 @@ struct BoardSections: View {
                     VStack(spacing: compact ? 8 : 12) { ForEach(board.goals) { GoalCardA(goal: $0, compact: compact) } }
                 }
             }
-            if let questions = board.questions, !questions.isEmpty {
+            // His open questions, answered right here: the inbox's own items when it has been read, else the board's
+            // list, which can only be opened.
+            let asks = PhoneBoard.waiting(inbox: store.inbox, projects: board.projects)
+            if !asks.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeadA(title: "Open questions", sub: compact ? nil : (asks.count == 1 ? "1 question" : "\(asks.count) questions"))
+                    VStack(spacing: compact ? 8 : 10) {
+                        ForEach(asks) { item in
+                            BoardAskA(item: item, open: board.projects.contains { $0.id == item.projectId } ? { selection?.wrappedValue = item.projectId } : nil)
+                                .enters()
+                        }
+                    }
+                }
+            } else if let questions = board.questions, !questions.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     SectionHeadA(title: "Open questions", sub: compact ? nil : (questions.count == 1 ? "1 question" : "\(questions.count) questions"))
                     VStack(spacing: compact ? 8 : 10) {
@@ -318,6 +332,56 @@ struct ProjectCardA: View {
 
 /// An open question on the board, in the project card's style: an amber left edge (it waits on him), the question, then
 /// which project asked, how long ago and the answers it offers. The whole card opens the project's chat.
+/// A question on the Board, answered there: the inbox's card and buttons (the usual answer filled and a risky one's
+/// none, as everywhere), and for a question an agent reads as text a line for his own words. "Open chat" goes to the
+/// project's conversation.
+struct BoardAskA: View {
+    @Environment(HubStore.self) private var store
+    let item: InboxItem
+    var open: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            InboxCardA(item: item, source: store.project(item.projectId)?.name ?? item.fallbackName)
+            if item.takesWords || open != nil {
+                HStack(spacing: Space.s) {
+                    if item.takesWords { WordsAnswerA(item: item) } else { Spacer(minLength: 0) }
+                    if let open { Button("Open chat", action: open).buttonStyle(.borderless).foregroundStyle(ThemeColor.accent) }
+                }
+                .textRole(.callout)
+            }
+        }
+    }
+}
+
+/// A question answered in his own words, under its buttons: a line and Send (Return sends too). Kept while the hub
+/// refuses it, cleared once answered.
+struct WordsAnswerA: View {
+    @Environment(HubStore.self) private var store
+    let item: InboxItem
+    @State private var words = ""
+
+    private var typed: String { words.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        HStack(spacing: Space.s) {
+            TextField("Or answer in your own words…", text: $words)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(sendWords)
+                .accessibilityLabel("Answer in your own words: \(item.title)")
+            Button("Send", action: sendWords)
+                .disabled(typed.isEmpty || store.sending.contains(item.id))
+        }
+        .textRole(.callout)
+    }
+
+    private func sendWords() {
+        let text = typed
+        guard !text.isEmpty else { return }
+        Task { if await store.answer(item.id, inWords: text) { words = "" } }
+    }
+}
+
 struct QuestionCardA: View {
     @Environment(HubStore.self) private var store
     let question: BoardQuestion

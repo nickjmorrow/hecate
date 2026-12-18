@@ -24,9 +24,12 @@
         }
 
         /// The toolbar's subtitle: its open tasks, or that it is answering.
+        /// "2 active tasks · Sonnet 4.6": its open tasks (its waiting row in the conversation says when it is thinking)
+        /// and the model of its last turn, moved here from the toolbar's right, beside the box's own picker.
         private var subtitle: String? {
-            if open > 0 { return open == 1 ? "1 active task" : "\(open) active tasks" }
-            return nil // its waiting row in the conversation says when it is thinking
+            let tasks = open > 0 ? (open == 1 ? "1 active task" : "\(open) active tasks") : nil
+            let model = ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed)
+            return [tasks, model].compactMap(\.self).joined(separator: " · ")
         }
 
         var body: some View {
@@ -46,15 +49,9 @@
                           attach: .files($files),
                           stopLabel: "Stop the orchestrator")
             }
-            .background(LookA.window)
+            .diagramBackdrop()
             .pageToolbar("Orchestrator", subtitle: subtitle) {
                 ToolbarItem { SpeakerToggle() }
-                // The model of its last turn, as the old header showed it; the picker is in the message box.
-                ToolbarItem {
-                    Text(ModelText.label(choice: store.models?.orchestrator, used: store.models?.orchestratorUsed))
-                        .textRole(.callout).foregroundStyle(LookA.secondary)
-                        .help(store.models?.orchestratorPicked.flatMap { p in p.why.map { "\($0), decided by \(p.engine ?? "the rules")" } } ?? "The model of its last turn")
-                }
             }
             .task {
                 store.graphWatchers += 1

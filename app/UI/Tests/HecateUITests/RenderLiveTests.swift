@@ -72,7 +72,9 @@ var midStreamText: String {
         SharedTheme.appDefault = .hecate
         let size = CGSize(width: 900, height: 900)
         func pane(_ store: HubStore) -> some View {
-            OrchestratorA(pick: .constant(.tab(.orchestrator)), draft: .constant("")).environment(store).background(LookA.window)
+            // The diagrams behind are held still: they move between the two pictures, and this compares the reply.
+            OrchestratorA(pick: .constant(.tab(.orchestrator)), draft: .constant("")).environment(store).environment(\.diagramsStill, true)
+                .background(LookA.window)
         }
         // The finished live row and the stored reply that takes its place draw the same pixels below the header (the
         // header's dot differs: a turn is running in one), but for the stored reply's time, which appears in the slot

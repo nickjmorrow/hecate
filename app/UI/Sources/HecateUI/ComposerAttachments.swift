@@ -54,8 +54,8 @@
         case unavailable(String)
     }
 
-    /// The paperclip at the left of the message box, small and quiet (conversation-1.html `.btn-attach`: 28 pt, dim, a
-    /// fill on hover): he rarely attaches files.
+    /// The "+" at the left of the message box, as Claude Code's own, small and quiet (conversation-1.html `.btn-attach`:
+    /// 28 pt, dim, a fill on hover): he rarely attaches files.
     struct AttachButtonA: View {
         let attach: ComposerAttach
         let pick: () -> Void
@@ -65,7 +65,7 @@
 
         var body: some View {
             Button(action: pick) {
-                Image(systemName: "paperclip").font(LookA.icon(13))
+                Image(systemName: "plus").font(LookA.icon(13, .medium))
                     .foregroundStyle(hovering && note == nil ? LookA.ink : LookA.secondary)
                     .frame(width: ComposerMetrics.small, height: ComposerMetrics.small)
                     .background(hovering && note == nil ? AnyShapeStyle(LookA.pressed) : LookA.none, in: RoundedRectangle(cornerRadius: LookA.buttonRadius, style: .continuous))
