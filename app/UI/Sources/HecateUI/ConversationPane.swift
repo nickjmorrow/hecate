@@ -88,21 +88,20 @@
         // MARK: Header
 
         /// The toolbar's subtitle (orch-a.html's header line, now under the title): the task's own word when the status
-        /// pill can't say it ("stuck"), how long it has worked and what it has cost.
+        /// pill can't say it ("stuck"), how long it has worked, what it has cost, and the model its latest task ran on
+        /// (moved here from the toolbar's right, where it sat beside the box's own model picker).
         static func subtitle(_ p: ProjectRow) -> String {
             let working = p.state == .working || p.state == .checking
-            let parts = [extraWord(p), working ? p.stateAt.map { elapsed($0) } : nil, Money.usd(p.costUsd)]
+            let model = p.taskId == nil ? nil : ModelText.label(choice: p.taskModel, used: p.taskModelUsed)
+            let parts = [extraWord(p), working ? p.stateAt.map { elapsed($0) } : nil, Money.usd(p.costUsd), model]
             return parts.compactMap { $0 }.joined(separator: " · ")
         }
 
-        /// The page's actions in the toolbar: its status (a menu), its chats, the ship recipe, Retry, and the latest task's model.
+        /// The page's actions in the toolbar, kept to what he uses: its status (a menu), its chats, Retry when there is
+        /// something to retry, and one More menu for the rest (the ship recipe).
         @ToolbarContentBuilder private func toolbarItems(_ p: ProjectRow) -> some ToolbarContent {
             ToolbarItem { HeaderStatusPillA(project: p) }
             ToolbarItem { ChatsButtonA(projectID: p.id, open: $openChat) }
-            ToolbarItem {
-                Button { shipRecipe = true } label: { Label("Ship recipe", systemImage: "shippingbox") }
-                    .help("The commands that ship this project's finished tasks")
-            }
             if let task = p.taskId, !taskOpen(p), p.state.canRetry {
                 ToolbarItem {
                     Button {
@@ -115,9 +114,14 @@
                         .help("Queue the last brief again, on \(ModelName.display(retryModel(p)))")
                 }
             }
-            // The model the latest task ran on, as the old header showed it; the picker is in the message box.
-            if let m = model(p) {
-                ToolbarItem { Text(m).textRole(.callout).foregroundStyle(LookA.secondary).help("The latest task's model") }
+            ToolbarItem {
+                Menu {
+                    Button { shipRecipe = true } label: { Label("Ship recipe…", systemImage: "shippingbox") }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                }
+                .menuIndicator(.hidden)
+                .accessibilityLabel("More for \(p.name)")
             }
         }
 
@@ -141,11 +145,6 @@
         static func elapsed(_ since: Date, now: Date = .now) -> String {
             let s = Int(max(0, now.timeIntervalSince(since)))
             return s < 3600 ? "\(max(1, s / 60)) min" : DisplayFormat.duration(seconds: s)
-        }
-
-        /// The model the newest task ran on (or is chosen for), as Claude Code names it.
-        private func model(_ p: ProjectRow) -> String? {
-            p.taskId == nil ? nil : ModelText.label(choice: p.taskModel, used: p.taskModelUsed)
         }
 
         /// While a task runs, the picker sets the project's default for new tasks. Otherwise it picks the model for
