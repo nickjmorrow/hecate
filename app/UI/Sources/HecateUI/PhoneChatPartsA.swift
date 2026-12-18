@@ -104,7 +104,7 @@ import SwiftUI
                 }
                 .padding(ComposerMetrics.phone)
                 .background(PhoneLook.input, in: shape)
-                .overlay(ComposerEdgeA(radius: ComposerMetrics.phoneRadius, lit: focused || dictation.isActive, offline: offline).allowsHitTesting(false))
+                .overlay(ComposerEdgeA(radius: ComposerMetrics.phoneRadius, lit: focused, listening: dictation.isActive, offline: offline).allowsHitTesting(false))
                 .opacity(offline ? 0.72 : 1)
                 .animate(Motion.press, value: focused)
                 .animate(Motion.standard, value: stop == nil)
@@ -132,7 +132,7 @@ import SwiftUI
                 HStack(spacing: Space.s - 2) {
                     if attachments != nil {
                         Button(action: pick) {
-                            Image(systemName: "paperclip").font(LookA.icon(13)).foregroundStyle(PhoneLook.secondary)
+                            Image(systemName: "plus").font(LookA.icon(13, .medium)).foregroundStyle(PhoneLook.secondary)
                                 .frame(width: ComposerMetrics.small, height: ComposerMetrics.small).contentShape(.rect)
                         }
                         .buttonStyle(.plain)

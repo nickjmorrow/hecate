@@ -575,17 +575,22 @@ struct ModelChipLabelA: View {
 
 /// The capsule's outline: the accent while he types or talks, a dashed hairline while the hub is out of reach, the
 /// hairline otherwise.
+/// The box's outline, as Claude Code draws its own: a quiet line that turns stronger while he types (`lit`), the accent
+/// only while he talks (`listening`), dashed while the hub is out of reach.
 struct ComposerEdgeA: View {
     let radius: CGFloat
     let lit: Bool
+    var listening = false
     let offline: Bool
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if offline {
             shape.strokeBorder(ThemeColor.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        } else if listening {
+            shape.strokeBorder(ThemeColor.accent)
         } else {
-            shape.strokeBorder(lit ? AnyShapeStyle(ThemeColor.accent) : AnyShapeStyle(ThemeColor.line))
+            shape.strokeBorder(lit ? AnyShapeStyle(ThemeExtra.lineStrong) : AnyShapeStyle(ThemeColor.line))
         }
     }
 }
@@ -682,15 +687,11 @@ struct ComposerA: View {
                     }
                     Spacer(minLength: Space.s)
                     HStack(spacing: Space.s - 2) {
-                        if ComposerMetrics.showsMic(offline: offline, listening: dictation.isActive) { MicButtonA(dictation: dictation, draft: $draft) }
+                        // As Claude Code's box: the microphone and Stop are round symbols, Stop where Send was.
+                        if ComposerMetrics.showsMic(offline: offline, listening: dictation.isActive) { MicButtonA(dictation: dictation, draft: $draft, iconOnly: true) }
                         if let stop {
-                            Button(action: stop) {
-                                HStack(spacing: Space.s - 2) {
-                                    StopSquareA()
-                                    Text("Stop")
-                                }
-                            }
-                            .buttonStyle(ActionButtonA(kind: .stop))
+                            Button(action: stop) { StopSquareA() }
+                            .buttonStyle(ActionButtonA(kind: .stop, round: true))
                             .help("Stop (⌘.)")
                             .accessibilityLabel(stopLabel)
                             .transition(.opacity)
@@ -709,7 +710,7 @@ struct ComposerA: View {
             }
             .padding(ComposerMetrics.mac)
             .background(LookA.input, in: shape)
-            .overlay(ComposerEdgeA(radius: ComposerMetrics.macRadius, lit: focused || dictation.isActive, offline: offline))
+            .overlay(ComposerEdgeA(radius: ComposerMetrics.macRadius, lit: focused, listening: dictation.isActive, offline: offline))
             .shadow(color: ThemeOverlay.shadowColor, radius: 15, y: 10)
             .opacity(offline ? 0.72 : 1)
             .animate(Motion.press, value: focused)
@@ -725,12 +726,8 @@ struct ComposerA: View {
                 Label(notSent, systemImage: "exclamationmark.circle").textRole(.callout).foregroundStyle(LookA.waiting).padding(.horizontal, Space.xs)
             }
             DictationStatus(dictation: dictation).padding(.horizontal, Space.xs)
-            HStack {
-                Text(hints)
-                Spacer(minLength: Space.l)
-                Text("Enter to send")
-            }
-            .textRole(.caption).foregroundStyle(LookA.secondary).padding(.horizontal, Space.xs)
+            // One quiet line of hints under the box, as Claude Code keeps its own (Send's tooltip says Enter).
+            Text(hints).textRole(.caption).foregroundStyle(LookA.muted).padding(.horizontal, Space.xs)
         }
         .frame(maxWidth: LookA.column)
         .padding(.horizontal, 28).padding(.top, Space.xs).padding(.bottom, Space.m)
