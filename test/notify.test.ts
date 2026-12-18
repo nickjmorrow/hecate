@@ -64,6 +64,9 @@ test("each kind of change still reaches the stream", async () => {
     assert.equal(await w.during(() => h.app("POST", `/v1/inbox/${item.id}/answer`, { answer: "a" })), 1, "an answer");
     assert.equal(await w.during(() => h.app("POST", `/v1/tasks/${task.id}/stop`)), 1, "a stop");
     assert.equal(await w.during(() => h.runner("PUT", "/v1/runner/billing", { plan: "ready" })), 1, "a setting");
+    // A cost landing moves the usage gauge the apps keep in view, so it is news too (they read the board again).
+    assert.equal(await w.during(() => h.runner("POST", "/v1/costs", { projectId: "demo", taskId: task.id, role: "worker", usd: 0.25, final: false })), 1, "a cost");
+    assert.equal(await w.during(() => h.runner("POST", "/v1/costs", { role: "orchestrator", usd: 0.1, paidBy: "plan" })), 1, "an orchestrator's cost on the plan");
     // The runner coming back after it went stale is a change too.
     h.store.db.prepare("UPDATE runner SET last_seen = '2000-01-01T00:00:00.000Z'").run();
     assert.equal(await w.during(() => h.runner("POST", "/v1/runner/heartbeat")), 1, "runner back online");

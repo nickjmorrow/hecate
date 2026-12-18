@@ -77,12 +77,12 @@ struct BoardSections: View {
                     VStack(spacing: compact ? 8 : 12) { ForEach(board.goals) { GoalCardA(goal: $0, compact: compact) } }
                 }
             }
-            // His open questions, answered right here: the inbox's own items when it has been read, else the board's
-            // list, which can only be opened.
+            // His open questions and approvals, answered right here on the Inbox's own cards: the inbox's items when it
+            // has been read, else the board's list of questions, which can only be opened.
             let asks = PhoneBoard.waiting(inbox: store.inbox, projects: board.projects)
             if !asks.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    SectionHeadA(title: "Open questions", sub: compact ? nil : (asks.count == 1 ? "1 question" : "\(asks.count) questions"))
+                    SectionHeadA(title: PhoneBoard.Section.questions.title, sub: compact ? nil : "\(asks.count)")
                     VStack(spacing: compact ? 8 : 10) {
                         ForEach(asks) { item in
                             BoardAskA(item: item, open: board.projects.contains { $0.id == item.projectId } ? { selection?.wrappedValue = item.projectId } : nil)

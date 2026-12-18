@@ -11,7 +11,7 @@ enum PhoneBoard {
 
         var title: String {
             switch self {
-            case .questions: "Open questions"
+            case .questions: "Waiting on you"
             case .inProgress: "In progress"
             case .done: "Done"
             }
@@ -29,12 +29,12 @@ enum PhoneBoard {
         var inactive: [ProjectRow]
     }
 
-    /// The questions waiting on him: open, not snoozed past `now`, and not from an archived project. (An approval is
-    /// answered in the Inbox; a one-off chat's question has no project to be archived and stays.)
+    /// The questions and approvals waiting on him, all answerable here: open, not snoozed past `now`, and not from an
+    /// archived project. (A one-off chat's question has no project to be archived and stays.)
     static func waiting(inbox: [InboxItem], projects: [ProjectRow], now: Date = .now) -> [InboxItem] {
         let archived = Set(projects.filter { $0.shownStatus == .archived }.map(\.id))
         return inbox.filter { item in
-            item.kind == .question && item.status == .open && !archived.contains(item.projectId) && !(item.snoozedUntil.map { $0 > now } ?? false)
+            [.question, .approval].contains(item.kind) && item.status == .open && !archived.contains(item.projectId) && !(item.snoozedUntil.map { $0 > now } ?? false)
         }
     }
 

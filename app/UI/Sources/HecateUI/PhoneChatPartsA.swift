@@ -141,7 +141,7 @@ import SwiftUI
                         .accessibilityLabel("Attach a file")
                     }
                     if let model { model.disabled(offline) }
-                    if let spend = store?.board?.spend { UsageGaugeA(spend: spend) }
+                    if let store { UsageGaugeA(spend: store.board?.spend) }
                 }
                 Spacer(minLength: Space.s)
                 HStack(spacing: Space.s - 2) {

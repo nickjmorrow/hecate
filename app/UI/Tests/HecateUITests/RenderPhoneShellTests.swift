@@ -97,6 +97,6 @@
 
     @Test func theBoardListsQuestionsThenInProgressThenDone() {
         #expect(PhoneBoard.order == [.questions, .inProgress, .done])
-        #expect(PhoneBoard.order.map(\.title) == ["Open questions", "In progress", "Done"])
+        #expect(PhoneBoard.order.map(\.title) == ["Waiting on you", "In progress", "Done"])
     }
 #endif

@@ -56,9 +56,11 @@ private final class AnswerHub: URLProtocol, @unchecked Sendable {
     nonisolated static func json(_ id: String, kind: String = "question", status: String = "open", answer: String? = nil, risky: Bool? = nil,
                                  group: String? = nil) -> String {
         let extra = [risky.map { #""risky":\#($0)"# }, group.map { #""group":"\#($0)""# }].compactMap(\.self).map { "," + $0 }.joined()
+        // An approval's options as the hub stores them: Deny first and its default.
+        let (first, second) = kind == "approval" ? ("Deny", "Allow") : ("Celadon", "Tenmoku")
         return """
         {"id":"\(id)","projectId":"kiln","kind":"\(kind)","title":"Which glaze?","detail":null,"command":null,
-         "options":[{"label":"Celadon","text":""},{"label":"Tenmoku","text":""}],"defaultLabel":"Celadon","status":"\(status)",
+         "options":[{"label":"\(first)","text":""},{"label":"\(second)","text":""}],"defaultLabel":"\(first)","status":"\(status)",
          "answer":\(answer.map { "\"\($0)\"" } ?? "null"),"usedDefault":false,"createdAt":"2026-12-18T12:00:00.000Z","answeredAt":null\(extra)}
         """
     }
@@ -100,11 +102,23 @@ private final class AnswerHub: URLProtocol, @unchecked Sendable {
     }
 
     @Test func theBoardAnswersTheInboxsQuestionsWithTheirButtons() throws {
-        // The Board lists the inbox's open questions (each drawn on the Inbox's card, with its buttons), not approvals.
-        let inbox = try [item("q1", risky: false), item("a1", kind: "approval"), item("q2", risky: true)]
+        // The Board lists the inbox's open questions (each drawn on the Inbox's card, with its buttons).
+        let inbox = try [item("q1", risky: false), item("q2", risky: true)]
         let asks = PhoneBoard.waiting(inbox: inbox, projects: [])
         #expect(asks.map(\.id) == ["q1", "q2"])
         #expect(asks.map { a in a.options.map { a.tone(for: $0) } } == [[.suggested, .plain], [.plain, .plain]],
                 "the usual answer is filled; a risky question has none")
+    }
+
+    @Test func theBoardAnswersApprovalsWithTheInboxsAllowAndDeny() throws {
+        // Everything waiting on him is answerable from the board: an approval keeps the Inbox's Allow/Deny, filled Allow
+        // when ordinary; a risky one has no default, its Allow outlined, its warning shown, and no words in place of it.
+        let inbox = try [item("a1", kind: "approval", risky: false), item("a2", kind: "approval", risky: true), item("a3", kind: "approval", risky: nil)]
+        let asks = PhoneBoard.waiting(inbox: inbox, projects: [])
+        #expect(asks.map(\.id) == ["a1", "a2", "a3"])
+        #expect(asks.map { a in a.answersInOrder.map { a.tone(for: $0) } } == [[.suggested, .plain], [.careful, .plain], [.careful, .plain]])
+        #expect(asks.map(\.riskNote).map { $0 != nil } == [false, true, true], "a risky approval says why it has no default")
+        #expect(asks.allSatisfy { !$0.takesWords }, "an approval takes only Allow or Deny, never words")
+        #expect(asks.map(\.usualAnswer?.label) == ["Allow", nil, nil])
     }
 }

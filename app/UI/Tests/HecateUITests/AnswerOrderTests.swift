@@ -37,6 +37,23 @@ private func labels(_ options: [Option]) -> [String] { options.map(\.label) }
         #expect(item.options.allSatisfy { !item.isUsual($0) }, "no button is prominent, so none is the Return key's")
     }
 
+    // MARK: The ⌘⇧A shortcut
+
+    @Test func onlyAnOrdinaryApprovalCanBeAllowedByTheShortcut() throws {
+        #expect(try make("approval", ["Allow", "Deny"], default: "Deny", risky: false).allowsByShortcut)
+        #expect(try !make("approval", ["Allow", "Deny"], default: "Deny", risky: true).allowsByShortcut, "a risky approval is allowed only by its button")
+        #expect(try !make("approval", ["Allow", "Deny"], default: "Deny", risky: nil).allowsByShortcut, "an older hub's approval counts as risky")
+        #expect(try !make("question", ["Yes", "No"], default: "Yes", risky: false).allowsByShortcut, "a question has no Allow")
+    }
+
+    @Test func theMacShellSetsAllowOnlyBehindTheShortcutCheck() throws {
+        // ⌘⇧A runs `actions.allow`; with it nil the menu item is greyed out and the key does nothing.
+        let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let shell = try String(contentsOf: here.appending(path: "Sources/HecateUI/MacShell.swift"), encoding: .utf8)
+        let sets = shell.components(separatedBy: "\n").filter { $0.contains("actions.allow =") }
+        #expect(sets.count == 1 && sets.allSatisfy { $0.contains("if item.allowsByShortcut {") }, "every place that sets the shortcut's Allow checks the item first: \(sets)")
+    }
+
     // MARK: How the two cases look
 
     @Test func anOrdinaryApprovalsAllowIsTheFilledButtonAndNothingWarns() throws {

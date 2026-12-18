@@ -53,6 +53,12 @@
                     .background(LookA.window)
                     // Above the message box where there is one (as Juice drew it), else at the foot.
                     .statusToastOverBox()
+                    // Usage stays in view with the sidebar folded: its gauge moves from the sidebar's foot to the toolbar.
+                    .toolbar {
+                        if sidebarFolded {
+                            ToolbarItem(placement: .navigation) { UsageGaugeA(spend: store.board?.spend) { pick = .tab(.costs) }.help("Usage: open Costs") }
+                        }
+                    }
             }
             .offlineState()
             // A link to a screen (a notification, the inbox badge) moves the pick; a pick of a screen moves the tab.
@@ -197,7 +203,8 @@
             // A risky question has no suggestion to use.
             if item.suggestedAnswer != nil { actions.useSuggestion = { answer { await store.useDefault(item) } } }
             guard item.kind == .approval else { return }
-            actions.allow = { answer { await store.answer(item, with: "Allow") } }
+            // A risky approval is allowed only by its own button: ⌘⇧A does nothing on it (Deny still works).
+            if item.allowsByShortcut { actions.allow = { answer { await store.answer(item, with: "Allow") } } }
             actions.deny = { answer { await store.answer(item, with: "Deny") } }
         }
     }

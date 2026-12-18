@@ -35,7 +35,7 @@ struct PhoneBoardTests {
         #expect(s.inactive.map(\.id) == ["nap"], "inactive ones are in their own folded section; archived ones nowhere")
     }
 
-    @Test func theBadgeLeavesOutSnoozedArchivedAndApprovals() throws {
+    @Test func theBadgeCountsApprovalsButLeavesOutSnoozedAndArchived() throws {
         let inbox = try [
             item("q1", project: "kiln"),
             item("snoozed", project: "kiln", snoozedFor: 3600),
@@ -45,7 +45,7 @@ struct PhoneBoardTests {
             item("chat", project: "chat-1"), // a one-off chat's question has no project to be archived
         ]
         let waiting = PhoneBoard.waiting(inbox: inbox, projects: try projects(), now: now)
-        #expect(waiting.map(\.id) == ["q1", "woke", "chat"])
+        #expect(waiting.map(\.id) == ["q1", "woke", "approval", "chat"], "an approval is answered on the board too")
     }
 
     @Test func noBoardMeansNothingWaitsExceptWhatTheInboxHolds() throws {
