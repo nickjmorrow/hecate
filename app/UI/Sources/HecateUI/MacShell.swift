@@ -53,6 +53,12 @@
                     .background(LookA.window)
                     // Above the message box where there is one (as Juice drew it), else at the foot.
                     .statusToastOverBox()
+                    // Usage stays in view with the sidebar folded: its gauge moves from the sidebar's foot to the toolbar.
+                    .toolbar {
+                        if sidebarFolded {
+                            ToolbarItem(placement: .navigation) { UsageGaugeA(spend: store.board?.spend) { pick = .tab(.costs) }.help("Usage: open Costs") }
+                        }
+                    }
             }
             .offlineState()
             // A link to a screen (a notification, the inbox badge) moves the pick; a pick of a screen moves the tab.

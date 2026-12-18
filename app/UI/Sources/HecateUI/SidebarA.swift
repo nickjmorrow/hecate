@@ -298,32 +298,29 @@
 
         // MARK: Foot
 
-        /// Usage, always (the gauge Claude Code keeps in view; a click opens Costs). While the hub can't be reached, a
+        /// Usage, always, known or not (the gauge Claude Code keeps in view; a click opens Costs). While the hub can't be reached, a
         /// line says so (until the shell's notice takes over); a new version waiting says it restarts into it.
         @ViewBuilder private var foot: some View {
             let reconnecting = !store.live && !offline
-            let usage = store.board.flatMap { UsageFooter.compact($0.spend) == nil ? nil : $0.spend }
-            if reconnecting || AppUpdate.shared.ready || usage != nil {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let usage { UsageGaugeA(spend: usage) { pick = .tab(.costs) }.frame(maxWidth: .infinity, alignment: .leading) }
-                    if reconnecting {
-                        HStack(spacing: 8) {
-                            DotA(color: LookA.waiting)
-                            Text("Reconnecting to the hub…").textRole(.caption).foregroundStyle(LookA.waiting)
-                        }
-                        .accessibilityElement(children: .combine)
+            VStack(alignment: .leading, spacing: 8) {
+                UsageGaugeA(spend: store.board?.spend) { pick = .tab(.costs) }.frame(maxWidth: .infinity, alignment: .leading)
+                if reconnecting {
+                    HStack(spacing: 8) {
+                        DotA(color: LookA.waiting)
+                        Text("Reconnecting to the hub…").textRole(.caption).foregroundStyle(LookA.waiting)
                     }
-                    if AppUpdate.shared.ready {
-                        Button { AppUpdate.shared.restartNow() } label: {
-                            Text(AppUpdate.line).textRole(.caption).foregroundStyle(LookA.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Quits Hecate and opens the new version")
-                    }
+                    .accessibilityElement(children: .combine)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10)
+                if AppUpdate.shared.ready {
+                    Button { AppUpdate.shared.restartNow() } label: {
+                        Text(AppUpdate.line).textRole(.caption).foregroundStyle(LookA.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Quits Hecate and opens the new version")
+                }
             }
+            .padding(.horizontal, 16).padding(.vertical, 10)
         }
     }
 

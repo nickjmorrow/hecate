@@ -114,6 +114,10 @@ public enum UsageFooter {
         return "\(tokens(m)) tokens"
     }
 
+    /// The gauge's figure, never empty: `compact`, or "Usage unknown" with no board yet or nothing measured.
+    public static let unknown = "Usage unknown"
+    public static func figure(_ s: Board.Spend?) -> String { s.flatMap(compact) ?? unknown }
+
     /// How full the usage bar is: the API key's cap while it has paid, else the plan's 5-hour window; nil when neither is known.
     public static func fill(_ s: Board.Spend) -> Double? {
         let f = s.monthUsd > 0 ? (s.monthCapUsd > 0 ? s.monthUsd / s.monthCapUsd : 0) : s.plan?.fiveHourPct.map { $0 / 100 }
