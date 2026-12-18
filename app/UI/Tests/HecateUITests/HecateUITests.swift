@@ -462,6 +462,12 @@ let inboxJSON = """
     #expect(try UsageFooter.short(spend(plan: windows, month: month, usd: 0)) == "Plan · 5h 23% · week 41%")
     #expect(try UsageFooter.short(spend(plan: "null", month: month, usd: 0)) == "Plan 1.2M tokens this month")
     #expect(try UsageFooter.short(spend(plan: "null", month: #"{"tokens":0,"sessions":0}"#, usd: 0)) == nil)
+    // The gauge always in view (the sidebar's foot, the phone's box): as short as Claude Code's own.
+    #expect(try UsageFooter.compact(spend(plan: windows, month: month, usd: 4.12)) == "$4.12 of $25.00")
+    #expect(try UsageFooter.compact(spend(plan: windows, month: month, usd: 0)) == "5h 23%")
+    #expect(try UsageFooter.compact(spend(plan: "null", month: month, usd: 0)) == "1.2M tokens")
+    #expect(try UsageFooter.compact(spend(plan: "null", month: #"{"tokens":0,"sessions":0}"#, usd: 0)) == nil)
+    #expect(try abs((UsageFooter.fill(spend(plan: windows, month: month, usd: 0)) ?? 0) - 0.234) < 0.0001, "the ring is the 5-hour window's share")
     #expect(try PhoneMoreSummary(active: nil, projects: nil, monthUsd: 0, capUsd: 25, usage: UsageFooter.headline(spend(plan: "null", month: month, usd: 0))).header == "This month: 1.2M tokens · 34 sessions (subscription)")
     // A hub that predates the fields still decodes.
     let old = try fxDecode(Board.Spend.self, #"{"monthUsd":0,"monthCapUsd":25,"totalUsd":0}"#)

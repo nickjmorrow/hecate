@@ -79,6 +79,7 @@ import SwiftUI
         @State private var dictation = Dictation()
         @Environment(\.hubOffline) private var offline
         @Environment(\.scenePhase) private var scenePhase
+        @Environment(HubStore.self) private var store: HubStore?
 
         private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         private var canSend: Bool { MessageBox.canSend(empty: empty, busy: busy, offline: offline) }
@@ -140,6 +141,7 @@ import SwiftUI
                         .accessibilityLabel("Attach a file")
                     }
                     if let model { model.disabled(offline) }
+                    if let spend = store?.board?.spend { UsageGaugeA(spend: spend) }
                 }
                 Spacer(minLength: Space.s)
                 HStack(spacing: Space.s - 2) {

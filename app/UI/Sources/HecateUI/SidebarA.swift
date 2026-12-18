@@ -298,12 +298,14 @@
 
         // MARK: Foot
 
-        /// While the hub can't be reached, a line says so (until the shell's notice takes over); a new version waiting
-        /// says it restarts into it. Nothing else: B has no footer.
+        /// Usage, always (the gauge Claude Code keeps in view; a click opens Costs). While the hub can't be reached, a
+        /// line says so (until the shell's notice takes over); a new version waiting says it restarts into it.
         @ViewBuilder private var foot: some View {
             let reconnecting = !store.live && !offline
-            if reconnecting || AppUpdate.shared.ready {
+            let usage = store.board.flatMap { UsageFooter.compact($0.spend) == nil ? nil : $0.spend }
+            if reconnecting || AppUpdate.shared.ready || usage != nil {
                 VStack(alignment: .leading, spacing: 8) {
+                    if let usage { UsageGaugeA(spend: usage) { pick = .tab(.costs) }.frame(maxWidth: .infinity, alignment: .leading) }
                     if reconnecting {
                         HStack(spacing: 8) {
                             DotA(color: LookA.waiting)

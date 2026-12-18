@@ -104,6 +104,16 @@ public enum UsageFooter {
         return "Plan \(tokens(m)) tokens this month"
     }
 
+    /// The gauge's figure, as short as Claude Code's own: "$1.20 of $25" while the API key has paid, else the plan's
+    /// 5-hour window ("5h 23%"), else the month's measured tokens ("1.2M tokens"); nil when nothing is known.
+    public static func compact(_ s: Board.Spend) -> String? {
+        if s.monthUsd > 0 { return "\(Money.usd(s.monthUsd)) of \(Money.usd(s.monthCapUsd))" }
+        if let v = s.plan?.fiveHourPct { return "5h \(Int(v.rounded()))%" }
+        if let v = s.plan?.sevenDayPct { return "week \(Int(v.rounded()))%" }
+        guard let m = s.planMonth, m.tokens > 0 else { return nil }
+        return "\(tokens(m)) tokens"
+    }
+
     /// How full the usage bar is: the API key's cap while it has paid, else the plan's 5-hour window; nil when neither is known.
     public static func fill(_ s: Board.Spend) -> Double? {
         let f = s.monthUsd > 0 ? (s.monthCapUsd > 0 ? s.monthUsd / s.monthCapUsd : 0) : s.plan?.fiveHourPct.map { $0 / 100 }
