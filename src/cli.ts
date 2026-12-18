@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Store } from "./hub/db.ts";
+import { DEMO_GOAL_ID } from "./hub/board.ts";
 import { ensureHome, home, issueToken, loadConfig, runnerToken } from "./hub/config.ts";
 import { Supervisor } from "./supervisor.ts";
 
@@ -131,8 +132,8 @@ function demo() {
   writeFileSync(join(dir, "DRAFT.md"), "An old draft the agent will want to remove.\n");
   const s = store();
   s.upsertProject({ id: "demo", name: "Demo", path: dir });
-  s.upsertGoal({ id: "demo-greeting", title: "The demo has a greeting", budgetUsd: 1, projectIds: ["demo"] });
-  const t = s.addTask({ projectId: "demo", goalId: "demo-greeting", brief: `Write a greeting file. Target: ${dir}` });
+  s.upsertGoal({ id: DEMO_GOAL_ID, title: "The demo has a greeting", budgetUsd: 1, projectIds: ["demo"] });
+  const t = s.addTask({ projectId: "demo", goalId: DEMO_GOAL_ID, brief: `Write a greeting file. Target: ${dir}` });
   console.log(`queued demo task ${t.id} in ${dir}`);
 }
 

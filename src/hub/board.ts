@@ -211,7 +211,8 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
     `SELECT 1 FROM events e JOIN tasks t ON t.id = e.task_id
      WHERE t.goal_id = ? AND t.project_id = ? AND e.kind = 'task_done' LIMIT 1`,
   );
-  const goals = store.goals().map((g) => {
+  // The goal `hecate demo` makes is for trying Hecate once, not his work: never on the board (its row stays).
+  const goals = store.goals().filter((g) => g.id !== DEMO_GOAL_ID).map((g) => {
     const members = g.projectIds.map((pid) => ({ projectId: pid, done: doneIn.get(g.id, pid) !== undefined }));
     const doneCount = members.filter((m) => m.done).length;
     return {
@@ -258,6 +259,9 @@ export function board(store: Store, monthlyCapUsd: number, now = Date.now(), sta
     goals,
   };
 }
+
+/** The goal `hecate demo` makes (src/cli.ts). */
+export const DEMO_GOAL_ID = "demo-greeting";
 
 /** How far back the board lists problems agents reported, and how many at most. */
 export const PROBLEMS_SHOWN_HOURS = 24;
