@@ -35,7 +35,7 @@ struct DiagramBackdropTests {
     @Test func itNeverRunsInTheBackgroundOrUnderReduceMotionAndRunsAtMost12Frames() throws {
         let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: here.appending(path: "Sources/HecateUI/DiagramBackdropA.swift"), encoding: .utf8)
-        #expect(source.contains("paused: reduceMotion || !inFront"))
+        #expect(source.contains("let still = reduceMotion || held") && source.contains("paused: still || !inFront"))
         #expect(DiagramPose.frame >= 1.0 / 12)
         // The outer isolating ring is stroked with no turn.
         #expect(source.contains("stroke(ctx, frame, r: r, width: 1.8, drawn: d[0])"))

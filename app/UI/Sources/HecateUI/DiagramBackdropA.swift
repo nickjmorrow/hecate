@@ -19,15 +19,29 @@ struct DiagramBackdropA: View {
         @Environment(\.scenePhase) private var scenePhase
         private var inFront: Bool { scenePhase == .active }
     #endif
+    @Environment(\.diagramsStill) private var held
     @State private var start = Date.now
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: DiagramPose.frame, paused: reduceMotion || !inFront)) { timeline in
-            let pose = reduceMotion ? DiagramPose.still : DiagramPose(at: timeline.date.timeIntervalSince(start))
+        let still = reduceMotion || held
+        TimelineView(AnimationTimelineSchedule(minimumInterval: DiagramPose.frame, paused: still || !inFront)) { timeline in
+            let pose = still ? DiagramPose.still : DiagramPose(at: timeline.date.timeIntervalSince(start))
             Canvas(rendersAsynchronously: true) { ctx, size in DiagramArt.draw(&ctx, size: size, pose: pose) }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+private struct DiagramsStillKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Holds the diagrams at their finished still, as Reduce Motion does (pixel-comparing tests set it).
+    var diagramsStill: Bool {
+        get { self[DiagramsStillKey.self] }
+        set { self[DiagramsStillKey.self] = newValue }
     }
 }
 
