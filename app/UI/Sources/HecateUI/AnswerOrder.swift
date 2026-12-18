@@ -39,6 +39,10 @@ public extension InboxItem {
         return options.first { $0.label == lead }
     }
 
+    /// Whether ⌘⇧A may allow it: an approval that is not risky. A risky one is allowed only by its own button, read
+    /// first, as a notification offers it no Allow either (Notifier.plan).
+    var allowsByShortcut: Bool { kind == .approval && !isRisky }
+
     /// Whether this answer is the one shown as primary (and on Return).
     func isUsual(_ option: Option) -> Bool { usualAnswer?.label == option.label }
 

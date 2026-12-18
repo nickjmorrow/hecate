@@ -197,7 +197,8 @@
             // A risky question has no suggestion to use.
             if item.suggestedAnswer != nil { actions.useSuggestion = { answer { await store.useDefault(item) } } }
             guard item.kind == .approval else { return }
-            actions.allow = { answer { await store.answer(item, with: "Allow") } }
+            // A risky approval is allowed only by its own button: ⌘⇧A does nothing on it (Deny still works).
+            if item.allowsByShortcut { actions.allow = { answer { await store.answer(item, with: "Allow") } } }
             actions.deny = { answer { await store.answer(item, with: "Deny") } }
         }
     }
