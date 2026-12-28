@@ -619,8 +619,44 @@ test("every command that changes anything is reached only through act() or a blo
   }
   // The real-only blocks sit in the branch where DRY is 0.
   const setup = readFileSync(SETUP, "utf8");
-  assert.equal((setup.match(/# BEGIN REAL-ONLY/g) ?? []).length, 9);
-  assert.equal((setup.match(/# END REAL-ONLY/g) ?? []).length, 9);
+  assert.equal((setup.match(/# BEGIN REAL-ONLY/g) ?? []).length, 10);
+  assert.equal((setup.match(/# END REAL-ONLY/g) ?? []).length, 10);
+});
+
+test("a real run keeps what it prints in a log: refusals and errors included, its exit status kept, and an interrupt still reaches setup", () => {
+  // The fourth try on his Mac stopped somewhere and left no trace (its window was closed). The real run's log block, run
+  // here with a stand-in log path and without the chown only root may do, from a stand-in copy folder.
+  const setup = readFileSync(SETUP, "utf8");
+  const start = setup.indexOf("SETUP_LOG=/private/var/log/hecate-check-setup.log");
+  const block = setup.slice(start, setup.indexOf("# END REAL-ONLY", start));
+  assert.ok(start > 0 && start < setup.indexOf("# ------------------------------------------------------------------ who"), "the log starts before the first check that can refuse");
+  assert.match(block, /trap '' INT TERM HUP; exec \/usr\/bin\/tee -a "\$SETUP_LOG"/, "tee ignores the signals meant for setup's own traps");
+  assert.match(block, /trap '' PIPE/, "a dead tee can't kill setup before its traps run");
+  assert.match(block, /\/bin\/chmod 0644 "\$SETUP_LOG"/, "the owner can read it");
+  assert.match(setup, /\[ "\$DRY" = 0 \] \|\| note "a real run also keeps everything it prints in \$SETUP_LOG/, "the dry run says where it will be");
+  const dir = mkdtempSync(join(tmpdir(), "hc-log-"));
+  try {
+    mkdirSync(join(dir, "c"));
+    const log = join(dir, "setup.log");
+    const body = block
+      .replace("SETUP_LOG=/private/var/log/hecate-check-setup.log", `SETUP_LOG=${log}`)
+      .replace(' && /usr/sbin/chown root:wheel "$SETUP_LOG"', "")
+      .replace(/^if \[ "\$DRY" = 0 \]; then$/m, "");
+    const script = `DRY=0; REPO_DIR=${join(dir, "c")}\n${body}\necho "REFUSED. Nothing was changed."\necho "setup: failed: a step" >&2\nexit 3\n`;
+    const r = spawnSync("/bin/sh", ["-c", script], { encoding: "utf8" });
+    assert.equal(r.status, 3, "setup's own exit status is kept");
+    assert.match(r.stdout, /REFUSED\. Nothing was changed\.[\s\S]*setup: failed: a step/, "the screen still shows everything, errors too");
+    const kept = readFileSync(log, "utf8");
+    assert.match(kept, /^\(Everything below is also kept in .*setup\.log\.\)\nREFUSED\. Nothing was changed\.\nsetup: failed: a step\n$/);
+    assert.equal((spawnSync("/usr/bin/stat", ["-f", "%Lp", log], { encoding: "utf8" }).stdout ?? "").trim(), "644");
+    // A Ctrl-C reaches both (tee is $!): tee ignores it and keeps logging; setup's trap runs and its words are logged.
+    const intr = `DRY=0; REPO_DIR=${join(dir, "c")}\n/bin/rm -f ${join(dir, "log.fifo")}\n${body}\ntrap 'echo "trap ran"; exit 1' INT\necho started\n/bin/kill -INT $! $$\n/bin/sleep 1\necho "not reached"\n`;
+    const r2 = spawnSync("/bin/sh", ["-c", intr], { encoding: "utf8" });
+    assert.equal(r2.status, 1);
+    assert.match(readFileSync(log, "utf8"), /started\ntrap ran\n$/, "the trap's words reach the log after the interrupt");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a real run starts only from the root-only copy: from the repo's folder it refuses before doing anything, and the test settings work only in a dry run", () => {

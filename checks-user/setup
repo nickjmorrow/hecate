@@ -77,6 +77,28 @@ if [ "$DRY" = 0 ]; then
   done
 fi
 
+# A real run keeps everything it prints (refusals included) in SETUP_LOG as well as on screen, so a run that stops says why
+# afterwards even when its window was closed: the fourth try on his Mac left no trace of where it stopped. The log holds what
+# the screen shows (paths, the owner's sudo -l listing, no secrets) and is root's, mode 0644, so the owner and Hecate can read
+# it. /private/var/log is root's and nobody else can write in it, so the name can't be swapped for a link; it is replaced
+# (removed, then made afresh) each run. The pipe lives in the copy's root-only parent folder, which the one-liner removes.
+# tee ignores INT, TERM and HUP (so a Ctrl-C reaches setup's own traps, which remove a half-installed rule, while the log keeps
+# their output) and setup ignores PIPE (if tee ever dies, a write fails instead of killing setup before its traps run).
+SETUP_LOG=/private/var/log/hecate-check-setup.log
+if [ "$DRY" = 0 ]; then
+  # BEGIN REAL-ONLY (reached only when DRY is 0)
+  _fifo=${REPO_DIR%/c}/log.fifo
+  if /usr/bin/mkfifo -m 600 "$_fifo" && /bin/rm -f "$SETUP_LOG" && (umask 022; : > "$SETUP_LOG") && /usr/sbin/chown root:wheel "$SETUP_LOG" && /bin/chmod 0644 "$SETUP_LOG"; then
+    (trap '' INT TERM HUP; exec /usr/bin/tee -a "$SETUP_LOG" < "$_fifo") &
+    trap '' PIPE
+    exec > "$_fifo" 2>&1
+    echo "(Everything below is also kept in $SETUP_LOG.)"
+  else
+    echo "setup: could not start its log at $SETUP_LOG; going on without it" >&2
+  fi
+  # END REAL-ONLY
+fi
+
 HC_ROOT=$P/private/var/hecate-check
 LIBEXEC=$P/usr/local/libexec/hecate-check
 LIBEXEC_PARENT=$P/usr/local/libexec
@@ -91,6 +113,7 @@ NOTES=""
 note() { NOTES="$NOTES
   - $1"; }
 CHANGES=0
+[ "$DRY" = 0 ] || note "a real run also keeps everything it prints in $SETUP_LOG (root's, mode 0644: you can read it afterwards)"
 
 q() { # shell-quote one word for display
   case "$1" in
