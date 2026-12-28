@@ -123,6 +123,19 @@ let inboxJSON = """
     #expect(EventText.tone(hit) == .warning)
 }
 
+/// A session's end names what it cost and which credential paid: the API key's dollars are real; on the plan they are
+/// the same use valued at API prices; a session cut short at the plan's limit says so. An older hub's event, without
+/// paidBy, keeps the old line.
+@Test func sessionEndSaysWhoPaid() throws {
+    func ended(_ data: String) throws -> String? {
+        try EventText.line(HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":1,"at":"2026-12-06T04:25:09.603Z","kind":"session_result","data":\#(data)}"#.utf8))).detail
+    }
+    #expect(try ended(#"{"role":"worker","subtype":"success","costUsd":0.52,"paidBy":"api"}"#) == "success · $0.52 on the API key")
+    #expect(try ended(#"{"role":"worker","subtype":"success","costUsd":0.52,"paidBy":"plan"}"#) == "success · $0.52 at API prices, on your plan")
+    #expect(try ended(#"{"role":"verifier","subtype":"error_during_execution","costUsd":0.1,"paidBy":"plan","planLimited":true}"#) == "error_during_execution · $0.10 at API prices, on your plan · stopped at your plan's limit")
+    #expect(try ended(#"{"role":"worker","subtype":"success","costUsd":0.52}"#) == "success · $0.52")
+}
+
 @Test func tabLinks() {
     #expect(AppTab(url: URL(string: "hecate://open?tab=inbox")!) == .inbox)
     #expect(AppTab(url: URL(string: "hecate://open?tab=orchestrator")!) == .orchestrator)

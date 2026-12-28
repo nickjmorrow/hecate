@@ -40,6 +40,18 @@ Hub data lives in `~/.hecate/` (database, token hashes). Settings go in `~/.heca
 | `harness.pollMinutes` | Minutes between the hub's own looks at that service, which keep the inbox count and its push current (0: off) | `5` |
 | `harness.jobSources` | Origin sources (by prefix) that are scheduled jobs, served to the app with the status so its code holds none | `[]` |
 
+### Which credential pays, and what Anthropic's terms say about it
+
+Each session starts on the plan token when one is set and the plan has room, and on the API key otherwise; never both at once. At the plan's limit the session is cut short and carries on with the API key, under the caps. Every session's start and end in a task's history name the credential (`paidBy` on `session_started` and `session_result`), and the end gives its cost: real money on the API key, the same use valued at API prices on the plan.
+
+What Anthropic's pages said on 28 Dec 2026 (read, not remembered):
+
+- [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview): unless previously approved, third-party developers may not offer claude.ai login or rate limits in their products, including agents built on the Agent SDK; they should use API keys.
+- [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance): the plans' usage limits "assume ordinary, individual usage of Claude Code and the Agent SDK"; OAuth is for Claude Code and Anthropic's own apps; developers building products or services on the Agent SDK should use API keys, and may not route requests through plan credentials on behalf of their users.
+- [Authentication](https://code.claude.com/docs/en/authentication): `claude setup-token` makes a one-year token that bills to your plan, meant for scripts and CI.
+
+So: the API key is plainly allowed. Offering plan login to other people, or running their requests on a plan, is plainly not. One owner using their own token for their own copy is not named either way; the safe reading is the API key. Remove the plan token file (`~/.hecate/claude-oauth-token`, or wherever `planTokenFile` points) to have the API key pay for everything: the runner then reports the plan as none and starts every session on the key.
+
 `HECATE_HOME` moves `~/.hecate`; `HECATE_USER_HOME` moves the home folder whose credential files are closed to sessions (the tests set it to a stand-in so none can touch the real one). `HECATE_CLAUDE_SOURCE` and `HECATE_CLAUDE_JSON` point at another `~/.claude` and `~/.claude.json` (the tests use stand-ins). The hub has no accounts and no TLS of its own: keep it on localhost, or put it behind a private network (for example `tailscale serve`, never a public tunnel) so only your devices reach it.
 
 ## Notifications and phone push

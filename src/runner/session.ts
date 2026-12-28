@@ -1353,7 +1353,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       if (unread.length) await giveBack(unread);
       if (!skipWorker) {
         await hub.cost({ ...base, sessionId: worker.id, role: "worker", usd: 0, model: r.model ?? workerModel.model, paidBy: r.paidBy });
-        await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: spent, isError: r.isError } });
+        await hub.event({ ...base, sessionId: worker.id, kind: "session_result", data: { role: "worker", subtype: r.subtype, costUsd: spent, isError: r.isError, paidBy: r.paidBy, ...(r.planLimited ? { planLimited: true } : {}) } });
       }
 
       // A limit stops the session the way his Stop does, so it is checked first. Hitting one is its own outcome, not a
@@ -1676,7 +1676,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         const review = async (sessionId: string) => {
           const v = await runSession(s, { project: reviewed, task, hubSessionId: sessionId, role: "verifier", model: verifierModel, fence, light }, vPrompt, { resume: null, budgetUsd: budget.remainingUsd, abort, isStopped: () => stoppedByOwner });
           await hub.cost({ ...base, sessionId, role: "verifier", usd: v.totalCostUsd ?? 0, inputTokens: v.inputTokens, outputTokens: v.outputTokens, model: v.model ?? verifierModel.model, paidBy: v.paidBy });
-          await hub.event({ ...base, sessionId, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd ?? 0, isError: v.isError } });
+          await hub.event({ ...base, sessionId, kind: "session_result", data: { role: "verifier", subtype: v.subtype, costUsd: v.totalCostUsd ?? 0, isError: v.isError, paidBy: v.paidBy, ...(v.planLimited ? { planLimited: true } : {}) } });
           return v;
         };
         let v = await review(reviewer.id);
