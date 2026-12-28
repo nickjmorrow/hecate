@@ -391,6 +391,9 @@ CREATE TABLE IF NOT EXISTS inbox (
   asked_scope TEXT NOT NULL DEFAULT '',
   -- Whether no answer is the usual one (src/shared/risky.ts): the app shows no button as likely and answers nothing on Return.
   risky INTEGER NOT NULL DEFAULT 0 CHECK (risky IN (0,1)),
+  -- An orchestrator's question about something reversible: unanswered at this time (ISO), the hub answers it with the
+  -- default, marked as the default (null: it waits for him, as every other item does).
+  go_ahead_at TEXT,
   CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
   CHECK (kind != 'approval' OR command IS NOT NULL),
   CHECK (kind IN ('harness','information') OR project_id IS NOT NULL)
@@ -1113,6 +1116,7 @@ export class Store {
     addColumn("tasks", tasks, "idea_id", "TEXT");
     addColumn("messages", this.db.prepare("PRAGMA table_info(messages)").all() as Row[], "from_scope", "TEXT");
     addColumn("inbox", this.db.prepare("PRAGMA table_info(inbox)").all() as Row[], "asked_scope", "TEXT NOT NULL DEFAULT ''");
+    addColumn("inbox", this.db.prepare("PRAGMA table_info(inbox)").all() as Row[], "go_ahead_at", "TEXT");
     addColumn("chat", this.db.prepare("PRAGMA table_info(chat)").all() as Row[], "scope", "TEXT NOT NULL DEFAULT ''");
     addColumn("steps", this.db.prepare("PRAGMA table_info(steps)").all() as Row[], "scope", "TEXT NOT NULL DEFAULT ''");
     const chatCols = this.db.prepare("PRAGMA table_info(chats)").all() as Row[];
@@ -2494,6 +2498,17 @@ export class Store {
       });
       return this.item(id)!;
     });
+  }
+
+  /**
+   * The orchestrator's questions whose go-ahead time has passed, still open and not risky: each answered with its default,
+   * marked as the default, as if he had pressed it. Returns the items answered.
+   */
+  goAheadDue(now: Date): InboxItem[] {
+    const due = this.db
+      .prepare("SELECT id, default_label AS d FROM inbox WHERE status = 'open' AND kind = 'question' AND risky = 0 AND asked_by = 'orchestrator' AND go_ahead_at IS NOT NULL AND go_ahead_at <= ? ORDER BY created_at")
+      .all(now.toISOString()) as Row[];
+    return due.map((r) => this.answer(String(r.id), String(r.d), true));
   }
 
   cancelOpenForSession(sessionId: string): void {

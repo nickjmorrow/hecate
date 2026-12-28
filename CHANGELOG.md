@@ -2,6 +2,12 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-28: level with Claude Code, measured
+
+- **Going ahead on a default** (`ask_owner`'s `goAheadAfterHours`, `POST /v1/orchestrator/ask`, `Store.goAheadDue`, the hub's 30 s tick): an orchestrator's question about something easy to undo may say how long to wait, 1 to 72 whole hours. The inbox item then says "If you haven't answered within N hours, it goes ahead with …", and once that time passes the hub answers it with the default, marked as the default, and wakes the orchestrator as for any answer. His own questions, approvals and anything the hub judges risky never go ahead on their own; a question asked without it waits as before. Test: `hub.test.ts` "an orchestrator's question about something reversible goes ahead with its default".
+- **Who paid, per session** (`session_result` carries `paidBy`, and `planLimited` when the plan's limit cut it short): a session's end in a task's history reads "$0.52 on the API key" or "$0.52 at API prices, on your plan", and "stopped at your plan's limit" when it was. Tests: `billing.test.ts` (both runs' ends name their credential), `HecateUITests` `sessionEndSaysWhoPaid`. What Anthropic's terms say about a plan token in an Agent SDK app is in `docs/configuration.md`, with its sources.
+- **Setup keeps a log** (`checks-user/setup`): a real run writes what it prints to `/private/var/log/hecate-check-setup.log` too, and waits for that writer on every way out, so a stopped run says why after its window is closed. See `docs/checks-user.md`.
+
 ## 2026-12-15: an orchestrator that reads and answers like a colleague
 
 - **It reads** (`src/runner/orchestrator-files.ts`, `read_file`, `list_files`, `search_files`): files in his projects folder, each project's folder (a project's own orchestrator: its folder only) and Hecate's running code, read-only, in the turn. It can't write or run anything. His logins and keys stay closed wherever they are: the private home paths, Hecate's keys, files named like secrets (`.env`, key and token files), git's folder, `.keys` folders and `*.local.*` files, judged by real path in any case; listings and searches never follow links; lines that look like secrets are hidden. The hub sends the folders with what wakes it (`readRoots`).

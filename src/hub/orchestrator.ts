@@ -35,6 +35,8 @@ export const MAX_OPEN = 8;
 export const BACKLOG_LIMIT = 5;
 /** Its own questions that may wait for him at once. */
 export const MAX_QUESTIONS = 3;
+/** The longest an orchestrator's question may wait before the hub goes ahead with its default. */
+export const MAX_GO_AHEAD_HOURS = 72;
 /** The longest message he can send it. */
 const MAX_CHAT = 20_000;
 
@@ -864,6 +866,10 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const choices = checkOptions(b.options);
     const def = typeof b.default === "string" ? b.default : fail(400, "default is required");
     if (!choices.some((o) => o.label === def)) fail(400, "default must be one of the options");
+    // Going ahead on the default when he hasn't answered: whole hours, 1 to 72, for a reversible choice only (the prompt
+    // says so; the hub also refuses it on anything it judges risky, and an approval is never the orchestrator's to ask).
+    const goAhead = b.goAheadAfterHours == null ? null : typeof b.goAheadAfterHours === "number" ? b.goAheadAfterHours : NaN;
+    if (goAhead !== null && !(Number.isInteger(goAhead) && goAhead >= 1 && goAhead <= MAX_GO_AHEAD_HOURS)) fail(400, `goAheadAfterHours must be a whole number of hours from 1 to ${MAX_GO_AHEAD_HOURS}`);
     // The caps count every orchestrator's questions and everything waiting for him, whoever asked.
     const asked = Number((db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE asked_by = 'orchestrator' AND status = 'open'").get() as Row).n);
     if (asked >= MAX_QUESTIONS) fail(409, `${asked} of your questions are still waiting for him: wait for his answers`);
@@ -874,10 +880,13 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       if (b.picture != null || choices.some((o) => (o as { picture?: unknown }).picture != null)) roomForPictures(store, String(b.projectId));
       const options = withPictures(store, path, choices);
       const image = b.picture == null ? null : storePicture(store, path, b.picture);
-      const item = store.addInbox({ projectId: String(b.projectId), kind: "question", title, options, defaultLabel: def, group: "orchestrator", image });
-      db.prepare("UPDATE inbox SET asked_by = 'orchestrator', asked_scope = ? WHERE id = ?").run(scope, item.id);
-      step(`Asked you about ${nameOf(String(b.projectId))}`, `${title}\n${options.map((o) => (o.label === def ? `${o.label} (suggested)` : o.label)).join(" · ")}`, scope);
-      return { itemId: item.id };
+      const notice = goAhead === null ? null : `If you haven't answered within ${goAhead} ${goAhead === 1 ? "hour" : "hours"}, it goes ahead with "${def}".`;
+      const item = store.addInbox({ projectId: String(b.projectId), kind: "question", title, detail: notice, options, defaultLabel: def, group: "orchestrator", image });
+      if (goAhead !== null && item.risky) fail(400, "a risky question waits for his answer: ask it without goAheadAfterHours");
+      const at = goAhead === null ? null : new Date(Date.now() + goAhead * 3_600_000).toISOString();
+      db.prepare("UPDATE inbox SET asked_by = 'orchestrator', asked_scope = ?, go_ahead_at = ? WHERE id = ?").run(scope, at, item.id);
+      step(`Asked you about ${nameOf(String(b.projectId))}`, `${title}\n${options.map((o) => (o.label === def ? `${o.label} (suggested)` : o.label)).join(" · ")}${notice ? `\n${notice}` : ""}`, scope);
+      return { itemId: item.id, goAheadAt: at };
     });
   }, ofBody);
 

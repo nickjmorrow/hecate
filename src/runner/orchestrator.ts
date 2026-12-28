@@ -475,6 +475,13 @@ export function orchestratorTools(hub: HubClient, requestId: string | null = nul
             .min(2)
             .max(4),
           default: z.string().describe("The label of the option you'd pick."),
+          goAheadAfterHours: z
+            .number()
+            .int()
+            .min(1)
+            .max(72)
+            .optional()
+            .describe("Only for a choice that is easy to undo: if he hasn't answered within this many hours, the hub answers with your default (marked as the default) and you are woken as usual. Leave it out for anything costly, hard to undo, or about money, deleting, publishing or his data."),
         },
         (a) => call(() => hub.orchestratorAsk(a)),
       ),

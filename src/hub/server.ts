@@ -1191,6 +1191,14 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
       nightly?.tick(now ?? opts.clock?.() ?? new Date())?.catch((e) => console.error("backup:", e));
       const n = timetable.tick(now);
       try {
+        // Questions he left past their go-ahead time are answered with the default; each wakes what waits on it.
+        const went = store.goAheadDue(now ?? opts.clock?.() ?? new Date());
+        for (const i of went) wake(i.id);
+        if (went.length) notify();
+      } catch (e) {
+        console.error("go-ahead:", e);
+      }
+      try {
         if (roles.tick(now)) notify();
       } catch (e) {
         console.error("roles:", e); // a role's trouble never holds the schedules up
