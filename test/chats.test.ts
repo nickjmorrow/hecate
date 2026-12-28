@@ -144,7 +144,7 @@ test("the chats migration keeps every row, makes each project's Main, links its 
         : table === "chat" ? unscoped(after.chat, "scope").map(({ from_request, note, suggestion, ...rest }) => (assert.equal(from_request, null), assert.equal(note, null), assert.equal(suggestion, null), rest))
         : table === "steps" ? unscoped(after[table], "scope")
         : table === "messages" ? after.messages.map(({ from_scope, ...rest }) => (assert.equal(from_scope, null, "an old message is his"), rest))
-        : table === "inbox" ? unscoped(after.inbox, "asked_scope").map(({ risky, go_ahead_at, ...rest }) => (assert.equal(risky, rest.status === "open" && ["approval", "harness"].includes(String(rest.kind)) ? 1 : 0), assert.equal(go_ahead_at, null), rest))
+        : table === "inbox" ? unscoped(after.inbox, "asked_scope").map(({ risky, go_ahead_at, went_ahead, ...rest }) => (assert.equal(risky, rest.status === "open" && ["approval", "harness"].includes(String(rest.kind)) ? 1 : 0), assert.deepEqual([go_ahead_at, went_ahead], [null, 0]), rest))
         : after[table];
       assert.deepEqual(now, rows, table);
     }

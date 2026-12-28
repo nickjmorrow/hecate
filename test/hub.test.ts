@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/hub/db.ts";
 import { MAX_OPEN } from "../src/hub/orchestrator.ts";
+import { stepDone } from "../src/hub/plans.ts";
+import { wakePrompt } from "../src/runner/orchestrator.ts";
 
 const ev = (seq: number, kind: HubEvent["kind"], data: Record<string, unknown> = {}, taskId = "t1"): HubEvent => ({
   seq,
@@ -905,7 +907,7 @@ test("the orchestrator's token: reads its board and starts tasks through its own
   }
 });
 
-test("an orchestrator's question about something reversible goes ahead with its default when he leaves it past its time; nothing else does", async () => {
+test("an orchestrator's question about something reversible goes ahead with its default when he leaves it past its time, never as his answer; nothing else does", async () => {
   const h = await startHub({ monthlyCapUsd: 10 });
   try {
     await h.app("PUT", "/v1/projects/c", { name: "Demo c", path: mkdtempSync(join(tmpdir(), "hecate-c-")) });
@@ -914,6 +916,8 @@ test("an orchestrator's question about something reversible goes ahead with its 
     const t0 = Date.now();
     const timed = (await ask({ goAheadAfterHours: 2 })).body;
     const waits = (await ask({})).body;
+    const snoozed = (await ask({ goAheadAfterHours: 1 })).body;
+    h.store.db.prepare("UPDATE inbox SET snoozed_until = '2999-01-01T00:00:00.000Z' WHERE id = ?").run(snoozed.itemId);
     assert.equal(waits.goAheadAt, null);
     const at = Date.parse(timed.goAheadAt);
     assert.ok(at >= t0 + 2 * 3_600_000 && at <= Date.now() + 2 * 3_600_000, timed.goAheadAt);
@@ -932,9 +936,15 @@ test("an orchestrator's question about something reversible goes ahead with its 
     assert.deepEqual([went.status, went.answer, went.usedDefault], ["answered", "Grey", true]);
     assert.equal(h.store.item(waits.itemId)!.status, "open");
     assert.equal(h.store.item(his.id)!.status, "open");
-    // The orchestrator is told, as for any answer: "he took your default".
+    assert.equal(h.store.item(snoozed.itemId)!.status, "open", "one he snoozed waits for him");
+    // Kept as nobody's answer: the event, the orchestrator's wake-up, its decisions and a plan step all say so.
+    assert.equal((h.store.db.prepare("SELECT went_ahead FROM inbox WHERE id = ?").get(timed.itemId) as any).went_ahead, 1);
+    const ev = h.store.events("c").find((e: any) => e.kind === "inbox_answered" && e.data.itemId === timed.itemId)!;
+    assert.equal(ev.data.wentAhead, true);
     const pending = (await h.runner("GET", "/v1/orchestrator/pending")).body;
-    assert.ok(pending.answers.some((a: any) => a.answer === "Grey" && a.usedDefault), JSON.stringify(pending.answers));
+    assert.ok(pending.answers.some((a: any) => a.answer === "Grey" && a.wentAhead === true), JSON.stringify(pending.answers));
+    assert.equal(stepDone(h.store, "questionAnswered", timed.itemId), false, "a plan step for his answer stays open");
+    assert.match(wakePrompt({ messages: [], finished: [], answers: pending.answers, cursor: 0, sdkSessionId: null, model: "auto" }), /Nobody answered your question "Which footer colour\?" \(c\) within the time you set.*has not agreed/);
     // A second tick answers nothing twice.
     h.tick(new Date(at + 60_000));
     assert.equal(h.store.item(timed.itemId)!.answer, "Grey");

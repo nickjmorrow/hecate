@@ -136,6 +136,16 @@ let inboxJSON = """
     #expect(try ended(#"{"role":"worker","subtype":"success","costUsd":0.52}"#) == "success · $0.52")
 }
 
+/// A question the hub went ahead on (nobody answered in the orchestrator's time) never reads as his answer.
+@Test func wentAheadIsNotHisAnswer() throws {
+    func line(_ data: String) throws -> (title: String, detail: String?) {
+        try EventText.line(HubJSON.decoder.decode(HubEvent.self, from: Data(#"{"seq":1,"at":"2026-12-06T04:25:09.603Z","kind":"inbox_answered","data":\#(data)}"#.utf8)))
+    }
+    let went = try line(#"{"answer":"Grey","usedDefault":true,"wentAhead":true}"#)
+    #expect(went.title == "Went ahead with the suggestion (no answer in time)" && went.detail == "Grey")
+    #expect(try line(#"{"answer":"Grey","usedDefault":true}"#).title == "Answered with the suggestion")
+}
+
 @Test func tabLinks() {
     #expect(AppTab(url: URL(string: "hecate://open?tab=inbox")!) == .inbox)
     #expect(AppTab(url: URL(string: "hecate://open?tab=orchestrator")!) == .orchestrator)

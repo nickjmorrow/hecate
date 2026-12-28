@@ -240,7 +240,10 @@ public enum EventText {
         case "assistant_text": return ("\(role) said", d["text"]?.string)
         case "tool_use": return ("\(role) used \(d["name"]?.string ?? "a tool")", d["summary"]?.string)
         case "inbox_opened": return (d["kind"]?.string == "approval" ? "Asked for approval" : "Asked you", d["title"]?.string)
-        case "inbox_answered": return ((d["usedDefault"] == .bool(true)) ? "Answered with the suggestion" : "You answered", d["answer"]?.string)
+        case "inbox_answered":
+            // Nobody answered before the orchestrator's time: Hecate went ahead with the suggestion, which is not his answer.
+            if d["wentAhead"] == .bool(true) { return ("Went ahead with the suggestion (no answer in time)", d["answer"]?.string) }
+            return ((d["usedDefault"] == .bool(true)) ? "Answered with the suggestion" : "You answered", d["answer"]?.string)
         case "tool_denied": return ("Refused \(d["name"]?.string ?? "a tool")", nil)
         case "session_result":
             // What it cost and who paid: on the plan the figure is the same use valued at API prices, not money spent.

@@ -394,6 +394,8 @@ CREATE TABLE IF NOT EXISTS inbox (
   -- An orchestrator's question about something reversible: unanswered at this time (ISO), the hub answers it with the
   -- default, marked as the default (null: it waits for him, as every other item does).
   go_ahead_at TEXT,
+  -- 1: nobody answered it; the hub went ahead with the default at go_ahead_at. Never his consent.
+  went_ahead INTEGER NOT NULL DEFAULT 0 CHECK (went_ahead IN (0,1)),
   CHECK ((status = 'answered') = (answer IS NOT NULL AND answered_at IS NOT NULL)),
   CHECK (kind != 'approval' OR command IS NOT NULL),
   CHECK (kind IN ('harness','information') OR project_id IS NOT NULL)
@@ -1117,6 +1119,7 @@ export class Store {
     addColumn("messages", this.db.prepare("PRAGMA table_info(messages)").all() as Row[], "from_scope", "TEXT");
     addColumn("inbox", this.db.prepare("PRAGMA table_info(inbox)").all() as Row[], "asked_scope", "TEXT NOT NULL DEFAULT ''");
     addColumn("inbox", this.db.prepare("PRAGMA table_info(inbox)").all() as Row[], "go_ahead_at", "TEXT");
+    addColumn("inbox", this.db.prepare("PRAGMA table_info(inbox)").all() as Row[], "went_ahead", "INTEGER NOT NULL DEFAULT 0 CHECK (went_ahead IN (0,1))");
     addColumn("chat", this.db.prepare("PRAGMA table_info(chat)").all() as Row[], "scope", "TEXT NOT NULL DEFAULT ''");
     addColumn("steps", this.db.prepare("PRAGMA table_info(steps)").all() as Row[], "scope", "TEXT NOT NULL DEFAULT ''");
     const chatCols = this.db.prepare("PRAGMA table_info(chats)").all() as Row[];
@@ -2477,7 +2480,7 @@ export class Store {
 
   /** Records his answer. Only the hub's app-facing route calls this; the runner has no way to. */
   /** `typed`: his own words for a question (the route checks which questions take them), not one of its options. */
-  answer(id: string, answer: string, usedDefault: boolean, typed = false): InboxItem {
+  answer(id: string, answer: string, usedDefault: boolean, typed = false, wentAhead = false): InboxItem {
     return this.tx(() => {
       const item = this.item(id);
       if (!item) throw new HttpError(404, "no such item");
@@ -2487,28 +2490,36 @@ export class Store {
       if (typed && item.kind !== "question") throw new HttpError(400, "only a question takes an answer in his own words");
       if (!typed && !item.options.some((o) => o.label === answer)) throw new HttpError(400, "answer must be one of the options");
       this.db
-        .prepare("UPDATE inbox SET status = 'answered', answer = ?, used_default = ?, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
-        .run(answer, usedDefault ? 1 : 0, id);
+        .prepare("UPDATE inbox SET status = 'answered', answer = ?, used_default = ?, went_ahead = ?, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+        .run(answer, usedDefault ? 1 : 0, wentAhead ? 1 : 0, id);
       this.addEvent({
         projectId: item.projectId,
         taskId: item.taskId,
         sessionId: item.sessionId,
         kind: "inbox_answered",
-        data: { itemId: id, answer, usedDefault, kind: item.kind, ...(typed ? { typed: true } : {}) },
+        data: { itemId: id, answer, usedDefault, kind: item.kind, ...(typed ? { typed: true } : {}), ...(wentAhead ? { wentAhead: true } : {}) },
       });
       return this.item(id)!;
     });
   }
 
   /**
-   * The orchestrator's questions whose go-ahead time has passed, still open and not risky: each answered with its default,
-   * marked as the default, as if he had pressed it. Returns the items answered.
+   * The orchestrator's questions whose go-ahead time has passed, still open, never snoozed by him and not risky: each
+   * answered with its default and marked went_ahead (nobody answered; not his consent). A question he snoozed is one he
+   * means to decide: it waits for him. One that can't be answered is left and the rest go on. Returns the items answered.
    */
   goAheadDue(now: Date): InboxItem[] {
     const due = this.db
-      .prepare("SELECT id, default_label AS d FROM inbox WHERE status = 'open' AND kind = 'question' AND risky = 0 AND asked_by = 'orchestrator' AND go_ahead_at IS NOT NULL AND go_ahead_at <= ? ORDER BY created_at")
+      .prepare("SELECT id, default_label AS d FROM inbox WHERE status = 'open' AND kind = 'question' AND risky = 0 AND asked_by = 'orchestrator' AND snoozed_until IS NULL AND go_ahead_at IS NOT NULL AND go_ahead_at <= ? ORDER BY created_at")
       .all(now.toISOString()) as Row[];
-    return due.map((r) => this.answer(String(r.id), String(r.d), true));
+    return due.flatMap((r) => {
+      try {
+        return [this.answer(String(r.id), String(r.d), true, false, true)];
+      } catch (e) {
+        console.error(`go-ahead: ${r.id}:`, e instanceof Error ? e.message : e);
+        return [];
+      }
+    });
   }
 
   cancelOpenForSession(sessionId: string): void {
