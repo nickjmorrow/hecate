@@ -79,19 +79,31 @@ fi
 
 # A real run keeps everything it prints (refusals included) in SETUP_LOG as well as on screen, so a run that stops says why
 # afterwards even when its window was closed: the fourth try on his Mac left no trace of where it stopped. The log holds what
-# the screen shows (paths, the owner's sudo -l listing, no secrets) and is root's, mode 0644, so the owner and Hecate can read
+# the screen shows (paths, pids, sudo -l lines that differ, no secrets) and is root's, mode 0644, so the owner and Hecate can read
 # it. /private/var/log is root's and nobody else can write in it, so the name can't be swapped for a link; it is replaced
 # (removed, then made afresh) each run. The pipe lives in the copy's root-only parent folder, which the one-liner removes.
-# tee ignores INT, TERM and HUP (so a Ctrl-C reaches setup's own traps, which remove a half-installed rule, while the log keeps
-# their output) and setup ignores PIPE (if tee ever dies, a write fails instead of killing setup before its traps run).
+# tee ignores INT, TERM, HUP and PIPE (so a Ctrl-C reaches setup's own traps, which remove a half-installed rule, while the log
+# keeps their output) and setup ignores PIPE (if tee ever dies, a write fails instead of killing setup before its traps run).
+# Every way out (an exit, a refusal, a trap) goes through log_end, which gives setup back the screen it started with and
+# waits for tee to write out what is left: otherwise the last lines (the reason, "Done.") can be lost when sudo closes its
+# terminal right after setup ends. Every EXIT trap below calls it; it keeps setup's exit status.
 SETUP_LOG=/private/var/log/hecate-check-setup.log
+TEE_PID=""
+log_end() {
+  [ -n "$TEE_PID" ] || return 0
+  exec >&8 2>&9 8>&- 9>&-
+  wait "$TEE_PID" 2>/dev/null
+  TEE_PID=""
+}
 if [ "$DRY" = 0 ]; then
   # BEGIN REAL-ONLY (reached only when DRY is 0)
   _fifo=${REPO_DIR%/c}/log.fifo
   if /usr/bin/mkfifo -m 600 "$_fifo" && /bin/rm -f "$SETUP_LOG" && (umask 022; : > "$SETUP_LOG") && /usr/sbin/chown root:wheel "$SETUP_LOG" && /bin/chmod 0644 "$SETUP_LOG"; then
-    (trap '' INT TERM HUP; exec /usr/bin/tee -a "$SETUP_LOG" < "$_fifo") &
+    (trap '' INT TERM HUP PIPE; exec /usr/bin/tee -a "$SETUP_LOG" < "$_fifo") &
+    TEE_PID=$!
     trap '' PIPE
-    exec > "$_fifo" 2>&1
+    exec 8>&1 9>&2 > "$_fifo" 2>&1
+    trap 'log_end' EXIT
     echo "(Everything below is also kept in $SETUP_LOG.)"
   else
     echo "setup: could not start its log at $SETUP_LOG; going on without it" >&2
@@ -614,7 +626,7 @@ if [ "$DRY" = 0 ] && [ "$SUDOERS_STATE" = ok ]; then
   # The rule is installed already (a re-run or an update): the guard is set BEFORE step 1 (right after the lock is held, when
   # replacement starts), so an interrupt at any later point (after the wrapper was replaced, say) cannot leave a new,
   # untested wrapper reachable through the rule. It stays until every check at the end has passed.
-  trap '/bin/rm -f "$SUDOERS_FILE"' EXIT
+  trap '/bin/rm -f "$SUDOERS_FILE"; log_end' EXIT
   trap 'exit 1' INT TERM HUP
   # END REAL-ONLY
 fi
@@ -721,7 +733,7 @@ else
       /usr/sbin/visudo -cf "$STAGE" >/dev/null || { /bin/rm -f "$STAGE"; echo "setup: visudo refused the staged sudoers file; nothing was installed" >&2; exit 1; }
       # From here until every check below has passed, an interrupt, a failed step or a failed check removes the rule again
       # (set before the rename, so no gap is left between installing and guarding it).
-      trap '/bin/rm -f "$SUDOERS_FILE" "$SUDOERS_FILE.new"' EXIT
+      trap '/bin/rm -f "$SUDOERS_FILE" "$SUDOERS_FILE.new"; log_end' EXIT
       trap 'exit 1' INT TERM HUP
       # A name with a dot is skipped by #includedir, so the file is inert until the final rename. cp makes the new file with
       # the staged file's mode MASKED BY THE UMASK (0440 under umask 077 comes out 0400, and visudo refuses that), so the
@@ -839,7 +851,8 @@ else
     exit 1
   fi
   # Every check passed: the rule stays.
-  trap - EXIT INT TERM HUP
+  trap - INT TERM HUP
+  trap 'log_end' EXIT
   # END REAL-ONLY
 fi
 
