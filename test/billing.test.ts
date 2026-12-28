@@ -364,12 +364,16 @@ test("the plan's limit mid-task: the same session carries on with the API key", 
   assert.ok(started.slice(1).every((e: any) => e.data.sdkSessionId === started[0].data.sdkSessionId));
   assert.equal(board.spend.billing.plan, "limited");
   assert.ok(board.spend.monthUsd > 0, "the API key's spend is counted");
+  // Each session's end names who paid for it: the last ends on the API key, and every one names a credential.
+  const ends = events.filter((e: any) => e.kind === "session_result");
+  assert.ok(ends.length > 0 && ends.every((e: any) => e.data.paidBy === "plan" || e.data.paidBy === "api"), JSON.stringify(ends.map((e: any) => e.data)));
+  assert.equal(ends.filter((e: any) => e.data.role === "worker").at(-1).data.paidBy, "api");
 });
 
 test("with room on the plan, it pays for the whole task, past a spent cap", { timeout: 180_000 }, async () => {
   const before = roomy.log.credentials.length;
   // A cap of nothing: the API key could not start this task, the plan can.
-  const { row, board } = await run("plan", roomy, { monthlyCapUsd: 0 });
+  const { row, board, events } = await run("plan", roomy, { monthlyCapUsd: 0 });
   assert.equal(row.state, "done", JSON.stringify(row));
   const sent = roomy.log.credentials.slice(before);
   assert.ok(sent.length > 0 && sent.every((c) => c === "plan"), sent.join(","));
@@ -377,6 +381,8 @@ test("with room on the plan, it pays for the whole task, past a spent cap", { ti
   assert.ok(board.spend.planMonthUsd > 0);
   assert.ok(board.spend.recent.every((r: any) => r.paidBy === "plan"));
   assert.equal(board.spend.billing.plan, "ready");
+  const ends = events.filter((e: any) => e.kind === "session_result");
+  assert.ok(ends.length > 0 && ends.every((e: any) => e.data.paidBy === "plan" && !e.data.planLimited), JSON.stringify(ends.map((e: any) => e.data)));
 });
 
 test("plan usage: read from a rate_limit_event or the SDK's usage request, kept by the watch, and null for an API key", async () => {

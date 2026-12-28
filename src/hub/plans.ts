@@ -181,7 +181,8 @@ function happened(store: Store, kind: DoneKind, ref: string): boolean {
       return verified(store, ref);
     }
     case "questionAnswered":
-      return store.db.prepare("SELECT 1 FROM inbox WHERE id = ? AND status = 'answered'").get(ref) !== undefined;
+      // His answer: a question the hub went ahead on (nobody answered) doesn't tick it.
+      return store.db.prepare("SELECT 1 FROM inbox WHERE id = ? AND status = 'answered' AND went_ahead = 0").get(ref) !== undefined;
     case "landingSeen":
       return seenLanding(store, ref);
     case "workerLanded":

@@ -378,14 +378,16 @@ test("setup's real-only parts: the self-test job is built as the owner, never as
 test("an interrupted setup removes the sudoers rule once it is installed; passing every check clears the guard", () => {
   const setup = readFileSync(SETUP, "utf8");
   // The guard is set before the rule is moved into place (and on a re-run where it is there already), and cleared only after the checks.
-  const guard = `trap '/bin/rm -f "$SUDOERS_FILE" "$SUDOERS_FILE.new"' EXIT`;
+  const guard = `trap '/bin/rm -f "$SUDOERS_FILE" "$SUDOERS_FILE.new"; log_end' EXIT`;
   assert.ok(setup.includes(guard));
   assert.ok(setup.indexOf(guard) < setup.indexOf('act /bin/mv -f "$SUDOERS_FILE.new" "$SUDOERS_FILE"'));
-  assert.ok(setup.lastIndexOf("trap - EXIT INT TERM HUP") > setup.indexOf('if [ "$FAILED" = 1 ]; then'));
+  // The clear swaps the guard for log_end alone (which ends the log and removes nothing).
+  const clear = "trap - INT TERM HUP\n  trap 'log_end' EXIT";
+  assert.ok(setup.lastIndexOf(clear) > setup.indexOf('if [ "$FAILED" = 1 ]; then'));
   // One clear: the end, after every check passed (the lock wait before step 1 arms no removing guard at all).
-  assert.equal((setup.match(/trap - EXIT INT TERM HUP/g) ?? []).length, 1);
+  assert.equal(setup.split(clear).length - 1, 1);
   // Behaviour of the guard as written: an exit, TERM, INT and HUP each remove the file; the cleared guard leaves it.
-  const exitTrap = /trap '\/bin\/rm -f "\$SUDOERS_FILE"' EXIT\n\s*trap 'exit 1' INT TERM HUP/.exec(setup)?.[0] ?? "";
+  const exitTrap = /trap '\/bin\/rm -f "\$SUDOERS_FILE"; log_end' EXIT\n\s*trap 'exit 1' INT TERM HUP/.exec(setup)?.[0] ?? "";
   assert.ok(exitTrap, "the re-run branch sets the same guard");
   // On a re-run or update (the rule is installed already) the guard comes BEFORE step 1, not at step 4: an interrupt after
   // the wrapper was replaced must not leave the new, untested wrapper reachable through the rule.
@@ -398,11 +400,11 @@ test("an interrupted setup removes the sudoers rule once it is installed; passin
     for (const how of ["exit 1", "kill -TERM $$; sleep 1", "kill -INT $$; sleep 1", "kill -HUP $$; sleep 1"]) {
       const file = join(dir, "hecate-check");
       writeFileSync(file, "rule\n");
-      spawnSync("/bin/sh", ["-c", `SUDOERS_FILE=${file}\n${exitTrap}\n${how}`]);
+      spawnSync("/bin/sh", ["-c", `log_end() { :; }\nSUDOERS_FILE=${file}\n${exitTrap}\n${how}`]);
       assert.ok(!existsSync(file), `${how}: removed`);
     }
     writeFileSync(join(dir, "kept"), "rule\n");
-    spawnSync("/bin/sh", ["-c", `SUDOERS_FILE=${join(dir, "kept")}\n${exitTrap}\ntrap - EXIT INT TERM HUP\nexit 0`]);
+    spawnSync("/bin/sh", ["-c", `log_end() { :; }\nSUDOERS_FILE=${join(dir, "kept")}\n${exitTrap}\ntrap - INT TERM HUP\ntrap 'log_end' EXIT\nexit 0`]);
     assert.ok(existsSync(join(dir, "kept")), "a cleared guard leaves it");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -619,8 +621,62 @@ test("every command that changes anything is reached only through act() or a blo
   }
   // The real-only blocks sit in the branch where DRY is 0.
   const setup = readFileSync(SETUP, "utf8");
-  assert.equal((setup.match(/# BEGIN REAL-ONLY/g) ?? []).length, 9);
-  assert.equal((setup.match(/# END REAL-ONLY/g) ?? []).length, 9);
+  assert.equal((setup.match(/# BEGIN REAL-ONLY/g) ?? []).length, 10);
+  assert.equal((setup.match(/# END REAL-ONLY/g) ?? []).length, 10);
+});
+
+test("a real run keeps what it prints in a log: refusals and errors included, its exit status kept, and an interrupt still reaches setup", () => {
+  // The fourth try on his Mac stopped somewhere and left no trace (its window was closed). The real run's log block, run
+  // here with a stand-in log path and without the chown only root may do, from a stand-in copy folder.
+  const setup = readFileSync(SETUP, "utf8");
+  const start = setup.indexOf("SETUP_LOG=/private/var/log/hecate-check-setup.log");
+  const block = setup.slice(start, setup.indexOf("# END REAL-ONLY", start));
+  assert.ok(start > 0 && start < setup.indexOf("# ------------------------------------------------------------------ who"), "the log starts before the first check that can refuse");
+  assert.match(block, /trap '' INT TERM HUP PIPE; exec \/usr\/bin\/tee -a "\$SETUP_LOG"/, "tee ignores the signals meant for setup's own traps");
+  assert.match(block, /trap '' PIPE/, "a dead tee can't kill setup before its traps run");
+  assert.match(block, /\/bin\/chmod 0644 "\$SETUP_LOG"/, "the owner can read it");
+  // Every EXIT trap in setup ends the log (so the screen gets its last lines), and none is cleared without one.
+  const exitTraps = setup.match(/trap [^\n]* EXIT/g) ?? [];
+  assert.ok(exitTraps.length >= 4);
+  for (const t of exitTraps) assert.match(t, /log_end' EXIT$/, t);
+  assert.match(setup, /\[ "\$DRY" = 0 \] \|\| note "a real run also keeps everything it prints in \$SETUP_LOG/, "the dry run says where it will be");
+  const dir = mkdtempSync(join(tmpdir(), "hc-log-"));
+  try {
+    mkdirSync(join(dir, "c"));
+    const log = join(dir, "setup.log");
+    const body = block
+      .replace("SETUP_LOG=/private/var/log/hecate-check-setup.log", `SETUP_LOG=${log}`)
+      .replace(' && /usr/sbin/chown root:wheel "$SETUP_LOG"', "")
+      .replace(/^if \[ "\$DRY" = 0 \]; then$/m, "");
+    const script = `DRY=0; REPO_DIR=${join(dir, "c")}\n${body}\necho "REFUSED. Nothing was changed."\necho "setup: failed: a step" >&2\nexit 3\n`;
+    const r = spawnSync("/bin/sh", ["-c", script], { encoding: "utf8" });
+    assert.equal(r.status, 3, "setup's own exit status is kept");
+    assert.match(r.stdout, /REFUSED\. Nothing was changed\.[\s\S]*setup: failed: a step/, "the screen still shows everything, errors too");
+    const kept = readFileSync(log, "utf8");
+    assert.match(kept, /^\(Everything below is also kept in .*setup\.log\.\)\nREFUSED\. Nothing was changed\.\nsetup: failed: a step\n$/);
+    assert.equal((spawnSync("/usr/bin/stat", ["-f", "%Lp", log], { encoding: "utf8" }).stdout ?? "").trim(), "644");
+    // TERM and HUP reach both (tee is $TEE_PID): tee ignores them and keeps logging; setup's trap runs and its words are logged.
+    for (const sig of ["TERM", "HUP"]) {
+      rmSync(join(dir, "log.fifo"), { force: true });
+      const intr = `DRY=0; REPO_DIR=${join(dir, "c")}\n${body}\ntrap 'echo "trap ran"; exit 1' ${sig}\necho started\n/bin/kill -${sig} "$TEE_PID" $$\n/bin/sleep 1\necho "not reached"\n`;
+      const r2 = spawnSync("/bin/sh", ["-c", intr], { encoding: "utf8" });
+      assert.equal(r2.status, 1, sig);
+      assert.match(readFileSync(log, "utf8"), /started\ntrap ran\n$/, `the trap's words reach the log after ${sig}`);
+      assert.match(r2.stdout, /started\ntrap ran\n$/, `and the screen after ${sig}`);
+    }
+    // On a terminal that closes as soon as setup ends (sudo's use_pty), the last line still reaches the screen: setup
+    // waits for tee on its way out. Without that wait this lost the last line most of the time.
+    for (let i = 0; i < 20; i++) {
+      rmSync(join(dir, "log.fifo"), { force: true });
+      const tail = `DRY=0; REPO_DIR=${join(dir, "c")}\n${body}\nfor n in 1 2 3 4 5 6 7 8; do echo "line $n"; done\necho "LAST LINE"\nexit 4\n`;
+      writeFileSync(join(dir, "tail.sh"), tail);
+      const r3 = spawnSync("/usr/bin/script", ["-q", "/dev/null", "/bin/sh", join(dir, "tail.sh")], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      assert.match(r3.stdout, /LAST LINE/, `run ${i}: the last line reached the terminal`);
+      assert.equal(r3.status, 4, `run ${i}: setup's exit status is kept`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a real run starts only from the root-only copy: from the repo's folder it refuses before doing anything, and the test settings work only in a dry run", () => {
@@ -1068,7 +1124,7 @@ test("the real run ends the leftover processes with the wrapper's lock held and 
     assert.ok(n >= 0, s);
     return n;
   };
-  assert.ok(i("if ! hold_lock; then") < i("end_leftovers || { echo \"setup: a process of $USER_NAME would not end") && i("end_leftovers || {") < i("trap '/bin/rm -f \"$SUDOERS_FILE\"' EXIT") && i("trap '/bin/rm -f \"$SUDOERS_FILE\"' EXIT") < i('echo "1. The group and the user'));
+  assert.ok(i("if ! hold_lock; then") < i("end_leftovers || { echo \"setup: a process of $USER_NAME would not end") && i("end_leftovers || {") < i("trap '/bin/rm -f \"$SUDOERS_FILE\"; log_end' EXIT") && i("trap '/bin/rm -f \"$SUDOERS_FILE\"; log_end' EXIT") < i('echo "1. The group and the user'));
   assert.ok(i('_r=$(running_checks)\n  [ -z "$_r" ]') < i("end_leftovers || {"));
   assert.match(setup, /dropjob "\$JID2"\n[^\n]*\n\s*end_leftovers && ok "no process of \$USER_NAME is left"/);
   // The function itself, run against a real process (stopped with SIGSTOP, killed with SIGKILL) and a stand-in ps that lists it while it lives.

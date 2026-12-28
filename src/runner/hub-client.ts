@@ -275,7 +275,7 @@ export class HubClient {
   setTaskPlan(taskId: string, p: { sessionId: string; steps: PlanStepInput[] }): Promise<{ version: number; done: number; total: number }> {
     return this.call("PUT", `/v1/tasks/${encodeURIComponent(taskId)}/plan`, p);
   }
-  orchestratorAsk(q: { projectId: string; question: string; picture?: string; options: (Option & { picture?: string })[]; default: string }) {
+  orchestratorAsk(q: { projectId: string; question: string; picture?: string; options: (Option & { picture?: string })[]; default: string; goAheadAfterHours?: number }) {
     return this.call("POST", "/v1/orchestrator/ask", q);
   }
 

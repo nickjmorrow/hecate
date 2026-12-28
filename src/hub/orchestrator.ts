@@ -35,6 +35,8 @@ export const MAX_OPEN = 8;
 export const BACKLOG_LIMIT = 5;
 /** Its own questions that may wait for him at once. */
 export const MAX_QUESTIONS = 3;
+/** The longest an orchestrator's question may wait before the hub goes ahead with its default. */
+export const MAX_GO_AHEAD_HOURS = 72;
 /** The longest message he can send it. */
 const MAX_CHAT = 20_000;
 
@@ -431,6 +433,7 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       title: String(r.title),
       answer: String(r.answer),
       usedDefault: Number(r.used_default) === 1,
+      wentAhead: Number(r.went_ahead) === 1,
     }));
     const model = store.setting("orchestratorModel") ?? config.orchestratorModel;
     // A fresh start waits on a handoff note: no session to resume, the note goes first in its prompt.
@@ -491,11 +494,12 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
         projectId: String(r.project_id),
         question: String(r.title).slice(0, 300),
       })),
-      decisions: (db.prepare("SELECT id, project_id, title, answer FROM inbox WHERE asked_by = 'orchestrator' AND asked_scope = ? AND status = 'answered' ORDER BY answered_at DESC LIMIT 10").all(scope) as Row[]).map((r) => ({
+      decisions: (db.prepare("SELECT id, project_id, title, answer, went_ahead FROM inbox WHERE asked_by = 'orchestrator' AND asked_scope = ? AND status = 'answered' ORDER BY answered_at DESC LIMIT 10").all(scope) as Row[]).map((r) => ({
         id: String(r.id),
         projectId: String(r.project_id),
         question: String(r.title).slice(0, 200),
         answer: String(r.answer).slice(0, 200),
+        ...(Number(r.went_ahead) === 1 ? { by: "nobody answered: went ahead with the default" } : {}),
       })),
       requests: (db.prepare("SELECT id, text, at FROM chat WHERE sender IN ('owner','delegated') AND scope = ? ORDER BY rowid DESC LIMIT 5").all(scope) as Row[]).map((r) => ({ id: String(r.id), text: String(r.text).slice(0, 300), at: String(r.at) })),
       compactions: Number(get("compactions", scope) ?? 0),
@@ -636,10 +640,11 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
         .slice(0, 20)
         .map((r) => ({ id: String(r.id), what: String(r.brief).split("\n")[0].slice(0, 200), running: r.claimed_at != null, startedBy: r.origin === "orchestrator" ? (String(r.orch_scope) ? "project orchestrator" : "main orchestrator") : "owner" })),
       questions: rows("SELECT id, title FROM inbox WHERE project_id = ? AND asked_by = 'orchestrator' AND status = 'open' ORDER BY rowid LIMIT 20", project.id).map((r) => ({ id: String(r.id), question: String(r.title).slice(0, 300) })),
-      decisions: rows("SELECT id, title, answer FROM inbox WHERE project_id = ? AND asked_by = 'orchestrator' AND status = 'answered' ORDER BY answered_at DESC LIMIT 10", project.id).map((r) => ({
+      decisions: rows("SELECT id, title, answer, went_ahead FROM inbox WHERE project_id = ? AND asked_by = 'orchestrator' AND status = 'answered' ORDER BY answered_at DESC LIMIT 10", project.id).map((r) => ({
         id: String(r.id),
         question: String(r.title).slice(0, 200),
         answer: String(r.answer).slice(0, 200),
+        ...(Number(r.went_ahead) === 1 ? { by: "nobody answered: went ahead with the default" } : {}),
       })),
       landings: rows("SELECT id, title, landed_at, undone_by FROM landings WHERE project_id = ? ORDER BY rowid DESC LIMIT 10", project.id).map((r) => ({ id: String(r.id), title: String(r.title).slice(0, 200), at: String(r.landed_at), undone: r.undone_by != null })),
     };
@@ -864,6 +869,11 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
     const choices = checkOptions(b.options);
     const def = typeof b.default === "string" ? b.default : fail(400, "default is required");
     if (!choices.some((o) => o.label === def)) fail(400, "default must be one of the options");
+    // Going ahead on the default when he hasn't answered: whole hours, 1 to 72. The hub can't judge a question's words, so
+    // "only for what is easy to undo" is the prompt's rule; what a default it went ahead with lets the orchestrator do is
+    // bounded by its tools (no answering approvals, no pushes, no deletes outside a worker's box). It is never told he agreed.
+    const goAhead = b.goAheadAfterHours == null ? null : typeof b.goAheadAfterHours === "number" ? b.goAheadAfterHours : NaN;
+    if (goAhead !== null && !(Number.isInteger(goAhead) && goAhead >= 1 && goAhead <= MAX_GO_AHEAD_HOURS)) fail(400, `goAheadAfterHours must be a whole number of hours from 1 to ${MAX_GO_AHEAD_HOURS}`);
     // The caps count every orchestrator's questions and everything waiting for him, whoever asked.
     const asked = Number((db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE asked_by = 'orchestrator' AND status = 'open'").get() as Row).n);
     if (asked >= MAX_QUESTIONS) fail(409, `${asked} of your questions are still waiting for him: wait for his answers`);
@@ -874,10 +884,12 @@ export function orchestratorRoutes(route: RouteFn, store: Store, config: Config,
       if (b.picture != null || choices.some((o) => (o as { picture?: unknown }).picture != null)) roomForPictures(store, String(b.projectId));
       const options = withPictures(store, path, choices);
       const image = b.picture == null ? null : storePicture(store, path, b.picture);
-      const item = store.addInbox({ projectId: String(b.projectId), kind: "question", title, options, defaultLabel: def, group: "orchestrator", image });
-      db.prepare("UPDATE inbox SET asked_by = 'orchestrator', asked_scope = ? WHERE id = ?").run(scope, item.id);
-      step(`Asked you about ${nameOf(String(b.projectId))}`, `${title}\n${options.map((o) => (o.label === def ? `${o.label} (suggested)` : o.label)).join(" · ")}`, scope);
-      return { itemId: item.id };
+      const notice = goAhead === null ? null : `If you haven't answered within ${goAhead} ${goAhead === 1 ? "hour" : "hours"}, it goes ahead with "${def}".`;
+      const item = store.addInbox({ projectId: String(b.projectId), kind: "question", title, detail: notice, options, defaultLabel: def, group: "orchestrator", image });
+      const at = goAhead === null ? null : new Date(Date.now() + goAhead * 3_600_000).toISOString();
+      db.prepare("UPDATE inbox SET asked_by = 'orchestrator', asked_scope = ?, go_ahead_at = ? WHERE id = ?").run(scope, at, item.id);
+      step(`Asked you about ${nameOf(String(b.projectId))}`, `${title}\n${options.map((o) => (o.label === def ? `${o.label} (suggested)` : o.label)).join(" · ")}${notice ? `\n${notice}` : ""}`, scope);
+      return { itemId: item.id, goAheadAt: at };
     });
   }, ofBody);
 

@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/hub/db.ts";
 import { MAX_OPEN } from "../src/hub/orchestrator.ts";
+import { stepDone } from "../src/hub/plans.ts";
+import { wakePrompt } from "../src/runner/orchestrator.ts";
 
 const ev = (seq: number, kind: HubEvent["kind"], data: Record<string, unknown> = {}, taskId = "t1"): HubEvent => ({
   seq,
@@ -902,6 +904,52 @@ test("the orchestrator's token: reads its board and starts tasks through its own
   } finally {
     await h.stop();
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("an orchestrator's question about something reversible goes ahead with its default when he leaves it past its time, never as his answer; nothing else does", async () => {
+  const h = await startHub({ monthlyCapUsd: 10 });
+  try {
+    await h.app("PUT", "/v1/projects/c", { name: "Demo c", path: mkdtempSync(join(tmpdir(), "hecate-c-")) });
+    const ask = (extra: Record<string, unknown>) => h.orch("POST", "/v1/orchestrator/ask", { projectId: "c", question: "Which footer colour?", options: [{ label: "Blue", text: "" }, { label: "Grey", text: "" }], default: "Grey", ...extra });
+    for (const bad of [0, 73, 1.5, "2", -1]) assert.equal((await ask({ goAheadAfterHours: bad })).status, 400, String(bad));
+    const t0 = Date.now();
+    const timed = (await ask({ goAheadAfterHours: 2 })).body;
+    const waits = (await ask({})).body;
+    const snoozed = (await ask({ goAheadAfterHours: 1 })).body;
+    h.store.db.prepare("UPDATE inbox SET snoozed_until = '2999-01-01T00:00:00.000Z' WHERE id = ?").run(snoozed.itemId);
+    assert.equal(waits.goAheadAt, null);
+    const at = Date.parse(timed.goAheadAt);
+    assert.ok(at >= t0 + 2 * 3_600_000 && at <= Date.now() + 2 * 3_600_000, timed.goAheadAt);
+    // He sees when it will go ahead, and with what.
+    const shown = (await h.app("GET", "/v1/inbox")).body.find((i: any) => i.id === timed.itemId);
+    assert.equal(shown.detail, 'If you haven\'t answered within 2 hours, it goes ahead with "Grey".');
+    // His own question and an approval never go ahead on their own, even with the column set by hand.
+    const his = h.store.addInbox({ projectId: "c", kind: "question", title: "His?", options: [{ label: "Yes", text: "" }, { label: "No", text: "" }], defaultLabel: "Yes" });
+    h.store.db.prepare("UPDATE inbox SET go_ahead_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(his.id);
+    // Before its time: nothing happens.
+    h.tick(new Date(at - 60_000));
+    assert.equal(h.store.item(timed.itemId)!.status, "open");
+    // After it: answered with the default, marked as the default; the one without a time and his own still wait.
+    h.tick(new Date(at + 1_000));
+    const went = h.store.item(timed.itemId)!;
+    assert.deepEqual([went.status, went.answer, went.usedDefault], ["answered", "Grey", true]);
+    assert.equal(h.store.item(waits.itemId)!.status, "open");
+    assert.equal(h.store.item(his.id)!.status, "open");
+    assert.equal(h.store.item(snoozed.itemId)!.status, "open", "one he snoozed waits for him");
+    // Kept as nobody's answer: the event, the orchestrator's wake-up, its decisions and a plan step all say so.
+    assert.equal((h.store.db.prepare("SELECT went_ahead FROM inbox WHERE id = ?").get(timed.itemId) as any).went_ahead, 1);
+    const ev = h.store.events("c").find((e: any) => e.kind === "inbox_answered" && e.data.itemId === timed.itemId)!;
+    assert.equal(ev.data.wentAhead, true);
+    const pending = (await h.runner("GET", "/v1/orchestrator/pending")).body;
+    assert.ok(pending.answers.some((a: any) => a.answer === "Grey" && a.wentAhead === true), JSON.stringify(pending.answers));
+    assert.equal(stepDone(h.store, "questionAnswered", timed.itemId), false, "a plan step for his answer stays open");
+    assert.match(wakePrompt({ messages: [], finished: [], answers: pending.answers, cursor: 0, sdkSessionId: null, model: "auto" }), /Nobody answered your question "Which footer colour\?" \(c\) within the time you set.*has not agreed/);
+    // A second tick answers nothing twice.
+    h.tick(new Date(at + 60_000));
+    assert.equal(h.store.item(timed.itemId)!.answer, "Grey");
+  } finally {
+    await h.stop();
   }
 });
 
