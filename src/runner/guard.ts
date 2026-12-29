@@ -38,6 +38,11 @@ const PATH_FIELDS = ["file_path", "path", "notebook_path"];
 const GIT = String.raw`\bgit(?:\s+(?:-[cC]\s*\S+|--(?:git-dir|work-tree|namespace|exec-path|config-env)\s+\S+|-\S+))*\s+`;
 
 const NO_HARNESS_MERGE = "Shipping or merging his agent-setup changes is his alone to do; no agent may";
+/** The same refusal when no harness script is named outright: the command has a character or form that could hide one. */
+const NO_HARNESS_MERGE_UNSURE =
+  "Refused: this command has a character or form that could hide the name of his agent-setup ship or merge scripts " +
+  "(`[`, `*`, `?` or `{` in a word, `$'…'`, a backslash at a line end, or chaining beside such a name), so Hecate can't be sure it isn't one, and no agent may run those. " +
+  "If it is a Python or shell snippet, write it to a file in the project and run that file.";
 /** The harness's ship and merge tools, on any connected server (`mcp__<server>__ship_it`), or called bare. */
 const MERGE_TOOLS = /(^|__)(ship_it|merge_changes)$/i;
 /**
@@ -314,7 +319,7 @@ export function classify(tool: string, input: Record<string, unknown>, ctx: Guar
       .map((seg) => (new RegExp(`^\\s*${GIT}clean\\b`).test(seg) ? seg.replace(/(\s-e\s*|\s--exclude[= ])\/?\.hecate\/?(?=\s|$)/g, " ") : seg))
       .join("");
     if (namesHecate(rest) || /HECATE_SESSION/i.test(cmd) || rest.includes(ctx.hecateHome.toLowerCase()) || portRef.test(cmd)) return { action: "deny", reason: offLimits };
-    if (runsHarnessMerge(cmd)) return { action: "deny", reason: NO_HARNESS_MERGE };
+    if (runsHarnessMerge(cmd)) return { action: "deny", reason: HARNESS_NAMES.test(cmd.replace(/['"\\]/g, "")) ? NO_HARNESS_MERGE : NO_HARNESS_MERGE_UNSURE };
     for (const [re, why] of ASK_FIRST) if (re.test(cmd)) return { action: "approve", reason: `This command ${why}.` };
     return { action: "pass", reason: "" };
   }
