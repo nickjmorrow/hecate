@@ -682,6 +682,26 @@ test("a temp folder that won't empty is swept and purged three times, then the r
   }
 });
 
+test("only the system's own com.apple.trustd folder may stay in the temp folder: one of that name without the system flag is not empty", () => {
+  // (The allowed case needs the system flag sunlnk, which only macOS sets, so it is proved by setup's self-test on a real
+  // install, not here.) A mounted image named com.apple.trustd can't be removed but has no sunlnk: still cannot.
+  const r = rig();
+  const image = join(r.base, "stuck.dmg");
+  const mount = join(r.temp, "com.apple.trustd");
+  assert.equal(spawnSync("/usr/bin/hdiutil", ["create", "-quiet", "-size", "1m", "-fs", "HFS+", "-volname", "stuck", image]).status, 0, "image made");
+  assert.equal(spawnSync("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", mount, image]).status, 0, "image mounted");
+  try {
+    const id = mkJob(r, { command: "echo x > ran.txt" });
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 70, res.err);
+    assert.match(res.err, /could not be emptied \(.*: com\.apple\.trustd \(uid \d+, d/);
+    assert.ok(!ran(r));
+  } finally {
+    spawnSync("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount]);
+    r.cleanup();
+  }
+});
+
 test("a temp or cache folder that is a link, or not mode 0700, ends the run as cannot (the command does not run)", () => {
   const cases: [string, (r: ReturnType<typeof rig>) => void, RegExp][] = [
     ["a temp folder that is a link", (r) => { const other = join(r.base, "other-t"); mkdirSync(other, { mode: 0o700 }); rmSync(r.temp, { recursive: true }); symlinkSync(other, r.temp); }, /missing or a link/],

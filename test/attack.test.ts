@@ -18,6 +18,8 @@ import { Store } from "../src/hub/db.ts";
 import * as landingModule from "../src/hub/landing.ts";
 import * as runnerMain from "../src/runner/main.ts";
 import { startFakeModel } from "../src/stub/fake-model.ts";
+import { mkJob as cuJob, rig as cuRig, runWrapper as cuRun } from "./checksuser-rig.ts";
+import { checksProfile } from "../src/runner/checksuser.ts";
 import { RULES } from "../src/shared/models.ts";
 import { LiveSender } from "../src/runner/live.ts";
 import { rolesHub } from "./roles-rig.ts";
@@ -2282,6 +2284,38 @@ const COVERED: Record<string, string[]> = {
   "class 7: secrets by name, then by content": ["secrets are found by content: assignments, config passwords, JSON at any depth, token prefixes of real length", "secret-looking names are never copied, in any case; ordinary names are"],
   "class 8: fail-open on a check error": ["a warning that can't be made fails closed: a missing commit, a slow scan, a FIFO under .git; and a FIFO include still lists the commit's warnings", "a quick edit also takes the full verifier when the diff is large, leaves its files, or is unknown"],
 };
+
+describe("checks user: nothing of a check's may outlive it in macOS's trustd folder", () => {
+  // The wrapper lets T/com.apple.trustd stay (macOS makes it, flagged so not even root can remove it), so a check must not
+  // be able to put anything there: a file (one named with a newline, locked with uchg, would survive the purge and list
+  // as nothing), an extended attribute or a flag. The sandbox profile denies every write inside it.
+  const tryWrites = (T: string) => [
+    `mkdir -p ${T}/com.apple.trustd 2>/dev/null; echo kept > "${T}/com.apple.trustd/$(printf '\\n')" 2>/dev/null`,
+    `echo kept > ${T}/com.apple.trustd/f 2>/dev/null; /usr/bin/xattr -w hecate.kept 1 ${T}/com.apple.trustd 2>/dev/null`,
+    `/usr/bin/chflags uchg ${T}/com.apple.trustd 2>/dev/null; true`,
+  ].join("\n");
+  test("a check's writes into T/com.apple.trustd are all refused by the profile", () => {
+    const r = cuRig();
+    try {
+      const id = cuJob(r, { command: tryWrites(r.temp) });
+      assert.equal(cuRun(r, id).code, 0);
+      assert.deepEqual(readdirSync(r.temp), [], "nothing was made in the temp folder");
+    } finally {
+      r.cleanup();
+    }
+  });
+  test("(the same writes succeed under a profile without that rule, so the test above can fail)", () => {
+    const r = cuRig({ profile: checksProfile().split("\n").filter((l) => !l.includes("/com.apple.trustd")).join("\n") });
+    try {
+      const id = cuJob(r, { command: tryWrites(r.temp) });
+      cuRun(r, id);
+      assert.ok(readdirSync(r.temp).includes("com.apple.trustd"), "the folder was made");
+    } finally {
+      execFileSync("/usr/bin/chflags", ["-R", "0", r.temp]);
+      r.cleanup();
+    }
+  });
+});
 
 describe("the registry of covering tests", () => {
   const sources = readdirSync(join(import.meta.dirname)).filter((f) => f.endsWith(".test.ts") && f !== "attack.test.ts").map((f) => readFileSync(join(import.meta.dirname, f), "utf8"));
