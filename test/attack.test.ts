@@ -2428,6 +2428,53 @@ describe("class 1, web pages: an agent's page fetch reaches only public addresse
   });
 });
 
+// The simulator tool (src/runner/simulator.ts) installs an app from the task's project on Hecate's own simulator,
+// from the runner, outside the sandbox: the app it is given must be a real .app folder inside the project, judged by
+// its real path, case-folded, with no link on the way or inside it leading out.
+describe("class 2 and 3, simulator: only a plain .app folder inside the project is ever installed", () => {
+  let sim: Record<string, any> = {};
+  before(async () => {
+    sim = await import("../src/runner/" + "simulator.ts");
+  });
+  const project = join(scratch, "sim-kiln");
+  const outside = join(scratch, "sim-elsewhere");
+  const app = (dir: string, name: string) => {
+    mkdirSync(join(dir, name), { recursive: true });
+    writeFileSync(join(dir, name, "Info.plist"), "<plist/>");
+    return join(dir, name);
+  };
+
+  test("an app outside the project, through a link, or holding a link out of it is refused", () => {
+    mkdirSync(project, { recursive: true });
+    app(project, "build/Kiln.app");
+    app(outside, "Other.app");
+    assert.equal(sim.judgeApp(project, "build/Kiln.app"), realpathSyncSafe(join(project, "build/Kiln.app")));
+    for (const bad of [join(outside, "Other.app"), "../sim-elsewhere/Other.app", "/etc", ""]) assert.throws(() => sim.judgeApp(project, bad), /not inside the project|doesn't exist|name the .app/, bad);
+    symlinkSync(join(outside, "Other.app"), join(project, "Linked.app"));
+    assert.throws(() => sim.judgeApp(project, "Linked.app"), /not inside the project/);
+    symlinkSync(join(project, "build"), join(project, "via"));
+    assert.throws(() => sim.judgeApp(project, "via/Kiln.app"), /goes through a link/);
+    const leaky = app(project, "Leaky.app");
+    symlinkSync(join(outside, "Other.app", "Info.plist"), join(leaky, "secrets"));
+    assert.throws(() => sim.judgeApp(project, "Leaky.app"), /a link that leads out of it/);
+  });
+
+  test("a name that is not a .app folder, has no Info.plist, or hides a character outside ASCII is refused", () => {
+    mkdirSync(join(project, "Plain"), { recursive: true });
+    writeFileSync(join(project, "file.app"), "x");
+    mkdirSync(join(project, "Empty.app"), { recursive: true });
+    app(project, "Kiln\u017f.app");
+    assert.throws(() => sim.judgeApp(project, "Plain"), /not a .app folder/);
+    assert.throws(() => sim.judgeApp(project, "file.app"), /not a .app folder/);
+    assert.throws(() => sim.judgeApp(project, "Empty.app"), /no Info.plist/);
+    assert.throws(() => sim.judgeApp(project, "Kiln\u017f.app"), /plain ASCII/);
+    // His disk folds case: KILN.APP inside the project is still inside it.
+    assert.ok(sim.judgeApp(project, "BUILD/KILN.APP"));
+  });
+});
+
+const realpathSyncSafe = (p: string) => execFileSync("/bin/realpath", [p], { encoding: "utf8" }).trim();
+
 // Tests that already cover a class elsewhere, by name: the registry fails if one is renamed or removed.
 const COVERED: Record<string, string[]> = {
   "class 1: a denylist, then an allowlist": ["an allowlist, fail closed: every file the review named takes the full verifier; plain source and docs stay quick", "every other Bash call is risky, however harmless it looks"],
