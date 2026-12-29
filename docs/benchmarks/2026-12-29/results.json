@@ -200,5 +200,40 @@
     "o": 466
    }
   ]
+ },
+ {
+  "task": "fde9dfcf",
+  "project": "bench-local2-py-feature",
+  "choice": "local",
+  "end": "task_done",
+  "endNote": "Restored the original `from rooms import Light, Room` line in tests/test_rooms.py and added a separate import for `summary`; all 6 tests still pass.",
+  "seconds": 97,
+  "workSeconds": 88,
+  "workerSessions": 2,
+  "verdicts": "fail,pass",
+  "sentBack": 1,
+  "waits": 0,
+  "landed": false,
+  "workerToolCalls": 11,
+  "workerTexts": 7,
+  "sessions": "?:qwen4-local ?:qwen4-local",
+  "costs": [
+   {
+    "role": "verifier",
+    "model": "claude-sonnet-5-5",
+    "paid_by": "plan",
+    "usd": 0.0377092,
+    "i": 6,
+    "o": 1024
+   },
+   {
+    "role": "worker",
+    "model": "qwen4-local",
+    "paid_by": "local",
+    "usd": 0,
+    "i": 12392,
+    "o": 1689
+   }
+  ]
  }
 ]
