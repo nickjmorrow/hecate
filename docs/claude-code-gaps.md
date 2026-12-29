@@ -4,10 +4,10 @@ Written 2026-12-28 from Hecate's source at the commit this file lands in, and fr
 [benchmarks/local-vs-claude.md](benchmarks/local-vs-claude.md). Claude Code's side comes from its documented features;
 nothing here was measured in Claude Code itself. Sizes: S is under a day, M is a few days, L is a week or more.
 
-Hecate runs every agent through the Claude Agent SDK, which is Claude Code's own engine. The tools, the context
-compaction and the model calls are therefore the same. The differences are in what Hecate puts around a session: the
-sandbox, the inbox, the brief, the independent check and the landing. Some of those are stricter than Claude Code on
-purpose.
+Hecate runs every agent through the Claude Agent SDK, which is Claude Code's own engine. On Claude, the tools, the
+context compaction and the model calls are therefore the same. The differences are in what Hecate puts around a session:
+the sandbox, the inbox, the brief, the independent check and the landing. Some of those are stricter than Claude Code on
+purpose. A worker on Local gets much less: see [Local's limits](#locals-limits).
 
 ## Where Hecate does more
 
@@ -19,11 +19,31 @@ purpose.
 | Several agents at once | Up to five chats per project, each in its own clone, with an orchestrator | One session per terminal, worktrees by hand |
 | Local model | A task or project can run on your own model ($0, no Claude token), never falling back to Claude silently | Possible with environment variables, with no guard against a silent fallback |
 
+## Local's limits
+
+A worker on Local (`model: "local"`) runs the same engine with a smaller kit, set in `src/runner/session.ts` and
+`src/runner/limits.ts`:
+
+| What | Worker on Claude | Worker on Local |
+|---|---|---|
+| Tools | Claude Code's full set, including subagents (Task), WebSearch, todo lists and plan tools | Six: Read, Edit, Write, Bash, Glob, Grep (plus Hecate's report tool) |
+| Turns per session | 200 | 40 |
+| Web | WebSearch (WebFetch is denied for every worker) | None |
+| Subagents | Yes | No |
+| His skills, rules and MCP servers | When he turns them on | Never: no settings sources, no skills, no MCP servers |
+| Context | Claude's window | 64K tokens, compacted inside it; replies capped at 8,192 tokens |
+| Prompt | Hecate's worker prompt | A short prompt of its own |
+| Limits | Hecate's work and silence limits | At least 45 min of work and 10 min of silence, as it writes about 35 tokens a second |
+| Verifier and orchestrator | Claude | Still Claude (Sonnet for the verifier) |
+
+These are on purpose: a 35B model on a 64K window does worse with more tools and longer prompts. The cost shows in the
+benchmark: Local reads with `cat` and `ls` where Claude has dedicated tools, and it has no subagent to search with.
+
 ## Gaps, ranked
 
 | # | Gap | What it costs you | Size | Status |
 |---|---|---|---|---|
-| 1 | **Shell commands the parser can't read go to the inbox.** A heredoc, `${var%…}` or a long pipeline in a worker's Bash call stops the task until you answer. Claude Code runs them in its sandbox. | Benchmark: 3 of 6 runs stopped once on a question about a harmless command (a heredoc, a `for` loop with `${d%/}`) | M | Open. The sandbox already confines every command, so most of these could run without asking; that changes a guard and needs its own security review. |
+| 1 | **Shell commands Claude Code's parser can't read go to the inbox.** A heredoc, `${var%…}` or a `for` loop in a worker's Bash call stops the task until you answer. The question is Claude Code's own safety check, which Hecate passes to you. | Benchmark: 3 of 6 first-round runs, and every audit run in round 2, stopped once on a harmless command | M | Designed, not built: [design/unparsed-commands.md](design/unparsed-commands.md). Allowing them all would also let through forms that hide `git push` from Hecate's guard, so only an exact list of forms Hecate can read completely would run. |
 | 2 | **Web pages and the iPhone simulator.** Workers have no `WebFetch` (denied on purpose) and no browser or simulator tool. | A UI change can't be looked at by the worker | S | Built on the `web-sim` branch (`read_page`, `run_on_simulator`), reviewed twice, waiting for your yes to merge |
 | 3 | **Your rules and skills in workers.** Built, off by default. | Workers don't know your conventions | S | One switch in Settings (yours) |
 | 4 | **Swift and Xcode checks** need the checks user, set up once with sudo. | Swift projects can't be checked until it's set up | S | Profile fixes on main; one more Set up run from you |
