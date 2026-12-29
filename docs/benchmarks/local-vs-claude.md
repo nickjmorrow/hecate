@@ -29,7 +29,7 @@ repeated the Python tasks three times per engine and added three harder tasks, r
 | Feature + tests (Python) | Claude | pass | 85 s | 2 | 10 | 22 / 3,706 | $0.19 | $0.03 |
 | Feature + tests (Python) | Local | **fail** | 104 s | 2 | 12 | 10,673 / 2,174 | $0 | — |
 | Feature + tests (Python), rerun after the send-back fix | Local | pass | 88 s | 2 | 11 | 12,392 / 1,689 | $0 | $0.04 |
-| Feature + tests (Swift) | both | not run | | | | | | |
+| Feature + tests (Swift) | both | not run in round 1; failed in round 2 (below) | | | | | | |
 
 Claude's dollars are at API prices, paid from the plan. Local's worker cost is $0 by design: Hecate records the tokens and
 forces the price to zero.
@@ -113,6 +113,14 @@ No Local run ran out of context (no compaction), misused a tool in a way the che
 events show a Local run reading the hidden tests out of the check, though Hecate's events don't keep Bash commands, so
 that is not proven. A check that carries its answer is visible to an agent that reads a send-back; a later round should
 run hidden tests from a file outside the project instead.
+
+### Swift
+
+Run once per engine after the checks user was set up again. Both failed, and neither failure was the model's: a task's
+check runs `swift test` in the normal sandbox, where it can't write its build files ("unable to write manifest"), because
+only a chat's clone sends the Swift part of a check to the checks user. Claude's run was sent back once and stopped on the
+same failure (72 s, 11 tool calls); Local's ended with `fetch failed` after 587 s and 43 tool calls (gap 12). This is
+gap 4 in [../claude-code-gaps.md](../claude-code-gaps.md).
 
 ### Cost
 
