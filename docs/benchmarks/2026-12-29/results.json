@@ -1,0 +1,204 @@
+[
+ {
+  "task": "3da5070f",
+  "project": "bench-py-feature",
+  "choice": "sonnet",
+  "end": "task_done",
+  "endNote": "I restored the original `from rooms import Light, Room` line in `tests/test_rooms.py` and added `summary` on its own new import line, so the file now only adds…",
+  "seconds": 787,
+  "workSeconds": 85,
+  "workerSessions": 3,
+  "verdicts": "fail,pass",
+  "sentBack": 1,
+  "waits": 1,
+  "landed": false,
+  "workerToolCalls": 10,
+  "workerTexts": 3,
+  "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+  "costs": [
+   {
+    "role": "verifier",
+    "model": "claude-sonnet-5-5",
+    "paid_by": "plan",
+    "usd": 0.030828100000000004,
+    "i": 4,
+    "o": 624
+   },
+   {
+    "role": "worker",
+    "model": "claude-sonnet-5-5",
+    "paid_by": "plan",
+    "usd": 0.185005,
+    "i": 22,
+    "o": 3706
+   }
+  ]
+ },
+ {
+  "task": "60e11745",
+  "project": "bench-audit",
+  "choice": "sonnet",
+  "end": "task_done",
+  "endNote": "I wrote `no-licence.md` at the repository top, listing birch, dogwood and ginkgo as the projects with no licence file at their top level. I didn't run the decl…",
+  "seconds": 114,
+  "workSeconds": 37,
+  "workerSessions": 2,
+  "verdicts": "pass",
+  "sentBack": 0,
+  "waits": 1,
+  "landed": false,
+  "workerToolCalls": 4,
+  "workerTexts": 3,
+  "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+  "costs": [
+   {
+    "role": "verifier",
+    "model": "claude-sonnet-5-5",
+    "paid_by": "plan",
+    "usd": 0.028801,
+    "i": 6,
+    "o": 691
+   },
+   {
+    "role": "worker",
+    "model": "claude-sonnet-5-5",
+    "paid_by": "plan",
+    "usd": 0.1355064,
+    "i": 14,
+    "o": 1467
+   }
+  ]
+ },
+ {
+  "task": "ab11d232",
+  "project": "bench-py-bug",
+  "choice": "sonnet",
+  "end": "task_done",
+  "endNote": "I fixed an off-by-one in `page()` in `playlist.py`: the start index was `number * size`, and it is now `(number - 1) * size` to match the 1-based page numbers.…",
+  "seconds": 18,
+  "workSeconds": 18,
+  "workerSessions": 1,
+  "verdicts": "pass",
+  "sentBack": 0,
+  "waits": 0,
+  "landed": false,
+  "workerToolCalls": 3,
+  "workerTexts": 2,
+  "sessions": "?:claude-sonnet-5-5",
+  "costs": [
+   {
+    "role": "verifier",
+    "model": "claude-sonnet-5-5",
+    "paid_by": "plan",
+    "usd": 0.0218915,
+    "i": 4,
+    "o": 498
+   },
+   {
+    "role": "worker",
+    "model": "claude-sonnet-5-5",
+    "paid_by": "plan",
+    "usd": 0.1132552,
+    "i": 6,
+    "o": 412
+   }
+  ]
+ },
+ {
+  "task": "f8b18bf3",
+  "project": "bench-local-py-bug",
+  "choice": "local",
+  "end": "task_done",
+  "endNote": "Fixed the off-by-one in `playlist.py`: page numbers are 1-based but the slice start was computed as `number * size`, so page 1 started at index `size` and the …",
+  "seconds": 47,
+  "workSeconds": 47,
+  "workerSessions": 1,
+  "verdicts": "pass",
+  "sentBack": 0,
+  "waits": 0,
+  "landed": false,
+  "workerToolCalls": 6,
+  "workerTexts": 1,
+  "sessions": "?:qwen4-local",
+  "costs": [
+   {
+    "role": "verifier",
+    "model": "claude-sonnet-5-5",
+    "paid_by": "plan",
+    "usd": 0.036138500000000004,
+    "i": 4,
+    "o": 432
+   },
+   {
+    "role": "worker",
+    "model": "qwen4-local",
+    "paid_by": "local",
+    "usd": 0,
+    "i": 8949,
+    "o": 657
+   }
+  ]
+ },
+ {
+  "task": "3fad61dd",
+  "project": "bench-local-py-feature",
+  "choice": "local",
+  "end": "task_failed",
+  "endNote": "The same failure came back after a fix, so it was not sent back again: You changed the files that define the project's check: tests/test_rooms.py (existing line",
+  "seconds": 125,
+  "workSeconds": 104,
+  "workerSessions": 2,
+  "verdicts": "fail,fail",
+  "sentBack": 1,
+  "waits": 0,
+  "landed": false,
+  "workerToolCalls": 12,
+  "workerTexts": 5,
+  "sessions": "?:qwen4-local ?:qwen4-local",
+  "costs": [
+   {
+    "role": "worker",
+    "model": "qwen4-local",
+    "paid_by": "local",
+    "usd": 0,
+    "i": 10673,
+    "o": 2174
+   }
+  ]
+ },
+ {
+  "task": "e2cb8b5c",
+  "project": "bench-local-audit",
+  "choice": "local",
+  "end": "task_done",
+  "endNote": "Wrote `no-licence.md` listing the three project folders with no top-level licence file (birch, dogwood, ginkgo).",
+  "seconds": 64,
+  "workSeconds": 45,
+  "workerSessions": 2,
+  "verdicts": "pass",
+  "sentBack": 0,
+  "waits": 1,
+  "landed": false,
+  "workerToolCalls": 6,
+  "workerTexts": 2,
+  "sessions": "?:qwen4-local ?:qwen4-local",
+  "costs": [
+   {
+    "role": "verifier",
+    "model": "claude-sonnet-5-5",
+    "paid_by": "plan",
+    "usd": 0.029003000000000004,
+    "i": 6,
+    "o": 825
+   },
+   {
+    "role": "worker",
+    "model": "qwen4-local",
+    "paid_by": "local",
+    "usd": 0,
+    "i": 8136,
+    "o": 466
+   }
+  ]
+ }
+]
