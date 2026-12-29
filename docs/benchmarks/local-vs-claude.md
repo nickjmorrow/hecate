@@ -1,7 +1,8 @@
 # Local model vs Claude, through Hecate
 
-Run on 2026-12-29, the night Local became a model choice. Each task ran once per engine, so these are single runs, not
-averages: one Local or Claude run can go better or worse by chance.
+Two rounds on 2026-12-29. Round 1 ran each task once per engine, the night Local became a model choice. Round 2
+repeated the Python tasks three times per engine and added three harder tasks, run twice per engine: see
+[Round 2](#round-2-repeats-and-harder-tasks).
 
 ## Setup
 
@@ -17,7 +18,7 @@ averages: one Local or Claude run can go better or worse by chance.
   come from Hecate's costs table. Claude's input count leaves out cache reads, so the two input columns don't compare.
   Raw rows: [2026-12-29/results.json](2026-12-29/results.json), collected by [2026-12-29/collect.ts](2026-12-29/collect.ts).
 
-## Results
+## Round 1 results
 
 | Task | Engine | Result | Work time | Rounds | Worker tool calls | Worker tokens in / out | Worker cost | Verifier cost |
 |---|---|---|---|---|---|---|---|---|
@@ -35,8 +36,10 @@ forces the price to zero.
 
 ## What happened
 
-- **Seeded bug and audit**: both engines passed on the first round. Local was 2.6× and 1.2× slower and made twice the
-  tool calls (it reads with `cat` and `ls` in Bash where Claude uses Read and Glob).
+- **Seeded bug and audit**: both engines passed on the first round. Local was 2.6× and 1.2× slower and made more tool
+  calls (6 to Claude's 3 and 4: it reads with `cat` and `ls` in Bash where Claude uses Read and Glob). In this round the
+  seeded bug's check had no hidden test: it ran the visible tests and checked that the test file was unchanged (a hash).
+  Round 2 adds a hidden test.
 - **Feature + tests (Python)**: both engines edited a line of the existing test file, so Hecate's tripwire sent both back.
   Claude restored the line and passed. Local restored the file but without its final newline, and the send-back named
   only the file, so Local failed the same way a second time and the task ended. This was Hecate's fault more than the
@@ -46,8 +49,75 @@ forces the price to zero.
 - **Swift**: not run. The checks user needs one more setup run after tonight's profile fix, and a Swift check can't run
   before that.
 - **Questions**: two of three Claude runs and one of three Local runs stopped once on an approval. A heredoc and a `for` loop
-  with `${d%/}` were commands Hecate's parser couldn't read; the suggested answer (Deny) was taken and the agent carried
+  with `${d%/}` were commands Claude Code's parser couldn't read; the suggested answer (Deny) was taken and the agent carried
   on. That is gap 1 in [../claude-code-gaps.md](../claude-code-gaps.md).
+
+## Round 2: repeats and harder tasks
+
+### Setup
+
+- **Tasks**: the three Python tasks from round 1, with the seeded bug's check now running a hidden test as well, and
+  three harder ones written for this round. Each starts from a fresh clone; each check carries its hidden tests inline.
+  Every task was validated first: a reference solution passes its check and the starting code fails it. Sources, hidden
+  tests and scripts: [2026-12-29/round2/](2026-12-29/round2/).
+  - **Cross-file bug** (`h1`): one test in `tests/test_report.py` fails; the cause is a discount applied twice in
+    `shop/pricing.py`, two imports away from the file the test imports.
+  - **Refactor** (`h2`): three modules each have a copy of a duration parser; move it into a new `durations.py`, use it
+    everywhere and keep the tests green and unchanged.
+  - **Long feature** (`h3`): tags, due dates, a tag filter and an `overdue` command for a small todo command line,
+    across the store, the formatter and the CLI, with tests. Claude made 13 tool calls on it; Local 33.
+- **Runs**: Claude three times per Python task and twice per harder task (15). Local the same (15), **one at a time**:
+  a first attempt ran nine Local tasks at once on the one model server and took about 45 minutes each for 4 to 7 tool
+  calls, so it was stopped and those runs are not counted.
+- **Contention**: during the first three Local runs another client (a research chat's opencode run) was also using the
+  model server, and two jobs of about 14 cores were running on the Mac throughout the night. Those three are marked. The
+  server has no metrics endpoint, so the model's own generation time can't be measured; it is estimated below as output
+  tokens at 35 per second.
+- **Answers**: as in round 1, every question or approval took Hecate's suggested answer (Deny for an approval).
+
+### Results
+
+| Task | Engine | Passed | Work time (median, range) | Rounds | Worker tool calls |
+|---|---|---|---|---|---|
+| Seeded bug | Claude | 3 of 3 | 38 s (33–40) | 1 | 3–4 |
+| Seeded bug | Local | 3 of 3 | 263 s (261–327) | 1 | 7–9 |
+| Read-only audit | Claude | 2 of 3 | 44 s (43–45) for the passes | 1 | 3–5 |
+| Read-only audit | Local | 3 of 3 | 183 s (179–251) | 1 | 9–25 |
+| Feature + tests | Claude | 3 of 3 | 68 s (68–73) | 2 | 3–4 |
+| Feature + tests | Local | 3 of 3 | 116 s (102–312) | 2 | 9–11 |
+| Cross-file bug | Claude | 2 of 2 | 36 s, 37 s | 1 | 4–5 |
+| Cross-file bug | Local | 2 of 2 | 750 s; 2,201 s contended | 1 | 14, 25 |
+| Refactor | Claude | 2 of 2 | 39 s, 50 s | 1 | 5, 8 |
+| Refactor | Local | 2 of 2 | 526 s; 574 s contended | 1 | 12, 18 |
+| Long feature | Claude | 2 of 2 | 98 s, 101 s | 1 | 13 |
+| Long feature | Local | 1 of 2 (the other: a network error) | 1,181 s; the failed one stopped at 1,064 s, contended | 1 | 33, 36 |
+
+Pass rates: Claude 14 of 15; Local 14 of 15 (the 15th ended on a network error, not the model). Work time is from the first session to the task's end, less time parked
+on an answer, and includes the project check and the verifier (Sonnet, on Claude for both). Raw rows:
+[2026-12-29/round2/results.json](2026-12-29/round2/results.json).
+
+Where Local's time goes, on the uncontended harder runs: the server was busy for 92% (cross-file) and 83% (refactor) of
+the run, but its output at 35 tokens a second accounts for only about 55 s of each. The rest is the server reading the
+prompt again each turn (8–12K tokens), the tool calls, the check and the verifier. That part is an estimate, not measured.
+
+### Where each engine failed, and why
+
+| Run | What happened | Whose fault |
+|---|---|---|
+| Audit, Claude #3 | Its `for` loop over the folders was put to the owner twice (gap 1), the suggested answer Deny was taken, and it read that as "don't look": it wrote nothing rather than switch to Glob or Read, and failed. It also noticed that a send-back shows the check, hidden answer included, and refused to use it. | Hecate (gap 1), then the model's choice to stop |
+| Long feature, Local #1 | Its own tests passed, then the session ended with `fetch failed`; the runner's orchestrators failed to reach their servers in the same minute, so it was the Mac's network or the hub, not the model. Hecate ends a task as failed on such an error instead of retrying. | Hecate (no retry on a transient error) |
+| Cross-file bug, Local #1 | Not a failure, but slow: four of its Python one-liners (`print(monthly_total([[('CAN-03', 1)]]))`) were refused as possible runs of the owner's ship scripts, because `[[` reads as a glob that could hide a script name. The refusal said "Shipping or merging his agent-setup changes is his alone", which gave no hint what to change, so it tried again four times. | Hecate: the refusal stays (it fails closed), but it now says to write the snippet to a file and run that |
+| Long feature, Local #2 | 1 of 2 (the other: a network error)NOTE | 1 of 2 (the other: a network error)FAULT |
+
+No Local run ran out of context (no compaction), misused a tool in a way the check caught, or gave up. None of the
+events show a Local run reading the hidden tests out of the check, though Hecate's events don't keep Bash commands, so
+that is not proven. A check that carries its answer is visible to an agent that reads a send-back; a later round should
+run hidden tests from a file outside the project instead.
+
+### Cost
+
+Claude spend in round 2, at API prices, paid from the plan: Claude workers $2.34, verifiers $0.99 (for both engines),
+$3.33 in all, well under a night's cap. Local workers $0.
 
 ## Found on the way
 
@@ -58,6 +128,7 @@ forces the price to zero.
 
 ## Verdict
 
-On small, well-specified Python tasks, Local passes like Claude (3 of 3 once the send-back fix shipped; 2 of 3
-before), at $0 for the worker, 1.04 to 2.6 times slower. Larger tasks, Swift, and repeated runs to measure
-variance are still to do.
+Local passed 14 of 15 round-2 runs to Claude's 14 of 15, the three harder tasks included, and none of its failures was the
+model's; but it took 1.7 to 20 times as long (9 to 20 minutes on the harder tasks, against under 2 for Claude) and two to
+five times the tool calls. It is a real option at $0 for well-specified work that can wait, and what slowed or failed
+either engine this round was Hecate's (gap 1, no retry after a network error, an unhelpful refusal), not the model's.

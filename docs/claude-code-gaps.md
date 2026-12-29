@@ -4,10 +4,10 @@ Written 2026-12-28 from Hecate's source at the commit this file lands in, and fr
 [benchmarks/local-vs-claude.md](benchmarks/local-vs-claude.md). Claude Code's side comes from its documented features;
 nothing here was measured in Claude Code itself. Sizes: S is under a day, M is a few days, L is a week or more.
 
-Hecate runs every agent through the Claude Agent SDK, which is Claude Code's own engine. The tools, the context
-compaction and the model calls are therefore the same. The differences are in what Hecate puts around a session: the
-sandbox, the inbox, the brief, the independent check and the landing. Some of those are stricter than Claude Code on
-purpose.
+Hecate runs every agent through the Claude Agent SDK, which is Claude Code's own engine. On Claude, the tools, the
+context compaction and the model calls are therefore the same. The differences are in what Hecate puts around a session:
+the sandbox, the inbox, the brief, the independent check and the landing. Some of those are stricter than Claude Code on
+purpose. A worker on Local gets much less: see [Local's limits](#locals-limits).
 
 ## Where Hecate does more
 
@@ -19,21 +19,42 @@ purpose.
 | Several agents at once | Up to five chats per project, each in its own clone, with an orchestrator | One session per terminal, worktrees by hand |
 | Local model | A task or project can run on your own model ($0, no Claude token), never falling back to Claude silently | Possible with environment variables, with no guard against a silent fallback |
 
+## Local's limits
+
+A worker on Local (`model: "local"`) runs the same engine with a smaller kit, set in `src/runner/session.ts` and
+`src/runner/limits.ts`:
+
+| What | Worker on Claude | Worker on Local |
+|---|---|---|
+| Tools | Claude Code's full set, including subagents (Task), WebSearch, todo lists and plan tools | Six: Read, Edit, Write, Bash, Glob, Grep (plus Hecate's report tool) |
+| Turns per session | 200 | 40 |
+| Web and simulator | WebSearch, `read_page` for public pages and `run_on_simulator` on Hecate's test iPhone (WebFetch is denied for every worker) | None |
+| Subagents | Yes | No |
+| His skills, rules and MCP servers | When he turns them on | Never: no settings sources, no skills, no MCP servers |
+| Context | Claude's window | 64K tokens, compacted inside it; replies capped at 8,192 tokens |
+| Prompt | Hecate's worker prompt | A short prompt of its own |
+| Limits | Hecate's work and silence limits | At least 45 min of work and 10 min of silence, as it writes about 35 tokens a second |
+| Verifier and orchestrator | Claude | Still Claude (Sonnet for the verifier) |
+
+These are on purpose: a 35B model on a 64K window does worse with more tools and longer prompts. The cost shows in the
+benchmark: Local reads with `cat` and `ls` where Claude has dedicated tools, and it has no subagent to search with.
+
 ## Gaps, ranked
 
 | # | Gap | What it costs you | Size | Status |
 |---|---|---|---|---|
-| 1 | **Shell commands the parser can't read go to the inbox.** A heredoc, `${var%…}` or a long pipeline in a worker's Bash call stops the task until you answer. Claude Code runs them in its sandbox. | Benchmark: 3 of 6 runs stopped once on a question about a harmless command (a heredoc, a `for` loop with `${d%/}`) | M | Open. The sandbox already confines every command, so most of these could run without asking; that changes a guard and needs its own security review. |
-| 2 | **Web pages and the iPhone simulator.** Workers have no `WebFetch` (denied on purpose) and no browser or simulator tool. | A UI change can't be looked at by the worker | S | Built on the `web-sim` branch (`read_page`, `run_on_simulator`), reviewed twice, waiting for your yes to merge |
+| 1 | **Shell commands Claude Code's parser can't read go to the inbox.** A heredoc, `${var%…}` or a `for` loop in a worker's Bash call stops the task until you answer. The question is Claude Code's own safety check, which Hecate passes to you. | Benchmark: 3 of 6 first-round runs, and every audit run in round 2, stopped once on a harmless command | M | Designed, not built: [design/unparsed-commands.md](design/unparsed-commands.md). Allowing them all would also let through forms that hide `git push` from Hecate's guard, so only an exact list of forms Hecate can read completely would run. |
+| 2 | **Web pages and the iPhone simulator.** Workers on Claude get `read_page` (public pages only) and `run_on_simulator` (Hecate's own test iPhone, no window). Workers on Local don't. | — | S | Closed: merged from `web-sim` on 2026-12-29 |
 | 3 | **Your rules and skills in workers.** Built, off by default. | Workers don't know your conventions | S | One switch in Settings (yours) |
-| 4 | **Swift and Xcode checks** need the checks user, set up once with sudo. | Swift projects can't be checked until it's set up | S | Profile fixes on main; one more Set up run from you |
+| 4 | **Swift and Xcode checks** need the checks user, set up once with sudo. | — | S | Closed: set up again on 2026-12-29 with the profile fix; Hecate reports it ready |
 | 5 | **Steering mid-turn.** You can stop a task or send it back, but not type into a worker while it runs; Claude Code takes a message at any point. | A worker heading the wrong way runs to the end of its turn | M | Open |
 | 6 | **Plan mode.** No step where the worker proposes a plan for you to approve before editing. The brief plays that part, written by the orchestrator. | Large changes start without your sign-off on the approach | M | Open |
 | 7 | **Rewind to a point in a turn.** Undo works per landing, not per edit. | Partial undo needs git by hand | M | Open |
 | 8 | **Language servers (LSP)** for go-to-definition and live errors in the worker. | Slower navigation in big codebases | M | Open; depends on SDK support |
 | 9 | **IDE integration** (diffs in your editor, selection as context). | Review happens in Hecate's result page instead | L | Not planned; the result page covers review |
-| 10 | **Local model quality.** Local passed 3 of 3 small Python tasks once send-backs said where (2 of 3 before; Claude 3 of 3), 1.04 to 2.6 times slower. | Local fits small, well-specified tasks | — | A limit of the model; repeat runs and larger tasks still to measure |
+| 10 | **Local model quality and speed.** Round 2: Local passed 14 of 15 runs (Claude 14 of 15), three harder tasks included, none of its failures the model's, but took 1.7 to 20 times as long. | Local fits well-specified work that can wait | — | Measured: [benchmarks/local-vs-claude.md](benchmarks/local-vs-claude.md) |
 | 11 | **Swift checks have no stand-in in tests.** The landing suite's Swift-hold tests read whether the checks user is installed on the Mac running them, so 8 of them fail on a Mac where it's set up and its profile matches. | `npm test` goes red locally once setup is rerun (CI has no checks user) | S | Closed tonight: under the test preload the Mac's own install counts as not installed |
+| 12 | **No retry after a network error.** A worker session that ends with `fetch failed` ends the task as failed, though nothing was wrong with the work. | One Local benchmark run failed this way after its own tests passed | S | Open |
 
 ## Closed tonight
 

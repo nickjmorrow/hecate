@@ -261,3 +261,16 @@ test("a command naming the harness scripts is refused unless it is a plain read:
     assert.match(r.reason, /no agent may/, c);
   }
 });
+
+test("a command refused only because it might hide a harness script's name says so, and how to run it instead", () => {
+  // `[[` in a quoted Python snippet reads as a glob that could name a harness script: still refused (it fails closed), but
+  // the reason must tell the agent what to change, not that it tried to ship his setup (a local model retried four times).
+  const snippet = classify("Bash", { command: `python3 -c "from shop.report import monthly_total; print(monthly_total([[('CAN-03',1)]]))"` }, ctx);
+  assert.equal(snippet.action, "deny");
+  assert.match(snippet.reason, /write it to a file/);
+  assert.doesNotMatch(snippet.reason, /^Shipping or merging/);
+  // A command that names the script plainly keeps the plain refusal.
+  const named = classify("Bash", { command: "python3 ops/ship.py merge --pr 4" }, ctx);
+  assert.equal(named.action, "deny");
+  assert.match(named.reason, /^Shipping or merging/);
+});
