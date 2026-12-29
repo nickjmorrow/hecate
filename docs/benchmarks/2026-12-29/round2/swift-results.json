@@ -1,0 +1,64 @@
+[
+ {
+  "task": "0e4c22c9",
+  "project": "bench3-swift-claude-s1",
+  "choice": "sonnet",
+  "end": "task_failed",
+  "endNote": "The same failure came back after a fix, so it was not sent back again: warning: 'swift-claude-s1': failed storing manifest for 'swift-claude-s1' in cache: attem",
+  "seconds": 77,
+  "workSeconds": 72,
+  "workerSessions": 3,
+  "verdicts": "fail,fail",
+  "sentBack": 1,
+  "waits": 1,
+  "landed": false,
+  "workerToolCalls": 11,
+  "workerTexts": 7,
+  "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+  "costs": [
+   {
+    "role": "worker",
+    "model": "claude-sonnet-5-5",
+    "paid_by": "plan",
+    "usd": 0.27290030000000004,
+    "i": 36,
+    "o": 3936
+   }
+  ]
+ },
+ {
+  "task": "6d346556",
+  "project": "bench3-swift-local-s1",
+  "choice": "local",
+  "end": "task_failed",
+  "endNote": "fetch failed",
+  "seconds": 775,
+  "workSeconds": 587,
+  "workerSessions": 21,
+  "verdicts": "",
+  "sentBack": 0,
+  "waits": 21,
+  "landed": false,
+  "workerToolCalls": 43,
+  "workerTexts": 38,
+  "sessions": "?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local",
+  "costs": [
+   {
+    "role": "worker",
+    "model": "local",
+    "paid_by": "local",
+    "usd": 0,
+    "i": 0,
+    "o": 0
+   },
+   {
+    "role": "worker",
+    "model": "qwen4-local",
+    "paid_by": "local",
+    "usd": 0,
+    "i": 45226,
+    "o": 9525
+   }
+  ]
+ }
+]

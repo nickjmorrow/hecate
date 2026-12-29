@@ -92,8 +92,10 @@ forces the price to zero.
 | Long feature | Claude | 2 of 2 | 98 s, 101 s | 1 | 13 |
 | Long feature | Local | 1 of 2 (the other: a network error) | 1,181 s; the failed one stopped at 1,064 s, contended | 1 | 33, 36 |
 
-Pass rates: Claude 14 of 15; Local 14 of 15 (the 15th ended on a network error, not the model). Work time is from the first session to the task's end, less time parked
-on an answer, and includes the project check and the verifier (Sonnet, on Claude for both). Raw rows:
+Pass rates: Claude 14 of 15; Local 14 of 15 (the 15th ended on `fetch failed`; see below for what is recorded and what is inferred). Work time is from the first session to the task's end, less time parked
+on an answer, and includes the project check and the verifier (Sonnet, on Claude for both). Time waiting on approvals is
+not counted: one Local run (long feature #2) waited four times, 40,008 s from start to end against 1,181 s of work,
+because the loop that took suggested answers had stopped. Raw rows:
 [2026-12-29/round2/results.json](2026-12-29/round2/results.json).
 
 Where Local's time goes, on the uncontended harder runs: the server was busy for 92% (cross-file) and 83% (refactor) of
@@ -105,9 +107,9 @@ prompt again each turn (8–12K tokens), the tool calls, the check and the verif
 | Run | What happened | Whose fault |
 |---|---|---|
 | Audit, Claude #3 | Its `for` loop over the folders was put to the owner twice (gap 1), the suggested answer Deny was taken, and it read that as "don't look": it wrote nothing rather than switch to Glob or Read, and failed. It also noticed that a send-back shows the check, hidden answer included, and refused to use it. | Hecate (gap 1), then the model's choice to stop |
-| Long feature, Local #1 | Its own tests passed, then the session ended with `fetch failed`; the runner's orchestrators failed to reach their servers in the same minute, so it was the Mac's network or the hub, not the model. Hecate ends a task as failed on such an error instead of retrying. | Hecate (no retry on a transient error) |
+| Long feature, Local #1 | Recorded in `results.json`: the task ended `fetch failed` after 1,064 s and 33 tool calls. From the hub's events and the runner log on this Mac (not in the repo): its own test run had passed shortly before, and the runner's other calls to the hub failed in the same minute. Inferred from that, not proven: a network or hub error rather than the model. Hecate ends a task as failed on such an error instead of retrying. | Likely Hecate (no retry); inferred |
 | Cross-file bug, Local #1 | Not a failure, but slow: four of its Python one-liners (`print(monthly_total([[('CAN-03', 1)]]))`) were refused as possible runs of the owner's ship scripts, because `[[` reads as a glob that could hide a script name. The refusal said "Shipping or merging his agent-setup changes is his alone", which gave no hint what to change, so it tried again four times. | Hecate: the refusal stays (it fails closed), but it now says to write the snippet to a file and run that |
-| Long feature, Local #2 | 1 of 2 (the other: a network error)NOTE | 1 of 2 (the other: a network error)FAULT |
+| Long feature, Local #2 | Passed, but its approvals waited on the answer loop, which had stopped: 40,008 s from start to end against 1,181 s of work. | Not a failure; the wait was the benchmark's, not Hecate's or the model's |
 
 No Local run ran out of context (no compaction), misused a tool in a way the check caught, or gave up. None of the
 events show a Local run reading the hidden tests out of the check, though Hecate's events don't keep Bash commands, so
@@ -116,10 +118,13 @@ run hidden tests from a file outside the project instead.
 
 ### Swift
 
-Run once per engine after the checks user was set up again. Both failed, and neither failure was the model's: a task's
+Run once per engine after the checks user was set up again; raw rows in
+[2026-12-29/round2/swift-results.json](2026-12-29/round2/swift-results.json), not in `results.json`. Both failed. Claude's
+failure was Hecate's: a task's
 check runs `swift test` in the normal sandbox, where it can't write its build files ("unable to write manifest"), because
 only a chat's clone sends the Swift part of a check to the checks user. Claude's run was sent back once and stopped on the
-same failure (72 s, 11 tool calls); Local's ended with `fetch failed` after 587 s and 43 tool calls (gap 12). This is
+same failure (72 s, 11 tool calls). Local's ended with `fetch failed` after 587 s and 43 tool calls, before its check ran;
+the cause is inferred as for the long feature (gap 12), and it would have hit the same check failure. This is
 gap 4 in [../claude-code-gaps.md](../claude-code-gaps.md).
 
 ### Cost
@@ -136,7 +141,15 @@ $3.33 in all, well under a night's cap. Local workers $0.
 
 ## Verdict
 
-Local passed 14 of 15 round-2 runs to Claude's 14 of 15, the three harder tasks included, and none of its failures was the
-model's; but it took 1.7 to 20 times as long (9 to 20 minutes on the harder tasks, against under 2 for Claude) and two to
-five times the tool calls. It is a real option at $0 for well-specified work that can wait, and what slowed or failed
-either engine this round was Hecate's (gap 1, no retry after a network error, an unhelpful refusal), not the model's.
+What was tested: six small Python sample projects, three runs each of the three round-1 tasks and two of the three harder
+ones, plus one Swift run per engine, all through Hecate (Claude workers on Sonnet). Nothing was measured in Claude Code
+itself, and Local runs without subagents, web pages, the simulator or skills, so this does not show Local "at or near
+Claude Code" in general. It shows that on small, well-specified Python tasks Local passed 14 of 15 to Claude's 14 of 15,
+the three harder tasks included. Local's one failure is recorded only as `fetch failed`, inferred to be a network or hub
+error. Claude's one failure was Hecate's gap 1 followed by the model's choice to stop. Both Swift runs failed on Hecate's
+checks (gap 4).
+
+Speed is Local's main cost, and that is the model and the machine, not Hecate: uncontended, it took 1.7 to 20 times as long
+as Claude (9 to 20 minutes on the harder tasks, against under 2), and up to about 60 times when another client shared
+the model server (a cross-file run took 2,201 s, 37 minutes, against Claude's 36 s). It also used two to five times the
+tool calls. It is an option at $0 for well-specified work that can wait.
