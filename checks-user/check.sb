@@ -8,6 +8,7 @@
 (deny file-read* file-write* (subpath (param "OWNER_HOME")))
 (deny file-read* file-write* (subpath (param "INBOX")))
 (deny file-read* file-write* (subpath (param "HCHOME")))
+(allow file-read-metadata (literal (param "HCHOME")) (literal (string-append (param "HCHOME") "/work")))
 (allow file-read* file-write* (subpath (param "WORK")))
 (deny file-read* file-write* (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
 (deny file-write* (literal (param "TMP")) (literal (param "CACHE")) (literal (param "WORK")) (literal (string-append (param "WORK") "/src")) (literal (string-append (param "WORK") "/shots")))

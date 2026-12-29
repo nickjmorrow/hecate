@@ -702,6 +702,35 @@ test("only the system's own com.apple.trustd folder may stay in the temp folder:
   }
 });
 
+test("a check can enter its own folder by its full path (swiftc does: the profile lets the path's lookups through the checks user's home)", () => {
+  const r = rig();
+  try {
+    const id = mkJob(r, { command: `cd "$(/bin/pwd -P)" && cd .. && cd "$OLDPWD" && echo x > ran.txt` });
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 0, res.err);
+    assert.ok(ran(r), "the command ran to its end");
+  } finally {
+    r.cleanup();
+  }
+});
+
+test("the checks user's home itself stays unreadable to a check, and so does another run's folder: only the two folders' metadata is let through", () => {
+  const r = rig();
+  try {
+    // Another run's folder beside this one: neither stat, cd nor read may reach it (the metadata rule is two literals).
+    const other = join(r.root, "home", "work", "other-run");
+    mkdirSync(other);
+    writeFileSync(join(other, "secret.txt"), "x");
+    const o = JSON.stringify(other);
+    const id = mkJob(r, { command: `if /bin/ls ${JSON.stringify(join(r.root, "home"))} >/dev/null 2>&1 || /bin/ls ${JSON.stringify(join(r.root, "home", "work"))} >/dev/null 2>&1; then exit 3; fi; if /usr/bin/stat ${o} >/dev/null 2>&1 || (cd ${o}) 2>/dev/null || /bin/cat ${o}/secret.txt >/dev/null 2>&1; then exit 4; fi; echo x > ran.txt` });
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 0, res.err);
+    assert.ok(ran(r), "listing the home and the work folder was refused");
+  } finally {
+    r.cleanup();
+  }
+});
+
 test("a temp or cache folder that is a link, or not mode 0700, ends the run as cannot (the command does not run)", () => {
   const cases: [string, (r: ReturnType<typeof rig>) => void, RegExp][] = [
     ["a temp folder that is a link", (r) => { const other = join(r.base, "other-t"); mkdirSync(other, { mode: 0o700 }); rmSync(r.temp, { recursive: true }); symlinkSync(other, r.temp); }, /missing or a link/],

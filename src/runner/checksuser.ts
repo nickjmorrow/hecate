@@ -64,6 +64,9 @@ export function checksProfile(): string {
     '(deny file-read* file-write* (subpath (param "OWNER_HOME")))',
     '(deny file-read* file-write* (subpath (param "INBOX")))',
     '(deny file-read* file-write* (subpath (param "HCHOME")))',
+    // The run's folder is inside the checks user's home: a path's lookups through home and home/work must pass (swiftc
+    // enters its folder by its full path), while listing or reading either stays refused.
+    '(allow file-read-metadata (literal (param "HCHOME")) (literal (string-append (param "HCHOME") "/work")))',
     '(allow file-read* file-write* (subpath (param "WORK")))',
     // No terminal: sudo's own pseudo-terminal is the check's controlling one, and a tty ioctl could type into it.
     '(deny file-read* file-write* (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))',
