@@ -42,7 +42,7 @@ const NO_HARNESS_MERGE = "Shipping or merging his agent-setup changes is his alo
 const NO_HARNESS_MERGE_UNSURE =
   "Refused: this command has a character or form that could hide the name of his agent-setup ship or merge scripts " +
   "(`[`, `*`, `?` or `{` in a word, `$'…'`, a backslash at a line end, or chaining beside such a name), so Hecate can't be sure it isn't one, and no agent may run those. " +
-  "If it is a Python or shell snippet, write it to a file in the project and run that file.";
+  "If it is a Python or shell snippet, write it to a file in the project and run that file; for a glob, spell out the file names.";
 /** The harness's ship and merge tools, on any connected server (`mcp__<server>__ship_it`), or called bare. */
 const MERGE_TOOLS = /(^|__)(ship_it|merge_changes)$/i;
 /**
