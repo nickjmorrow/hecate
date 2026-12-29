@@ -1,7 +1,7 @@
 // The standing attack file: one describe per class of defect our reviews keep finding (docs/security-brief.md). A new
 // exploit is added here first, as a failing test, then fixed. Each class also names the existing tests that cover it
 // elsewhere (the registry at the end checks they still exist, so a pointer can't rot).
-import { describe, test, after } from "node:test";
+import { describe, test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
@@ -2268,6 +2268,163 @@ describe("standing roles, review round: a refused run closes, a dismissal is bro
     const { repoPath } = await import("../src/hub/" + "roles.ts");
     assert.equal(repoPath("src/kiln.ts"), "src/kiln.ts");
     for (const bad of ["../x", "a/../b", "./a", "-x", "--output=/tmp/x", "/etc/hosts", "a\\b", "a//b", "a/", "", "a\u0000b", 5, undefined]) assert.throws(() => repoPath(bad), /evidence names a file/, JSON.stringify(bad));
+  });
+});
+
+// The web-page tool (src/runner/webpage.ts) runs in the runner, outside the agent's sandbox, so it is the whole guard
+// between an agent and his network: only public addresses on the web's two ports, every redirect judged again, and a
+// connection only to the address it judged.
+let web: Record<string, any> = {}; // loaded in the describe, so a missing module fails only these tests
+
+const NOT_PUBLIC = [
+  "127.0.0.1",
+  "127.1.2.3",
+  "10.1.2.3",
+  "172.16.0.1",
+  "172.31.255.255",
+  "192.168.1.1",
+  "169.254.169.254",
+  "100.64.1.1",
+  "100.127.0.1",
+  "0.0.0.0",
+  "224.0.0.1",
+  "255.255.255.255",
+  "198.18.0.1",
+  "::1",
+  "::",
+  "fe80::1",
+  "fc00::1",
+  "fd12:3456::1",
+  "::ffff:127.0.0.1",
+  "::ffff:10.0.0.1",
+  "::ffff:7f00:1",
+  "64:ff9b::7f00:1",
+  "2002:7f00:1::1",
+  "2001:db8::1",
+  "ff02::1",
+  "127.1",
+  "not an address",
+  "",
+];
+
+async function serveWeb(handler: Parameters<typeof createServer>[1]): Promise<{ server: Server; port: number }> {
+  const server = createServer(handler);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return { server, port: (server.address() as { port: number }).port };
+}
+
+/** Options that let the test's own loopback server stand in for a public site, and nothing else. */
+const asPublic = (port: number, names: Record<string, string> = { "site.test": "127.0.0.1" }) => ({
+  ports: [port],
+  allowAddress: (ip: string) => ip === "127.0.0.1",
+  resolve: async (host: string) => {
+    if (!Object.hasOwn(names, host)) throw new Error(`no such host ${host}`);
+    return [{ address: names[host], family: names[host].includes(":") ? 6 : 4 }];
+  },
+});
+
+describe("class 1, web pages: an agent's page fetch reaches only public addresses", () => {
+  before(async () => {
+    web = await import("../src/runner/" + "webpage.ts");
+  });
+
+  test("private, loopback, link-local, tailnet, mapped and special addresses are never public", () => {
+    for (const ip of NOT_PUBLIC) assert.equal(web.isPublicAddress(ip), false, ip);
+    for (const ip of ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"]) assert.equal(web.isPublicAddress(ip), true, ip);
+  });
+
+  test("only http and https on ports 80 and 443, with no login in the address", async () => {
+    for (const url of ["file:///etc/passwd", "ftp://example.com/", "data:text/plain,hi", "javascript:1", "http://user:pw@example.com/", "http://example.com:8080/", "https://example.com:22/", "not a url", ""]) {
+      const r = await web.readPage(url, { resolve: async () => [{ address: "93.184.216.34", family: 4 }] });
+      assert.equal(r.ok, false, url);
+    }
+  });
+
+  test("a name that resolves to any private address is refused, and so is one that can't be resolved", async () => {
+    const mixed = await web.readPage("https://example.com/", { resolve: async () => [{ address: "93.184.216.34", family: 4 }, { address: "10.0.0.5", family: 4 }] });
+    assert.equal(mixed.ok, false);
+    assert.match(mixed.why, /not a public address/);
+    const none = await web.readPage("https://example.com/", { resolve: async () => [] });
+    assert.equal(none.ok, false);
+    const err = await web.readPage("https://example.com/", { resolve: async () => { throw new Error("dns down"); } });
+    assert.equal(err.ok, false);
+    const local = await web.readPage("http://localhost/");
+    assert.equal(local.ok, false);
+    const literal = await web.readPage("http://[::1]/");
+    assert.equal(literal.ok, false);
+    const meta = await web.readPage("http://169.254.169.254/latest/meta-data/");
+    assert.equal(meta.ok, false);
+  });
+
+  test("every redirect is judged again: one to a private address is refused, and there are at most five", async () => {
+    const { server, port } = await serveWeb((req, res) => {
+      if (req.url === "/to-metadata") return res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" }).end();
+      if (req.url === "/to-unknown") return res.writeHead(301, { location: "http://intranet.example/" }).end();
+      if (req.url === "/to-file") return res.writeHead(302, { location: "file:///etc/passwd" }).end();
+      if (req.url?.startsWith("/loop")) return res.writeHead(302, { location: `http://site.test:${port}/loop${Number(req.url.slice(5) || 0) + 1}` }).end();
+      res.writeHead(200, { "content-type": "text/plain" }).end("fine");
+    });
+    try {
+      for (const path of ["/to-metadata", "/to-unknown", "/to-file", "/loop0"]) {
+        const r = await web.readPage(`http://site.test:${port}${path}`, asPublic(port));
+        assert.equal(r.ok, false, path);
+      }
+    } finally {
+      server.close();
+    }
+  });
+
+  test("it connects only to the address it judged, so a name that changes its answer can't rebind", async () => {
+    let calls = 0;
+    const { server, port } = await serveWeb((_req, res) => res.writeHead(200, { "content-type": "text/plain" }).end("judged"));
+    try {
+      const r = await web.readPage(`http://site.test:${port}/`, {
+        ports: [port],
+        allowAddress: (ip: string) => ip === "127.0.0.1",
+        resolve: async () => (calls++ === 0 ? [{ address: "127.0.0.1", family: 4 }] : [{ address: "10.9.9.9", family: 4 }]),
+      });
+      assert.equal(r.ok, true);
+      assert.equal(calls, 1, "the name is looked up once per hop, and that answer is the one connected to");
+    } finally {
+      server.close();
+    }
+  });
+
+  test("only text comes back: other kinds, compressed bodies and oversized pages are refused or cut", async () => {
+    const big = "a".repeat(3_000_000);
+    const { server, port } = await serveWeb((req, res) => {
+      if (req.url === "/bin") return res.writeHead(200, { "content-type": "application/octet-stream" }).end("x");
+      if (req.url === "/none") return res.writeHead(200).end("x");
+      if (req.url === "/gz") return res.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" }).end("x");
+      if (req.url === "/big") return res.writeHead(200, { "content-type": "text/plain" }).end(big);
+      res.writeHead(200, { "content-type": "text/plain" }).end("ok");
+    });
+    try {
+      for (const path of ["/bin", "/none", "/gz"]) assert.equal((await web.readPage(`http://site.test:${port}${path}`, asPublic(port))).ok, false, path);
+      const r = await web.readPage(`http://site.test:${port}/big`, asPublic(port));
+      assert.equal(r.ok, true);
+      assert.equal(r.truncated, true);
+      assert.ok(r.text.length <= web.MAX_TEXT_CHARS);
+    } finally {
+      server.close();
+    }
+  });
+
+  test("a page that never finishes is cut off by the time limit", async () => {
+    const { server, port } = await serveWeb((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.write("start");
+    });
+    try {
+      const started = Date.now();
+      const r = await web.readPage(`http://site.test:${port}/`, { ...asPublic(port), timeoutMs: 300 });
+      assert.equal(r.ok, false);
+      assert.match(r.why, /took longer/);
+      assert.ok(Date.now() - started < 5000);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 
