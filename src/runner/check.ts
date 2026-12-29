@@ -294,6 +294,35 @@ function newRunFileWhy(rel: string, text: string, command: string): string | nul
 }
 
 /** Check files the worker deleted, changed, or (for tests) cut, reworded or added a skip or early exit to. */
+/**
+ * Where a check file first differs from how it was, in a few words for the agent putting it back: the line number and
+ * what was there, or that only the final line break went. Null when nothing differs.
+ */
+export function whatChanged(old: string, now: string): string | null {
+  if (old === now) return null;
+  if (old === `${now}\n`) return "it no longer ends with a line break; add the final newline back";
+  const a = old.split("\n");
+  const b = now.split("\n");
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  const was = i < a.length ? JSON.stringify(a[i].slice(0, 120)) : "the end of the file";
+  return `line ${i + 1} first differs: it was ${was}`;
+}
+
+/** For each test file that differs from how it was, where (whatChanged), read as weakenedCheckFiles reads them. */
+export function checkFileHints(before: CheckFiles, projectPath: string): string[] {
+  return [...before.tests].flatMap(([rel, old]) => {
+    let now: string | null = null;
+    try {
+      now = textOf(projectPath, rel);
+    } catch {
+      return [];
+    }
+    const w = now === null ? null : whatChanged(old, now);
+    return w ? [`${rel}: ${w}`] : [];
+  });
+}
+
 export function weakenedCheckFiles(before: CheckFiles, projectPath: string, command = ""): string[] {
   const found: string[] = [];
   // The baseline could not be read from git (see readCheckFilesAt): nothing can be compared, so he is asked.

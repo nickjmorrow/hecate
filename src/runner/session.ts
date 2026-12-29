@@ -36,7 +36,7 @@ import { quietFingerprint, unseenNow } from "./quiet.ts";
 import { runParts, runViaChecksUser } from "./checksuser.ts";
 import { copyCheckFiles, dependencySetup, judgedChanged, judgedTree, ownerHasSwiftMarker, type DependencySetup, type JudgedTree } from "./judged.ts";
 import { runProof } from "./proof.ts";
-import { CHECK_TIMEOUT_MS, baselineFiles, changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, unknownBaseline, runCheck, notRunReason, notRunText, splitCheck, startPoint, weakenedCheckFiles, type CheckFiles, type StartPoint } from "./check.ts";
+import { CHECK_TIMEOUT_MS, baselineFiles, changedFiles, commitSummary, commitTask, repoIdentity, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, unknownBaseline, runCheck, notRunReason, notRunText, splitCheck, startPoint, weakenedCheckFiles, checkFileHints, type CheckFiles, type StartPoint } from "./check.ts";
 import { forRisk } from "../shared/risky.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
@@ -1876,7 +1876,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         return { ok: false, text: "Stopped before the check ran." };
       }
       if (!(answer.status === "answered" && answer.answer === CHECK_ACCEPT)) {
-        return { ok: false, text: `You changed the files that define the project's check: ${changed.join("; ")}. Put them back; the check must judge the work, not the other way round.` };
+        // Where each test file differs, so an agent restoring one sees what it missed (a dropped final newline looks the same).
+        const where = checkFileHints(baseline.files, dir);
+        const hint = where.length ? ` Where: ${where.slice(0, 5).join("; ")}.` : "";
+        return { ok: false, text: `You changed the files that define the project's check: ${changed.join("; ")}.${hint} Put them back; the check must judge the work, not the other way round.` };
       }
       // He accepted these changes: later rounds (and a resumed run) compare against them.
       baseline.files = readCheckFiles(dir, checkedBy);

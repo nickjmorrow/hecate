@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { startAndBaseline } from "../src/runner/session.ts";
-import { BASELINE_UNKNOWN, UNREADABLE, baselineFiles, changedFiles, commitTask, repoIdentity, gitIn, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles } from "../src/runner/check.ts";
+import { BASELINE_UNKNOWN, UNREADABLE, baselineFiles, changedFiles, commitTask, repoIdentity, gitIn, gitSummary, outsideOwned, readCheckFiles, readCheckFilesAt, runCheck, startPoint, weakenedCheckFiles, whatChanged } from "../src/runner/check.ts";
 
 function scratch() {
   const base = mkdtempSync(join(tmpdir(), "hecate-check-test-"));
@@ -653,4 +653,11 @@ test("a passed task is committed as the repo's own identity: only its own files,
   } finally {
     s.done();
   }
+});
+
+test("whatChanged says where a check file first differs, and names a dropped final newline", () => {
+  assert.equal(whatChanged("a\nb\n", "a\nb\n"), null);
+  assert.equal(whatChanged("a\nb\n", "a\nb"), "it no longer ends with a line break; add the final newline back");
+  assert.equal(whatChanged("a\nb\nc\n", "a\nB\nc\n"), 'line 2 first differs: it was "b"');
+  assert.equal(whatChanged("a\nb\n", "a\n"), 'line 2 first differs: it was "b"');
 });
