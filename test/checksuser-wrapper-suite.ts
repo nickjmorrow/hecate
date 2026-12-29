@@ -360,6 +360,35 @@ test("fails closed when a process of the checks user will not die", () => {
   }
 });
 
+test("the sweep never stops a process whose parent is a caller (sudo answers that by stopping its caller): it is killed without a stop", () => {
+  // A stand-in ps lists three left-over processes of the checks user: one whose parent (777) is someone else's (sudo),
+  // its child, and an orphan of launchd. A stand-in kill logs each call and kills nothing, so the run ends as cannot.
+  const r = rig();
+  const log = join(r.base, "kill.log");
+  const ps = join(r.base, "ps-fixed");
+  writeFileSync(ps, "#!/bin/sh\necho '  4242   777 460'\necho '  4243  4242 460'\necho '  4244     1 460'\necho '   777     1 501'\n", { mode: 0o755 });
+  const kill = join(r.base, "kill-log");
+  writeFileSync(kill, `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\n`, { mode: 0o755 });
+  reinstall(r, { ...r.values, SWEEP_UID: "460", PS: ps, KILL: kill });
+  try {
+    const id = mkJob(r, { command: "echo x > ran.txt" });
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 70, res.err);
+    assert.match(res.err, /would not die/);
+    const calls = readFileSync(log, "utf8").trim().split("\n");
+    const stops = calls.filter((c) => c.startsWith("-STOP")).join(" ");
+    const kills = calls.filter((c) => c.startsWith("-9")).join(" ");
+    assert.match(stops, /\b4243\b/, "the checks user's own child is stopped first");
+    assert.match(stops, /\b4244\b/, "an orphan is stopped first");
+    assert.doesNotMatch(stops, /\b4242\b/, "the process sudo started is never stopped");
+    assert.doesNotMatch(calls.join(" "), /\b777\b/, "another user's process is never signalled");
+    assert.match(kills, /\b4242\b/, "it is killed");
+    assert.ok(!ran(r));
+  } finally {
+    r.cleanup();
+  }
+});
+
 test("the sweep fails closed: a ps that fails, or cannot run at all, is not 'clean' (the run is not made)", () => {
   const cases: [string, (r: ReturnType<typeof rig>) => string][] = [
     ["ps exits non-zero", () => "/usr/bin/false"],
@@ -628,6 +657,27 @@ test("leftovers between runs: flags, ACLs, unremovable modes and links in its te
     assert.deepEqual(readdirSync(T), []);
     assert.deepEqual(readdirSync(C), []);
   } finally {
+    r.cleanup();
+  }
+});
+
+test("a temp folder that won't empty is swept and purged three times, then the run is cannot, naming what is left", () => {
+  const r = rig();
+  // A tiny disk image mounted inside the temp folder: rm can never remove a mount point ("Resource busy"), however
+  // often it is purged. (Detached in finally.)
+  const image = join(r.base, "stuck.dmg");
+  const mount = join(r.temp, "stuck");
+  assert.equal(spawnSync("/usr/bin/hdiutil", ["create", "-quiet", "-size", "1m", "-fs", "HFS+", "-volname", "stuck", image]).status, 0, "image made");
+  assert.equal(spawnSync("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", mount, image]).status, 0, "image mounted");
+  try {
+    const id = mkJob(r, { command: "echo x > ran.txt" });
+    const res = runWrapper(r, id);
+    assert.equal(res.code, 70, res.err);
+    assert.match(res.err, /could not be emptied \(.*: stuck \(uid \d+, d/);
+    assert.match(resultOf(r, id) ?? "", /^cannot the temp or cache folder could not be emptied/);
+    assert.ok(!ran(r));
+  } finally {
+    spawnSync("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount]);
     r.cleanup();
   }
 });

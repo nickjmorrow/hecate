@@ -161,6 +161,20 @@ list_left() { # sets _left to every process of the checks user but those kept; r
   done
   return 0
 }
+# Which of _left may be stopped: those whose parent is the checks user's own process, launchd (pid 1, the parent of
+# orphans and of macOS's per-user agents) or not known (a stand-in ps in a test leaves it out). Any other known parent is
+# a caller, usually sudo, and sudo answers a stop of the command it started by stopping itself and its caller's
+# process group (the setup shell, Hecate's runner): such a process is killed without a stop. A check's own processes
+# always have the checks user or launchd as their parent.
+stoppable() {
+  # (one awk pass, not a lookup per process: a check with thousands of processes must not buy time before the stop; if
+  # awk can't run, every one is stopped, as before)
+  # shellcheck disable=SC2086
+  _stop=$(printf '%s\n' $_tbl | /usr/bin/awk -v left="$_left" '
+    BEGIN { n = split(left, l, " "); for (i = 1; i <= n; i++) want[l[i]] = 1 }
+    { split($0, e, ":"); parent[e[1]] = e[2]; mine[e[1]] = 1 }
+    END { for (p in want) { q = parent[p]; if (q == "" || q == 1 || (q in mine)) printf " %s", p } }') || _stop=$_left
+}
 # Stop every one first (SIGSTOP, and again for whatever they started meanwhile), then SIGKILL the lot, then look again.
 # Returns 1 unless a look afterwards PROVED nothing is left (a list that could not be made is not clean).
 sweep() {
@@ -168,12 +182,14 @@ sweep() {
   while [ "$_n" -lt 8 ]; do
     if list_left; then
       [ -n "$_left" ] || return 0
+      stoppable
       # shellcheck disable=SC2086
-      $KILL -STOP $_left 2>/dev/null
+      [ -z "$_stop" ] || $KILL -STOP $_stop 2>/dev/null
       _first=$_left
       list_left && _second=$_left || _second=""
+      stoppable
       # shellcheck disable=SC2086
-      [ -z "$_second" ] || $KILL -STOP $_second 2>/dev/null
+      [ -z "$_stop" ] || $KILL -STOP $_stop 2>/dev/null
       # shellcheck disable=SC2086
       $KILL -9 $_first $_second 2>/dev/null
     fi
@@ -323,11 +339,29 @@ done
 T=$(cd -P "$T" 2>/dev/null && pwd -P) || cannot "no temp folder"
 C=$(cd -P "$C" 2>/dev/null && pwd -P) || cannot "no cache folder"
 [ -n "$T" ] && [ -n "$C" ] && [ "$T" != "/" ] && [ "$C" != "/" ] && [ "$T" != "$C" ] || cannot "the temp and cache folders are not usable"
+# macOS can start a per-user agent of the checks user again (distnoted, when anything uses notifications) between the sweep
+# above and the emptying, and it may hold or remake files there: so on a folder that won't empty, sweep and empty again, up
+# to three times. One that still won't is "cannot run", naming up to three of what is left (name, owner, mode and flags,
+# with anything but plain characters shown as ?) so the reason can be read from the result alone.
+left_in() {
+  /usr/bin/find "$1" -mindepth 1 -maxdepth 1 -exec /bin/ls -ldOn {} + 2>/dev/null | /usr/bin/head -n 3 \
+    | /usr/bin/awk '{ n = $NF; sub(".*/", "", n); printf "%s%s (uid %s, %s, flags %s)", (NR > 1 ? "; " : ""), n, $3, $1, $5 }' \
+    | LC_ALL=C /usr/bin/tr -c 'A-Za-z0-9._ (),;:/+-' '?' | /usr/bin/cut -c 1-300
+}
 for _f in "$T" "$C"; do
   _s=$(/usr/bin/stat -f '%u %Lp' "$_f" 2>/dev/null) || cannot "the temp or cache folder cannot be read"
   [ "$_s" = "$RUN_UID 700" ] || cannot "the temp or cache folder is not the checks user's own with mode 0700 ($_f: $_s)"
-  purge "$_f"
-  [ -z "$(/bin/ls -A "$_f" 2>/dev/null)" ] || cannot "the temp or cache folder could not be emptied ($_f)"
+done
+# (both are emptied in the same try, so a sweep for one can't leave the other refilled; purge returns 0 only when a
+# listing that ran showed it empty)
+_try=1
+while :; do
+  _full=""
+  for _f in "$T" "$C"; do purge "$_f" || { _full=$_f; break; }; done
+  [ -n "$_full" ] || break
+  [ "$_try" -lt 3 ] || cannot "the temp or cache folder could not be emptied ($_full: $(left_in "$_full"))"
+  sweep || cannot "a process of the checks user would not die"
+  _try=$((_try + 1))
 done
 
 # Caps, before anything is copied: the size and the number of entries of the tree (find never follows links).
