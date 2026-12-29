@@ -372,6 +372,6 @@ test("the profile denies mach-register (a check registers no service), and the c
 
 test("under the test preload, the Mac's own checks user is never used: a test's outcome can't depend on whether it is set up", async () => {
   assert.equal(process.env.HECATE_TEST_HOOKS, "1", "the preload switched the test seams on");
-  const r = await runViaChecksUser({ command: "true", dir: "/nonexistent", tree: "t", commit: "c", hubPort: 0, timeoutMs: 1000 });
+  const r = await runViaChecksUser({ command: "true", dir: "/nonexistent", tree: new Map(), commit: "c", hubPort: 0, timeoutMs: 1000 });
   assert.deepEqual(r, { ran: false, why: "the checks user is not installed" });
 });

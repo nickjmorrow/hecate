@@ -60,7 +60,7 @@ before(async () => {
 after(() => {
   claude.server.close();
   behind.server.close();
-  rmSync(scratch, { recursive: true, force: true });
+  rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 test("localModel: the default when absent, off when null, and only this Mac", () => {
