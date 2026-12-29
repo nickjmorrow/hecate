@@ -352,12 +352,30 @@ for _f in "$T" "$C"; do
   _s=$(/usr/bin/stat -f '%u %Lp' "$_f" 2>/dev/null) || cannot "the temp or cache folder cannot be read"
   [ "$_s" = "$RUN_UID 700" ] || cannot "the temp or cache folder is not the checks user's own with mode 0700 ($_f: $_s)"
 done
+# macOS's trust daemon makes com.apple.trustd in the user's temp folder once anything run as that user checks a
+# signature (any Swift build does), with the system flag sunlnk and SIP's com.apple.rootless attribute: not even root can
+# remove it. That one folder may stay: exactly that name, alone, a real folder of the checks user's own, mode 0700, no
+# ACL, flags exactly sunlnk (a check cannot set a system flag), no extended attribute but com.apple.rootless, and
+# nothing in it. The sandbox denies a check any write inside it (check.sb), so nothing of a check's can be kept there.
+# (Each listing ends with a marker, so a name made of newlines can't read as nothing, and a listing that fails is not
+# empty.)
+kept_only() {
+  [ "$(/bin/ls -A "$1" 2>/dev/null && echo x)" = "com.apple.trustd
+x" ] || return 1
+  _k=$1/com.apple.trustd
+  [ -d "$_k" ] && [ ! -L "$_k" ] || return 1
+  [ "$(/usr/bin/stat -f '%u %Lp %Sf' "$_k" 2>/dev/null)" = "$RUN_UID 700 sunlnk" ] || return 1
+  [ "$(/bin/ls -lde "$_k" 2>/dev/null | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1 ] || return 1
+  case "$(/usr/bin/xattr "$_k" 2>/dev/null && echo x)" in x|"com.apple.rootless
+x") ;; *) return 1;; esac
+  [ "$(/bin/ls -A "$_k" 2>/dev/null && echo x)" = x ]
+}
 # (both are emptied in the same try, so a sweep for one can't leave the other refilled; purge returns 0 only when a
 # listing that ran showed it empty)
 _try=1
 while :; do
   _full=""
-  for _f in "$T" "$C"; do purge "$_f" || { _full=$_f; break; }; done
+  for _f in "$T" "$C"; do purge "$_f" || kept_only "$_f" || { _full=$_f; break; }; done
   [ -n "$_full" ] || break
   [ "$_try" -lt 3 ] || cannot "the temp or cache folder could not be emptied ($_full: $(left_in "$_full"))"
   sweep || cannot "a process of the checks user would not die"

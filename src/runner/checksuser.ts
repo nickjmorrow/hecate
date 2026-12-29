@@ -70,6 +70,8 @@ export function checksProfile(): string {
     // The folders themselves can't be replaced (moved, removed, swapped for a link); what is inside them is the check's.
     // This also keeps W/src from being swapped for a link to a pristine copy after the run.
     '(deny file-write* (literal (param "TMP")) (literal (param "CACHE")) (literal (param "WORK")) (literal (string-append (param "WORK") "/src")) (literal (string-append (param "WORK") "/shots")))',
+    // macOS's trustd folder in the temp folder may outlive a check (checks-user/run's kept_only), so no check may write in it.
+    '(deny file-write* (subpath (string-append (param "TMP") "/com.apple.trustd")))',
     // No Chromium rendezvous lookup (a Swift check starts no browser; the normal check sandbox keeps it).
     serviceRules({ chromium: false }), // no service outside the sandbox that could run something for it (sandboxrules.ts)
     // A check registers no Mach service of its own: nothing outside could look one up, and none could stand in for a real one.
