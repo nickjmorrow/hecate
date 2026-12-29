@@ -27,6 +27,7 @@ averages: one Local or Claude run can go better or worse by chance.
 | Read-only audit | Local | pass | 45 s | 1 | 6 | 8,136 / 466 | $0 | $0.03 |
 | Feature + tests (Python) | Claude | pass | 85 s | 2 | 10 | 22 / 3,706 | $0.19 | $0.03 |
 | Feature + tests (Python) | Local | **fail** | 104 s | 2 | 12 | 10,673 / 2,174 | $0 | — |
+| Feature + tests (Python), rerun after the send-back fix | Local | pass | 88 s | 2 | 11 | 12,392 / 1,689 | $0 | $0.04 |
 | Feature + tests (Swift) | both | not run | | | | | | |
 
 Claude's dollars are at API prices, paid from the plan. Local's worker cost is $0 by design: Hecate records the tokens and
@@ -40,7 +41,8 @@ forces the price to zero.
   Claude restored the line and passed. Local restored the file but without its final newline, and the send-back named
   only the file, so Local failed the same way a second time and the task ended. This was Hecate's fault more than the
   model's: a send-back now says where the file differs and names a dropped final newline (`whatChanged` in
-  `src/runner/check.ts`).
+  `src/runner/check.ts`). Rerun on a fresh copy once that shipped, Local changed the import line again, was told
+  "line 3 first differs: it was \"from rooms import Light, Room\"", put it back and passed on round 2.
 - **Swift**: not run. The checks user needs one more setup run after tonight's profile fix, and a Swift check can't run
   before that.
 - **Questions**: two of three Claude runs and one of three Local runs stopped once on an approval. A heredoc and a `for` loop
@@ -56,6 +58,6 @@ forces the price to zero.
 
 ## Verdict
 
-On small, well-specified Python tasks, Local passes like Claude, at $0 for the worker, 1.2 to 2.6 times slower. It
-recovers less well from a vague send-back, which is now less vague. Larger tasks, Swift, and repeated runs to measure
+On small, well-specified Python tasks, Local passes like Claude (3 of 3 once the send-back fix shipped; 2 of 3
+before), at $0 for the worker, 1.04 to 2.6 times slower. Larger tasks, Swift, and repeated runs to measure
 variance are still to do.

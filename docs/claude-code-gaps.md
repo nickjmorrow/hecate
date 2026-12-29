@@ -32,7 +32,7 @@ purpose.
 | 7 | **Rewind to a point in a turn.** Undo works per landing, not per edit. | Partial undo needs git by hand | M | Open |
 | 8 | **Language servers (LSP)** for go-to-definition and live errors in the worker. | Slower navigation in big codebases | M | Open; depends on SDK support |
 | 9 | **IDE integration** (diffs in your editor, selection as context). | Review happens in Hecate's result page instead | L | Not planned; the result page covers review |
-| 10 | **Local model quality.** Local passed 2 of 3 small Python tasks (Claude 3 of 3), 1.2 to 2.6 times slower, and recovers less well from a send-back. | Local fits small, well-specified tasks | — | A limit of the model; repeat runs and larger tasks still to measure |
+| 10 | **Local model quality.** Local passed 3 of 3 small Python tasks once send-backs said where (2 of 3 before; Claude 3 of 3), 1.04 to 2.6 times slower. | Local fits small, well-specified tasks | — | A limit of the model; repeat runs and larger tasks still to measure |
 | 11 | **Swift checks have no stand-in in tests.** The landing suite's Swift-hold tests read whether the checks user is installed on the Mac running them, so 8 of them fail on a Mac where it's set up and its profile matches. | `npm test` goes red locally once setup is rerun (CI has no checks user) | S | Closed tonight: under the test preload the Mac's own install counts as not installed |
 
 ## Closed tonight
