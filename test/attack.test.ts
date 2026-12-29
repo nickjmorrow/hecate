@@ -21,6 +21,7 @@ import { startFakeModel } from "../src/stub/fake-model.ts";
 import { mkJob as cuJob, rig as cuRig, runWrapper as cuRun } from "./checksuser-rig.ts";
 import { checksProfile } from "../src/runner/checksuser.ts";
 import { RULES } from "../src/shared/models.ts";
+import * as billingModule from "../src/runner/billing.ts";
 import { LiveSender } from "../src/runner/live.ts";
 import { rolesHub } from "./roles-rig.ts";
 
@@ -2270,6 +2271,23 @@ describe("standing roles, review round: a refused run closes, a dismissal is bro
     const { repoPath } = await import("../src/hub/" + "roles.ts");
     assert.equal(repoPath("src/kiln.ts"), "src/kiln.ts");
     for (const bad of ["../x", "a/../b", "./a", "-x", "--output=/tmp/x", "/etc/hosts", "a\\b", "a//b", "a/", "", "a\u0000b", 5, undefined]) assert.throws(() => repoPath(bad), /evidence names a file/, JSON.stringify(bad));
+  });
+});
+
+describe("class 7, local model: a worker on a local server is handed no Claude credential", () => {
+  // The local server is just another process listening on this Mac: what a session sends it must never include the
+  // owner's plan token or API key, even while the runner holds both.
+  test("the environment holds neither the plan token nor a real API key, and its config folder is its own", () => {
+    const localCredential = (billingModule as Record<string, any>).localCredential;
+    const hecateHome = mkdtempSync(join(scratch, "local-home-"));
+    const base = { PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-real-key", ANTHROPIC_AUTH_TOKEN: "auth-real", CLAUDE_CODE_OAUTH_TOKEN: "oauth-real", ANTHROPIC_CUSTOM_HEADERS: "authorization: Bearer hdr-real", CLAUDE_CONFIG_DIR: join(hecateHome, "claude") };
+    const c = localCredential(base, { url: "http://127.0.0.1:8768", model: "qwen4-local" }, hecateHome);
+    const all = JSON.stringify(c.env);
+    for (const secret of ["sk-real-key", "auth-real", "oauth-real", "hdr-real"]) assert.ok(!all.includes(secret), secret);
+    assert.equal(c.env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+    assert.equal(c.env.ANTHROPIC_AUTH_TOKEN, undefined);
+    assert.equal(c.env.ANTHROPIC_BASE_URL, "http://127.0.0.1:8768");
+    assert.equal(c.env.CLAUDE_CONFIG_DIR, join(hecateHome, "claude-local"));
   });
 });
 
