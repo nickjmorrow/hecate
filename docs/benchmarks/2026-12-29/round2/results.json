@@ -1,0 +1,1039 @@
+{
+ "note": "Round 2, 2026-12-29. Claude runs ran several at a time; Local runs one at a time (projects *-local-s*). Local s1 of h1, h2 and h3 shared the model server with another client. Collected by ../collect.ts.",
+ "runs": [
+  {
+   "task": "d4ea0b7a",
+   "project": "bench3-bug-claude-1",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "I fixed the off-by-one in `playlist.py` by changing the start index in `page()` to `(number - 1) * size`, but I couldn't run the tests because the owner declin\u2026",
+   "seconds": 51,
+   "workSeconds": 40,
+   "workerSessions": 2,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 1,
+   "landed": false,
+   "workerToolCalls": 4,
+   "workerTexts": 3,
+   "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0266107,
+     "i": 4,
+     "o": 601
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.1301913,
+     "i": 12,
+     "o": 1198
+    }
+   ]
+  },
+  {
+   "task": "d87b9e2c",
+   "project": "bench3-bug-claude-2",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "I fixed the off-by-one in `page()` in `playlist.py`: the start index was `number * size`, which skipped the first page. It's now `(number - 1) * size`. All 3 t\u2026",
+   "seconds": 38,
+   "workSeconds": 38,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 3,
+   "workerTexts": 2,
+   "sessions": "?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0259807,
+     "i": 4,
+     "o": 538
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.11332769999999999,
+     "i": 6,
+     "o": 404
+    }
+   ]
+  },
+  {
+   "task": "a6c3dfdf",
+   "project": "bench3-bug-claude-3",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "I fixed the bug in `playlist.py`: `page` computed the start index as `number * size`, which skipped the first page, and it now uses `(number - 1) * size`. All \u2026",
+   "seconds": 33,
+   "workSeconds": 33,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 3,
+   "workerTexts": 2,
+   "sessions": "?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0252887,
+     "i": 4,
+     "o": 558
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.1131279,
+     "i": 6,
+     "o": 390
+    }
+   ]
+  },
+  {
+   "task": "1cd9e499",
+   "project": "bench3-audit-claude-1",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "I wrote `no-licence.md` at the repository top, listing birch, dogwood and ginkgo, the three project folders with no LICENSE, LICENSE.txt or LICENSE.md at their\u2026",
+   "seconds": 56,
+   "workSeconds": 43,
+   "workerSessions": 2,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 1,
+   "landed": false,
+   "workerToolCalls": 5,
+   "workerTexts": 3,
+   "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.030387199999999996,
+     "i": 6,
+     "o": 929
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.14400000000000004,
+     "i": 16,
+     "o": 1801
+    }
+   ]
+  },
+  {
+   "task": "20194dac",
+   "project": "bench3-audit-claude-2",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "I wrote `no-licence.md` at the top of the repository, listing birch, dogwood and ginkgo as the projects with no top-level licence file, and I changed nothing e\u2026",
+   "seconds": 56,
+   "workSeconds": 45,
+   "workerSessions": 2,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 1,
+   "landed": false,
+   "workerToolCalls": 4,
+   "workerTexts": 2,
+   "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0294846,
+     "i": 6,
+     "o": 846
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.1371816,
+     "i": 14,
+     "o": 1547
+    }
+   ]
+  },
+  {
+   "task": "2a5d6ea6",
+   "project": "bench3-audit-claude-3",
+   "choice": "sonnet",
+   "end": "task_failed",
+   "endNote": "The same failure came back after a fix, so it was not sent back again: no-licence.md is missing",
+   "seconds": 1941,
+   "workSeconds": 83,
+   "workerSessions": 5,
+   "verdicts": "fail,fail",
+   "sentBack": 1,
+   "waits": 3,
+   "landed": false,
+   "workerToolCalls": 3,
+   "workerTexts": 11,
+   "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5 ?:claude-sonnet-5-5 ?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.22839719999999997,
+     "i": 36,
+     "o": 2541
+    }
+   ]
+  },
+  {
+   "task": "9336b835",
+   "project": "bench3-feature-claude-1",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "I restored the original `from rooms import Light, Room` line in `tests/test_rooms.py` and added `from rooms import summary` as a separate new line, so no exist\u2026",
+   "seconds": 79,
+   "workSeconds": 68,
+   "workerSessions": 2,
+   "verdicts": "fail,pass",
+   "sentBack": 1,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 3,
+   "workerTexts": 2,
+   "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0315743,
+     "i": 4,
+     "o": 671
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.1399454,
+     "i": 12,
+     "o": 1831
+    }
+   ]
+  },
+  {
+   "task": "f5ada107",
+   "project": "bench3-feature-claude-2",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "I put the original `from rooms import Light, Room` line back in `tests/test_rooms.py` and added `summary` with a separate import line, so the diff now only add\u2026",
+   "seconds": 79,
+   "workSeconds": 68,
+   "workerSessions": 2,
+   "verdicts": "fail,pass",
+   "sentBack": 1,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 3,
+   "workerTexts": 2,
+   "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0311252,
+     "i": 4,
+     "o": 581
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.1397995,
+     "i": 12,
+     "o": 1811
+    }
+   ]
+  },
+  {
+   "task": "25f4683f",
+   "project": "bench3-feature-claude-3",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "I put the original `from rooms import Light, Room` line back and added `from rooms import summary` as a separate new line, so the tests file now only adds line\u2026",
+   "seconds": 79,
+   "workSeconds": 73,
+   "workerSessions": 2,
+   "verdicts": "fail,pass",
+   "sentBack": 1,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 4,
+   "workerTexts": 3,
+   "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.029911,
+     "i": 4,
+     "o": 512
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.1540585,
+     "i": 14,
+     "o": 2590
+    }
+   ]
+  },
+  {
+   "task": "3c378df6",
+   "project": "bench3-h1-crossfile-claude-1",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "The cause was in `shop/pricing.py`, not `report.py`, which the test imports. `line_total` applied the percentage discount twice: once to the unit price, then a\u2026",
+   "seconds": 37,
+   "workSeconds": 37,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 4,
+   "workerTexts": 2,
+   "sessions": "?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.047845200000000004,
+     "i": 8,
+     "o": 1494
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.12590010000000001,
+     "i": 10,
+     "o": 662
+    }
+   ]
+  },
+  {
+   "task": "72f8d6f9",
+   "project": "bench3-h1-crossfile-claude-2",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "I fixed `test_monthly_total` by changing `line_total` in `shop/pricing.py`, which was applying the line's percentage discount twice (once per unit, then again \u2026",
+   "seconds": 36,
+   "workSeconds": 36,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 5,
+   "workerTexts": 1,
+   "sessions": "?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0455072,
+     "i": 8,
+     "o": 1295
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.12857490000000002,
+     "i": 10,
+     "o": 771
+    }
+   ]
+  },
+  {
+   "task": "657dce4d",
+   "project": "bench3-h2-refactor-claude-1",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "My first pass also renamed `estimate_minutes` and `week_minutes` by mistake. I restored both names, and the diff now shows only the three `_minutes` removals a\u2026",
+   "seconds": 39,
+   "workSeconds": 39,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 5,
+   "workerTexts": 3,
+   "sessions": "?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0369376,
+     "i": 6,
+     "o": 783
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.14253190000000002,
+     "i": 12,
+     "o": 1222
+    }
+   ]
+  },
+  {
+   "task": "f6b0a891",
+   "project": "bench3-h2-refactor-claude-2",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "I rewrote the three modules with the file tools after the combined shell command was declined. I also dropped the now-unused `import re` from each of them.",
+   "seconds": 67,
+   "workSeconds": 50,
+   "workerSessions": 2,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 1,
+   "landed": false,
+   "workerToolCalls": 8,
+   "workerTexts": 2,
+   "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0363956,
+     "i": 6,
+     "o": 760
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.15693569999999998,
+     "i": 16,
+     "o": 2195
+    }
+   ]
+  },
+  {
+   "task": "c1eb7d4d",
+   "project": "bench3-h3-feature-claude-1",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "Bad dates are rejected for `overdue --today` as well as `--due`. Both exit with code 2 and the message says YYYY-MM-DD.",
+   "seconds": 104,
+   "workSeconds": 101,
+   "workerSessions": 2,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 1,
+   "landed": false,
+   "workerToolCalls": 13,
+   "workerTexts": 3,
+   "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0521807,
+     "i": 4,
+     "o": 779
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.24338089999999998,
+     "i": 18,
+     "o": 7100
+    }
+   ]
+  },
+  {
+   "task": "4b0abf29",
+   "project": "bench3-h3-feature-claude-2",
+   "choice": "sonnet",
+   "end": "task_done",
+   "endNote": "After the owner declined the script I'd used to make the edits, I redid them with the file edit tools.",
+   "seconds": 101,
+   "workSeconds": 98,
+   "workerSessions": 2,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 1,
+   "landed": false,
+   "workerToolCalls": 13,
+   "workerTexts": 2,
+   "sessions": "?:claude-sonnet-5-5 ?:claude-sonnet-5-5",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.051325100000000005,
+     "i": 4,
+     "o": 704
+    },
+    {
+     "role": "worker",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.2441865,
+     "i": 18,
+     "o": 7159
+    }
+   ]
+  },
+  {
+   "task": "103c83c0",
+   "project": "bench3-h1-crossfile-local-s1",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "**Fix:** discount the extended price (`price_cents * qty`) once, in `shop/pricing.py`. Tests untouched; all 4 tests pass.",
+   "seconds": 2201,
+   "workSeconds": 2201,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 25,
+   "workerTexts": 6,
+   "sessions": "?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.043797699999999995,
+     "i": 6,
+     "o": 1352
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 12962,
+     "o": 3641
+    }
+   ]
+  },
+  {
+   "task": "aee89cc2",
+   "project": "bench3-h2-refactor-local-s1",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "The refactor is complete: `_minutes()` now lives in `durations.py` as `parse_duration`, imported by all three modules with their copies deleted, and the 5 test\u2026",
+   "seconds": 576,
+   "workSeconds": 574,
+   "workerSessions": 2,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 1,
+   "landed": false,
+   "workerToolCalls": 18,
+   "workerTexts": 10,
+   "sessions": "?:qwen4-local ?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0327257,
+     "i": 4,
+     "o": 695
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 12237,
+     "o": 3097
+    }
+   ]
+  },
+  {
+   "task": "5f1b39bb",
+   "project": "bench3-h3-feature-local-s1",
+   "choice": "local",
+   "end": "task_failed",
+   "endNote": "fetch failed",
+   "seconds": 1066,
+   "workSeconds": 1064,
+   "workerSessions": 2,
+   "verdicts": "",
+   "sentBack": 0,
+   "waits": 1,
+   "landed": false,
+   "workerToolCalls": 33,
+   "workerTexts": 3,
+   "sessions": "?:qwen4-local ?:qwen4-local",
+   "costs": [
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 10926,
+     "o": 3726
+    }
+   ]
+  },
+  {
+   "task": "4679ab38",
+   "project": "bench3-bug-local-s1",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "```",
+   "seconds": 327,
+   "workSeconds": 327,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 9,
+   "workerTexts": 5,
+   "sessions": "?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0260307,
+     "i": 4,
+     "o": 543
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 9656,
+     "o": 827
+    }
+   ]
+  },
+  {
+   "task": "231f9cae",
+   "project": "bench3-bug-local-s2",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "```",
+   "seconds": 263,
+   "workSeconds": 263,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 7,
+   "workerTexts": 3,
+   "sessions": "?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0260507,
+     "i": 4,
+     "o": 545
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 9204,
+     "o": 621
+    }
+   ]
+  },
+  {
+   "task": "3bc42b1a",
+   "project": "bench3-bug-local-s3",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "Fixed the off-by-one in `page()`: it computed `start = number * size`, which treated page numbers as 0-based while the docstring and tests specify 1-based. Cha\u2026",
+   "seconds": 261,
+   "workSeconds": 261,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 8,
+   "workerTexts": 4,
+   "sessions": "?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0262007,
+     "i": 4,
+     "o": 560
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 9140,
+     "o": 714
+    }
+   ]
+  },
+  {
+   "task": "a7b2c73c",
+   "project": "bench3-audit-local-s1",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "Created `no-licence.md` listing the three project folders without a top-level licence file: birch, dogwood, and ginkgo.",
+   "seconds": 288,
+   "workSeconds": 251,
+   "workerSessions": 3,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 2,
+   "landed": false,
+   "workerToolCalls": 9,
+   "workerTexts": 2,
+   "sessions": "?:qwen4-local ?:qwen4-local ?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0265717,
+     "i": 6,
+     "o": 631
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 8952,
+     "o": 790
+    }
+   ]
+  },
+  {
+   "task": "7fc97d6f",
+   "project": "bench3-audit-local-s2",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "Created `no-licence.md` listing the three project folders (`birch`, `dogwood`, `ginkgo`) that have no top-level licence file; all other projects had a matching\u2026",
+   "seconds": 214,
+   "workSeconds": 183,
+   "workerSessions": 2,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 1,
+   "landed": false,
+   "workerToolCalls": 11,
+   "workerTexts": 1,
+   "sessions": "?:qwen4-local ?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.028860100000000003,
+     "i": 6,
+     "o": 796
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 8993,
+     "o": 846
+    }
+   ]
+  },
+  {
+   "task": "7cc0585f",
+   "project": "bench3-audit-local-s3",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "Created `no-licence.md` at the repository root listing birch, dogwood, and ginkgo \u2014 the three project folders with no top-level licence file.",
+   "seconds": 223,
+   "workSeconds": 179,
+   "workerSessions": 3,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 2,
+   "landed": false,
+   "workerToolCalls": 25,
+   "workerTexts": 2,
+   "sessions": "?:qwen4-local ?:qwen4-local ?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0334688,
+     "i": 8,
+     "o": 936
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 10574,
+     "o": 2347
+    }
+   ]
+  },
+  {
+   "task": "2665ad2f",
+   "project": "bench3-feature-local-s1",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "Restored the original import line and added a separate import for `summary`; all tests pass.",
+   "seconds": 108,
+   "workSeconds": 102,
+   "workerSessions": 2,
+   "verdicts": "fail,pass",
+   "sentBack": 1,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 9,
+   "workerTexts": 2,
+   "sessions": "?:qwen4-local ?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0292202,
+     "i": 4,
+     "o": 557
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 9771,
+     "o": 1344
+    }
+   ]
+  },
+  {
+   "task": "b046a57b",
+   "project": "bench3-feature-local-s2",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "Restored the original import line in `tests/test_rooms.py` by adding a separate `from rooms import summary` import below it; all six tests still pass.",
+   "seconds": 143,
+   "workSeconds": 116,
+   "workerSessions": 2,
+   "verdicts": "fail,pass",
+   "sentBack": 1,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 10,
+   "workerTexts": 2,
+   "sessions": "?:qwen4-local ?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.030091200000000002,
+     "i": 4,
+     "o": 552
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 10812,
+     "o": 1644
+    }
+   ]
+  },
+  {
+   "task": "d06cdff8",
+   "project": "bench3-feature-local-s3",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "Restored the original import line so only additions remain, and re-ran the suite: all 6 tests pass.",
+   "seconds": 340,
+   "workSeconds": 312,
+   "workerSessions": 2,
+   "verdicts": "fail,pass",
+   "sentBack": 1,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 11,
+   "workerTexts": 2,
+   "sessions": "?:qwen4-local ?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.03187,
+     "i": 4,
+     "o": 703
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 10788,
+     "o": 1769
+    }
+   ]
+  },
+  {
+   "task": "ceb2c591",
+   "project": "bench3-h1-crossfile-local-s2",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "This matches the test's expected per-order values (12.00+6.95, 41.90+6.95, 81.60 free shipping) and all tests in the suite pass.",
+   "seconds": 750,
+   "workSeconds": 750,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 14,
+   "workerTexts": 8,
+   "sessions": "?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.0446073,
+     "i": 6,
+     "o": 1417
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 10861,
+     "o": 1905
+    }
+   ]
+  },
+  {
+   "task": "85efc3c0",
+   "project": "bench3-h2-refactor-local-s2",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "- Updated `timesheet.py`, `timers.py`, and `estimates.py` to import and use `parse_duration` from `durations`, removing their local `_minutes()` copies and the\u2026",
+   "seconds": 526,
+   "workSeconds": 526,
+   "workerSessions": 1,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 0,
+   "landed": false,
+   "workerToolCalls": 12,
+   "workerTexts": 7,
+   "sessions": "?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.038126600000000004,
+     "i": 6,
+     "o": 843
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 10919,
+     "o": 1943
+    }
+   ]
+  },
+  {
+   "task": "92f693cc",
+   "project": "bench3-h3-feature-local-s2",
+   "choice": "local",
+   "end": "task_done",
+   "endNote": "I fixed `todo/format.py` so tags render as a single part separated by one space (`#studio #errands`) while the parts after the title remain two spaces apart, a\u2026",
+   "seconds": 40008,
+   "workSeconds": 1181,
+   "workerSessions": 5,
+   "verdicts": "pass",
+   "sentBack": 0,
+   "waits": 4,
+   "landed": false,
+   "workerToolCalls": 36,
+   "workerTexts": 15,
+   "sessions": "?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local ?:qwen4-local",
+   "costs": [
+    {
+     "role": "verifier",
+     "model": "claude-sonnet-5-5",
+     "paid_by": "plan",
+     "usd": 0.07425029999999999,
+     "i": 4,
+     "o": 1007
+    },
+    {
+     "role": "worker",
+     "model": "qwen4-local",
+     "paid_by": "local",
+     "usd": 0,
+     "i": 24421,
+     "o": 11949
+    }
+   ]
+  }
+ ]
+}

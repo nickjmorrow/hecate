@@ -44,16 +44,17 @@ benchmark: Local reads with `cat` and `ls` where Claude has dedicated tools, and
 | # | Gap | What it costs you | Size | Status |
 |---|---|---|---|---|
 | 1 | **Shell commands Claude Code's parser can't read go to the inbox.** A heredoc, `${var%…}` or a `for` loop in a worker's Bash call stops the task until you answer. The question is Claude Code's own safety check, which Hecate passes to you. | Benchmark: 3 of 6 first-round runs, and every audit run in round 2, stopped once on a harmless command | M | Designed, not built: [design/unparsed-commands.md](design/unparsed-commands.md). Allowing them all would also let through forms that hide `git push` from Hecate's guard, so only an exact list of forms Hecate can read completely would run. |
-| 2 | **Web pages and the iPhone simulator.** Workers have no `WebFetch` (denied on purpose) and no browser or simulator tool. | A UI change can't be looked at by the worker | S | Built on the `web-sim` branch (`read_page`, `run_on_simulator`), reviewed twice, waiting for your yes to merge |
+| 2 | **Web pages and the iPhone simulator.** Workers on Claude get `read_page` (public pages only) and `run_on_simulator` (Hecate's own test iPhone, no window). Workers on Local don't. | — | S | Closed: merged from `web-sim` on 2026-12-29 |
 | 3 | **Your rules and skills in workers.** Built, off by default. | Workers don't know your conventions | S | One switch in Settings (yours) |
-| 4 | **Swift and Xcode checks** need the checks user, set up once with sudo. | Swift projects can't be checked until it's set up | S | Profile fixes on main; one more Set up run from you |
+| 4 | **Swift and Xcode checks** need the checks user, set up once with sudo. | — | S | Closed: set up again on 2026-12-29 with the profile fix; Hecate reports it ready |
 | 5 | **Steering mid-turn.** You can stop a task or send it back, but not type into a worker while it runs; Claude Code takes a message at any point. | A worker heading the wrong way runs to the end of its turn | M | Open |
 | 6 | **Plan mode.** No step where the worker proposes a plan for you to approve before editing. The brief plays that part, written by the orchestrator. | Large changes start without your sign-off on the approach | M | Open |
 | 7 | **Rewind to a point in a turn.** Undo works per landing, not per edit. | Partial undo needs git by hand | M | Open |
 | 8 | **Language servers (LSP)** for go-to-definition and live errors in the worker. | Slower navigation in big codebases | M | Open; depends on SDK support |
 | 9 | **IDE integration** (diffs in your editor, selection as context). | Review happens in Hecate's result page instead | L | Not planned; the result page covers review |
-| 10 | **Local model quality.** Local passed 3 of 3 small Python tasks once send-backs said where (2 of 3 before; Claude 3 of 3), 1.04 to 2.6 times slower. | Local fits small, well-specified tasks | — | A limit of the model; repeat runs and larger tasks still to measure |
+| 10 | **Local model quality and speed.** Round 2: Local passed 14 of 15 runs (Claude 14 of 15), three harder tasks included, none of its failures the model's, but took 1.7 to 20 times as long. | Local fits well-specified work that can wait | — | Measured: [benchmarks/local-vs-claude.md](benchmarks/local-vs-claude.md) |
 | 11 | **Swift checks have no stand-in in tests.** The landing suite's Swift-hold tests read whether the checks user is installed on the Mac running them, so 8 of them fail on a Mac where it's set up and its profile matches. | `npm test` goes red locally once setup is rerun (CI has no checks user) | S | Closed tonight: under the test preload the Mac's own install counts as not installed |
+| 12 | **No retry after a network error.** A worker session that ends with `fetch failed` ends the task as failed, though nothing was wrong with the work. | One Local benchmark run failed this way after its own tests passed | S | Open |
 
 ## Closed tonight
 
