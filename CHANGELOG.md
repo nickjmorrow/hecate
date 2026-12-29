@@ -2,6 +2,14 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-28: a worker can read a web page and run its app on a simulator
+
+He chose both on the dashboard ("Yes, through Hecate"; "Yes, one simulator Hecate owns").
+
+- **`read_page`** (`src/runner/webpage.ts`, Hecate's tool server in `src/runner/session.ts`): a worker names a page and Hecate fetches it in the runner; the agent's sandbox stays offline. Public addresses on ports 80 and 443 only, every redirect judged again, one lookup per hop and that address connected to, text types only, 2 MB and 20 s. HTML comes back as text with links as `[text](address)`, at most 100,000 characters, between lines that mark it as the page's words. The reviewer has no reader. See `docs/security-brief.md`.
+- **`run_on_simulator`** (`src/runner/simulator.ts`): a worker names a simulator `.app` it built in its project and gets a screenshot of the app's first screen. Hecate's own device ("Hecate", made once) is erased, booted without a window, given the app, launched, photographed and shut down on every run; one run at a time, none past four booted simulators. No taps or typing. A worker still can't build an iPhone app inside its sandbox (Xcode is refused there); until the checks user is set up and its builds reach the project, the app must come from elsewhere.
+- **Tests** (Node, 17 added): "class 1, web pages" (7) and "class 2 and 3, simulator" (2) in `attack.test.ts`; `simulator.test.ts` (6, a stand-in simctl); `unhobbling.test.ts` (2, the tools as a worker sees them).
+
 ## 2026-12-28: level with Claude Code, measured
 
 - **Going ahead on a default** (`ask_owner`'s `goAheadAfterHours`, `POST /v1/orchestrator/ask`, `Store.goAheadDue`, the hub's 30 s tick): an orchestrator's question about something easy to undo may say how long to wait, 1 to 72 whole hours. The inbox item then says "If you haven't answered within N hours, it goes ahead with …", and once that time passes the hub answers it with the default and wakes the orchestrator. It is kept as nobody's answer (`went_ahead`): the orchestrator is told he has not agreed, its decisions say "nobody answered", a plan step for his answer stays open, and the history reads "Went ahead with the suggestion (no answer in time)". His own questions, approvals and a question he snoozed never go ahead on their own; a question asked without it waits as before. The hub can't judge a question's words: "only for what is easy to undo" is the prompt's rule, and what the orchestrator can do with such a default is bounded by its tools (it answers no approvals and pushes or deletes nothing). Test: `hub.test.ts` "an orchestrator's question about something reversible goes ahead with its default".

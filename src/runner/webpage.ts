@@ -8,6 +8,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 
 export const MAX_BYTES = 2_000_000;
 export const MAX_TEXT_CHARS = 100_000;
@@ -78,6 +79,33 @@ const refuse = (why: string): never => {
   throw new Refused(why);
 };
 
+/**
+ * Addresses on his own networks: every address of this Mac's interfaces and the subnets they sit on (a home's IPv6
+ * addresses are global, so "public" alone would let a page reach the router or the Mac itself). Read at each call,
+ * as the Mac moves between networks.
+ */
+export function onLocalNetwork(ip: string, interfaces = networkInterfaces()): boolean {
+  const kind = isIP(ip);
+  if (!kind) return true;
+  const local = new BlockList();
+  for (const list of Object.values(interfaces)) {
+    for (const a of list ?? []) {
+      const [net, bits] = (a.cidr ?? `${a.address}/${a.family === "IPv6" ? 128 : 32}`).split("/");
+      const type = a.family === "IPv6" ? "ipv6" : "ipv4";
+      try {
+        local.addSubnet(net, Number(bits), type);
+        local.addAddress(a.address.split("%")[0], type);
+      } catch {
+        return true; // an interface it can't read: fail closed
+      }
+    }
+  }
+  return local.check(ip, kind === 6 ? "ipv6" : "ipv4");
+}
+
+/** Who may be reached by default: public addresses that are not on his own networks. */
+export const reachable = (ip: string) => isPublicAddress(ip) && !onLocalNetwork(ip);
+
 const defaultResolve = async (host: string): Promise<Resolved[]> => dnsLookup(host, { all: true, verbatim: true });
 
 /** The address to connect to for one hop's URL, after every rule; throws Refused. */
@@ -126,6 +154,12 @@ function get(url: URL, address: string, port: number, signal: AbortSignal): Prom
       resolve,
     );
     req.on("error", reject);
+    // A 101 switch of protocol fires neither a response nor an error: it is refused, and so is a close with neither.
+    req.on("upgrade", (_res, socket) => {
+      socket.destroy();
+      reject(new Refused("the site switched protocols instead of sending a page"));
+    });
+    req.on("close", () => reject(new Refused("the site closed the connection without a page")));
     req.end();
   });
 }
@@ -167,42 +201,108 @@ function entities(s: string): string {
   });
 }
 
-/** A page's readable text: no scripts, styles or markup; links kept as [text](address) when they are web links. */
+const SKIPPED = new Set(["script", "style", "noscript", "svg", "template", "iframe", "object", "textarea"]);
+const BLOCK_END = new Set(["p", "div", "section", "article", "header", "footer", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "table", "ul", "ol", "main", "nav", "aside"]);
+const TAG_NAME = /^(\/?)([a-zA-Z][a-zA-Z0-9-]{0,40})/;
+const HREF = /\bhref\s{0,20}=\s{0,20}(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+export const MAX_TITLE_CHARS = 300;
+
+/**
+ * A page's readable text: no scripts, styles or markup; links kept as [text](address) when they are web links. One
+ * pass from left to right with indexOf, never a regular expression over the whole page: a hostile page must not be
+ * able to make this take longer than reading it once (a backtracking pattern froze the runner for seconds per 10 KB).
+ */
 export function htmlToText(html: string, base: URL): { title: string | null; text: string } {
-  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1];
-  let s = html
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style|noscript|svg|template|head|iframe|object)\b[\s\S]*?<\/\1\s*>/gi, "")
-    .replace(/<a\b[^>]*\bhref\s*=\s*["']([^"']*)["'][^>]*>([\s\S]*?)<\/a\s*>/gi, (_m, href: string, inner: string) => {
-      const label = inner.replace(/<[^>]*>/g, "").trim();
-      try {
-        const u = new URL(entities(href), base);
-        return u.protocol === "http:" || u.protocol === "https:" ? `[${label}](${u.href})` : label;
-      } catch {
-        return label;
+  const lower = html.toLowerCase();
+  const out: string[] = [];
+  let title: string | null = null;
+  let link: { href: string | null; at: number } | null = null;
+  let i = 0;
+  const n = html.length;
+  /** Where the end tag </name ...> finishes, from `from`; n when there is none. */
+  const past = (name: string, from: number) => {
+    const e = lower.indexOf(`</${name}`, from);
+    if (e < 0) return { inner: n, after: n };
+    const gt = lower.indexOf(">", e);
+    return { inner: e, after: gt < 0 ? n : gt + 1 };
+  };
+  while (i < n) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) {
+      out.push(html.slice(i));
+      break;
+    }
+    out.push(html.slice(i, lt));
+    if (html.startsWith("<!--", lt)) {
+      const e = html.indexOf("-->", lt + 4);
+      i = e < 0 ? n : e + 3;
+      continue;
+    }
+    const gt = html.indexOf(">", lt + 1);
+    if (gt < 0) break; // a tag that never closes: the rest is markup
+    const tag = html.slice(lt + 1, gt);
+    i = gt + 1;
+    const m = TAG_NAME.exec(tag);
+    if (!m) continue;
+    const closing = m[1] === "/";
+    const name = m[2].toLowerCase();
+    if (!closing && name === "title") {
+      const { inner, after } = past("title", i);
+      if (title === null) title = html.slice(i, Math.min(inner, i + MAX_TITLE_CHARS * 4));
+      i = after;
+      continue;
+    }
+    if (!closing && SKIPPED.has(name)) {
+      i = past(name, i).after;
+      continue;
+    }
+    if (name === "a") {
+      if (!closing) {
+        const h = HREF.exec(tag.length > 4000 ? tag.slice(0, 4000) : tag);
+        link = { href: h ? (h[1] ?? h[2] ?? h[3] ?? null) : null, at: out.length };
+      } else if (link) {
+        const label = out.splice(link.at).join("").trim();
+        let text = label;
+        if (link.href) {
+          try {
+            const u = new URL(entities(link.href), base);
+            if (u.protocol === "http:" || u.protocol === "https:") text = `[${label}](${u.href})`;
+          } catch {
+            // not an address: the label alone
+          }
+        }
+        out.push(text);
+        link = null;
       }
-    })
-    .replace(/<li\b[^>]*>/gi, "\n- ")
-    .replace(/<(br|hr)\b[^>]*>/gi, "\n")
-    .replace(/<\/(p|div|section|article|header|footer|li|tr|h[1-6]|pre|blockquote|table|ul|ol)\s*>/gi, "\n")
-    .replace(/<h([1-6])\b[^>]*>/gi, (_m, n: string) => `\n${"#".repeat(Number(n))} `)
-    .replace(/<\/t[dh]\s*>/gi, " | ")
-    .replace(/<[^>]*>/g, "");
-  s = entities(s)
-    .replace(/[ \t\f\v\u00a0]+/g, " ")
-    .replace(/ *\n */g, "\n")
+      continue;
+    }
+    if (name === "br" || name === "hr") out.push("\n");
+    else if (name === "li" && !closing) out.push("\n- ");
+    else if (/^h[1-6]$/.test(name) && !closing) out.push(`\n${"#".repeat(Number(name[1]))} `);
+    else if (closing && (name === "td" || name === "th")) out.push(" | ");
+    else if (closing && BLOCK_END.has(name)) out.push("\n");
+  }
+  // Runs of spaces become one space first, so the patterns after it never meet a long run.
+  const text = entities(out.join(""))
+    .replace(/[ \t\f\v\r\u00a0]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return { title: title ? entities(title.replace(/\s+/g, " ").trim()) : null, text: s };
+  const t = title === null ? null : entities(title).replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_CHARS);
+  return { title: t || null, text };
 }
 
 /** Reads one page for an agent. Never throws: any error, refusal or limit is { ok: false, why }. */
 export async function readPage(address: string, options: ReadPageOptions = {}): Promise<PageResult> {
-  const opts = { resolve: options.resolve ?? defaultResolve, allowAddress: options.allowAddress ?? isPublicAddress, ports: options.ports ?? WEB_PORTS };
+  const opts = { resolve: options.resolve ?? defaultResolve, allowAddress: options.allowAddress ?? reachable, ports: options.ports ?? WEB_PORTS };
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? MAX_BYTES;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Every step (the lookup too) races the time limit, so nothing a site or a name server does can hold the call open.
+  const aborted = new Promise<never>((_r, reject) => controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+  aborted.catch(() => undefined);
+  const limited = <T>(p: Promise<T>) => Promise.race([p, aborted]);
   try {
     let url: URL;
     try {
@@ -211,11 +311,11 @@ export async function readPage(address: string, options: ReadPageOptions = {}): 
       return { ok: false, why: "that is not a web address" };
     }
     for (let hop = 0; ; hop++) {
-      const { address: ip, port } = await judge(url, opts);
-      const res = await get(url, ip, port, controller.signal);
+      const { address: ip, port } = await limited(judge(url, opts));
+      const res = await limited(get(url, ip, port, controller.signal));
       const status = res.statusCode ?? 0;
       if (status >= 300 && status < 400 && res.headers.location) {
-        res.resume();
+        res.destroy();
         if (hop >= MAX_REDIRECTS) refuse(`more than ${MAX_REDIRECTS} redirects`);
         try {
           url = new URL(res.headers.location, url);
@@ -228,14 +328,20 @@ export async function readPage(address: string, options: ReadPageOptions = {}): 
       const type = contentType.split(";")[0].trim().toLowerCase();
       const encoding = String(res.headers["content-encoding"] ?? "identity").trim().toLowerCase();
       if (encoding !== "identity" && encoding !== "") {
-        res.resume();
+        res.destroy();
         refuse(`the page came compressed (${encoding.slice(0, 40)}), which is not read`);
       }
       if (!TEXT_TYPES.has(type)) {
-        res.resume();
+        res.destroy();
         refuse(`the page is ${type ? type.slice(0, 80) : "of no stated kind"}, not text`);
       }
-      const { bytes, truncated } = await body(res, maxBytes);
+      let got: { bytes: Buffer; truncated: boolean };
+      try {
+        got = await limited(body(res, maxBytes));
+      } finally {
+        if (controller.signal.aborted) res.destroy();
+      }
+      const { bytes, truncated } = got;
       const raw = decode(bytes, contentType);
       const page = type === "text/html" || type === "application/xhtml+xml" ? htmlToText(raw, url) : { title: null, text: raw };
       const cut = page.text.length > MAX_TEXT_CHARS;

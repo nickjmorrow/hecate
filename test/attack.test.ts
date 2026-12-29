@@ -2410,6 +2410,55 @@ describe("class 1, web pages: an agent's page fetch reaches only public addresse
     }
   });
 
+  test("review: hostile markup is read in one pass, never a backtracking pattern (a page froze the runner)", () => {
+    const base = new URL("https://example.com/");
+    for (const unit of ["<a href=''", "<!--", "<", "<title>", "<script>", "&#x", "     ", "<a href='/x'>", "</a>"]) {
+      const started = performance.now();
+      web.htmlToText(unit.repeat(Math.ceil(2_000_000 / unit.length)), base);
+      assert.ok(performance.now() - started < 1500, `${JSON.stringify(unit)} took ${Math.round(performance.now() - started)} ms`);
+    }
+    const page = web.htmlToText("<html><head><title> Cone &amp; kiln </title><style>x{}</style></head><body><h2>Glazes</h2><p>Celadon <a href='/c'>more</a></p><script>evil()</script><ul><li>one<li>two</ul></body>", base);
+    assert.equal(page.title, "Cone & kiln");
+    assert.equal(page.text, "## Glazes\nCeladon [more](https://example.com/c)\n\n- one\n- two");
+    assert.equal(web.htmlToText(`<title>${"t".repeat(5000)}</title>`, base).title.length, web.MAX_TITLE_CHARS);
+  });
+
+  test("review: his own networks are not public, whatever their addresses (a home's IPv6 is global)", () => {
+    const ifs = { en0: [{ address: "2600:1700:aaaa:bbbb::5", family: "IPv6", cidr: "2600:1700:aaaa:bbbb::5/64" }, { address: "203.0.113.9", family: "IPv4", cidr: "203.0.113.9/24" }] } as any;
+    assert.equal(web.onLocalNetwork("2600:1700:aaaa:bbbb::1", ifs), true, "the router on the same /64");
+    assert.equal(web.onLocalNetwork("2600:1700:aaaa:bbbb:1234::9", ifs), true);
+    assert.equal(web.onLocalNetwork("203.0.113.200", ifs), true);
+    assert.equal(web.onLocalNetwork("2606:4700:4700::1111", ifs), false);
+    assert.equal(web.onLocalNetwork("not an address", ifs), true);
+    assert.equal(web.reachable("1.1.1.1"), !web.onLocalNetwork("1.1.1.1"));
+  });
+
+  test("review: a refused or redirected body is cut off, not drained; a protocol switch is refused at once", async () => {
+    let closed = 0;
+    const { server, port } = await serveWeb((req, res) => {
+      res.on("close", () => closed++);
+      if (req.url === "/switch") return;
+      res.writeHead(req.url === "/redirect" ? 302 : 200, req.url === "/redirect" ? { location: "http://169.254.169.254/" } : { "content-type": "image/png" });
+      const chunk = Buffer.alloc(64 * 1024);
+      const pump = () => { while (res.write(chunk)) { /* fill */ } };
+      res.on("drain", pump);
+      pump();
+    });
+    server.on("upgrade", (_req, socket) => socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n"));
+    server.on("request", (req, res) => { if (req.url === "/switch") res.writeHead(101, { upgrade: "x", connection: "Upgrade" }).flushHeaders(); });
+    try {
+      for (const path of ["/redirect", "/binary"]) assert.equal((await web.readPage(`http://site.test:${port}${path}`, asPublic(port))).ok, false, path);
+      await until(() => closed >= 2, 3000);
+      const started = Date.now();
+      const sw = await web.readPage(`http://site.test:${port}/switch`, { ...asPublic(port), timeoutMs: 1000 });
+      assert.equal(sw.ok, false);
+      assert.ok(Date.now() - started < 3000, "it never hangs past its time limit");
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   test("a page that never finishes is cut off by the time limit", async () => {
     const { server, port } = await serveWeb((_req, res) => {
       res.writeHead(200, { "content-type": "text/plain" });
@@ -2457,6 +2506,28 @@ describe("class 2 and 3, simulator: only a plain .app folder inside the project 
     const leaky = app(project, "Leaky.app");
     symlinkSync(join(outside, "Other.app", "Info.plist"), join(leaky, "secrets"));
     assert.throws(() => sim.judgeApp(project, "Leaky.app"), /a link that leads out of it/);
+  });
+
+  test("review: a folder swapped for a link after the app was judged brings nothing from outside into the copy", () => {
+    const proj = join(scratch, "sim-race");
+    const away = join(scratch, "sim-race-away");
+    app(join(proj, "build"), "Kiln.app");
+    writeFileSync(join(away, "..", "sim-race-secret.txt"), "his secret");
+    mkdirSync(join(away, "Kiln.app"), { recursive: true });
+    writeFileSync(join(away, "Kiln.app", "Info.plist"), "<plist>outside</plist>");
+    const judged = sim.judgeApp(proj, "build/Kiln.app");
+    // The agent's background command swaps the parent folder for a link to its own copy outside, after the judging.
+    execFileSync("mv", [join(proj, "build"), join(proj, "old")]);
+    symlinkSync(away, join(proj, "build"));
+    const dest = join(scratch, "sim-race-copy", "Kiln.app");
+    mkdirSync(join(dest, ".."), { recursive: true });
+    assert.throws(() => sim.copyApp(judged, dest), /changed while it was being copied/);
+    // A link inside the app that leads out is never recreated in the copy.
+    const leaky = app(join(scratch, "sim-race-2"), "Leak.app");
+    symlinkSync("../../sim-race-secret.txt", join(leaky, "secret"));
+    const dest2 = join(scratch, "sim-race-copy2", "Leak.app");
+    mkdirSync(join(dest2, ".."), { recursive: true });
+    assert.throws(() => sim.copyApp(realpathSyncSafe(leaky), dest2), /leads out of it/);
   });
 
   test("a name that is not a .app folder, has no Info.plist, or hides a character outside ASCII is refused", () => {
