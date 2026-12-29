@@ -7,9 +7,9 @@
 // judged by its real path, case-folded, with no link anywhere in it. Any error is a refusal, and the device is shut
 // down on every way out. The app then runs with the simulator's access to his Mac: he chose that on 2026-12-28.
 import { execFile } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync, type Stats } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { promisify } from "node:util";
 
 export const DEVICE_NAME = "Hecate";
@@ -41,53 +41,49 @@ const refuse = (why: string): never => {
 
 const fold = (p: string) => p.normalize("NFC").toLowerCase();
 
-/** The app's real path, if it is a plain .app folder inside the project with no link anywhere in it; else Refused. */
+/**
+ * The app's real path, if it is a plain .app folder inside the project with no link anywhere: none on the way to it,
+ * none inside it (an iPhone app needs none, and a link's target is judged by the kernel, not by its text: ".." after a
+ * link leads somewhere its text doesn't say). Real paths are asked of the kernel (realpathSync.native), never worked
+ * out in JavaScript, which loops forever on some pairs of links. Anything else is Refused.
+ */
 export function judgeApp(projectDir: string, appPath: string): string {
   if (typeof appPath !== "string" || !appPath.trim()) refuse("name the .app folder to run");
   // eslint-disable-next-line no-control-regex
   if (/[^\x20-\x7e]/.test(appPath)) refuse("the app's path may hold only plain ASCII characters");
+  const parts = appPath.split("/");
+  if (appPath.startsWith("/") || parts.some((p) => p === ".." || p === "." || p === "")) refuse(`give the app's path inside the project, like build/Kiln.app, not ${appPath}`);
   let root: string;
   try {
-    root = realpathSync(projectDir);
+    root = realpathSync.native(projectDir);
   } catch {
     return refuse("the project's folder can't be read");
   }
-  const full = appPath.startsWith("/") ? appPath : join(projectDir, appPath);
+  // No link on the way: each component below the project must be what it says, before any path is resolved.
+  let at = projectDir;
+  for (const part of parts) {
+    at = join(at, part);
+    const st = lstatSync(at, { throwIfNoEntry: false });
+    if (!st) refuse(`${appPath} doesn't exist`);
+    if (st!.isSymbolicLink()) refuse(`${appPath} goes through a link`);
+  }
   let real: string;
   try {
-    real = realpathSync(full);
+    real = realpathSync.native(at);
   } catch {
     return refuse(`${appPath} doesn't exist`);
   }
   if (!fold(real).startsWith(fold(root + sep))) refuse(`${appPath} is not inside the project`);
   if (!fold(real).endsWith(".app")) refuse(`${appPath} is not a .app folder`);
-  // No link on the way: each component below the project, as written, must be what it says.
-  const written = relative(projectDir, resolve(full));
-  if (written.startsWith("..") || isAbsolute(written)) refuse(`${appPath} is not inside the project`);
-  let at = projectDir;
-  for (const part of written.split(sep)) {
-    at = join(at, part);
-    const st = lstatSync(at, { throwIfNoEntry: false });
-    if (!st || st.isSymbolicLink()) refuse(`${appPath} goes through a link`);
-  }
   const top = lstatSync(real);
   if (!top.isDirectory()) refuse(`${appPath} is not a .app folder`);
   if (!existsSync(join(real, "Info.plist"))) refuse(`${appPath} has no Info.plist: it is not a built simulator app`);
-  // Nothing inside may lead out of it either: simctl copies what links point at.
   let seen = 0;
   const walk = (dir: string) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       if (++seen > MAX_APP_ENTRIES) refuse(`${appPath} holds more than ${MAX_APP_ENTRIES} files`);
-      const p = join(dir, e.name);
-      if (e.isSymbolicLink()) {
-        let target: string;
-        try {
-          target = realpathSync(p);
-        } catch {
-          return refuse(`${appPath} holds a broken link`);
-        }
-        if (!fold(target).startsWith(fold(real + sep))) refuse(`${appPath} holds a link that leads out of it`);
-      } else if (e.isDirectory()) walk(p);
+      if (e.isSymbolicLink()) refuse(`${appPath} holds a link (${e.name}); an iPhone app needs none, so none is run`);
+      if (e.isDirectory()) walk(join(dir, e.name));
     }
   };
   walk(real);
@@ -97,9 +93,8 @@ export function judgeApp(projectDir: string, appPath: string): string {
 /**
  * Copies a judged app into Hecate's own folder one entry at a time, so a folder swapped for a link while it runs can't
  * bring in anything from outside: each file is opened without following a final link, and what was opened must be the
- * file at that path now (its real path unchanged, the same device and inode), as orchestrator-files.ts reads. Links are
- * recreated only when they stay inside the copy. Byte and entry caps; anything that is not a plain file, folder or
- * link is refused.
+ * file at that path now (its real path unchanged, the same device and inode), as orchestrator-files.ts reads. Byte and
+ * entry caps; a link, or anything that is not a plain file or folder, is refused.
  */
 export function copyApp(root: string, dest: string, maxBytes = MAX_APP_BYTES): void {
   let bytes = 0;
@@ -107,7 +102,7 @@ export function copyApp(root: string, dest: string, maxBytes = MAX_APP_BYTES): v
   const same = (path: string, st: Stats) => {
     let real: string;
     try {
-      real = realpathSync(path);
+      real = realpathSync.native(path);
     } catch {
       return refuse("the app changed while it was being copied");
     }
@@ -118,13 +113,7 @@ export function copyApp(root: string, dest: string, maxBytes = MAX_APP_BYTES): v
   const walk = (src: string, out: string) => {
     if (++entries > MAX_APP_ENTRIES) refuse(`the app holds more than ${MAX_APP_ENTRIES} files`);
     const st = lstatSync(src);
-    if (st.isSymbolicLink()) {
-      const target = readlinkSync(src);
-      const lands = resolve(dirname(out), target);
-      if (lands !== dest && !lands.startsWith(dest + sep)) refuse("the app holds a link that leads out of it");
-      symlinkSync(target, out);
-      return;
-    }
+    if (st.isSymbolicLink()) refuse("the app holds a link; an iPhone app needs none, so none is run");
     if (st.isDirectory()) {
       same(src, st);
       mkdirSync(out, { mode: 0o700 });

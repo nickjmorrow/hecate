@@ -206,6 +206,7 @@ const BLOCK_END = new Set(["p", "div", "section", "article", "header", "footer",
 const TAG_NAME = /^(\/?)([a-zA-Z][a-zA-Z0-9-]{0,40})/;
 const HREF = /\bhref\s{0,20}=\s{0,20}(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
 export const MAX_TITLE_CHARS = 300;
+const MAX_LINK_CHARS = 2000;
 
 /**
  * A page's readable text: no scripts, styles or markup; links kept as [text](address) when they are web links. One
@@ -213,8 +214,14 @@ export const MAX_TITLE_CHARS = 300;
  * able to make this take longer than reading it once (a backtracking pattern froze the runner for seconds per 10 KB).
  */
 export function htmlToText(html: string, base: URL): { title: string | null; text: string } {
-  const lower = html.toLowerCase();
+  // Only A to Z lowered, so every index in `lower` is the same in `html` (some letters grow when lowercased).
+  const lower = html.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+  let size = 0;
   const out: string[] = [];
+  const push = (t: string) => {
+    out.push(t);
+    size += t.length;
+  };
   let title: string | null = null;
   let link: { href: string | null; at: number } | null = null;
   let i = 0;
@@ -226,13 +233,14 @@ export function htmlToText(html: string, base: URL): { title: string | null; tex
     const gt = lower.indexOf(">", e);
     return { inner: e, after: gt < 0 ? n : gt + 1 };
   };
-  while (i < n) {
+  // Stops once the text is past the limit it will be cut to, so links that each repeat a long address can't grow it.
+  while (i < n && size <= MAX_TEXT_CHARS * 2) {
     const lt = html.indexOf("<", i);
     if (lt < 0) {
-      out.push(html.slice(i));
+      push(html.slice(i));
       break;
     }
-    out.push(html.slice(i, lt));
+    push(html.slice(i, lt));
     if (html.startsWith("<!--", lt)) {
       const e = html.indexOf("-->", lt + 4);
       i = e < 0 ? n : e + 3;
@@ -261,26 +269,28 @@ export function htmlToText(html: string, base: URL): { title: string | null; tex
         const h = HREF.exec(tag.length > 4000 ? tag.slice(0, 4000) : tag);
         link = { href: h ? (h[1] ?? h[2] ?? h[3] ?? null) : null, at: out.length };
       } else if (link) {
-        const label = out.splice(link.at).join("").trim();
+        const inner = out.splice(link.at).join("");
+        size -= inner.length;
+        const label = inner.trim();
         let text = label;
-        if (link.href) {
+        if (link.href && link.href.length <= MAX_LINK_CHARS) {
           try {
             const u = new URL(entities(link.href), base);
-            if (u.protocol === "http:" || u.protocol === "https:") text = `[${label}](${u.href})`;
+            if ((u.protocol === "http:" || u.protocol === "https:") && u.href.length <= MAX_LINK_CHARS) text = `[${label}](${u.href})`;
           } catch {
             // not an address: the label alone
           }
         }
-        out.push(text);
+        push(text);
         link = null;
       }
       continue;
     }
-    if (name === "br" || name === "hr") out.push("\n");
-    else if (name === "li" && !closing) out.push("\n- ");
-    else if (/^h[1-6]$/.test(name) && !closing) out.push(`\n${"#".repeat(Number(name[1]))} `);
-    else if (closing && (name === "td" || name === "th")) out.push(" | ");
-    else if (closing && BLOCK_END.has(name)) out.push("\n");
+    if (name === "br" || name === "hr") push("\n");
+    else if (name === "li" && !closing) push("\n- ");
+    else if (/^h[1-6]$/.test(name) && !closing) push(`\n${"#".repeat(Number(name[1]))} `);
+    else if (closing && (name === "td" || name === "th")) push(" | ");
+    else if (closing && BLOCK_END.has(name)) push("\n");
   }
   // Runs of spaces become one space first, so the patterns after it never meet a long run.
   const text = entities(out.join(""))

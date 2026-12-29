@@ -2421,6 +2421,14 @@ describe("class 1, web pages: an agent's page fetch reaches only public addresse
     assert.equal(page.title, "Cone & kiln");
     assert.equal(page.text, "## Glazes\nCeladon [more](https://example.com/c)\n\n- one\n- two");
     assert.equal(web.htmlToText(`<title>${"t".repeat(5000)}</title>`, base).title.length, web.MAX_TITLE_CHARS);
+    // Letters that grow when lowercased don't shift where tags are found.
+    assert.equal(web.htmlToText(`${"\u0130".repeat(30)}<script>x</script><p>visible</p>`, base).text, `${"\u0130".repeat(30)}visible`);
+    // Links that each repeat a long page address can't grow the text past its limit (a 16 KB address made 930 MB).
+    const longBase = new URL(`https://example.com/${"p".repeat(16_000)}`);
+    const started = performance.now();
+    const many = web.htmlToText("<a href=#>x</a>".repeat(130_000), longBase);
+    assert.ok(many.text.length <= web.MAX_TEXT_CHARS * 2 + 20_000, String(many.text.length));
+    assert.ok(performance.now() - started < 1500);
   });
 
   test("review: his own networks are not public, whatever their addresses (a home's IPv6 is global)", () => {
@@ -2498,14 +2506,33 @@ describe("class 2 and 3, simulator: only a plain .app folder inside the project 
     app(project, "build/Kiln.app");
     app(outside, "Other.app");
     assert.equal(sim.judgeApp(project, "build/Kiln.app"), realpathSyncSafe(join(project, "build/Kiln.app")));
-    for (const bad of [join(outside, "Other.app"), "../sim-elsewhere/Other.app", "/etc", ""]) assert.throws(() => sim.judgeApp(project, bad), /not inside the project|doesn't exist|name the .app/, bad);
+    for (const bad of [join(outside, "Other.app"), "../sim-elsewhere/Other.app", "build/../build/Kiln.app", "./build/Kiln.app", "build//Kiln.app", "/etc", ""]) assert.throws(() => sim.judgeApp(project, bad), /inside the project|name the .app/, bad);
     symlinkSync(join(outside, "Other.app"), join(project, "Linked.app"));
-    assert.throws(() => sim.judgeApp(project, "Linked.app"), /not inside the project/);
+    assert.throws(() => sim.judgeApp(project, "Linked.app"), /goes through a link/);
     symlinkSync(join(project, "build"), join(project, "via"));
     assert.throws(() => sim.judgeApp(project, "via/Kiln.app"), /goes through a link/);
     const leaky = app(project, "Leaky.app");
     symlinkSync(join(outside, "Other.app", "Info.plist"), join(leaky, "secrets"));
-    assert.throws(() => sim.judgeApp(project, "Leaky.app"), /a link that leads out of it/);
+    assert.throws(() => sim.judgeApp(project, "Leaky.app"), /holds a link/);
+    // Review: a link inside the app whose ".." hides where the kernel really goes, and a link that points inside it,
+    // are refused alike: an iPhone app needs no link at all.
+    const tricky = app(project, "Tricky.app");
+    mkdirSync(join(tricky, "n1", "n2"), { recursive: true });
+    symlinkSync("../../..", join(tricky, "n1", "n2", "up"));
+    const inner = app(project, "Inner.app");
+    writeFileSync(join(inner, "real"), "x");
+    symlinkSync("real", join(inner, "alias"));
+    for (const name of ["Tricky.app", "Inner.app"]) assert.throws(() => sim.judgeApp(project, name), /holds a link/, name);
+  });
+
+  test("review: two links that loop as JavaScript resolves them are refused at once, never resolved", () => {
+    const proj = join(scratch, "sim-loop");
+    app(join(proj, "sub", "dir"), "Kiln.app");
+    symlinkSync("sub/dir", join(proj, "z"));
+    symlinkSync("z/../Kiln.app", join(proj, "Kiln.app"));
+    const started = Date.now();
+    assert.throws(() => sim.judgeApp(proj, "Kiln.app"), /goes through a link/);
+    assert.ok(Date.now() - started < 1000);
   });
 
   test("review: a folder swapped for a link after the app was judged brings nothing from outside into the copy", () => {
@@ -2527,7 +2554,7 @@ describe("class 2 and 3, simulator: only a plain .app folder inside the project 
     symlinkSync("../../sim-race-secret.txt", join(leaky, "secret"));
     const dest2 = join(scratch, "sim-race-copy2", "Leak.app");
     mkdirSync(join(dest2, ".."), { recursive: true });
-    assert.throws(() => sim.copyApp(realpathSyncSafe(leaky), dest2), /leads out of it/);
+    assert.throws(() => sim.copyApp(realpathSyncSafe(leaky), dest2), /holds a link/);
   });
 
   test("a name that is not a .app folder, has no Info.plist, or hides a character outside ASCII is refused", () => {
