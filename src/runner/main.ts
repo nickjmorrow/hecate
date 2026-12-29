@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
-import { DEFAULTS, EFFORT_DEFAULTS, expand, home, loadConfig, orchestratorToken, runnerToken, scopedOrchestratorToken, type Config, type EffortConfig } from "../hub/config.ts";
+import { DEFAULTS, EFFORT_DEFAULTS, expand, home, loadConfig, orchestratorToken, runnerToken, scopedOrchestratorToken, type Config, type EffortConfig, type LocalModel } from "../hub/config.ts";
 import type { MemorySettings } from "./memory.ts";
 import { REAL_PACE, paceFromEnv, startFakeModel } from "../stub/fake-model.ts";
 import { HubClient } from "./hub-client.ts";
@@ -13,7 +13,7 @@ import { runTask, type RunnerSettings } from "./session.ts";
 import { orchestratorHome, orchestratorTick, runProjectTurns } from "./orchestrator.ts";
 import { listModels } from "./models.ts";
 import { haikuClassifier } from "./classify.ts";
-import { RULES, type Classifier } from "../shared/models.ts";
+import { localEntry, RULES, type Classifier } from "../shared/models.ts";
 import { Billing } from "./billing.ts";
 import { runShip, type Lookup } from "./ship.ts";
 import { roleTick, type RoleSettings } from "./roles.ts";
@@ -124,6 +124,8 @@ export interface StartRunner {
   planTokenFile?: string | null;
   /** The reviewer's model choice ("auto" or an id); the workers' and the orchestrator's are chosen in the app. */
   verifierModel: string;
+  /** The local model server a worker may be put on (the config's localModel); unset or null: no such choice. */
+  local?: LocalModel | null;
   hubPort: number;
   /** Hosts sessions' shell commands may reach (default: the npm registry only). */
   allowedDomains?: string[];
@@ -212,6 +214,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
     hub,
     classifiers,
     verifierModel: o.verifierModel,
+    local: o.local ?? null,
     billing,
     settingSources: ["project"],
     hecateHome: home(),
@@ -364,7 +367,8 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
   /** Tells the hub the models Claude Code offers; tried again a few times if Claude Code or the hub isn't ready. */
   const reportModels = async (tries = MODEL_LIST_TRIES) => {
     try {
-      await hub.putModels(await listModels(billing.pick().env, modelsDir()));
+      const models = await listModels(billing.pick().env, modelsDir());
+      await hub.putModels(o.local ? [...models, localEntry(o.local)] : models);
     } catch (e) {
       log(`could not list the models: ${e instanceof Error ? e.message : e}`);
       if (tries > 1 && !stopped) setTimeout(() => void reportModels(tries - 1), MODEL_LIST_RETRY_MS).unref();
@@ -474,6 +478,7 @@ if (import.meta.main) {
     apiKeyFile: stub ? null : expand(config.apiKeyFile),
     planTokenFile,
     verifierModel: config.verifierModel,
+    local: config.localModel,
     hubPort: config.port,
     allowedDomains: config.allowedDomains,
     configAllow: config.worker.configAllow,

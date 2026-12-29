@@ -4,6 +4,8 @@
 // here. The model a run really used is read from the session itself and recorded with its cost.
 
 export const AUTO = "auto";
+/** The choice that runs a task's worker on the owner's local model server instead of Claude. */
+export const LOCAL_MODEL = "local";
 
 export type Family = "opus" | "sonnet" | "haiku";
 
@@ -98,6 +100,16 @@ export async function decide(work: { text: string; kind: Kind; owns?: number; si
   return DEFAULT_DECISION;
 }
 
+/** The local server's entry in the list his devices pick from. */
+export function localEntry(local: { url: string; model: string }): ModelEntry {
+  return { value: LOCAL_MODEL, displayName: `Local (${local.model})`, description: `Your own model on this Mac (${local.url}); no Claude tokens, $0` };
+}
+
+/** A reviewer's or orchestrator's choice: these stay on Claude, so "local" there counts as Automatic. */
+export const onClaude = (choice: string | null | undefined): string | null | undefined => (choice === LOCAL_MODEL ? AUTO : choice);
+
+const LOCAL_CHECK_WHY = "Sonnet: the worker ran on your local model; the independent check stays on Claude";
+
 /** What an agent runs on, with why and what decided it. */
 export async function pickModel(choice: string | null | undefined, work: { text: string; kind: Kind; owns?: number; signal?: AbortSignal }, engines: Classifier[]): Promise<ModelPick & { decision: Decision | null }> {
   if (choice && choice !== AUTO) return { model: choice, why: null, engine: "you", decision: null };
@@ -119,7 +131,9 @@ export function checkChoice(v: unknown, known: ModelEntry[]): string {
  * model stands, unless it is Haiku: never the last judgement before his folder.
  */
 export function pickForLandingVerifier(builder: string, choice: string | null | undefined): ModelPick {
+  choice = onClaude(choice);
   if (choice && choice !== AUTO && !/haiku/i.test(choice)) return { model: choice, why: null, engine: "you" };
+  if (builder === LOCAL_MODEL) return { model: "sonnet", why: LOCAL_CHECK_WHY, engine: "rules" };
   return /opus/i.test(builder)
     ? { model: builder, why: "Opus: the chat's work was built on Opus, and it lands once this passes it", engine: "rules" }
     : { model: "sonnet", why: "Sonnet: the chat's work lands once this passes it", engine: "rules" };
@@ -127,6 +141,8 @@ export function pickForLandingVerifier(builder: string, choice: string | null | 
 
 /** Pure: what its reviewer runs on. Automatic: the worker's model, Sonnet at the least. */
 export function pickForVerifier(worker: ModelPick, choice: string | null | undefined): ModelPick {
+  choice = onClaude(choice);
   if (choice && choice !== AUTO) return { model: choice, why: null, engine: "you" };
+  if (worker.model === LOCAL_MODEL) return { model: "sonnet", why: LOCAL_CHECK_WHY, engine: "rules" };
   return { model: /haiku/i.test(worker.model) ? "sonnet" : worker.model, why: "the worker's model, Sonnet at the least", engine: "rules" };
 }

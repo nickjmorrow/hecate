@@ -3,7 +3,7 @@
 //   runner  - the runner: posts events, inbox items and costs, claims tasks, waits for answers.
 // Only an app token can answer an inbox item, so no agent session (which runs under the runner)
 // can approve anything through the hub.
-import { AUTO, checkChoice, type ModelEntry } from "../shared/models.ts";
+import { AUTO, LOCAL_MODEL, checkChoice, type ModelEntry } from "../shared/models.ts";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Store, HttpError, folderKey } from "./db.ts";
@@ -958,7 +958,8 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
 
   route("POST", "/v1/costs", ["runner"], (_r, b) => {
     if (typeof b.usd !== "number" || !(b.usd >= 0)) fail(400, "usd must be a number >= 0");
-    if (b.paidBy !== undefined && b.paidBy !== "api" && b.paidBy !== "plan") fail(400, "paidBy must be api or plan");
+    if (b.paidBy !== undefined && b.paidBy !== "api" && b.paidBy !== "plan" && b.paidBy !== "local") fail(400, "paidBy must be api, plan or local");
+    if (b.paidBy === "local" && b.usd !== 0) fail(400, "a local model costs nothing");
     if (b.role === "orchestrator") b = { ...b, projectId: null, taskId: null, goalId: null };
     else if (typeof b.projectId !== "string") fail(400, "projectId is required");
     store.addCost(b);
@@ -966,7 +967,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
     // Plan use spends none of the API money the hold keeps back.
     if (typeof b.taskId === "string") {
       if (b.final !== false) store.releaseHold(b.taskId);
-      else if (b.paidBy !== "plan") store.reduceHold(b.taskId, b.usd);
+      else if (b.paidBy !== "plan" && b.paidBy !== "local") store.reduceHold(b.taskId, b.usd);
     }
     return { ok: true };
   });
@@ -1062,6 +1063,7 @@ export function createHub(opts: HubOptions): { server: Server; notify: () => voi
   });
   route("PUT", "/v1/orchestrator/model", ["app"], (_r, b) => {
     const model = choice(b.model);
+    if (model === LOCAL_MODEL) fail(400, "the orchestrator runs on Claude: the local model is for tasks and projects");
     store.setSetting("orchestratorModel", model);
     return { model };
   });

@@ -4,14 +4,66 @@
 // is picked up without a restart; its contents are never logged or sent anywhere but to Claude Code. The API key file
 // is treated the same way: looked at for each session, and read again when its time or size changed (a session already
 // running keeps the key it started with). A bad new file never replaces a good key.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import type { LocalModel } from "../hub/config.ts";
 import { USAGE_LIMIT_ERROR_PREFIXES } from "@anthropic-ai/claude-agent-sdk";
 
-export type PaidBy = "plan" | "api";
+export type PaidBy = "plan" | "api" | "local";
 
 export interface Credential {
   env: Record<string, string>;
   paidBy: PaidBy;
+}
+
+/** What the local server is given as a key: not a Claude credential, only so Claude Code will make requests. */
+export const LOCAL_DUMMY_KEY = "hecate-local-no-key";
+/** How long the local server has to answer before a session is not started. */
+export const LOCAL_CHECK_TIMEOUT_MS = 10_000;
+
+/**
+ * The environment of a session on the local model server: no Claude credential of any kind, every model name Claude
+ * Code might ask for mapped to the local one, and a config folder of its own (the usual one may hold a login). Throws
+ * if that folder can't be made a private, real folder.
+ */
+export function localCredential(base: Record<string, string>, local: LocalModel, hecateHome: string): Credential {
+  const env = { ...base };
+  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS"]) delete env[k];
+  const dir = join(hecateHome, "claude-local");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
+  chmodSync(dir, 0o700);
+  for (const k of ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"]) env[k] = local.model;
+  Object.assign(env, {
+    ANTHROPIC_BASE_URL: local.url,
+    ANTHROPIC_API_KEY: LOCAL_DUMMY_KEY,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_TELEMETRY: "1",
+    DISABLE_ERROR_REPORTING: "1",
+    // Its tools are few enough to send whole; tool search would add a placeholder tool of its own.
+    ENABLE_TOOL_SEARCH: "false",
+    // Claude Code otherwise sends output_config {effort: "high"} by default, which llama.cpp refuses (500 "Conflicting
+    // thinking settings"). "auto" leaves it out; turning thinking off does not.
+    CLAUDE_CODE_EFFORT_LEVEL: "auto",
+    CLAUDE_CONFIG_DIR: dir,
+  });
+  return { env, paidBy: "local" };
+}
+
+/** Why the local server can't be used now (it must list the model), or null when it can. Never throws. */
+export async function localModelProblem(local: LocalModel, signal?: AbortSignal, timeoutMs = LOCAL_CHECK_TIMEOUT_MS): Promise<string | null> {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  try {
+    // No redirect is followed: one could lead off this Mac.
+    const res = await fetch(`${local.url}/v1/models`, { redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    if (!res.ok) return `it answered ${res.status}`;
+    const list = ((await res.json()) as { data?: { id?: unknown }[] })?.data;
+    return Array.isArray(list) && list.some((m) => m?.id === local.model) ? null : `it does not list the model ${local.model}`;
+  } catch (e) {
+    if (timeout.aborted) return `no answer in ${Math.round(timeoutMs / 1000)} s`;
+    const code = (e as { cause?: { code?: unknown } })?.cause?.code;
+    return typeof code === "string" ? code : String(e instanceof Error ? e.message : e).slice(0, 80);
+  }
 }
 
 /** What the app shows: whether a plan token is saved, and until when the plan is used up (null: it isn't). */
@@ -108,6 +160,11 @@ export class Billing {
     if (!quiet) this.o.log?.("the API key file changed and was re-read; the next session uses the new key");
   }
 
+  /** The session environment without a credential (what a local-model session is built from). */
+  get base(): Record<string, string> {
+    return this.o.base;
+  }
+
   private now() {
     return (this.o.now ?? Date.now)();
   }
@@ -154,7 +211,7 @@ export class Billing {
   }
 
   /** The credential for the next session: the plan while it has room, else the API key. */
-  pick(): Credential {
+  pick(): Credential & { paidBy: "plan" | "api" } {
     this.refreshKey();
     const { token } = this.token();
     this.report();
