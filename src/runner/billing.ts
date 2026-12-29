@@ -18,6 +18,9 @@ export interface Credential {
 
 /** What the local server is given as a key: not a Claude credential, only so Claude Code will make requests. */
 export const LOCAL_DUMMY_KEY = "hecate-local-no-key";
+/** The local server's context window, and the most a reply may be: Claude Code can't learn these from it. */
+export const LOCAL_CONTEXT_TOKENS = 65_536;
+export const LOCAL_MAX_OUTPUT_TOKENS = 8_192;
 /** How long the local server has to answer before a session is not started. */
 export const LOCAL_CHECK_TIMEOUT_MS = 10_000;
 
@@ -45,6 +48,10 @@ export function localCredential(base: Record<string, string>, local: LocalModel,
     // Claude Code otherwise sends output_config {effort: "high"} by default, which llama.cpp refuses (500 "Conflicting
     // thinking settings"). "auto" leaves it out; turning thinking off does not.
     CLAUDE_CODE_EFFORT_LEVEL: "auto",
+    // Claude Code takes an unknown model for a 200K-context one and asks for 32K tokens out; the server holds 64K in
+    // all. Compaction starts within that window, and a reply is capped as the local-harness research found best.
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(LOCAL_CONTEXT_TOKENS),
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(LOCAL_MAX_OUTPUT_TOKENS),
     CLAUDE_CONFIG_DIR: dir,
   });
   return { env, paidBy: "local" };

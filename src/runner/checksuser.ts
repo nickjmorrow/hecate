@@ -190,6 +190,9 @@ function readResult(env: ChecksUserEnv, id: string): { kind: string; rest: strin
 export function runViaChecksUser(x: ChecksUserRun): Promise<ChecksUserResult> {
   const env = x.env ?? REAL_CHECKS_USER;
   return serial(async () => {
+    // Under the test preload the Mac's own install is never used: whether it is set up must not decide a test's outcome.
+    // Tests that need a checks user pass their own env.
+    if (env === REAL_CHECKS_USER && process.env.HECATE_TEST_HOOKS === "1") return { ran: false, why: "the checks user is not installed" };
     const ready = checksUserReady(env);
     if (!ready.ok) return { ran: false, why: ready.why };
     if (!x.tree) return { ran: false, why: "no frozen tree to compare against" };

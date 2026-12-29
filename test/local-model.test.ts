@@ -60,7 +60,7 @@ before(async () => {
 after(() => {
   claude.server.close();
   behind.server.close();
-  rmSync(scratch, { recursive: true, force: true });
+  rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 test("localModel: the default when absent, off when null, and only this Mac", () => {
@@ -93,6 +93,8 @@ test("a local session's environment: no Claude credential, its own private confi
   for (const k of ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"]) assert.equal(c.env[k], "1", k);
   assert.equal(c.env.ENABLE_TOOL_SEARCH, "false");
   assert.equal(c.env.CLAUDE_CODE_EFFORT_LEVEL, "auto");
+  assert.equal(c.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, "65536", "compaction starts inside the server's 64K window");
+  assert.equal(c.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, "8192");
   assert.equal(c.env.CLAUDE_CONFIG_DIR, join(home, "claude-local"));
   assert.equal(statSync(c.env.CLAUDE_CONFIG_DIR).mode & 0o777, 0o700);
   chmodSync(c.env.CLAUDE_CONFIG_DIR, 0o755);
