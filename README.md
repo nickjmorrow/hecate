@@ -14,6 +14,7 @@ Each line is a summary; [CHANGELOG.md](CHANGELOG.md) has every feature in full.
 - **Briefs and an independent check**: a fixed-form brief (objective, acceptance command, owned paths, budget). Then the project's check runs sandboxed, a tripwire catches a weakened check, and a separate read-only verifier gives the verdict, for up to three rounds.
 - **Ship it**: a recipe of your own commands, run by the Ship button or by auto-ship (off by default). Before a push to a public remote, a privacy scan and a pre-push guard run. These catch accidents, not a hostile step.
 - **Spend, models and schedules**: hard caps per month, task, project and goal; your Claude plan first, then the API key; Costs like Claude Code's usage; models picked automatically unless you choose; briefs started on a schedule (once, daily, weekdays, weekly or every N hours), set only from your app.
+- **Web pages and a test iPhone for workers**: `read_page` fetches a public page outside the agent's sandbox and hands back its text; `run_on_simulator` runs a built app on Hecate's own simulator, headless, and hands back a screenshot.
 - **Limits on a stuck agent**: work time, silence and turn limits that the agent can see, a **capped** outcome of its own, and a `report_problem` tool that shows as information.
 - **Sandboxed sessions**: every shell command runs in the macOS sandbox, with no opt-out, no hub, no tokens, an allow-listed network and your credential files closed.
 - **Opt-in extras**: workers can load your Claude Code setup, MCP servers can be turned on one project at a time, tasks can carry files, questions can carry pictures, the hub can relay device-signed reviews of changes to your agent setup, and the hub's database can be backed up nightly (see "Turn on the nightly backup" below).
@@ -128,7 +129,7 @@ A test keeps these three byte-identical to what the dry runs print once the real
 ## Tests
 
 ```sh
-npm test                                # node:test: 1063 tests in 82 files, run side by side
+npm test                                # node:test: 1087 tests in 83 files, run side by side
 npm run test:related                    # only the test files that import or name a changed file
 npm run typecheck
 app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 519 Swift tests

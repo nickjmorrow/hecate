@@ -287,3 +287,18 @@ test("a local server that is down ends the task saying so, with nothing sent to 
   }
 });
 
+
+test("a local worker gets no page reader or simulator: only a worker on Claude does", async () => {
+  const { workerTools, reportServer } = await import("../src/runner/session.ts");
+  assert.equal(workerTools("worker", { url: "http://127.0.0.1:8768", model: "qwen4-local" }, "/Users/me/p", "/Users/me/.hecate"), null);
+  assert.equal(workerTools("verifier", null, "/Users/me/p", "/Users/me/.hecate"), null);
+  assert.deepEqual(workerTools("worker", null, "/Users/me/p", "/Users/me/.hecate"), { simulator: { projectDir: "/Users/me/p", hecateHome: "/Users/me/.hecate" } });
+  type Server = { instance: { _registeredTools: Record<string, unknown> } };
+  const hub = { reportProblem: async () => ({}), setTaskPlan: async () => ({}) } as never;
+  const local = reportServer(hub, "task-1", "session-1", true, workerTools("worker", { model: "qwen4-local" }, "/Users/me/p", "/Users/me/.hecate")) as unknown as Server;
+  assert.equal(local.instance._registeredTools.read_page, undefined);
+  assert.equal(local.instance._registeredTools.run_on_simulator, undefined);
+  const claude = reportServer(hub, "task-1", "session-2", true, workerTools("worker", null, "/Users/me/p", "/Users/me/.hecate")) as unknown as Server;
+  assert.ok(claude.instance._registeredTools.read_page);
+  assert.ok(claude.instance._registeredTools.run_on_simulator);
+});

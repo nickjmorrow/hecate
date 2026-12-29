@@ -1,7 +1,7 @@
 // The standing attack file: one describe per class of defect our reviews keep finding (docs/security-brief.md). A new
 // exploit is added here first, as a failing test, then fixed. Each class also names the existing tests that cover it
 // elsewhere (the registry at the end checks they still exist, so a pointer can't rot).
-import { describe, test, after } from "node:test";
+import { describe, test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
@@ -2290,6 +2290,308 @@ describe("class 7, local model: a worker on a local server is handed no Claude c
     assert.equal(c.env.CLAUDE_CONFIG_DIR, join(hecateHome, "claude-local"));
   });
 });
+
+// The web-page tool (src/runner/webpage.ts) runs in the runner, outside the agent's sandbox, so it is the whole guard
+// between an agent and his network: only public addresses on the web's two ports, every redirect judged again, and a
+// connection only to the address it judged.
+let web: Record<string, any> = {}; // loaded in the describe, so a missing module fails only these tests
+
+const NOT_PUBLIC = [
+  "127.0.0.1",
+  "127.1.2.3",
+  "10.1.2.3",
+  "172.16.0.1",
+  "172.31.255.255",
+  "192.168.1.1",
+  "169.254.169.254",
+  "100.64.1.1",
+  "100.127.0.1",
+  "0.0.0.0",
+  "224.0.0.1",
+  "255.255.255.255",
+  "198.18.0.1",
+  "::1",
+  "::",
+  "fe80::1",
+  "fc00::1",
+  "fd12:3456::1",
+  "::ffff:127.0.0.1",
+  "::ffff:10.0.0.1",
+  "::ffff:7f00:1",
+  "64:ff9b::7f00:1",
+  "2002:7f00:1::1",
+  "2001:db8::1",
+  "ff02::1",
+  "127.1",
+  "not an address",
+  "",
+];
+
+async function serveWeb(handler: Parameters<typeof createServer>[1]): Promise<{ server: Server; port: number }> {
+  const server = createServer(handler);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return { server, port: (server.address() as { port: number }).port };
+}
+
+/** Options that let the test's own loopback server stand in for a public site, and nothing else. */
+const asPublic = (port: number, names: Record<string, string> = { "site.test": "127.0.0.1" }) => ({
+  ports: [port],
+  allowAddress: (ip: string) => ip === "127.0.0.1",
+  resolve: async (host: string) => {
+    if (!Object.hasOwn(names, host)) throw new Error(`no such host ${host}`);
+    return [{ address: names[host], family: names[host].includes(":") ? 6 : 4 }];
+  },
+});
+
+describe("class 1, web pages: an agent's page fetch reaches only public addresses", () => {
+  before(async () => {
+    web = await import("../src/runner/" + "webpage.ts");
+  });
+
+  test("private, loopback, link-local, tailnet, mapped and special addresses are never public", () => {
+    for (const ip of NOT_PUBLIC) assert.equal(web.isPublicAddress(ip), false, ip);
+    for (const ip of ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"]) assert.equal(web.isPublicAddress(ip), true, ip);
+  });
+
+  test("only http and https on ports 80 and 443, with no login in the address", async () => {
+    for (const url of ["file:///etc/passwd", "ftp://example.com/", "data:text/plain,hi", "javascript:1", "http://user:pw@example.com/", "http://example.com:8080/", "https://example.com:22/", "not a url", ""]) {
+      const r = await web.readPage(url, { resolve: async () => [{ address: "93.184.216.34", family: 4 }] });
+      assert.equal(r.ok, false, url);
+    }
+  });
+
+  test("a name that resolves to any private address is refused, and so is one that can't be resolved", async () => {
+    const mixed = await web.readPage("https://example.com/", { resolve: async () => [{ address: "93.184.216.34", family: 4 }, { address: "10.0.0.5", family: 4 }] });
+    assert.equal(mixed.ok, false);
+    assert.match(mixed.why, /not a public address/);
+    const none = await web.readPage("https://example.com/", { resolve: async () => [] });
+    assert.equal(none.ok, false);
+    const err = await web.readPage("https://example.com/", { resolve: async () => { throw new Error("dns down"); } });
+    assert.equal(err.ok, false);
+    const local = await web.readPage("http://localhost/");
+    assert.equal(local.ok, false);
+    const literal = await web.readPage("http://[::1]/");
+    assert.equal(literal.ok, false);
+    const meta = await web.readPage("http://169.254.169.254/latest/meta-data/");
+    assert.equal(meta.ok, false);
+  });
+
+  test("every redirect is judged again: one to a private address is refused, and there are at most five", async () => {
+    const { server, port } = await serveWeb((req, res) => {
+      if (req.url === "/to-metadata") return res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" }).end();
+      if (req.url === "/to-unknown") return res.writeHead(301, { location: "http://intranet.example/" }).end();
+      if (req.url === "/to-file") return res.writeHead(302, { location: "file:///etc/passwd" }).end();
+      if (req.url?.startsWith("/loop")) return res.writeHead(302, { location: `http://site.test:${port}/loop${Number(req.url.slice(5) || 0) + 1}` }).end();
+      res.writeHead(200, { "content-type": "text/plain" }).end("fine");
+    });
+    try {
+      for (const path of ["/to-metadata", "/to-unknown", "/to-file", "/loop0"]) {
+        const r = await web.readPage(`http://site.test:${port}${path}`, asPublic(port));
+        assert.equal(r.ok, false, path);
+      }
+    } finally {
+      server.close();
+    }
+  });
+
+  test("it connects only to the address it judged, so a name that changes its answer can't rebind", async () => {
+    let calls = 0;
+    const { server, port } = await serveWeb((_req, res) => res.writeHead(200, { "content-type": "text/plain" }).end("judged"));
+    try {
+      const r = await web.readPage(`http://site.test:${port}/`, {
+        ports: [port],
+        allowAddress: (ip: string) => ip === "127.0.0.1",
+        resolve: async () => (calls++ === 0 ? [{ address: "127.0.0.1", family: 4 }] : [{ address: "10.9.9.9", family: 4 }]),
+      });
+      assert.equal(r.ok, true);
+      assert.equal(calls, 1, "the name is looked up once per hop, and that answer is the one connected to");
+    } finally {
+      server.close();
+    }
+  });
+
+  test("only text comes back: other kinds, compressed bodies and oversized pages are refused or cut", async () => {
+    const big = "a".repeat(3_000_000);
+    const { server, port } = await serveWeb((req, res) => {
+      if (req.url === "/bin") return res.writeHead(200, { "content-type": "application/octet-stream" }).end("x");
+      if (req.url === "/none") return res.writeHead(200).end("x");
+      if (req.url === "/gz") return res.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" }).end("x");
+      if (req.url === "/big") return res.writeHead(200, { "content-type": "text/plain" }).end(big);
+      res.writeHead(200, { "content-type": "text/plain" }).end("ok");
+    });
+    try {
+      for (const path of ["/bin", "/none", "/gz"]) assert.equal((await web.readPage(`http://site.test:${port}${path}`, asPublic(port))).ok, false, path);
+      const r = await web.readPage(`http://site.test:${port}/big`, asPublic(port));
+      assert.equal(r.ok, true);
+      assert.equal(r.truncated, true);
+      assert.ok(r.text.length <= web.MAX_TEXT_CHARS);
+    } finally {
+      server.close();
+    }
+  });
+
+  test("review: hostile markup is read in one pass, never a backtracking pattern (a page froze the runner)", () => {
+    const base = new URL("https://example.com/");
+    for (const unit of ["<a href=''", "<!--", "<", "<title>", "<script>", "&#x", "     ", "<a href='/x'>", "</a>"]) {
+      const started = performance.now();
+      web.htmlToText(unit.repeat(Math.ceil(2_000_000 / unit.length)), base);
+      assert.ok(performance.now() - started < 1500, `${JSON.stringify(unit)} took ${Math.round(performance.now() - started)} ms`);
+    }
+    const page = web.htmlToText("<html><head><title> Cone &amp; kiln </title><style>x{}</style></head><body><h2>Glazes</h2><p>Celadon <a href='/c'>more</a></p><script>evil()</script><ul><li>one<li>two</ul></body>", base);
+    assert.equal(page.title, "Cone & kiln");
+    assert.equal(page.text, "## Glazes\nCeladon [more](https://example.com/c)\n\n- one\n- two");
+    assert.equal(web.htmlToText(`<title>${"t".repeat(5000)}</title>`, base).title.length, web.MAX_TITLE_CHARS);
+    // Letters that grow when lowercased don't shift where tags are found.
+    assert.equal(web.htmlToText(`${"\u0130".repeat(30)}<script>x</script><p>visible</p>`, base).text, `${"\u0130".repeat(30)}visible`);
+    // Links that each repeat a long page address can't grow the text past its limit (a 16 KB address made 930 MB).
+    const longBase = new URL(`https://example.com/${"p".repeat(16_000)}`);
+    const started = performance.now();
+    const many = web.htmlToText("<a href=#>x</a>".repeat(130_000), longBase);
+    assert.ok(many.text.length <= web.MAX_TEXT_CHARS * 2 + 20_000, String(many.text.length));
+    assert.ok(performance.now() - started < 1500);
+  });
+
+  test("review: his own networks are not public, whatever their addresses (a home's IPv6 is global)", () => {
+    const ifs = { en0: [{ address: "2600:1700:aaaa:bbbb::5", family: "IPv6", cidr: "2600:1700:aaaa:bbbb::5/64" }, { address: "203.0.113.9", family: "IPv4", cidr: "203.0.113.9/24" }] } as any;
+    assert.equal(web.onLocalNetwork("2600:1700:aaaa:bbbb::1", ifs), true, "the router on the same /64");
+    assert.equal(web.onLocalNetwork("2600:1700:aaaa:bbbb:1234::9", ifs), true);
+    assert.equal(web.onLocalNetwork("203.0.113.200", ifs), true);
+    assert.equal(web.onLocalNetwork("2606:4700:4700::1111", ifs), false);
+    assert.equal(web.onLocalNetwork("not an address", ifs), true);
+    assert.equal(web.reachable("1.1.1.1"), !web.onLocalNetwork("1.1.1.1"));
+  });
+
+  test("review: a refused or redirected body is cut off, not drained; a protocol switch is refused at once", async () => {
+    let closed = 0;
+    const { server, port } = await serveWeb((req, res) => {
+      res.on("close", () => closed++);
+      if (req.url === "/switch") return;
+      res.writeHead(req.url === "/redirect" ? 302 : 200, req.url === "/redirect" ? { location: "http://169.254.169.254/" } : { "content-type": "image/png" });
+      const chunk = Buffer.alloc(64 * 1024);
+      const pump = () => { while (res.write(chunk)) { /* fill */ } };
+      res.on("drain", pump);
+      pump();
+    });
+    server.on("upgrade", (_req, socket) => socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n"));
+    server.on("request", (req, res) => { if (req.url === "/switch") res.writeHead(101, { upgrade: "x", connection: "Upgrade" }).flushHeaders(); });
+    try {
+      for (const path of ["/redirect", "/binary"]) assert.equal((await web.readPage(`http://site.test:${port}${path}`, asPublic(port))).ok, false, path);
+      await until(() => closed >= 2, 3000);
+      const started = Date.now();
+      const sw = await web.readPage(`http://site.test:${port}/switch`, { ...asPublic(port), timeoutMs: 1000 });
+      assert.equal(sw.ok, false);
+      assert.ok(Date.now() - started < 3000, "it never hangs past its time limit");
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  test("a page that never finishes is cut off by the time limit", async () => {
+    const { server, port } = await serveWeb((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.write("start");
+    });
+    try {
+      const started = Date.now();
+      const r = await web.readPage(`http://site.test:${port}/`, { ...asPublic(port), timeoutMs: 300 });
+      assert.equal(r.ok, false);
+      assert.match(r.why, /took longer/);
+      assert.ok(Date.now() - started < 5000);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});
+
+// The simulator tool (src/runner/simulator.ts) installs an app from the task's project on Hecate's own simulator,
+// from the runner, outside the sandbox: the app it is given must be a real .app folder inside the project, judged by
+// its real path, case-folded, with no link on the way or inside it leading out.
+describe("class 2 and 3, simulator: only a plain .app folder inside the project is ever installed", () => {
+  let sim: Record<string, any> = {};
+  before(async () => {
+    sim = await import("../src/runner/" + "simulator.ts");
+  });
+  const project = join(scratch, "sim-kiln");
+  const outside = join(scratch, "sim-elsewhere");
+  const app = (dir: string, name: string) => {
+    mkdirSync(join(dir, name), { recursive: true });
+    writeFileSync(join(dir, name, "Info.plist"), "<plist/>");
+    return join(dir, name);
+  };
+
+  test("an app outside the project, through a link, or holding a link out of it is refused", () => {
+    mkdirSync(project, { recursive: true });
+    app(project, "build/Kiln.app");
+    app(outside, "Other.app");
+    assert.equal(sim.judgeApp(project, "build/Kiln.app"), realpathSyncSafe(join(project, "build/Kiln.app")));
+    for (const bad of [join(outside, "Other.app"), "../sim-elsewhere/Other.app", "build/../build/Kiln.app", "./build/Kiln.app", "build//Kiln.app", "/etc", ""]) assert.throws(() => sim.judgeApp(project, bad), /inside the project|name the .app/, bad);
+    symlinkSync(join(outside, "Other.app"), join(project, "Linked.app"));
+    assert.throws(() => sim.judgeApp(project, "Linked.app"), /goes through a link/);
+    symlinkSync(join(project, "build"), join(project, "via"));
+    assert.throws(() => sim.judgeApp(project, "via/Kiln.app"), /goes through a link/);
+    const leaky = app(project, "Leaky.app");
+    symlinkSync(join(outside, "Other.app", "Info.plist"), join(leaky, "secrets"));
+    assert.throws(() => sim.judgeApp(project, "Leaky.app"), /holds a link/);
+    // Review: a link inside the app whose ".." hides where the kernel really goes, and a link that points inside it,
+    // are refused alike: an iPhone app needs no link at all.
+    const tricky = app(project, "Tricky.app");
+    mkdirSync(join(tricky, "n1", "n2"), { recursive: true });
+    symlinkSync("../../..", join(tricky, "n1", "n2", "up"));
+    const inner = app(project, "Inner.app");
+    writeFileSync(join(inner, "real"), "x");
+    symlinkSync("real", join(inner, "alias"));
+    for (const name of ["Tricky.app", "Inner.app"]) assert.throws(() => sim.judgeApp(project, name), /holds a link/, name);
+  });
+
+  test("review: two links that loop as JavaScript resolves them are refused at once, never resolved", () => {
+    const proj = join(scratch, "sim-loop");
+    app(join(proj, "sub", "dir"), "Kiln.app");
+    symlinkSync("sub/dir", join(proj, "z"));
+    symlinkSync("z/../Kiln.app", join(proj, "Kiln.app"));
+    const started = Date.now();
+    assert.throws(() => sim.judgeApp(proj, "Kiln.app"), /goes through a link/);
+    assert.ok(Date.now() - started < 1000);
+  });
+
+  test("review: a folder swapped for a link after the app was judged brings nothing from outside into the copy", () => {
+    const proj = join(scratch, "sim-race");
+    const away = join(scratch, "sim-race-away");
+    app(join(proj, "build"), "Kiln.app");
+    writeFileSync(join(away, "..", "sim-race-secret.txt"), "his secret");
+    mkdirSync(join(away, "Kiln.app"), { recursive: true });
+    writeFileSync(join(away, "Kiln.app", "Info.plist"), "<plist>outside</plist>");
+    const judged = sim.judgeApp(proj, "build/Kiln.app");
+    // The agent's background command swaps the parent folder for a link to its own copy outside, after the judging.
+    execFileSync("mv", [join(proj, "build"), join(proj, "old")]);
+    symlinkSync(away, join(proj, "build"));
+    const dest = join(scratch, "sim-race-copy", "Kiln.app");
+    mkdirSync(join(dest, ".."), { recursive: true });
+    assert.throws(() => sim.copyApp(judged, dest), /changed while it was being copied/);
+    // A link inside the app that leads out is never recreated in the copy.
+    const leaky = app(join(scratch, "sim-race-2"), "Leak.app");
+    symlinkSync("../../sim-race-secret.txt", join(leaky, "secret"));
+    const dest2 = join(scratch, "sim-race-copy2", "Leak.app");
+    mkdirSync(join(dest2, ".."), { recursive: true });
+    assert.throws(() => sim.copyApp(realpathSyncSafe(leaky), dest2), /holds a link/);
+  });
+
+  test("a name that is not a .app folder, has no Info.plist, or hides a character outside ASCII is refused", () => {
+    mkdirSync(join(project, "Plain"), { recursive: true });
+    writeFileSync(join(project, "file.app"), "x");
+    mkdirSync(join(project, "Empty.app"), { recursive: true });
+    app(project, "Kiln\u017f.app");
+    assert.throws(() => sim.judgeApp(project, "Plain"), /not a .app folder/);
+    assert.throws(() => sim.judgeApp(project, "file.app"), /not a .app folder/);
+    assert.throws(() => sim.judgeApp(project, "Empty.app"), /no Info.plist/);
+    assert.throws(() => sim.judgeApp(project, "Kiln\u017f.app"), /plain ASCII/);
+    // His disk folds case: KILN.APP inside the project is still inside it.
+    assert.ok(sim.judgeApp(project, "BUILD/KILN.APP"));
+  });
+});
+
+const realpathSyncSafe = (p: string) => execFileSync("/bin/realpath", [p], { encoding: "utf8" }).trim();
 
 // Tests that already cover a class elsewhere, by name: the registry fails if one is renamed or removed.
 const COVERED: Record<string, string[]> = {

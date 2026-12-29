@@ -2,6 +2,15 @@
 
 The README keeps a short summary of each feature. This file keeps the long version: each feature as built, in full, then where the project stands and what the tests cover. New work goes in a dated entry at the top. The git log has the history commit by commit (each merge message gives the test counts).
 
+## 2026-12-28: a worker can read a web page and run its app on a simulator
+
+He chose both on the dashboard ("Yes, through Hecate"; "Yes, one simulator Hecate owns").
+
+- **`read_page`** (`src/runner/webpage.ts`, Hecate's tool server in `src/runner/session.ts`): a worker names a page and Hecate fetches it in the runner; the agent's sandbox stays offline. Public addresses on ports 80 and 443 only, every redirect judged again, one lookup per hop and that address connected to, text types only, 2 MB and 20 s. HTML comes back as text with links as `[text](address)`, at most 100,000 characters, between lines that mark it as the page's words. The reviewer has no reader. See `docs/security-brief.md`.
+- **`run_on_simulator`** (`src/runner/simulator.ts`): a worker names a simulator `.app` it built in its project and gets a screenshot of the app's first screen. The app is copied entry by entry into Hecate's own folder and judged again (no link anywhere, real paths from the kernel), then Hecate's own device ("Hecate", made once) is erased, booted without a window, given the app, launched, photographed and shut down on every run; one run at a time, none past four booted simulators. No taps or typing. A worker still can't build an iPhone app inside its sandbox (Xcode is refused there); until the checks user is set up and its builds reach the project, the app must come from elsewhere.
+- **Reviewed twice** (Sonnet, adversarial): a hostile page could freeze the runner (backtracking patterns), refused bodies kept downloading, a protocol switch hung the call, his own IPv6 network counted as public, a folder swapped mid-run or a link's `..` could install an app from outside the project, and two links could loop the runner forever. All fixed, each with a test.
+- **Tests** (Node, 23 added): "class 1, web pages" (10) and "class 2 and 3, simulator" (4) in `attack.test.ts`; `simulator.test.ts` (7, a stand-in simctl); `unhobbling.test.ts` (2, the tools as a worker sees them). Tried for real: `example.com` read; a sample app run on the device, screenshot taken, no window opened, the device shut down.
+
 ## 2026-12-28: level with Claude Code, measured
 
 - **Tests never use the Mac's own checks user** (`runViaChecksUser` under `HECATE_TEST_HOOKS`): the landing suite's Swift-hold tests read whether the checks user was installed on the Mac running them, so 8 of them failed on a Mac where it was set up and current (found while building Local: they passed again once the installed profile went out of date). Under the test preload the real install now counts as not installed; tests that need a checks user pass their own. Test: `checksuser.test.ts` (1 added).
