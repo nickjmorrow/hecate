@@ -19,6 +19,7 @@ Each line is a summary; [CHANGELOG.md](CHANGELOG.md) has every feature in full.
 - **Opt-in extras**: workers can load your Claude Code setup, MCP servers can be turned on one project at a time, tasks can carry files, questions can carry pictures, the hub can relay device-signed reviews of changes to your agent setup, and the hub's database can be backed up nightly (see "Turn on the nightly backup" below).
 - **Progress and Now and Next**: plans whose steps only the hub ticks, a one-line Now for each project, and up to three next steps when it is idle.
 - **Mac and iPhone apps**: live from the hub's event stream, with notifications, a menu bar crescent, keyboard shortcuts, dictation, replies read aloud, the work as a graph, project icons and a How it works screen. The hub, runner and Mac app move to a newer commit once nothing is mid-turn, and go back from a version that fails.
+- **A local model, if you like**: a task or a project can run its worker on your own llama.cpp server ("Local" in the model picker) for $0, with the same sandbox and guards; the independent check stays on Claude ([docs/configuration.md](docs/configuration.md#a-local-model)).
 - **A stand-in model**: a local fake of the Messages API that runs the whole path with no key and no cost.
 
 ## How it works
@@ -127,7 +128,7 @@ A test keeps these three byte-identical to what the dry runs print once the real
 ## Tests
 
 ```sh
-npm test                                # node:test: 1051 tests in 81 files, run side by side
+npm test                                # node:test: 1061 tests in 82 files, run side by side
 npm run test:related                    # only the test files that import or name a changed file
 npm run typecheck
 app/scripts/check                       # SwiftFormat, SwiftLint with SharedUI's rules, 519 Swift tests

@@ -5,7 +5,7 @@
 //
 // It runs one turn at a time: when he writes, when a task it started ends, or when he answers a question it asked.
 // Its SDK session is kept in the hub and resumed, so it remembers the conversation across turns and restarts.
-import { pickModel, type Classifier } from "../shared/models.ts";
+import { onClaude, pickModel, type Classifier } from "../shared/models.ts";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -597,7 +597,7 @@ async function wake(o: OrchestratorSettings, abort: AbortController, p: Awaited<
   // Its model for this wake-up: his pick, or Automatic's from his messages (a wake-up with none, for a task that
   // ended or an answer, is routing: the rules decide it).
   const said = p.messages.map((m) => m.text).join("\n");
-  const { decision, ...pick } = await pickModel(p.model, { text: said || "(a task ended or a question was answered)", kind: "orchestrator", signal: abort.signal }, o.classifiers);
+  const { decision, ...pick } = await pickModel(onClaude(p.model), { text: said || "(a task ended or a question was answered)", kind: "orchestrator", signal: abort.signal }, o.classifiers);
   if (decision?.costUsd) {
     await o.hub.cost({ projectId: null, taskId: null, sessionId: null, role: "orchestrator", usd: decision.costUsd, model: decision.model ?? "haiku", paidBy: decision.paidBy }).catch(() => {});
   }

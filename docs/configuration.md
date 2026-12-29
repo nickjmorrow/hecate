@@ -36,9 +36,16 @@ Hub data lives in `~/.hecate/` (database, token hashes). Settings go in `~/.heca
 | `worker.configAllow` | Folder names under `~/.config` that workers, checks and git may read besides git's settings (everything else there is closed; credential-named entries are refused) | `[]` |
 | `push.enabled` | Phone push: send an alert to the iPhone when a question or approval opens (see below) | `false` |
 | `push.keyFile`, `push.keyId`, `push.teamId`, `push.topic` | The APNs key (`.p8`, mode 600), its key id, your Apple team id, and the app's bundle id | `~/.hecate/apns-key.p8`, empty, empty, empty |
+| `localModel` | Your own model server, offered as "Local" in the model pickers (see below); `null` removes the choice | `{ "url": "http://127.0.0.1:8768", "model": "qwen4-local" }` |
 | `harness.reviewUrl` | Where the agent-setup review service listens (http or https); empty turns the feature off, and the `/v1/harness` routes answer 404. A config that still has the older key for it keeps working; `reviewUrl` wins when both are set | empty |
 | `harness.pollMinutes` | Minutes between the hub's own looks at that service, which keep the inbox count and its push current (0: off) | `5` |
 | `harness.jobSources` | Origin sources (by prefix) that are scheduled jobs, served to the app with the status so its code holds none | `[]` |
+
+### A local model
+
+`localModel` names a server on this Mac that speaks the Anthropic Messages API (llama.cpp does): `url` must be `http://127.0.0.1:<port>` or `http://localhost:<port>`, anything else stops the config from loading, and `model` is an id the server lists at `/v1/models`. The runner adds "Local (<model>)" to the model list, so a task or a project can be put on it from the pickers in both apps.
+
+Only the worker runs there. It gets a short system prompt, the Read, Edit, Write, Bash, Glob and Grep tools and Hecate's report tool, none of your rules, skills or MCP servers, 40 turns, at least 10 minutes of silence and 45 minutes of work, and the same sandbox and guards as any worker. It is given no Claude credential and costs $0. The independent check stays on Claude (Sonnet, or your `verifierModel`), so it still uses your plan or API key, and a task does not start when the caps leave that check nothing. The orchestrator and your own Claude Code chats stay on Claude. If the server does not answer, the task ends saying so; it is never moved to Claude.
 
 ### Which credential pays, and what Anthropic's terms say about it
 

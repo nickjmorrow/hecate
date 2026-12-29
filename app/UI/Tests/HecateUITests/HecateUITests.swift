@@ -134,6 +134,8 @@ let inboxJSON = """
     #expect(try ended(#"{"role":"worker","subtype":"success","costUsd":0.52,"paidBy":"plan"}"#) == "success · $0.52 at API prices, on your plan")
     #expect(try ended(#"{"role":"verifier","subtype":"error_during_execution","costUsd":0.1,"paidBy":"plan","planLimited":true}"#) == "error_during_execution · $0.10 at API prices, on your plan · stopped at your plan's limit")
     #expect(try ended(#"{"role":"worker","subtype":"success","costUsd":0.52}"#) == "success · $0.52")
+    #expect(try ended(#"{"role":"worker","subtype":"success","costUsd":0,"paidBy":"local"}"#) == "success · $0 on your local model")
+    #expect(PaidBy.words("local") == "on your local model")
 }
 
 /// A question the hub went ahead on (nobody answered in the orchestrator's time) never reads as his answer.

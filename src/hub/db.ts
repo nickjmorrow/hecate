@@ -185,8 +185,9 @@ const COSTS_TABLE = `CREATE TABLE IF NOT EXISTS costs (
   input_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
   model TEXT,
-  -- Which credential paid: his Claude plan, or the API key (the caps count the API key's spend only).
-  paid_by TEXT NOT NULL DEFAULT 'api' CHECK (paid_by IN ('api','plan')),
+  -- Which credential paid: his Claude plan, or the API key (the caps count the API key's spend only); 'local' is
+  -- the owner's own model server, which costs nothing.
+  paid_by TEXT NOT NULL DEFAULT 'api' CHECK (paid_by IN ('api','plan','local')),
   CHECK (role = 'orchestrator' OR project_id IS NOT NULL)
 );`;
 
@@ -1210,9 +1211,9 @@ export class Store {
    * is left alone, so this is safe on every start. Foreign keys are off for the swap and back on after, whatever happened.
    */
   private migrateRoleKinds(): void {
-    const rebuild = (table: "sessions" | "costs", wide: string, indexes: string[]) => {
+    const rebuild = (table: "sessions" | "costs", wide: string, indexes: string[], newest: string[] = []) => {
       const row = this.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as Row | undefined;
-      if (!row || String(row.sql).includes("'role'")) return;
+      if (!row || ["'role'", ...newest].every((m) => String(row.sql).includes(m))) return;
       const old = this.db.prepare(`PRAGMA table_info(${table}_old)`).all() as Row[];
       if (old.length) throw new Error(`db: ${table}_old is left from a failed rebuild; move it aside and restart`);
       const have = new Set((this.db.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((c) => String(c.name)));
@@ -1235,7 +1236,7 @@ export class Store {
       }
     };
     rebuild("sessions", SESSIONS_TABLE, []);
-    rebuild("costs", COSTS_TABLE, ["CREATE INDEX IF NOT EXISTS costs_by_task ON costs(task_id);"]);
+    rebuild("costs", COSTS_TABLE, ["CREATE INDEX IF NOT EXISTS costs_by_task ON costs(task_id);"], ["'api','plan','local'"]);
   }
 
   /**
@@ -2538,7 +2539,7 @@ export class Store {
     outputTokens?: number;
     model?: string | null;
     /** Which credential paid (default: the API key). */
-    paidBy?: "api" | "plan";
+    paidBy?: "api" | "plan" | "local";
     /**
      * The runner's figures for a worker turn: the tokens its last request held (everything sent, cached or not) and the
      * model's window. They replace the chat's context; anything that is not a whole number is ignored.

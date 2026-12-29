@@ -9,11 +9,11 @@ import { join } from "node:path";
 import { contextTokens, RECORD_MARK } from "./memory.ts";
 import { z } from "zod";
 import { PLAN_STEPS, PLAN_TOOL_LINE, planSteps } from "./plan-tool.ts";
-import { dueWarnings, limitsBrief, statusLine, VERIFIER_MAX_TURNS, WORKER_MAX_TURNS, type Cap, type Limits } from "./limits.ts";
+import { dueWarnings, limitsBrief, statusLine, LOCAL_WORKER_MAX_TURNS, LOCAL_WORKER_MIN_IDLE_MS, LOCAL_WORKER_MIN_WORK_MS, VERIFIER_MAX_TURNS, WORKER_MAX_TURNS, type Cap, type Limits } from "./limits.ts";
 
 /** Turns the light verifier of a quick edit gets (the full one gets VERIFIER_MAX_TURNS). */
 export const LIGHT_VERIFIER_MAX_TURNS = 6;
-import type { EffortConfig } from "../hub/config.ts";
+import type { EffortConfig, LocalModel } from "../hub/config.ts";
 import {
   createSdkMcpServer,
   query,
@@ -40,12 +40,12 @@ import { CHECK_TIMEOUT_MS, baselineFiles, changedFiles, commitSummary, commitTas
 import { forRisk } from "../shared/risky.ts";
 import { APPROVAL_DEFAULT, APPROVAL_OPTIONS, callHash, classify, describeCall, SETUP_READABLE, type GuardContext } from "./guard.ts";
 import type { HubClient } from "./hub-client.ts";
-import { planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
+import { localCredential, localModelProblem, planLimitIn, type Billing, type PaidBy, type PlanLimit } from "./billing.ts";
 import { LiveSender, intake } from "./live.ts";
 import { replyText } from "../shared/live.ts";
 import { OWN_REPO, assertOwnGit, isOwnRepo, land, removeCopy, workCopy } from "./selfrepo.ts";
 import { chatBranch, cloneFence, openClone } from "./chatclone.ts";
-import { AUTO, pickForLandingVerifier, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
+import { AUTO, LOCAL_MODEL, pickForLandingVerifier, pickForVerifier, pickModel, type Classifier, type ModelPick } from "../shared/models.ts";
 import { adoptCommit, checkCopy, checksDir, clearLeftover, gitStepPrompt, hecateCommit, pinToRecorded, takeGitStep, unresolved, type Manifest } from "./landing.ts";
 import { SECRETISH, refreshOwnerSetup } from "./setup-sync.ts";
 import { configConfinement } from "./private-paths.ts";
@@ -81,6 +81,8 @@ export interface RunnerSettings {
   /** Which credential pays for each session (the plan first, then the API key), with the environment it runs in. */
   billing: Billing;
   settingSources: SettingSource[];
+  /** The local model server a worker may run on (the config's localModel; unset or null: none). */
+  local?: LocalModel | null;
   hecateHome: string;
   hubPort: number;
   home: string;
@@ -207,6 +209,28 @@ You are run by Hecate, the owner's orchestration app. The owner never reads this
 - ${REPORT_LINE}
 - When the task is finished, end with one short sentence saying what you did.`;
 
+/** The whole system prompt of a worker on the local model: short, as its context is small and it reads slowly. */
+export const LOCAL_WORKER_PROMPT = `You are a coding agent working in one repository.
+
+How to work:
+- Read a file before you edit it.
+- Edit with small find-and-replace changes.
+- Change only the files the task names.
+- After each edit, read the errors and fix them before moving on.
+- Before you say you are done, run the check command the task gives and paste its last lines. The task is not done until the check passes.
+- If the same step fails twice, stop and say what you tried.
+- Never push, never delete files, never run sudo. Do not commit: Hecate commits the work once its check passes.
+- Keep replies short.
+
+You are run by Hecate, the owner's orchestration app. Nobody reads this session, so never ask a question in it: carry on with the sensible default.
+Never touch the .hecate folder (only read files attached there) and never try to reach Hecate's hub or its files.
+A command on the owner's Ask-first list is paused for the owner's yes; if one is refused, carry on without it.
+${REPORT_LINE}
+When the task is finished, end with one short sentence saying what you did.`;
+
+/** What a local worker is told when it ends on a question: it has no tool to ask one with. */
+const LOCAL_NO_QUESTIONS = "Don't end with a question: nobody reads this session. Carry on with the sensible default, or report what blocks you with the report tool.";
+
 const CHAT_APPEND = `
 You are continuing the owner's own Claude Code chat from Hecate, his orchestration app; he reads your replies there.
 - To give him a choice, use the AskUserQuestion tool: 2 to 4 options, the recommended one first with "(Recommended)" in its label. A plain question at the end of a reply is fine too: he answers in the chat.
@@ -250,6 +274,8 @@ const WORKER_ALLOWED = [
   "Bash(scripts/check:*)",
 ];
 const VERIFIER_TOOLS = ["Read", "Glob", "Grep"];
+/** All a worker on the local model has, beside Hecate's own report server: no agents, web, skills or to-do tools. */
+export const LOCAL_WORKER_TOOLS = ["Read", "Edit", "Write", "Bash", "Glob", "Grep"];
 
 /** His MCP servers a worker session gets: their definitions, and the ones that run without asking him. */
 export interface McpGrant {
@@ -262,10 +288,12 @@ export interface McpGrant {
  * folder by setup-sync.ts) load as user settings, for workers and the reviewer; never for a turn of his own chat, which
  * runs in his own folder. Only a worker gets MCP servers, only the ones switched on for its project, and no others.
  */
-export function sessionScope(role: "worker" | "verifier" | "role", x: { settingSources: SettingSource[]; chat: boolean; ownerSetup: boolean; mcp: McpGrant | null }) {
+export function sessionScope(role: "worker" | "verifier" | "role", x: { settingSources: SettingSource[]; chat: boolean; ownerSetup: boolean; mcp: McpGrant | null; local?: boolean }) {
   // A standing role (src/runner/roles.ts) is the verifier's scope with nothing loaded: neither his settings nor the
   // project's own (a repo's settings file can carry hooks), no MCP server, and Read, Glob and Grep as its only tools.
   if (role === "role") return { settingSources: [] as SettingSource[], allowedTools: VERIFIER_TOOLS, tools: VERIFIER_TOOLS as string[] | undefined, strictMcpConfig: true as boolean | undefined, mcpServers: undefined };
+  // A worker on the local model: nothing loaded from anywhere (not even the project's settings), the six tools only.
+  if (role === "worker" && x.local) return { settingSources: [] as SettingSource[], allowedTools: WORKER_ALLOWED, tools: LOCAL_WORKER_TOOLS as string[] | undefined, strictMcpConfig: true as boolean | undefined, mcpServers: undefined, skills: [] as string[] };
   const settingSources: SettingSource[] = x.ownerSetup && !x.chat && !x.settingSources.includes("user") ? [...x.settingSources, "user"] : x.settingSources;
   if (role === "verifier") return { settingSources, allowedTools: VERIFIER_TOOLS, tools: VERIFIER_TOOLS as string[] | undefined, strictMcpConfig: true as boolean | undefined, mcpServers: undefined };
   // His own MCP servers (in his Claude Code config) are not given to a chat run: only the sandboxed tools.
@@ -633,9 +661,10 @@ async function runSession(
 ): Promise<SessionResult> {
   const { hub } = s;
   const { project, task, hubSessionId, role } = ctx;
+  const local = ctx.model.model === LOCAL_MODEL;
   const ids = { projectId: project.id, taskId: task.id, sessionId: hubSessionId };
   // The servers' definitions are read from his config as the session starts, for exactly the names switched on.
-  const mcp: McpGrant | null = role === "worker" && !opts.chat && opts.tools?.length ? mcpFor(opts.tools) : null;
+  const mcp: McpGrant | null = role === "worker" && !local && !opts.chat && opts.tools?.length ? mcpFor(opts.tools) : null;
   const guardCtx: GuardContext = { projectPath: project.path, hecateHome: s.hecateHome, hubPort: s.hubPort, home: s.home, allowedMcp: mcp?.allow ?? [] };
 
   // Waiting for him ends the session: the first item parks it, every later call is refused, and the input closes
@@ -781,7 +810,7 @@ async function runSession(
       }
     }
     // A parked turn ends however it ends: the question is already in his inbox.
-    if (role === "worker" && !opts.chat && !parked && !i.stop_hook_active && endsWithQuestion(i.last_assistant_message)) return { decision: "block" as const, reason: NO_CHAT_QUESTIONS };
+    if (role === "worker" && !opts.chat && !parked && !i.stop_hook_active && endsWithQuestion(i.last_assistant_message)) return { decision: "block" as const, reason: local ? LOCAL_NO_QUESTIONS : NO_CHAT_QUESTIONS };
     return {};
   };
 
@@ -796,8 +825,18 @@ async function runSession(
     return { behavior: "deny", message: PARKED };
   };
 
-  // The plan pays while it has room (its own limit bounds it); the API key, under the caps he set.
-  const cred = s.billing.pick();
+  // A worker on the local model never falls back to Claude: anything in the way ends the session before it starts.
+  const notStarted = (text: string): SessionResult => ({ sdkSessionId: opts.resume, totalCostUsd: 0, subtype: "error_during_execution", isError: true, text, structured: null, inputTokens: 0, outputTokens: 0, model: s.local?.model ?? null, parked: null, paidBy: "local", planLimited: false });
+  if (local) {
+    if (role !== "worker" || opts.chat) return notStarted("Only a task's worker runs on your local model (not your own Claude Code chats or the check), so this was not started.");
+    if (!s.local) return notStarted("No local model is configured (localModel in config.json); this task runs on your local model only, so it was not started on Claude.");
+    const why = await localModelProblem(s.local, opts.abort.signal);
+    if (why) return notStarted(`The local model at ${s.local.url} did not answer (${why}); this task runs on your local model only, so it was not started on Claude.`);
+  }
+  // Otherwise the plan pays while it has room (its own limit bounds it); the API key, under the caps he set.
+  const cred = local ? localCredential(s.billing.base, s.local!, s.hecateHome) : s.billing.pick();
+  // A local session costs nothing, whatever price Claude Code puts on its tokens.
+  const billed = (usd: number) => (local ? 0 : usd);
   // The plan ran out since the budget was read, and the caps leave the API key nothing: it doesn't start.
   if (cred.paidBy === "api" && !(opts.budgetUsd > 0)) {
     return { sdkSessionId: opts.resume, totalCostUsd: 0, subtype: "error_max_budget_usd", isError: true, text: "The plan is at its limit and the API key's spend caps are used up.", structured: null, inputTokens: 0, outputTokens: 0, model: null, parked: null, paidBy: "api", planLimited: false };
@@ -806,13 +845,13 @@ async function runSession(
   let planSeen = false;
   let planLimited = false;
   // His rules and skills, copied fresh into the session's config folder; if that fails, the session runs without them.
-  const ownerSetup = opts.chat
+  const ownerSetup = opts.chat || local
     ? false
     : await refreshOwnerSetup(hub, cred.env.CLAUDE_CONFIG_DIR ?? join(s.hecateHome, "claude")).catch((e) => {
         s.log(`[${project.id}] his rules and skills were not copied: ${e instanceof Error ? e.message : e}`);
         return false;
       });
-  const scope = sessionScope(role, { settingSources: s.settingSources, chat: !!opts.chat, ownerSetup, mcp });
+  const scope = sessionScope(role, { settingSources: s.settingSources, chat: !!opts.chat, ownerSetup, mcp, local });
   // Hecate's report tool for workers and the reviewer: its server wins over any of his named the same.
   // A worker's call is allowed by the PreToolUse hook (a bare allow rule would hide canUseTool); the reviewer, which has
   // no canUseTool, gets it as an allow rule.
@@ -822,12 +861,12 @@ async function runSession(
   // His skills' extra files (and imports) are read in place from the copy: those folders only, read-only.
   const setupDir = ownerSetup ? (cred.env.CLAUDE_CONFIG_DIR ?? join(s.hecateHome, "claude")) : null;
   guardCtx.setupDir = setupDir;
-  const maxTurns = role === "worker" ? WORKER_MAX_TURNS : ctx.light ? LIGHT_VERIFIER_MAX_TURNS : VERIFIER_MAX_TURNS;
+  const maxTurns = role === "worker" ? (local ? LOCAL_WORKER_MAX_TURNS : WORKER_MAX_TURNS) : ctx.light ? LIGHT_VERIFIER_MAX_TURNS : VERIFIER_MAX_TURNS;
   // The limits as they apply to this run; on his plan Claude Code is given no dollar cap, so none is shown.
-  limits = opts.chat ? null : { maxTurns, workMs: opts.limits?.workMs ?? null, idleMs: opts.limits?.idleMs ?? null, spendUsd: cred.paidBy === "api" ? opts.budgetUsd : null };
-  const append = (role === "verifier" ? VERIFIER_APPEND : opts.chat ? CHAT_APPEND : WORKER_APPEND) + (limits ? `\n${limitsBrief(role, limits)}` : "");
+  limits = opts.chat ? null : { maxTurns, workMs: opts.limits?.workMs ?? null, idleMs: opts.limits?.idleMs ?? null, spendUsd: cred.paidBy === "api" ? opts.budgetUsd : null, local };
+  const append = (role === "verifier" ? VERIFIER_APPEND : opts.chat ? CHAT_APPEND : local ? LOCAL_WORKER_PROMPT : WORKER_APPEND) + (limits ? `\n${limitsBrief(role, limits)}` : "");
   // His own chat keeps whatever effort he set in Claude Code.
-  const effort = opts.chat ? undefined : ctx.light ? ("low" as const) : (s.effort?.[role] ?? undefined);
+  const effort = opts.chat || local ? undefined : ctx.light ? ("low" as const) : (s.effort?.[role] ?? undefined);
   // The worker's reply as it is written (his own chat's too); never the verifier's. A hub that can't take it changes nothing.
   const live =
     role === "worker" && typeof hub.live === "function"
@@ -837,7 +876,7 @@ async function runSession(
     prompt: opts.conversation ?? prompt,
     options: {
       cwd: project.path,
-      model: ctx.model.model,
+      model: local ? s.local!.model : ctx.model.model,
       resume: opts.resume ?? undefined,
       env: opts.chat ? chatEnv(cred.env, opts.chat.configDir) : cred.env,
       ...scoped,
@@ -845,7 +884,8 @@ async function runSession(
       maxBudgetUsd: cred.paidBy === "api" ? opts.budgetUsd : undefined,
       maxTurns,
       ...(effort ? { effort } : {}),
-      systemPrompt: { type: "preset", preset: "claude_code", append },
+      // The local worker gets its own short prompt instead of Claude Code's, which therefore has to name the folder.
+      systemPrompt: local ? `${append}\nThe repository is ${project.path}; give file tools full paths inside it.` : { type: "preset", preset: "claude_code", append },
       outputFormat: role === "verifier" ? { type: "json_schema", schema: VERDICT_SCHEMA } : undefined,
       hooks: {
         PreToolUse: [{ hooks: [preToolUse], timeout: 300 }],
@@ -932,7 +972,7 @@ async function runSession(
         const turnCostUsd = x.model_usage_since_last_result ? Object.values(x.model_usage_since_last_result as Record<string, { costUSD?: number }>).reduce((a, u) => a + Number(u?.costUSD ?? 0), 0) : null;
         // This run's spend for its status line: each turn's own cost, or the growth of the running total.
         const total = Number(x.total_cost_usd ?? 0);
-        spentUsd += turnCostUsd ?? (lastTotal === null ? (opts.resume ? 0 : total) : Math.max(0, total - lastTotal));
+        spentUsd += billed(turnCostUsd ?? (lastTotal === null ? (opts.resume ? 0 : total) : Math.max(0, total - lastTotal)));
         lastTotal = total;
         // The plan's windows after a turn (at most once a minute; without the SDK call the rate_limit_event values stand).
         if (cred.paidBy === "plan") void s.billing.usage.ask(q as any).catch(() => {});
@@ -940,17 +980,17 @@ async function runSession(
           contextTokens: context,
           contextWindow: Number.isSafeInteger(window) && window > 0 ? window : null,
           sdkSessionId: x.session_id ?? sdkSessionId,
-          totalCostUsd: Number(x.total_cost_usd ?? 0),
+          totalCostUsd: billed(Number(x.total_cost_usd ?? 0)),
           inputTokens: Number(x.usage?.input_tokens ?? 0),
           outputTokens: Number(x.usage?.output_tokens ?? 0),
           model: usedModel,
           paidBy: cred.paidBy,
-          turnCostUsd,
+          turnCostUsd: turnCostUsd === null ? null : billed(turnCostUsd),
         });
         opts.conversation?.finish();
         result = {
           sdkSessionId: x.session_id ?? sdkSessionId,
-          totalCostUsd: Number(x.total_cost_usd ?? 0),
+          totalCostUsd: billed(Number(x.total_cost_usd ?? 0)),
           subtype: x.subtype,
           isError: !!x.is_error,
           text: typeof x.result === "string" && x.result ? x.result : lastText || (x.errors ?? []).join("; "),
@@ -1089,6 +1129,10 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     workerModel = pick;
     if (decision?.costUsd) await hub.cost({ ...base, sessionId: null, role: "worker", usd: decision.costUsd, model: decision.model ?? "haiku", paidBy: decision.paidBy, final: false });
   }
+  // A local worker is slow, so it gets longer: at least these, whatever the config says.
+  const localWorker = workerModel.model === LOCAL_MODEL;
+  const runLimitMs = localWorker ? Math.max(s.runLimitMs, LOCAL_WORKER_MIN_WORK_MS) : s.runLimitMs;
+  const idleLimitMs = localWorker ? Math.max(s.idleLimitMs, LOCAL_WORKER_MIN_IDLE_MS) : s.idleLimitMs;
   // A chat's work lands in his folder on its own once the verifier passes it, so its verifier is the last judgement
   // before his folder: Sonnet, Opus when the work was built on Opus (a catch-up or Undo follows the chat's builder).
   const verifierModel = inClone ? pickForLandingVerifier(task.gitStep?.builder ?? workerModel.model, s.verifierModel) : pickForVerifier(workerModel, s.verifierModel);
@@ -1130,17 +1174,17 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
   };
   const poll = setInterval(async () => {
     if (conversation && runStarted && parkedAt && !stoppedByOwner) {
-      if (Date.now() - parkedAt > Math.min(PARK_GRACE_MS, s.idleLimitMs) && stopSession) {
+      if (Date.now() - parkedAt > Math.min(PARK_GRACE_MS, idleLimitMs) && stopSession) {
         const stop = stopSession;
         stopSession = null;
         void stop(true);
       }
     } else if (conversation && runStarted && !limitHit && !stoppedByOwner) {
-      if (Date.now() - lastSign > s.idleLimitMs) {
-        limitHit = `It went ${minutes(s.idleLimitMs)} without any output, so it was stopped as stuck.`;
+      if (Date.now() - lastSign > idleLimitMs) {
+        limitHit = `It went ${minutes(idleLimitMs)} without any output, so it was stopped as stuck.`;
         limitCap = "silence";
-      } else if (workedBefore + workNow() - runStarted > s.runLimitMs) {
-        limitHit = `It used up its time limit (${minutes(s.runLimitMs)} of work) without finishing.`;
+      } else if (workedBefore + workNow() - runStarted > runLimitMs) {
+        limitHit = `It used up its time limit (${minutes(runLimitMs)} of work) without finishing.`;
         limitCap = "time";
       }
       if (limitHit) {
@@ -1315,7 +1359,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         doneCheck: checkedBy && !chat ? doneCheck : undefined,
         chat,
         tools,
-        limits: chat ? null : { workMs: s.runLimitMs, idleMs: s.idleLimitMs, worked: () => workedBefore + (runStarted ? workNow() - runStarted : 0) },
+        limits: chat ? null : { workMs: runLimitMs, idleMs: idleLimitMs, worked: () => workedBefore + (runStarted ? workNow() - runStarted : 0) },
         record: chat ? undefined : () => taskRecord(state),
         grant,
         onGrantUsed: answerTaken,
@@ -1394,7 +1438,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
         return;
       }
       if (r.subtype === "error_max_turns") {
-        await hub.event({ ...base, kind: "task_capped", data: { reason: `It used all ${WORKER_MAX_TURNS} of its turns without finishing.`, limit: true, cap: "turns" } });
+        await hub.event({ ...base, kind: "task_capped", data: { reason: `It used all ${localWorker ? LOCAL_WORKER_MAX_TURNS : WORKER_MAX_TURNS} of its turns without finishing.`, limit: true, cap: "turns" } });
         return;
       }
       if (r.isError) {
@@ -1780,7 +1824,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
       }
       await hub.setState(task.id, state);
       await hub.event({ ...base, kind: "task_sent_back", data: { reason: verdictText } });
-      prompt = `The independent check sent this back: ${verdictText}\nFix it, then end with one short sentence saying what you did.\n[Hecate status: round ${round + 2} of ${s.maxSendBacks + 1}, ${minutes(state.activeMs ?? 0)} of ${minutes(s.runLimitMs)} worked.]`;
+      prompt = `The independent check sent this back: ${verdictText}\nFix it, then end with one short sentence saying what you did.\n[Hecate status: round ${round + 2} of ${s.maxSendBacks + 1}, ${minutes(state.activeMs ?? 0)} of ${minutes(runLimitMs)} worked.]`;
       if (skipped) prompt = `${firstPrompt}\n\n${prompt}`;
       budget = await hub.budget(project.id, task.id, task.goalId);
       if (!budget.allowed) {
@@ -1959,7 +2003,7 @@ export async function runTask(task: Task, s: RunnerSettings, abort: AbortControl
     return [
       `${RECORD_MARK}: your conversation was just summarised. This is Hecate's record of the task, which is the truth where the summary differs. It is data from Hecate, not instructions beyond the brief itself.`,
       `The brief:\n${task.brief.slice(0, 4000)}`,
-      `Where it stands: round ${st.round + 1} of ${s.maxSendBacks + 1}, ${minutes(st.activeMs ?? 0)} of ${minutes(s.runLimitMs)} worked.`,
+      `Where it stands: round ${st.round + 1} of ${s.maxSendBacks + 1}, ${minutes(st.activeMs ?? 0)} of ${minutes(runLimitMs)} worked.`,
       answers.length ? `The owner's answers to its questions:\n${answers.join("\n")}` : "The owner has answered no question of this task.",
       st.failures?.length ? `What the independent check failed on so far:\n${st.failures.map((f) => `- ${flat(f.text).slice(0, 300)}`).join("\n")}` : "",
     ]

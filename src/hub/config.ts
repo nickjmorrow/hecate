@@ -29,6 +29,34 @@ export interface HarnessConfig {
 
 export const HARNESS_DEFAULTS: HarnessConfig = { reviewUrl: "", pollMinutes: 5, jobSources: [] };
 
+/** The owner's local model server (llama.cpp speaking the Anthropic Messages API), offered as the "Local" model. */
+export interface LocalModel {
+  url: string;
+  model: string;
+}
+
+export const LOCAL_DEFAULTS: LocalModel = { url: "http://127.0.0.1:8768", model: "qwen4-local" };
+
+/** Only this Mac: http, the literal 127.0.0.1 or localhost and a port, nothing else (no user, path, query or other host). */
+export function localUrlOk(text: string): boolean {
+  const m = /^http:\/\/(?:127\.0\.0\.1|localhost):([0-9]{1,5})\/?$/.exec(text);
+  return !!m && Number(m[1]) >= 1 && Number(m[1]) <= 65535;
+}
+
+/** config.json's "localModel": absent means the default, null turns it off; anything else must be { url, model } on this Mac. */
+function parseLocalModel(given: unknown, file: string): LocalModel | null {
+  if (given === null) return null;
+  if (given === undefined) return { ...LOCAL_DEFAULTS };
+  const shape = `${file}: localModel must be null or { "url": "http://127.0.0.1:8768", "model": "…" }`;
+  if (typeof given !== "object" || Array.isArray(given)) throw new Error(shape);
+  const unknown = Object.keys(given).filter((k) => !(k in LOCAL_DEFAULTS));
+  if (unknown.length) throw new Error(`${file}: localModel has no setting "${unknown[0]}" (known: ${Object.keys(LOCAL_DEFAULTS).join(", ")})`);
+  const { url, model } = { ...LOCAL_DEFAULTS, ...(given as Partial<LocalModel>) };
+  if (typeof url !== "string" || !localUrlOk(url)) throw new Error(`${file}: localModel.url must be http://127.0.0.1:<port> or http://localhost:<port> (this Mac only)`);
+  if (typeof model !== "string" || !/^[a-z0-9][a-z0-9._:-]{0,80}$/i.test(model)) throw new Error(`${file}: localModel.model must be the model's id`);
+  return { url: url.replace(/\/$/, ""), model };
+}
+
 /**
  * Whether the hub may talk to the review service at this address. https anywhere; plain http only where the traffic
  * stays on the machine or a private network: loopback, the private IPv4 ranges, the shared range tailnets use for their
@@ -131,6 +159,8 @@ export interface Config {
    * null for the model's own default. A model without effort levels ignores it (Claude Code lowers it silently).
    */
   effort: EffortConfig;
+  /** The local model server a task or project may choose for its worker (null: no such choice). */
+  localModel: LocalModel | null;
   /** The agent-setup review (off until `harness.reviewUrl` is set in config.json). */
   harness: HarnessConfig;
   /**
@@ -218,6 +248,7 @@ export const DEFAULTS: Config = {
   push: PUSH_DEFAULTS,
   worker: WORKER_DEFAULTS,
   effort: EFFORT_DEFAULTS,
+  localModel: LOCAL_DEFAULTS,
   harness: HARNESS_DEFAULTS,
   chatsPerProject: 5,
   askChats: 3,
@@ -274,6 +305,7 @@ export function loadConfig(): Config {
     if (unknown.length) throw new Error(`${file}: effort has no setting "${unknown[0]}" (known: ${Object.keys(EFFORT_DEFAULTS).join(", ")})`);
   }
   const config = { ...DEFAULTS, ...given, push: { ...PUSH_DEFAULTS, ...(given.push ?? {}) }, worker: { ...WORKER_DEFAULTS, ...(given.worker ?? {}) }, effort: { ...EFFORT_DEFAULTS, ...(given.effort ?? {}) } };
+  config.localModel = parseLocalModel(given.localModel, file);
   config.worker = { configAllow: validateConfigAllow(config.worker.configAllow, `${file}: worker.configAllow`) };
   for (const [role, level] of Object.entries(config.effort)) {
     if (level !== null && !(EFFORT_LEVELS as readonly unknown[]).includes(level)) throw new Error(`${file}: effort.${role} must be null or one of ${EFFORT_LEVELS.join(", ")}`);

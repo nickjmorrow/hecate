@@ -17,7 +17,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { query, type HookCallback, type PreToolUseHookInput, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { AUTO } from "../shared/models.ts";
+import { AUTO, onClaude } from "../shared/models.ts";
 import { IDEA_SIZES, type IdeaSize, type RoleName } from "../shared/types.ts";
 import { SAFE_GIT } from "./check.ts";
 import { planLimitIn } from "./billing.ts";
@@ -429,7 +429,7 @@ async function roleSession(s: RoleSettings, run: ClaimedRoleRun, name: string, d
     prompt: input(),
     options: {
       cwd: dir,
-      model: s.verifierModel && s.verifierModel !== AUTO ? s.verifierModel : "sonnet",
+      model: s.verifierModel && onClaude(s.verifierModel) !== AUTO ? s.verifierModel : "sonnet",
       env: cred.env,
       ...scope,
       permissionMode: "dontAsk",

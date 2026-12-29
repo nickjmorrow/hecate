@@ -251,6 +251,7 @@ public enum EventText {
                 switch d["paidBy"]?.string {
                 case "api": "\(Money.usd(usd)) on the API key"
                 case "plan": "\(Money.usd(usd)) at API prices, on your plan"
+                case "local": "$0 on your local model"
                 default: Money.usd(usd)
                 }
             }
@@ -318,6 +319,7 @@ public enum PaidBy {
         switch paidBy {
         case "plan": "on your plan"
         case "api": "on the API key"
+        case "local": "on your local model"
         default: nil
         }
     }
