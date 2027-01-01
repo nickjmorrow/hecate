@@ -5,7 +5,7 @@ import { describe, test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isProtected, isRisky } from "../src/shared/risky.ts";
@@ -2783,7 +2783,8 @@ describe("class 7, his copied setup: nothing from his rules, skills or notes rea
     syncOwnerSetup({ source, dest, on: false });
     chmodSync(join(dest, ownerModule.HISTORY), 0o000);
     assert.throws(() => ownerModule.loadOwnerPassages(dest), "the gate refuses while it can't read it");
-    syncOwnerSetup({ source, dest, on: false });
+    assert.throws(() => syncOwnerSetup({ source, dest, on: true }), "and the sync changes nothing it couldn't record");
+    assert.ok(!existsSync(join(dest, "CLAUDE.md")), "nothing was copied");
     chmodSync(join(dest, ownerModule.HISTORY), 0o600);
     assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1, "the history was not replaced");
     const h = join(dest, ownerModule.HISTORY);
