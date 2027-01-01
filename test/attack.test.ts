@@ -25,7 +25,9 @@ import * as billingModule from "../src/runner/billing.ts";
 import { LiveSender } from "../src/runner/live.ts";
 import { rolesHub } from "./roles-rig.ts";
 import * as ownerModule from "../src/runner/owner-passages.ts";
-import { scanLine as shipScanLine } from "../src/runner/ship-rules.ts";
+import { scanDiff as shipScanDiff, scanLine as shipScanLine } from "../src/runner/ship-rules.ts";
+import { analyzeLog, analyzeRefs } from "../src/runner/ship-analyze.ts";
+import { syncOwnerSetup } from "../src/runner/setup-sync.ts";
 
 const quiet = quietModule as Record<string, any>; // the exploits below are written against the API the fixes introduce
 const hubLanding = landingModule as Record<string, any>;
@@ -2680,6 +2682,51 @@ describe("class 7, his copied setup: nothing from his rules, skills or notes rea
     assert.throws(() => ownerModule.loadOwnerPassages(setup((d) => writeFileSync(join(d, ".hecate-owner-setup.json"), JSON.stringify({ files: { "../outside.md": { mtimeMs: 1, size: 1 } } })))));
     const empty = mkdtempSync(join(tmpdir(), "hecate-owner-none-"));
     assert.equal(ownerModule.loadOwnerPassages(empty), null);
+  });
+  test("review: a ref name or a tag's name holding his passage is refused, and never quoted", () => {
+    const owner = ownerModule.loadOwnerPassages(setup()) ?? undefined;
+    const ref = "refs/heads/the-gardener-keeps-three-beehives-behind-the-old-orchard";
+    const r = analyzeRefs({ refs: [ref], tags: "", have: [] }, "\x1eC\x1e", "\x1f", { owner });
+    const mine = r.hits.filter((h) => h.rule === ownerModule.OWNER_RULE);
+    assert.equal(mine.length, 1);
+    assert.ok(!mine[0].warn, "a refusal");
+    assert.ok(!/gardener|beehive/i.test(JSON.stringify(r.hits)), "never quoted");
+    const tags = "\x1eC\x1e" + ["0".repeat(40), "tag", "the-gardener-keeps-three-beehives-behind-the-old-orchard", "Kiln Bot", "1+kiln@users.noreply.github.com", "Release"].join("\x1f");
+    const t = analyzeRefs({ refs: [], tags, have: [] }, "\x1eC\x1e", "\x1f", { owner });
+    assert.ok(!/gardener|beehive/i.test(JSON.stringify(t.hits)), "a tag's name is never quoted either");
+  });
+  test("review: copies the manifest doesn't list fail closed (a lost or cut manifest never leaves them unchecked)", () => {
+    assert.throws(() => ownerModule.loadOwnerPassages(setup((d) => rmSync(join(d, ".hecate-owner-setup.json")))));
+    assert.throws(() => ownerModule.loadOwnerPassages(setup((d) => writeFileSync(join(d, ".hecate-owner-setup.json"), JSON.stringify({ files: {} })))));
+  });
+  test("review: a passage wrapped over two lines is refused, in a file, a commit message and in his own copied text", () => {
+    const owner = ownerModule.loadOwnerPassages(setup()) ?? undefined;
+    const diff = "diff --git a/A.md b/A.md\n--- /dev/null\n+++ b/A.md\n@@ -0,0 +1,2 @@\n+The gardener keeps three beehives\n+behind the old orchard wall.\n";
+    assert.equal(shipScanDiff(diff, "c", { owner }).filter((h) => h.rule === ownerModule.OWNER_RULE).length, 1);
+    const SEP = "\x1f";
+    const log = "\x1eC\x1e" + ["a".repeat(40), "aaaaaaa", "Kiln Bot", "1+kiln@users.noreply.github.com", "Kiln Bot", "1+kiln@users.noreply.github.com", "Notes\n\nThe gardener keeps three\nbeehives behind the old orchard wall\n", ""].join(SEP);
+    assert.equal(analyzeLog(log, "\x1eC\x1e", SEP, { owner }).hits.filter((h) => h.rule === ownerModule.OWNER_RULE).length, 1);
+    // His own text hard-wrapped: a run across his line break is still his.
+    const wrapped = ownerModule.loadOwnerPassages(setup((d) => writeFileSync(join(d, "imports", "notes.md"), "- The gardener keeps three beehives behind\n  the old orchard wall and names each queen after a river\n")));
+    assert.equal(rules("behind the old orchard wall and names each queen", wrapped).length, 1);
+  });
+  test("review: invisible characters inside words and a NUL on the line don't hide a passage", () => {
+    const owner = ownerModule.loadOwnerPassages(setup());
+    assert.equal(rules("The gar\u00addener keeps th\u200bree beehives behind the old orchard wall", owner).length, 1);
+    const diff = "diff --git a/A.bin b/A.bin\n--- /dev/null\n+++ b/A.bin\n@@ -0,0 +1 @@\n+\u0000The gardener keeps three beehives behind the old orchard wall\n";
+    assert.equal(shipScanDiff(diff, "c", { owner: owner ?? undefined }).filter((h) => h.rule === ownerModule.OWNER_RULE).length, 1);
+  });
+  test("review: a passage once copied is still refused after he edits it out or turns copying off", () => {
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+    writeFileSync(join(source, "CLAUDE.md"), `# Rules\n\n${NOTE}\n`);
+    syncOwnerSetup({ source, dest, on: true });
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
+    writeFileSync(join(source, "CLAUDE.md"), "# Rules\n\nNothing here now.\n");
+    syncOwnerSetup({ source, dest, on: true });
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1, "after an edit");
+    syncOwnerSetup({ source, dest, on: false });
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1, "after turning it off");
   });
 });
 
