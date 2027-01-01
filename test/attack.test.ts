@@ -2746,6 +2746,22 @@ describe("class 7, his copied setup: nothing from his rules, skills or notes rea
     syncOwnerSetup({ source, dest, on: true });
     assert.ok(ownerModule.loadOwnerPassages(dest), "adopted by the next sync");
   });
+  test("review 3: a copy a sync can't read, a cut manifest or a damaged history never blocks the next sync for good", () => {
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    writeFileSync(join(source, "CLAUDE.md"), `# Rules\n\n${NOTE}\n`);
+    for (const harm of [
+      (d: string) => rmSync(join(d, "CLAUDE.md")),
+      (d: string) => writeFileSync(join(d, ".hecate-owner-setup.json"), "{cut"),
+      (d: string) => writeFileSync(join(d, ownerModule.HISTORY), "not a history\n"),
+    ]) {
+      const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+      syncOwnerSetup({ source, dest, on: true });
+      harm(dest);
+      syncOwnerSetup({ source, dest, on: true });
+      syncOwnerSetup({ source, dest, on: true });
+      assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
+    }
+  });
   test("review 2: a short line of his inside a slightly longer line is refused", () => {
     const owner = ownerModule.loadOwnerPassages(setup());
     assert.equal(rules(`Note: ${SHORT}, ok`, owner).length, 1);
