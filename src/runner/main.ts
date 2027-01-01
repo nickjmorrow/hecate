@@ -321,7 +321,7 @@ export function startRunner(o: StartRunner): { stop: () => Promise<void>; drain:
     if (!ship || !run) return;
     log(`[${ship.projectId}] shipping task ${ship.taskId.slice(0, 8)} (${run.steps.length} step${run.steps.length === 1 ? "" : "s"})`);
     const abort = new AbortController();
-    const done = runShip(hub, ship, run, { lookup: o.shipLookup, signal: abort.signal })
+    const done = runShip(hub, ship, run, { lookup: o.shipLookup, signal: abort.signal, setupDir: o.env.CLAUDE_CONFIG_DIR })
       .then((how) => log(`[${ship.projectId}] ship ${ship.id.slice(0, 8)} ${how}`))
       .catch((e) => log(`[${ship.projectId}] ship ${ship.id.slice(0, 8)} could not report: ${e instanceof Error ? e.message : e}`))
       .finally(() => shipping.delete(ship.id));

@@ -6,6 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { LOCKFILE_FILES } from "../shared/runfiles.ts";
+import { ownerHits, type OwnerPassages } from "./owner-passages.ts";
 
 export interface ScanContext {
   /** Addresses (or `@domain`) he allowed in this project's recipe; GitHub's noreply addresses are always fine. */
@@ -16,6 +17,8 @@ export interface ScanContext {
   onlyRules?: ReadonlySet<string>;
   /** Date.now() past which reading stops with an error (the caller fails closed); left out, no limit. */
   deadline?: number;
+  /** His copied setup (owner-passages.ts): a passage from it refuses, anywhere, in any file. */
+  owner?: OwnerPassages;
 }
 
 /** Files that are tests (their fixtures are made-up values): a folder named test(s), *.test.*, test_*.py and the like. */
@@ -476,11 +479,13 @@ const isWarn = (r: Rule, m: RegExpMatchArray, text: string, ctx: ScanContext) =>
 
 /** The rules' hits in one line of text; a span one rule already hit isn't counted again by a later one. */
 export function scanLine(text: string, where: string, ctx: ScanContext = {}): Hit[] {
-  if (text.length <= MAX_LINE) return scanWindow(text, where, ctx);
+  // His own passages are read in the whole text (words, not patterns, so length costs only a pass), never quoted.
+  const his = ctx.owner && !ctx.onlyRules ? ownerHits(text, where, ctx.owner) : [];
+  if (text.length <= MAX_LINE) return [...his, ...scanWindow(text, where, ctx)];
   // A very long line (a minified file, a base64 blob) is read in overlapping windows, so no pattern ever works on
   // more than MAX_LINE characters at a time.
   const seen = new Set<string>();
-  const hits: Hit[] = [];
+  const hits: Hit[] = [...his];
   for (let i = 0; i < text.length; i += MAX_LINE - 512) {
     for (const h of scanWindow(text.slice(i, i + MAX_LINE), where, ctx)) {
       // A refusal is one per rule (it refuses either way); a warning is one per value, so no value is left out of what he confirms.
