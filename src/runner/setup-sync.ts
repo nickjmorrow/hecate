@@ -236,6 +236,8 @@ const quietSkip = (name: string) => name === ".DS_Store" || name === ".git" || n
  */
 export function syncOwnerSetup(x: { source: string; dest: string; on: boolean }): SetupSummary {
   mkdirSync(x.dest, { recursive: true, mode: 0o700 });
+  // What is there now is recorded before anything changes (copies older than the history, or a sync that died).
+  recordPassages(x.dest);
   const old = readManifest(x.dest);
   const skipped: Skipped[] = [];
   const planned = x.on ? plan(x.source, skipped) : [];
@@ -245,8 +247,11 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
     // A copy goes only where Hecate's own copy is or nothing is, and never through a link.
     if (!safeParents(x.dest, p.dest)) continue;
     const there = lstatOrNull(out);
-    if (there && (!there.isFile() || !old.files[p.dest])) continue;
     const st = statSync(p.src);
+    // A file the manifest doesn't list is Hecate's own only when it holds exactly what Hecate would write there now
+    // (a sync that died between the copy and the manifest): then it is adopted. Anything else is left alone.
+    if (there && !old.files[p.dest] && there.isFile() && !readFileSync(out).equals(p.text !== undefined ? Buffer.from(p.text) : readFileSync(p.src))) continue;
+    if (there && !there.isFile()) continue;
     const same = p.text !== undefined ? there !== null && readFileSync(out, "utf8") === p.text : there !== null && old.files[p.dest]?.mtimeMs === st.mtimeMs && old.files[p.dest]?.size === st.size;
     if (!same) {
       mkdirSync(dirname(out), { recursive: true, mode: 0o700 });

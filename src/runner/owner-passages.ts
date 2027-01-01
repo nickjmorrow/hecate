@@ -40,6 +40,8 @@ const PICTURES = /\.(png|jpe?g|gif|webp)$/i;
 const FILE_LIMIT = 4 << 20;
 const TOTAL_LIMIT = 16 << 20;
 const ENTRY_LIMIT = 20_000;
+/** The history only grows (25 bytes a passage): it has its own, much larger limit, checked before it is written. */
+const HISTORY_LIMIT = 256 << 20;
 
 /** The words of a text, as compared. */
 export function words(text: string): string[] {
@@ -59,7 +61,7 @@ const run = (w: string[], i: number, k: number) => hash(w.slice(i, i + k).join("
 const plain = (rel: string) => rel.length > 0 && !rel.startsWith("/") && rel.split("/").every((p) => p !== "" && p !== "." && p !== ".." && !p.includes("\\") && !p.includes("\0"));
 
 /** One file's text: every folder on the way a real folder, the file a real file, opened without following a link. */
-function readPlain(dir: string, rel: string): string {
+function readPlain(dir: string, rel: string, limit = FILE_LIMIT): string {
   if (!plain(rel)) throw new Error(`the copy's manifest names an odd path (${rel.length} characters)`);
   const parts = rel.split("/");
   for (let i = 1; i < parts.length; i++) {
@@ -69,7 +71,7 @@ function readPlain(dir: string, rel: string): string {
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new Error("a copied file is not a file");
-    if (st.size > FILE_LIMIT) throw new Error("a copied file is too large to check");
+    if (st.size > limit) throw new Error(`${rel === HISTORY ? "the history" : "a copied file"} is too large to check`);
     return readFileSync(fd, "utf8");
   } finally {
     closeSync(fd);
@@ -77,9 +79,9 @@ function readPlain(dir: string, rel: string): string {
 }
 
 /** A file's text, or null when it isn't there; any other error throws. */
-function readIfThere(dir: string, rel: string): string | null {
+function readIfThere(dir: string, rel: string, limit = FILE_LIMIT): string | null {
   try {
-    return readPlain(dir, rel);
+    return readPlain(dir, rel, limit);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
@@ -98,7 +100,8 @@ function copyEntries(dir: string): string[] {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
       throw e;
     }
-    if (!st.isDirectory()) return void out.push(rel);
+    // Finder's folder notes are nothing of his.
+    if (!st.isDirectory()) return void (rel.endsWith("/.DS_Store") && st.isFile() ? undefined : out.push(rel));
     for (const name of readdirSync(join(dir, rel))) walk(`${rel}/${name}`);
   };
   for (const p of COPY_PLACES) walk(p);
@@ -124,7 +127,7 @@ function currentCopy(dir: string, strict = true): OwnerPassages | null {
   const names = new Set(Object.keys(listed));
   // A lost, cut or stale manifest must not leave copies unchecked.
   const unlisted = copyEntries(dir).filter((e) => !names.has(e));
-  if (strict && unlisted.length) throw new Error(`the copy holds ${unlisted.length} file(s) its manifest doesn't name`);
+  if (strict && unlisted.length) throw new Error(`the copy holds files its manifest doesn't name (${unlisted.slice(0, 5).join(", ")}${unlisted.length > 5 ? ` and ${unlisted.length - 5} more` : ""}); the next sync adopts its own, others must be moved out`);
   if (raw === null) return null;
   const out: OwnerPassages = { runs: new Set(), lines: new Set() };
   let total = 0;
@@ -139,7 +142,7 @@ function currentCopy(dir: string, strict = true): OwnerPassages | null {
 }
 
 function readHistory(dir: string): OwnerPassages | null {
-  const raw = readIfThere(dir, HISTORY);
+  const raw = readIfThere(dir, HISTORY, HISTORY_LIMIT);
   if (raw === null) return null;
   const out: OwnerPassages = { runs: new Set(), lines: new Set() };
   for (const l of raw.split("\n")) {
@@ -173,6 +176,7 @@ export function recordPassages(dir: string): void {
   const all = loadOwnerPassages(dir, false);
   if (!all) return;
   const text = [...[...all.runs].map((h) => `r:${h}`), ...[...all.lines].map((h) => `l:${h}`)].join("\n") + "\n";
+  if (text.length > HISTORY_LIMIT) throw new Error("the history of his copied setup would be too large to check");
   const tmp = join(dir, `${HISTORY}.${process.pid}.${Date.now()}.tmp`);
   writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
   renameSync(tmp, join(dir, HISTORY));
@@ -180,7 +184,6 @@ export function recordPassages(dir: string): void {
 
 /** Whether these words hold a passage: a run, a whole short line, or (in a longer line) a short line among its words. */
 export function holdsPassage(w: string[], owner: OwnerPassages): boolean {
-  if (w.length < RUN_WORDS) return w.length >= SHORT_MIN_WORDS && owner.lines.has(hash(w.join(" ")));
   for (let i = 0; i + RUN_WORDS <= w.length; i++) if (owner.runs.has(run(w, i, RUN_WORDS))) return true;
   if (!owner.lines.size) return false;
   for (let k = SHORT_MIN_WORDS; k < RUN_WORDS; k++) for (let i = 0; i + k <= w.length; i++) if (owner.lines.has(run(w, i, k))) return true;
