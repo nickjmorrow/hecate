@@ -5,7 +5,7 @@ import { describe, test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isProtected, isRisky } from "../src/shared/risky.ts";
@@ -24,6 +24,10 @@ import { RULES } from "../src/shared/models.ts";
 import * as billingModule from "../src/runner/billing.ts";
 import { LiveSender } from "../src/runner/live.ts";
 import { rolesHub } from "./roles-rig.ts";
+import * as ownerModule from "../src/runner/owner-passages.ts";
+import { scanDiff as shipScanDiff, scanLine as shipScanLine } from "../src/runner/ship-rules.ts";
+import { analyzeLog, analyzeRefs } from "../src/runner/ship-analyze.ts";
+import { syncOwnerSetup } from "../src/runner/setup-sync.ts";
 
 const quiet = quietModule as Record<string, any>; // the exploits below are written against the API the fixes introduce
 const hubLanding = landingModule as Record<string, any>;
@@ -2601,7 +2605,7 @@ const COVERED: Record<string, string[]> = {
   "class 4: the shell rewriting what was checked": ["git's global options before the command don't hide a push, a hard reset or a clean", "a command naming the harness scripts is refused unless it is a plain read: options, interpreters, chaining, substitution"],
   "class 5: two lists that drift": ["one list with the ship code: every file the reviewer named is risky to edit"],
   "class 6: races and half-written files": ["a FIFO anywhere git would read under .git never stalls: it is found by looking, and counts as unreadable", "a missing .git baseline refuses the ship instead of skipping the check"],
-  "class 7: secrets by name, then by content": ["secrets are found by content: assignments, config passwords, JSON at any depth, token prefixes of real length", "secret-looking names are never copied, in any case; ordinary names are"],
+  "class 7: secrets by name, then by content": ["secrets are found by content: assignments, config passwords, JSON at any depth, token prefixes of real length", "secret-looking names are never copied, in any case; ordinary names are", "a push to a public repo is refused when a commit adds a passage from his copied setup: in a file, a commit message or a file name", "a push to a public repo is refused when his copied setup can't be read"],
   "class 8: fail-open on a check error": ["a warning that can't be made fails closed: a missing commit, a slow scan, a FIFO under .git; and a FIFO include still lists the commit's warnings", "a quick edit also takes the full verifier when the diff is large, leaves its files, or is unknown"],
 };
 
@@ -2634,6 +2638,176 @@ describe("checks user: nothing of a check's may outlive it in macOS's trustd fol
       execFileSync("/usr/bin/chflags", ["-R", "0", r.temp]);
       r.cleanup();
     }
+  });
+});
+
+describe("class 7, his copied setup: nothing from his rules, skills or notes reaches a public repo", () => {
+  // A made-up owner setup, as the copy folder holds it: the manifest names what Hecate copied.
+  const NOTE = "The gardener keeps three beehives behind the old orchard wall and names each queen after a river";
+  const SHORT = "Plum jam goes on Sundays";
+  function setup(extra: (dir: string) => void = () => {}) {
+    const dir = mkdtempSync(join(tmpdir(), "hecate-owner-"));
+    mkdirSync(join(dir, "imports"), { recursive: true });
+    mkdirSync(join(dir, "skills", "garden"), { recursive: true });
+    writeFileSync(join(dir, "CLAUDE.md"), `# Rules\n\n@imports/notes.md\n${SHORT}\n`);
+    writeFileSync(join(dir, "imports", "notes.md"), `- [n1] ${NOTE} (2026-01-01)\n`);
+    writeFileSync(join(dir, "skills", "garden", "SKILL.md"), "---\nname: garden\n---\nWater the seedlings at dusk and never before the frost has lifted from the beds.\n");
+    writeFileSync(join(dir, ".hecate-owner-setup.json"), JSON.stringify({ files: { "CLAUDE.md": { mtimeMs: 1, size: 1 }, "imports/notes.md": { mtimeMs: 1, size: 1 }, "skills/garden/SKILL.md": { mtimeMs: 1, size: 1 } } }));
+    extra(dir);
+    return dir;
+  }
+  const rules = (line: string, owner: ReturnType<typeof ownerModule.loadOwnerPassages>) => shipScanLine(line, "x", { owner: owner ?? undefined }).filter((h) => !h.warn);
+  test("a run of eight words from his copied setup is refused in any case, spacing or punctuation, and never quoted", () => {
+    const owner = ownerModule.loadOwnerPassages(setup());
+    for (const line of [
+      `// ${NOTE}`,
+      "note: the GARDENER keeps three   beehives, behind the old orchard-wall!",
+      "Water the seedlings at dusk and never before the frost",
+    ]) {
+      const hits = rules(line, owner);
+      assert.equal(hits.length, 1, line);
+      assert.equal(hits[0].rule, ownerModule.OWNER_RULE);
+      for (const w of ["gardener", "beehives", "seedlings", "orchard"]) assert.ok(!hits[0].masked.toLowerCase().includes(w), "the passage is never shown");
+    }
+  });
+  test("a short line from his CLAUDE.md or imports is refused whole; ordinary text isn't", () => {
+    const owner = ownerModule.loadOwnerPassages(setup());
+    assert.equal(rules(`- ${SHORT.toUpperCase()}.`, owner).length, 1);
+    for (const line of ["The gardener keeps bees", "Sundays are for plum jam", "export function keepThreeItems() {}", "# Rules"]) assert.deepEqual(rules(line, owner), [], line);
+  });
+  test("a copied file that can't be read, or is a link, fails closed; no copy folder means nothing was copied", () => {
+    assert.throws(() => ownerModule.loadOwnerPassages(setup((d) => rmSync(join(d, "imports", "notes.md")))));
+    assert.throws(() => ownerModule.loadOwnerPassages(setup((d) => (rmSync(join(d, "CLAUDE.md")), symlinkSync(join(d, "imports", "notes.md"), join(d, "CLAUDE.md"))))));
+    assert.throws(() => ownerModule.loadOwnerPassages(setup((d) => writeFileSync(join(d, ".hecate-owner-setup.json"), "{not json"))));
+    assert.throws(() => ownerModule.loadOwnerPassages(setup((d) => writeFileSync(join(d, ".hecate-owner-setup.json"), JSON.stringify({ files: { "../outside.md": { mtimeMs: 1, size: 1 } } })))));
+    const empty = mkdtempSync(join(tmpdir(), "hecate-owner-none-"));
+    assert.equal(ownerModule.loadOwnerPassages(empty), null);
+  });
+  test("review: a ref name or a tag's name holding his passage is refused, and never quoted", () => {
+    const owner = ownerModule.loadOwnerPassages(setup()) ?? undefined;
+    const ref = "refs/heads/the-gardener-keeps-three-beehives-behind-the-old-orchard";
+    const r = analyzeRefs({ refs: [ref], tags: "", have: [] }, "\x1eC\x1e", "\x1f", { owner });
+    const mine = r.hits.filter((h) => h.rule === ownerModule.OWNER_RULE);
+    assert.equal(mine.length, 1);
+    assert.ok(!mine[0].warn, "a refusal");
+    assert.ok(!/gardener|beehive/i.test(JSON.stringify(r.hits)), "never quoted");
+    const tags = "\x1eC\x1e" + ["0".repeat(40), "tag", "the-gardener-keeps-three-beehives-behind-the-old-orchard", "Kiln Bot", "1+kiln@users.noreply.github.com", "Release"].join("\x1f");
+    const t = analyzeRefs({ refs: [], tags, have: [] }, "\x1eC\x1e", "\x1f", { owner });
+    assert.ok(!/gardener|beehive/i.test(JSON.stringify(t.hits)), "a tag's name is never quoted either");
+  });
+  test("review: copies the manifest doesn't list fail closed (a lost or cut manifest never leaves them unchecked)", () => {
+    assert.throws(() => ownerModule.loadOwnerPassages(setup((d) => rmSync(join(d, ".hecate-owner-setup.json")))));
+    assert.throws(() => ownerModule.loadOwnerPassages(setup((d) => writeFileSync(join(d, ".hecate-owner-setup.json"), JSON.stringify({ files: {} })))));
+  });
+  test("review: a passage wrapped over two lines is refused, in a file, a commit message and in his own copied text", () => {
+    const owner = ownerModule.loadOwnerPassages(setup()) ?? undefined;
+    const diff = "diff --git a/A.md b/A.md\n--- /dev/null\n+++ b/A.md\n@@ -0,0 +1,2 @@\n+The gardener keeps three beehives\n+behind the old orchard wall.\n";
+    assert.equal(shipScanDiff(diff, "c", { owner }).filter((h) => h.rule === ownerModule.OWNER_RULE).length, 1);
+    const SEP = "\x1f";
+    const log = "\x1eC\x1e" + ["a".repeat(40), "aaaaaaa", "Kiln Bot", "1+kiln@users.noreply.github.com", "Kiln Bot", "1+kiln@users.noreply.github.com", "Notes\n\nThe gardener keeps three\nbeehives behind the old orchard wall\n", ""].join(SEP);
+    assert.equal(analyzeLog(log, "\x1eC\x1e", SEP, { owner }).hits.filter((h) => h.rule === ownerModule.OWNER_RULE).length, 1);
+    // His own text hard-wrapped: a run across his line break is still his.
+    const wrapped = ownerModule.loadOwnerPassages(setup((d) => writeFileSync(join(d, "imports", "notes.md"), "- The gardener keeps three beehives behind\n  the old orchard wall and names each queen after a river\n")));
+    assert.equal(rules("behind the old orchard wall and names each queen", wrapped).length, 1);
+  });
+  test("review: invisible characters inside words and a NUL on the line don't hide a passage", () => {
+    const owner = ownerModule.loadOwnerPassages(setup());
+    assert.equal(rules("The gar\u00addener keeps th\u200bree beehives behind the old orchard wall", owner).length, 1);
+    const diff = "diff --git a/A.bin b/A.bin\n--- /dev/null\n+++ b/A.bin\n@@ -0,0 +1 @@\n+\u0000The gardener keeps three beehives behind the old orchard wall\n";
+    assert.equal(shipScanDiff(diff, "c", { owner: owner ?? undefined }).filter((h) => h.rule === ownerModule.OWNER_RULE).length, 1);
+  });
+  test("review 2: a long history still loads; a copy made before the history is recorded before it changes", () => {
+    const dir = setup();
+    const lines: string[] = [];
+    for (let i = 0; lines.length < 250_000; i++) lines.push(`r:${String(i).padStart(22, "A").slice(-22)}`);
+    writeFileSync(join(dir, ownerModule.HISTORY), lines.join("\n") + "\n");
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dir)).length, 1, "a history over 4 MB loads");
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+    writeFileSync(join(source, "CLAUDE.md"), `# Rules\n\n${NOTE}\n`);
+    syncOwnerSetup({ source, dest, on: true });
+    rmSync(join(dest, ownerModule.HISTORY)); // as copies made before the history existed
+    writeFileSync(join(source, "CLAUDE.md"), "# Rules\n\nNothing here now.\n");
+    syncOwnerSetup({ source, dest, on: true });
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
+  });
+  test("review 2: a .DS_Store is ignored, a copy a dead sync left unlisted is adopted, and a stray is named", () => {
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+    mkdirSync(join(source, "skills", "garden"), { recursive: true });
+    writeFileSync(join(source, "skills", "garden", "SKILL.md"), "---\nname: garden\n---\nWater at dusk.\n");
+    writeFileSync(join(source, "CLAUDE.md"), "# Rules\n");
+    syncOwnerSetup({ source, dest, on: true });
+    writeFileSync(join(dest, "skills", ".DS_Store"), "x");
+    assert.ok(ownerModule.loadOwnerPassages(dest));
+    // A sync that died after the rename, before the manifest: the file is there, unlisted.
+    writeFileSync(join(dest, ".hecate-owner-setup.json"), JSON.stringify({ files: { "CLAUDE.md": { mtimeMs: 1, size: 1 } } }));
+    assert.throws(() => ownerModule.loadOwnerPassages(dest), /skills\/garden\/SKILL\.md/);
+    syncOwnerSetup({ source, dest, on: true });
+    assert.ok(ownerModule.loadOwnerPassages(dest), "adopted by the next sync");
+  });
+  test("review 3: a copy a sync can't read, a cut manifest or a damaged history never blocks the next sync for good", () => {
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    writeFileSync(join(source, "CLAUDE.md"), `# Rules\n\n${NOTE}\n`);
+    for (const harm of [
+      (d: string) => rmSync(join(d, "CLAUDE.md")),
+      (d: string) => writeFileSync(join(d, ".hecate-owner-setup.json"), "{cut"),
+      (d: string) => writeFileSync(join(d, ownerModule.HISTORY), "not a history\n"),
+    ]) {
+      const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+      syncOwnerSetup({ source, dest, on: true });
+      harm(dest);
+      syncOwnerSetup({ source, dest, on: true });
+      syncOwnerSetup({ source, dest, on: true });
+      assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
+    }
+  });
+  test("review 3: a skill renamed only in case keeps its copy, and the next syncs still pass", () => {
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+    mkdirSync(join(source, "skills", "Garden"), { recursive: true });
+    writeFileSync(join(source, "skills", "Garden", "SKILL.md"), `---\nname: garden\n---\n${NOTE}\n`);
+    writeFileSync(join(source, "CLAUDE.md"), "# Rules\n");
+    syncOwnerSetup({ source, dest, on: true });
+    execFileSync("mv", [join(source, "skills", "Garden"), join(source, "skills", "garden")]);
+    syncOwnerSetup({ source, dest, on: true });
+    syncOwnerSetup({ source, dest, on: true });
+    assert.equal(readFileSync(join(dest, "skills", "garden", "SKILL.md"), "utf8").includes("gardener"), true);
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
+  });
+  test("review 4: a history recording can't read is kept as it is, and a damaged one is kept aside, never shrunk", () => {
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+    writeFileSync(join(source, "CLAUDE.md"), `# Rules\n\n${NOTE}\n`);
+    syncOwnerSetup({ source, dest, on: true });
+    syncOwnerSetup({ source, dest, on: false });
+    chmodSync(join(dest, ownerModule.HISTORY), 0o000);
+    assert.throws(() => ownerModule.loadOwnerPassages(dest), "the gate refuses while it can't read it");
+    assert.throws(() => syncOwnerSetup({ source, dest, on: true }), "and the sync changes nothing it couldn't record");
+    assert.ok(!existsSync(join(dest, "CLAUDE.md")), "nothing was copied");
+    chmodSync(join(dest, ownerModule.HISTORY), 0o600);
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1, "the history was not replaced");
+    const h = join(dest, ownerModule.HISTORY);
+    writeFileSync(h, readFileSync(h, "utf8") + "garbage line\n");
+    syncOwnerSetup({ source, dest, on: false });
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
+    assert.ok(readdirSync(dest).some((f) => f.startsWith(`${ownerModule.HISTORY}.damaged-`)), "the damaged one is kept aside");
+  });
+  test("review 2: a short line of his inside a slightly longer line is refused", () => {
+    const owner = ownerModule.loadOwnerPassages(setup());
+    assert.equal(rules(`Note: ${SHORT}, ok`, owner).length, 1);
+  });
+  test("review: a passage once copied is still refused after he edits it out or turns copying off", () => {
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+    writeFileSync(join(source, "CLAUDE.md"), `# Rules\n\n${NOTE}\n`);
+    syncOwnerSetup({ source, dest, on: true });
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
+    writeFileSync(join(source, "CLAUDE.md"), "# Rules\n\nNothing here now.\n");
+    syncOwnerSetup({ source, dest, on: true });
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1, "after an edit");
+    syncOwnerSetup({ source, dest, on: false });
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1, "after turning it off");
   });
 });
 

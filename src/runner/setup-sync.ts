@@ -2,10 +2,11 @@
 // his ~/.claude into the workers' own config folder before each worker or reviewer session, so they load them as user
 // settings. Only those: never his settings, hooks, credentials, transcripts or MCP config. A manifest in that folder
 // lists what was copied, so only changed files are copied again, and only Hecate's own copies are ever removed.
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import type { HubClient } from "./hub-client.ts";
+import { recordPassages } from "./owner-passages.ts";
 
 export const MANIFEST = ".hecate-owner-setup.json";
 /** A file over this is left out (a skill's data, a build): his setup is text. */
@@ -235,6 +236,8 @@ const quietSkip = (name: string) => name === ".DS_Store" || name === ".git" || n
  */
 export function syncOwnerSetup(x: { source: string; dest: string; on: boolean }): SetupSummary {
   mkdirSync(x.dest, { recursive: true, mode: 0o700 });
+  // What is there now is recorded before anything changes (copies older than the history, or a sync that died).
+  recordPassages(x.dest);
   const old = readManifest(x.dest);
   const skipped: Skipped[] = [];
   const planned = x.on ? plan(x.source, skipped) : [];
@@ -244,19 +247,26 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
     // A copy goes only where Hecate's own copy is or nothing is, and never through a link.
     if (!safeParents(x.dest, p.dest)) continue;
     const there = lstatOrNull(out);
-    if (there && (!there.isFile() || !old.files[p.dest])) continue;
     const st = statSync(p.src);
+    // A file the manifest doesn't list is Hecate's own only when it holds exactly what Hecate would write there now
+    // (a sync that died between the copy and the manifest): then it is adopted. Anything else is left alone.
+    if (there && !old.files[p.dest] && there.isFile() && !readFileSync(out).equals(p.text !== undefined ? Buffer.from(p.text) : readFileSync(p.src))) continue;
+    if (there && !there.isFile()) continue;
     const same = p.text !== undefined ? there !== null && readFileSync(out, "utf8") === p.text : there !== null && old.files[p.dest]?.mtimeMs === st.mtimeMs && old.files[p.dest]?.size === st.size;
     if (!same) {
       mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
-      if (there) unlinkSync(out);
-      writeFileSync(out, p.text ?? readFileSync(p.src), { flag: "wx", mode: 0o600 });
+      // Written beside it and renamed, so the ship gate never reads half a file.
+      const tmp = join(x.dest, `.copy-${process.pid}-${Date.now()}.tmp`);
+      writeFileSync(tmp, p.text ?? readFileSync(p.src), { flag: "wx", mode: 0o600 });
+      renameSync(tmp, out);
     }
     files[p.dest] = { mtimeMs: st.mtimeMs, size: st.size };
   }
   // Copies whose source is gone (or that are switched off) go; empty folders they leave go too.
+  // His disk folds case: a copy renamed only in case is the same file as the one just kept, and stays.
+  const keptFolded = new Set(Object.keys(files).map((f) => f.toLowerCase()));
   for (const rel of Object.keys(old.files)) {
-    if (files[rel] || !safeParents(x.dest, rel)) continue;
+    if (files[rel] || keptFolded.has(rel.toLowerCase()) || !safeParents(x.dest, rel)) continue;
     const out = join(x.dest, rel);
     if (lstatOrNull(out)?.isFile()) unlinkSync(out);
     for (let d = dirname(rel); d !== "." && OWN_DIRS.includes(d.split(sep)[0]); d = dirname(d)) {
@@ -276,7 +286,11 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
     claudeMd: !!files["CLAUDE.md"],
     syncedAt: new Date().toISOString(),
   };
-  writeFileSync(join(x.dest, MANIFEST), JSON.stringify({ files }, null, 2), { mode: 0o600 });
+  const tmp = join(x.dest, `${MANIFEST}.${process.pid}.tmp`);
+  writeFileSync(tmp, JSON.stringify({ files }, null, 2), { mode: 0o600 });
+  renameSync(tmp, join(x.dest, MANIFEST));
+  // Every passage ever copied stays refused in a push to a public repo, after an edit or with copying off.
+  recordPassages(x.dest);
   return summary;
 }
 

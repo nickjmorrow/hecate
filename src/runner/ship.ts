@@ -23,6 +23,7 @@ import { SAFE_GIT } from "./check.ts";
 import { analyzeAll, identityHits, type Analysis, type RefsInput } from "./ship-analyze.ts";
 import { home } from "../hub/config.ts";
 import { Guard, githubRepo, type GuardState } from "./ship-guard.ts";
+import { loadOwnerPassages } from "./owner-passages.ts";
 import { RULES, TEST_FILE, hitKey, emailAllowed, emailWarns, scanDiff, scanLine, scanPath, scrub, sensitiveName, type Hit, type ScanContext } from "./ship-rules.ts";
 import type { HubClient } from "./hub-client.ts";
 import type { Ship, ShipRun } from "../shared/types.ts";
@@ -67,6 +68,8 @@ export interface ShipOptions {
   retryMs?: number;
   /** Where the ship's push guard is written (default: under Hecate's home, which no worker can write). */
   guardRoot?: string;
+  /** The workers' config folder: his setup copied there is never pushed to a public repo (owner-passages.ts). */
+  setupDir?: string;
 }
 
 /** Whether a step pushes somewhere by its own words: a git push anywhere in it, or the gh commands that publish. */
@@ -980,7 +983,7 @@ export function riskyChanges(projectPath: string, steps: string[], privacyCheck:
 export async function privacyGate(
   command: string,
   r: ShipRun,
-  o: { lookup: Lookup; stepTimeoutMs: number; signal?: AbortSignal; scanLimits?: { ms: number; bytes: number }; cache?: Map<string, Promise<Visibility>>; lsRemote?: LsRemote; guard?: Guard; auto?: boolean },
+  o: { lookup: Lookup; stepTimeoutMs: number; signal?: AbortSignal; scanLimits?: { ms: number; bytes: number }; cache?: Map<string, Promise<Visibility>>; lsRemote?: LsRemote; guard?: Guard; auto?: boolean; setupDir?: string },
 ): Promise<string | null> {
   if (pushesElsewhere(command)) return "pushes from another folder aren't checked; put that in that project's own recipe";
   const privateUrls = new Set<string>();
@@ -1005,6 +1008,15 @@ export async function privacyGate(
   const warned: Hit[] = [];
   const seen = new Set<string>();
   const ctx: ScanContext = { allowEmails: r.allowEmails ?? [] };
+  // His rules, skills and notes copied to workers: read fresh before each step, and a copy that can't be read refuses.
+  if (o.setupDir) {
+    try {
+      ctx.owner = loadOwnerPassages(o.setupDir) ?? undefined;
+    } catch (e) {
+      const first = String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200);
+      return `${why}, and his copied setup couldn't be read to check against (${first}), so nothing more was run.`;
+    }
+  }
   for (const t of targets) {
     const key = t.urls.join("\n");
     if (seen.has(key)) continue;
@@ -1236,7 +1248,7 @@ export async function runShip(hub: HubClient, ship: Ship, r: ShipRun, o: ShipOpt
       if (drift) return await finish("refused", i, `Refused before ${lower(label)}: ${drift} so ${i === 0 ? "nothing was run" : `nothing after step ${i} ran`}.`);
       let refused: string | null;
       try {
-        refused = await privacyGate(command, r, { lookup, stepTimeoutMs, signal: o.signal, scanLimits: o.scanLimits, cache, lsRemote: o.lsRemote, guard, auto: ship.trigger === "auto" });
+        refused = await privacyGate(command, r, { lookup, stepTimeoutMs, signal: o.signal, scanLimits: o.scanLimits, cache, lsRemote: o.lsRemote, guard, auto: ship.trigger === "auto", setupDir: o.setupDir });
       } catch (e) {
         refused = `the privacy gate couldn't decide (${String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200)})`;
       }

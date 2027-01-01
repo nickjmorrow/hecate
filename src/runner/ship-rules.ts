@@ -6,6 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { LOCKFILE_FILES } from "../shared/runfiles.ts";
+import { OWNER_RULE, holdsPassage, ownerHits, words, RUN_WORDS, type OwnerPassages } from "./owner-passages.ts";
 
 export interface ScanContext {
   /** Addresses (or `@domain`) he allowed in this project's recipe; GitHub's noreply addresses are always fine. */
@@ -16,6 +17,8 @@ export interface ScanContext {
   onlyRules?: ReadonlySet<string>;
   /** Date.now() past which reading stops with an error (the caller fails closed); left out, no limit. */
   deadline?: number;
+  /** His copied setup (owner-passages.ts): a passage from it refuses, anywhere, in any file. */
+  owner?: OwnerPassages;
 }
 
 /** Files that are tests (their fixtures are made-up values): a folder named test(s), *.test.*, test_*.py and the like. */
@@ -476,11 +479,13 @@ const isWarn = (r: Rule, m: RegExpMatchArray, text: string, ctx: ScanContext) =>
 
 /** The rules' hits in one line of text; a span one rule already hit isn't counted again by a later one. */
 export function scanLine(text: string, where: string, ctx: ScanContext = {}): Hit[] {
-  if (text.length <= MAX_LINE) return scanWindow(text, where, ctx);
+  // His own passages are read in the whole text (words, not patterns, so length costs only a pass), never quoted.
+  const his = ctx.owner && !ctx.onlyRules ? ownerHits(text, where, ctx.owner) : [];
+  if (text.length <= MAX_LINE) return [...his, ...scanWindow(text, where, ctx)];
   // A very long line (a minified file, a base64 blob) is read in overlapping windows, so no pattern ever works on
   // more than MAX_LINE characters at a time.
   const seen = new Set<string>();
-  const hits: Hit[] = [];
+  const hits: Hit[] = [...his];
   for (let i = 0; i < text.length; i += MAX_LINE - 512) {
     for (const h of scanWindow(text.slice(i, i + MAX_LINE), where, ctx)) {
       // A refusal is one per rule (it refuses either way); a warning is one per value, so no value is left out of what he confirms.
@@ -689,9 +694,15 @@ export function scanDiff(diff: string, at = "", ctx: ScanContext = {}): Hit[] {
     hits.push(...found);
   };
   let n = 0;
+  // His passages are read here, over each run of added lines together (a wrapped sentence is one), and on the whole
+  // line even when it reads as bytes; the other rules read each line as before.
+  const owner = ctx.owner;
+  const rest: ScanContext = { ...ctx, owner: undefined };
+  let tail: string[] = [];
   for (const l of diff.split("\n")) {
     if ((++n & 255) === 0) overDeadline(ctx);
     if (l.startsWith("diff --git ") || l.startsWith("diff --cc ") || l.startsWith("diff --combined ")) {
+      tail = [];
       header = true;
       sinceMarker = Infinity;
       // An empty or binary file has no +++ line; its name is on this one ("a/x b/x", or just the path in a merge's).
@@ -716,17 +727,25 @@ export function scanDiff(diff: string, at = "", ctx: ScanContext = {}): Hit[] {
     const h = hunk(l);
     if (h) {
       sinceMarker = Infinity;
+      tail = [];
       cols = h[1].length - 1;
       line = Number(h[2]);
       continue;
     }
     const mark = l.slice(0, cols);
+    // Only a run of added lines is read together.
+    if (!(mark.length === cols && !/[^ +-]/.test(mark) && !mark.includes("-") && mark.includes("+"))) tail = [];
     if (mark.length < cols || /[^ +-]/.test(mark) || mark.includes("-")) continue;
     if (mark.includes("+")) {
       const body = l.slice(cols);
       if (body.includes("PUBLIC KEY")) sinceMarker = 0;
       const where = `${prefix}${flagged.has(file) ? "a file with a flagged name" : file}:${line}`;
-      const found = looksBinary(body) ? scanBinary(body, where, { ...ctx, file }) : scanLine(body, where, { ...ctx, file });
+      const found = looksBinary(body) ? scanBinary(body, where, { ...rest, file }) : scanLine(body, where, { ...rest, file });
+      if (owner) {
+        const w = words(body);
+        if (holdsPassage(w, owner) || holdsPassage([...tail, ...w], owner)) found.unshift({ where, rule: OWNER_RULE, masked: "not shown" });
+        tail = [...tail, ...w].slice(-(RUN_WORDS - 1));
+      }
       // A random value in or beside a public key block is refused like any other: say so, so it isn't a puzzle.
       if (sinceMarker <= 12) for (const h of found) if (!h.warn && h.rule === "a long random-looking string") h.masked += "; public keys are refused too: split or generate test keys at run time";
       sinceMarker++;

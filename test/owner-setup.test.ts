@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { MANIFEST, syncOwnerSetup } from "../src/runner/setup-sync.ts";
+import { HISTORY } from "../src/runner/owner-passages.ts";
 import { sessionScope } from "../src/runner/session.ts";
 import { startHub } from "./helpers.ts";
 
@@ -58,7 +59,9 @@ test("his CLAUDE.md, the files it imports from his ~/.claude, his rules and skil
     mkdirSync(s.dest);
     writeFileSync(join(s.dest, "settings.json"), '{"hecate":true}'); // Hecate's own: never touched
     const r = syncOwnerSetup({ source: s.src, dest: s.dest, on: true });
+    // The history of passages copied (hashes only) sits beside the manifest.
     assert.deepEqual(files(s.dest), [
+      HISTORY,
       MANIFEST,
       "CLAUDE.md",
       "imports/context.md",
@@ -115,7 +118,7 @@ test("copies are made again only when their source changed, and removed when it 
     writeFileSync(join(s.dest, "skills", "kept.md"), "not Hecate's copy\n");
     // Off: every copy goes; nothing else does.
     const off = syncOwnerSetup({ source: s.src, dest: s.dest, on: false });
-    assert.deepEqual(files(s.dest), [MANIFEST, "skills/kept.md"]);
+    assert.deepEqual(files(s.dest), [HISTORY, MANIFEST, "skills/kept.md"]);
     assert.deepEqual([off.ownerSetup, off.skills, off.rules, off.claudeMd], [false, [], 0, false]);
   } finally {
     s.done();
