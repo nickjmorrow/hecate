@@ -2716,6 +2716,40 @@ describe("class 7, his copied setup: nothing from his rules, skills or notes rea
     const diff = "diff --git a/A.bin b/A.bin\n--- /dev/null\n+++ b/A.bin\n@@ -0,0 +1 @@\n+\u0000The gardener keeps three beehives behind the old orchard wall\n";
     assert.equal(shipScanDiff(diff, "c", { owner: owner ?? undefined }).filter((h) => h.rule === ownerModule.OWNER_RULE).length, 1);
   });
+  test("review 2: a long history still loads; a copy made before the history is recorded before it changes", () => {
+    const dir = setup();
+    const lines: string[] = [];
+    for (let i = 0; lines.length < 250_000; i++) lines.push(`r:${String(i).padStart(22, "A").slice(-22)}`);
+    writeFileSync(join(dir, ownerModule.HISTORY), lines.join("\n") + "\n");
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dir)).length, 1, "a history over 4 MB loads");
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+    writeFileSync(join(source, "CLAUDE.md"), `# Rules\n\n${NOTE}\n`);
+    syncOwnerSetup({ source, dest, on: true });
+    rmSync(join(dest, ownerModule.HISTORY)); // as copies made before the history existed
+    writeFileSync(join(source, "CLAUDE.md"), "# Rules\n\nNothing here now.\n");
+    syncOwnerSetup({ source, dest, on: true });
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
+  });
+  test("review 2: a .DS_Store is ignored, a copy a dead sync left unlisted is adopted, and a stray is named", () => {
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+    mkdirSync(join(source, "skills", "garden"), { recursive: true });
+    writeFileSync(join(source, "skills", "garden", "SKILL.md"), "---\nname: garden\n---\nWater at dusk.\n");
+    writeFileSync(join(source, "CLAUDE.md"), "# Rules\n");
+    syncOwnerSetup({ source, dest, on: true });
+    writeFileSync(join(dest, "skills", ".DS_Store"), "x");
+    assert.ok(ownerModule.loadOwnerPassages(dest));
+    // A sync that died after the rename, before the manifest: the file is there, unlisted.
+    writeFileSync(join(dest, ".hecate-owner-setup.json"), JSON.stringify({ files: { "CLAUDE.md": { mtimeMs: 1, size: 1 } } }));
+    assert.throws(() => ownerModule.loadOwnerPassages(dest), /skills\/garden\/SKILL\.md/);
+    syncOwnerSetup({ source, dest, on: true });
+    assert.ok(ownerModule.loadOwnerPassages(dest), "adopted by the next sync");
+  });
+  test("review 2: a short line of his inside a slightly longer line is refused", () => {
+    const owner = ownerModule.loadOwnerPassages(setup());
+    assert.equal(rules(`Note: ${SHORT}, ok`, owner).length, 1);
+  });
   test("review: a passage once copied is still refused after he edits it out or turns copying off", () => {
     const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
     const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
