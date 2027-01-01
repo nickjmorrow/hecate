@@ -2775,6 +2775,23 @@ describe("class 7, his copied setup: nothing from his rules, skills or notes rea
     assert.equal(readFileSync(join(dest, "skills", "garden", "SKILL.md"), "utf8").includes("gardener"), true);
     assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
   });
+  test("review 4: a history recording can't read is kept as it is, and a damaged one is kept aside, never shrunk", () => {
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+    writeFileSync(join(source, "CLAUDE.md"), `# Rules\n\n${NOTE}\n`);
+    syncOwnerSetup({ source, dest, on: true });
+    syncOwnerSetup({ source, dest, on: false });
+    chmodSync(join(dest, ownerModule.HISTORY), 0o000);
+    assert.throws(() => ownerModule.loadOwnerPassages(dest), "the gate refuses while it can't read it");
+    syncOwnerSetup({ source, dest, on: false });
+    chmodSync(join(dest, ownerModule.HISTORY), 0o600);
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1, "the history was not replaced");
+    const h = join(dest, ownerModule.HISTORY);
+    writeFileSync(h, readFileSync(h, "utf8") + "garbage line\n");
+    syncOwnerSetup({ source, dest, on: false });
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
+    assert.ok(readdirSync(dest).some((f) => f.startsWith(`${ownerModule.HISTORY}.damaged-`)), "the damaged one is kept aside");
+  });
   test("review 2: a short line of his inside a slightly longer line is refused", () => {
     const owner = ownerModule.loadOwnerPassages(setup());
     assert.equal(rules(`Note: ${SHORT}, ok`, owner).length, 1);
