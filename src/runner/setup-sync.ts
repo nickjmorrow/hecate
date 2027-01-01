@@ -263,8 +263,10 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
     files[p.dest] = { mtimeMs: st.mtimeMs, size: st.size };
   }
   // Copies whose source is gone (or that are switched off) go; empty folders they leave go too.
+  // His disk folds case: a copy renamed only in case is the same file as the one just kept, and stays.
+  const keptFolded = new Set(Object.keys(files).map((f) => f.toLowerCase()));
   for (const rel of Object.keys(old.files)) {
-    if (files[rel] || !safeParents(x.dest, rel)) continue;
+    if (files[rel] || keptFolded.has(rel.toLowerCase()) || !safeParents(x.dest, rel)) continue;
     const out = join(x.dest, rel);
     if (lstatOrNull(out)?.isFile()) unlinkSync(out);
     for (let d = dirname(rel); d !== "." && OWN_DIRS.includes(d.split(sep)[0]); d = dirname(d)) {

@@ -2762,6 +2762,19 @@ describe("class 7, his copied setup: nothing from his rules, skills or notes rea
       assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
     }
   });
+  test("review 3: a skill renamed only in case keeps its copy, and the next syncs still pass", () => {
+    const source = mkdtempSync(join(tmpdir(), "hecate-owner-src-"));
+    const dest = mkdtempSync(join(tmpdir(), "hecate-owner-dest-"));
+    mkdirSync(join(source, "skills", "Garden"), { recursive: true });
+    writeFileSync(join(source, "skills", "Garden", "SKILL.md"), `---\nname: garden\n---\n${NOTE}\n`);
+    writeFileSync(join(source, "CLAUDE.md"), "# Rules\n");
+    syncOwnerSetup({ source, dest, on: true });
+    execFileSync("mv", [join(source, "skills", "Garden"), join(source, "skills", "garden")]);
+    syncOwnerSetup({ source, dest, on: true });
+    syncOwnerSetup({ source, dest, on: true });
+    assert.equal(readFileSync(join(dest, "skills", "garden", "SKILL.md"), "utf8").includes("gardener"), true);
+    assert.equal(rules(NOTE, ownerModule.loadOwnerPassages(dest)).length, 1);
+  });
   test("review 2: a short line of his inside a slightly longer line is refused", () => {
     const owner = ownerModule.loadOwnerPassages(setup());
     assert.equal(rules(`Note: ${SHORT}, ok`, owner).length, 1);

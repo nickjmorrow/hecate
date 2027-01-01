@@ -38,7 +38,7 @@ const COPY_PLACES = ["CLAUDE.md", "rules", "skills", "imports"];
 const PICTURES = /\.(png|jpe?g|gif|webp)$/i;
 /** More than this in one file, or in all of them, or entries in the copy's folders, is not read: it refuses. */
 const FILE_LIMIT = 4 << 20;
-const TOTAL_LIMIT = 16 << 20;
+const TOTAL_LIMIT = 64 << 20; // above the sync's own 50 MB, so a setup the sync copies is always readable here
 const ENTRY_LIMIT = 20_000;
 /** The history only grows (25 bytes a passage): it has its own, much larger limit, checked before it is written. */
 const HISTORY_LIMIT = 256 << 20;
@@ -121,19 +121,35 @@ function addText(out: OwnerPassages, text: string, notes: boolean): void {
 
 /** The passages of what is in the copy now, or null when nothing is. Throws on anything it can't read or account for. */
 function currentCopy(dir: string, strict = true): OwnerPassages | null {
-  const raw = readIfThere(dir, MANIFEST);
-  const listed = raw === null ? {} : (JSON.parse(raw) as { files?: unknown }).files;
-  if (!listed || typeof listed !== "object" || Array.isArray(listed)) throw new Error("the copy's manifest is not a list of files");
+  let raw: string | null;
+  let listed: unknown;
+  try {
+    raw = readIfThere(dir, MANIFEST);
+    listed = raw === null ? {} : (JSON.parse(raw) as { files?: unknown }).files;
+    if (!listed || typeof listed !== "object" || Array.isArray(listed)) throw new Error("the copy's manifest is not a list of files");
+  } catch (e) {
+    // Recording takes what it can: the sync that follows writes a good manifest.
+    if (strict) throw e;
+    return null;
+  }
   const names = new Set(Object.keys(listed));
   // A lost, cut or stale manifest must not leave copies unchecked.
-  const unlisted = copyEntries(dir).filter((e) => !names.has(e));
+  // Compared case-folded, as his disk compares names (a folder renamed only in case keeps its old spelling there).
+  const folded = new Set([...names].map((n) => n.toLowerCase()));
+  const unlisted = copyEntries(dir).filter((e) => !folded.has(e.toLowerCase()));
   if (strict && unlisted.length) throw new Error(`the copy holds files its manifest doesn't name (${unlisted.slice(0, 5).join(", ")}${unlisted.length > 5 ? ` and ${unlisted.length - 5} more` : ""}); the next sync adopts its own, others must be moved out`);
   if (raw === null) return null;
   const out: OwnerPassages = { runs: new Set(), lines: new Set() };
   let total = 0;
   for (const rel of names) {
     if (PICTURES.test(rel)) continue;
-    const text = readPlain(dir, rel);
+    let text: string;
+    try {
+      text = readPlain(dir, rel);
+    } catch (e) {
+      if (strict) throw e;
+      continue; // recording: a file it can't read has nothing to add
+    }
     total += text.length;
     if (total > TOTAL_LIMIT) throw new Error("the copied setup is too large to check");
     addText(out, text, !rel.startsWith("skills/"));
@@ -141,13 +157,23 @@ function currentCopy(dir: string, strict = true): OwnerPassages | null {
   return out;
 }
 
-function readHistory(dir: string): OwnerPassages | null {
-  const raw = readIfThere(dir, HISTORY, HISTORY_LIMIT);
+function readHistory(dir: string, strict = true): OwnerPassages | null {
+  let raw: string | null;
+  try {
+    raw = readIfThere(dir, HISTORY, HISTORY_LIMIT);
+  } catch (e) {
+    if (strict) throw e;
+    return null;
+  }
   if (raw === null) return null;
   const out: OwnerPassages = { runs: new Set(), lines: new Set() };
   for (const l of raw.split("\n")) {
     if (!l) continue;
-    if (!/^[rl]:[A-Za-z0-9+/]{22}$/.test(l)) throw new Error("the history of his copied setup is damaged");
+    if (!/^[rl]:[A-Za-z0-9+/]{22}$/.test(l)) {
+      // The gate refuses on a damaged history; recording keeps its good lines and writes it whole again.
+      if (strict) throw new Error("the history of his copied setup is damaged");
+      continue;
+    }
     (l[0] === "r" ? out.runs : out.lines).add(l.slice(2));
   }
   return out;
@@ -159,7 +185,7 @@ function readHistory(dir: string): OwnerPassages | null {
  */
 export function loadOwnerPassages(dir: string, strict = true): OwnerPassages | null {
   const now = currentCopy(dir, strict);
-  const before = readHistory(dir);
+  const before = readHistory(dir, strict);
   if (!now && !before) return null;
   const out: OwnerPassages = { runs: new Set(before?.runs), lines: new Set(before?.lines) };
   for (const h of now?.runs ?? []) out.runs.add(h);
