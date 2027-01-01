@@ -2,10 +2,11 @@
 // his ~/.claude into the workers' own config folder before each worker or reviewer session, so they load them as user
 // settings. Only those: never his settings, hooks, credentials, transcripts or MCP config. A manifest in that folder
 // lists what was copied, so only changed files are copied again, and only Hecate's own copies are ever removed.
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import type { HubClient } from "./hub-client.ts";
+import { recordPassages } from "./owner-passages.ts";
 
 export const MANIFEST = ".hecate-owner-setup.json";
 /** A file over this is left out (a skill's data, a build): his setup is text. */
@@ -249,8 +250,10 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
     const same = p.text !== undefined ? there !== null && readFileSync(out, "utf8") === p.text : there !== null && old.files[p.dest]?.mtimeMs === st.mtimeMs && old.files[p.dest]?.size === st.size;
     if (!same) {
       mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
-      if (there) unlinkSync(out);
-      writeFileSync(out, p.text ?? readFileSync(p.src), { flag: "wx", mode: 0o600 });
+      // Written beside it and renamed, so the ship gate never reads half a file.
+      const tmp = join(x.dest, `.copy-${process.pid}-${Date.now()}.tmp`);
+      writeFileSync(tmp, p.text ?? readFileSync(p.src), { flag: "wx", mode: 0o600 });
+      renameSync(tmp, out);
     }
     files[p.dest] = { mtimeMs: st.mtimeMs, size: st.size };
   }
@@ -276,7 +279,11 @@ export function syncOwnerSetup(x: { source: string; dest: string; on: boolean })
     claudeMd: !!files["CLAUDE.md"],
     syncedAt: new Date().toISOString(),
   };
-  writeFileSync(join(x.dest, MANIFEST), JSON.stringify({ files }, null, 2), { mode: 0o600 });
+  const tmp = join(x.dest, `${MANIFEST}.${process.pid}.tmp`);
+  writeFileSync(tmp, JSON.stringify({ files }, null, 2), { mode: 0o600 });
+  renameSync(tmp, join(x.dest, MANIFEST));
+  // Every passage ever copied stays refused in a push to a public repo, after an edit or with copying off.
+  recordPassages(x.dest);
   return summary;
 }
 

@@ -1,19 +1,23 @@
 // His own setup as the ship gate reads it: the files Hecate copied into the workers' config folder (his CLAUDE.md, the
 // files it imports, his rules and his skills; src/runner/setup-sync.ts), turned into what a push to a public repo must
-// never hold. Two kinds of passage: any run of RUN_WORDS words in a row from any copied file, and any whole line of
-// SHORT_MIN_WORDS or more words from his CLAUDE.md, imports and rules (his notes are often short lines). Words are
-// compared lower-cased, with every run of characters that aren't letters or digits read as one space, so case,
-// spacing, punctuation and line wrapping don't hide one. A paraphrase, or a line shorter than both, is not caught.
+// never hold. Two kinds of passage: any run of RUN_WORDS words in a row from any copied file (across its line breaks),
+// and any whole line of SHORT_MIN_WORDS or more words from his CLAUDE.md, imports and rules (his notes are often short
+// lines). Words are compared lower-cased, with characters that draw nothing (soft hyphens, zero-width spaces) taken
+// out and every other run of characters that aren't letters, marks or digits read as one space, so case, spacing,
+// punctuation and line wrapping don't hide one. A paraphrase, a re-encoding, or a line shorter than both is not caught.
 //
-// Only the files the copy's manifest names are read, each opened without following a link, inside the copy folder.
-// Anything that can't be read that way throws: the caller refuses the push (fails closed). No copy folder, or no
-// manifest, means nothing was copied.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+// Only hashes of passages are kept. Every passage ever copied is also kept in a history beside the copy, so one he
+// later edits out, or that was copied before he turned copying off, is still refused in a commit made while it was
+// there. Only the files the copy's manifest names are read, each opened without following a link; a file in the copy's
+// folders that the manifest doesn't name, a manifest or history that can't be read, or anything else odd throws, and
+// the caller refuses the push (fails closed). No copy, no manifest and no history means nothing was ever copied.
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Hit } from "./ship-rules.ts";
 import { MANIFEST } from "./setup-sync.ts";
 
-/** What the ship scan looks for: word runs from any copied file, and whole short lines from his own notes. */
+/** What the ship scan looks for, as hashes: word runs from any copied file, and whole short lines from his own notes. */
 export interface OwnerPassages {
   runs: Set<string>;
   lines: Set<string>;
@@ -26,23 +30,36 @@ export const RUN_WORDS = 8;
 /** A whole line from his CLAUDE.md, imports or rules counts from this many words (and SHORT_MIN_CHARS characters). */
 const SHORT_MIN_WORDS = 4;
 const SHORT_MIN_CHARS = 20;
+/** The history of every passage copied, beside the copy (not one of its folders). */
+export const HISTORY = ".hecate-owner-passages";
+/** The copy's own places: a file in them the manifest doesn't name fails closed. */
+const COPY_PLACES = ["CLAUDE.md", "rules", "skills", "imports"];
 /** Copied files that are pictures: nothing to read. */
 const PICTURES = /\.(png|jpe?g|gif|webp)$/i;
-/** More than this in one file, or in all of them, is not read: it refuses. */
+/** More than this in one file, or in all of them, or entries in the copy's folders, is not read: it refuses. */
 const FILE_LIMIT = 4 << 20;
-const TOTAL_LIMIT = 64 << 20;
+const TOTAL_LIMIT = 16 << 20;
+const ENTRY_LIMIT = 20_000;
 
 /** The words of a text, as compared. */
 export function words(text: string): string[] {
-  const t = text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const t = text
+    .normalize("NFKC")
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
+    .trim();
   return t ? t.split(" ") : [];
 }
+
+const hash = (s: string) => createHash("sha256").update(s).digest("base64").slice(0, 22);
+const run = (w: string[], i: number, k: number) => hash(w.slice(i, i + k).join(" "));
 
 /** A manifest path that stays inside the folder: plain parts, no `.` or `..`, not absolute. */
 const plain = (rel: string) => rel.length > 0 && !rel.startsWith("/") && rel.split("/").every((p) => p !== "" && p !== "." && p !== ".." && !p.includes("\\") && !p.includes("\0"));
 
-/** One copied file's text: every folder on the way a real folder, the file a real file, opened without following a link. */
-function readCopied(dir: string, rel: string): string {
+/** One file's text: every folder on the way a real folder, the file a real file, opened without following a link. */
+function readPlain(dir: string, rel: string): string {
   if (!plain(rel)) throw new Error(`the copy's manifest names an odd path (${rel.length} characters)`);
   const parts = rel.split("/");
   for (let i = 1; i < parts.length; i++) {
@@ -59,47 +76,118 @@ function readCopied(dir: string, rel: string): string {
   }
 }
 
-/**
- * The passages in the copy folder `dir`, or null when nothing was copied there (no folder or no manifest). Throws when
- * anything the manifest names can't be read as a plain file inside it.
- */
-export function loadOwnerPassages(dir: string): OwnerPassages | null {
-  let raw: string;
+/** A file's text, or null when it isn't there; any other error throws. */
+function readIfThere(dir: string, rel: string): string | null {
   try {
-    raw = readCopied(dir, MANIFEST);
+    return readPlain(dir, rel);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
   }
-  const files = (JSON.parse(raw) as { files?: unknown }).files;
-  if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error("the copy's manifest is not a list of files");
+}
+
+/** Every entry in the copy's own places, as paths relative to `dir` (links and folders included, never followed). */
+function copyEntries(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (rel: string) => {
+    if (out.length > ENTRY_LIMIT) throw new Error("the copy holds too many files to check");
+    let st;
+    try {
+      st = lstatSync(join(dir, rel));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw e;
+    }
+    if (!st.isDirectory()) return void out.push(rel);
+    for (const name of readdirSync(join(dir, rel))) walk(`${rel}/${name}`);
+  };
+  for (const p of COPY_PLACES) walk(p);
+  return out;
+}
+
+/** The passages in one copied file's text. */
+function addText(out: OwnerPassages, text: string, notes: boolean): void {
+  const all = words(text);
+  for (let i = 0; i + RUN_WORDS <= all.length; i++) out.runs.add(run(all, i, RUN_WORDS));
+  if (!notes) return;
+  for (const line of text.split("\n")) {
+    const w = words(line);
+    if (w.length >= SHORT_MIN_WORDS && w.length < RUN_WORDS && w.join(" ").length >= SHORT_MIN_CHARS) out.lines.add(hash(w.join(" ")));
+  }
+}
+
+/** The passages of what is in the copy now, or null when nothing is. Throws on anything it can't read or account for. */
+function currentCopy(dir: string, strict = true): OwnerPassages | null {
+  const raw = readIfThere(dir, MANIFEST);
+  const listed = raw === null ? {} : (JSON.parse(raw) as { files?: unknown }).files;
+  if (!listed || typeof listed !== "object" || Array.isArray(listed)) throw new Error("the copy's manifest is not a list of files");
+  const names = new Set(Object.keys(listed));
+  // A lost, cut or stale manifest must not leave copies unchecked.
+  const unlisted = copyEntries(dir).filter((e) => !names.has(e));
+  if (strict && unlisted.length) throw new Error(`the copy holds ${unlisted.length} file(s) its manifest doesn't name`);
+  if (raw === null) return null;
   const out: OwnerPassages = { runs: new Set(), lines: new Set() };
   let total = 0;
-  for (const rel of Object.keys(files)) {
+  for (const rel of names) {
     if (PICTURES.test(rel)) continue;
-    const text = readCopied(dir, rel);
+    const text = readPlain(dir, rel);
     total += text.length;
     if (total > TOTAL_LIMIT) throw new Error("the copied setup is too large to check");
-    const notes = !rel.startsWith("skills/");
-    for (const line of text.split("\n")) {
-      const w = words(line);
-      for (let i = 0; i + RUN_WORDS <= w.length; i++) out.runs.add(w.slice(i, i + RUN_WORDS).join(" "));
-      const whole = w.join(" ");
-      if (notes && w.length >= SHORT_MIN_WORDS && w.length < RUN_WORDS && whole.length >= SHORT_MIN_CHARS) out.lines.add(whole);
-    }
+    addText(out, text, !rel.startsWith("skills/"));
   }
   return out;
 }
 
-/** At most one hit per text: the first passage of his found in it. */
-export function ownerHits(text: string, where: string, owner: OwnerPassages): Hit[] {
-  const w = words(text);
-  const whole = w.join(" ");
-  let found = w.length < RUN_WORDS && owner.lines.has(whole);
-  for (let i = 0; !found && i + RUN_WORDS <= w.length; i++) found = owner.runs.has(w.slice(i, i + RUN_WORDS).join(" "));
-  // A line holding a whole short line of his among other words.
-  if (!found && owner.lines.size && w.length >= RUN_WORDS) {
-    for (let k = SHORT_MIN_WORDS; !found && k < RUN_WORDS; k++) for (let i = 0; !found && i + k <= w.length; i++) found = owner.lines.has(w.slice(i, i + k).join(" "));
+function readHistory(dir: string): OwnerPassages | null {
+  const raw = readIfThere(dir, HISTORY);
+  if (raw === null) return null;
+  const out: OwnerPassages = { runs: new Set(), lines: new Set() };
+  for (const l of raw.split("\n")) {
+    if (!l) continue;
+    if (!/^[rl]:[A-Za-z0-9+/]{22}$/.test(l)) throw new Error("the history of his copied setup is damaged");
+    (l[0] === "r" ? out.runs : out.lines).add(l.slice(2));
   }
-  return found ? [{ where, rule: OWNER_RULE, masked: "not shown" }] : [];
+  return out;
+}
+
+/**
+ * What a push to a public repo must not hold: the passages of the copy in `dir` now, and every one copied there
+ * before. Null when nothing was ever copied. Throws when any of it can't be read (the caller refuses).
+ */
+export function loadOwnerPassages(dir: string, strict = true): OwnerPassages | null {
+  const now = currentCopy(dir, strict);
+  const before = readHistory(dir);
+  if (!now && !before) return null;
+  const out: OwnerPassages = { runs: new Set(before?.runs), lines: new Set(before?.lines) };
+  for (const h of now?.runs ?? []) out.runs.add(h);
+  for (const h of now?.lines ?? []) out.lines.add(h);
+  return out;
+}
+
+/**
+ * Adds what the copy in `dir` holds now to the history (after each sync). Written to a temp file and renamed, so a
+ * reader never sees half of it. Throws when it can't (the sync fails, and the session runs without his setup).
+ */
+export function recordPassages(dir: string): void {
+  // A file in the copy's folders that Hecate didn't put there is left for the gate to refuse on, not recorded.
+  const all = loadOwnerPassages(dir, false);
+  if (!all) return;
+  const text = [...[...all.runs].map((h) => `r:${h}`), ...[...all.lines].map((h) => `l:${h}`)].join("\n") + "\n";
+  const tmp = join(dir, `${HISTORY}.${process.pid}.${Date.now()}.tmp`);
+  writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
+  renameSync(tmp, join(dir, HISTORY));
+}
+
+/** Whether these words hold a passage: a run, a whole short line, or (in a longer line) a short line among its words. */
+export function holdsPassage(w: string[], owner: OwnerPassages): boolean {
+  if (w.length < RUN_WORDS) return w.length >= SHORT_MIN_WORDS && owner.lines.has(hash(w.join(" ")));
+  for (let i = 0; i + RUN_WORDS <= w.length; i++) if (owner.runs.has(run(w, i, RUN_WORDS))) return true;
+  if (!owner.lines.size) return false;
+  for (let k = SHORT_MIN_WORDS; k < RUN_WORDS; k++) for (let i = 0; i + k <= w.length; i++) if (owner.lines.has(run(w, i, k))) return true;
+  return false;
+}
+
+/** At most one hit for a text (its words read straight through its line breaks). Never quotes it. */
+export function ownerHits(text: string, where: string, owner: OwnerPassages): Hit[] {
+  return holdsPassage(words(text), owner) ? [{ where, rule: OWNER_RULE, masked: "not shown" }] : [];
 }

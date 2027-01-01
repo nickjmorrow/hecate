@@ -2,6 +2,11 @@
 // plain function of text so the hub can run it in a worker thread (ship-scan-worker.ts) and keep answering requests
 // while a big diff is read, and the runner can run it inline.
 import { emailAllowed, emailWarns, overDeadline, scanDiff, scanLine, scanRefName, type Hit, type ScanContext } from "./ship-rules.ts";
+import { ownerHits } from "./owner-passages.ts";
+
+/** A whole message read for his passages across its line breaks (each line is read by the rules as well). */
+const messageHits = (body: string, where: string, ctx: ScanContext, lines: Hit[]): Hit[] =>
+  ctx.owner && !lines.some((h) => h.rule.startsWith("a passage from his own setup")) ? ownerHits(body, where, ctx.owner) : [];
 
 /** The hits in one identity (a name and an address); `key` is what a warning calls its file. */
 export function identityHits(who: string, name: string, email: string, where: string, key: string, ctx: ScanContext): Hit[] {
@@ -32,7 +37,8 @@ export function analyzeLog(out: string, COMMIT: string, SEP: string, ctx: ScanCo
     covered.push(full);
     hits.push(...identityHits("an author", an ?? "", ae ?? "", `the author of commit ${sha}`, "commit author", ctx));
     hits.push(...identityHits("a committer", cn ?? "", ce ?? "", `the committer of commit ${sha}`, "commit committer", ctx));
-    for (const l of (body ?? "").split("\n")) hits.push(...scanLine(l, `the message of commit ${sha}`, { ...ctx, file: "commit message" }));
+    const inLines = (body ?? "").split("\n").flatMap((l) => scanLine(l, `the message of commit ${sha}`, { ...ctx, file: "commit message" }));
+    hits.push(...inLines, ...messageHits(body ?? "", `the message of commit ${sha}`, ctx, inLines));
     hits.push(...scanDiff(diff ?? "", `commit ${sha}`, ctx));
   }
   return { hits, commits, covered };
@@ -54,7 +60,9 @@ export function analyzeRefs(input: RefsInput, COMMIT: string, SEP: string, ctx: 
   const covered: string[] = [];
   for (const ref of input.refs) {
     overDeadline(ctx);
-    hits.push(...scanRefName(ref).map((h) => ({ ...h, where: `a ref name (${ref.split("/").slice(0, 2).join("/")}/…)` })));
+    const where = `a ref name (${ref.split("/").slice(0, 2).join("/")}/…)`;
+    hits.push(...scanRefName(ref).map((h) => ({ ...h, where })));
+    if (ctx.owner) hits.push(...ownerHits(ref, where, ctx.owner));
   }
   const haveSet = new Set(input.have);
   for (const t of input.tags.split(COMMIT).slice(1)) {
@@ -62,8 +70,12 @@ export function analyzeRefs(input: RefsInput, COMMIT: string, SEP: string, ctx: 
     const [obj, type, name, tn, te, ...rest] = t.split(SEP);
     if (type !== "tag" || haveSet.has(obj)) continue;
     covered.push(obj);
-    hits.push(...identityHits("a tagger", tn ?? "", te ?? "", `the tagger of tag ${name}`, "tag tagger", ctx));
-    for (const l of rest.join(SEP).split("\n")) hits.push(...scanLine(l, `the message of tag ${name}`, { ...ctx, file: "tag message" }));
+    // A tag whose name holds his passage is never named (its ref name is refused above).
+    const tag = ctx.owner && ownerHits(name ?? "", "", ctx.owner).length ? "a tag" : `tag ${name}`;
+    hits.push(...identityHits("a tagger", tn ?? "", te ?? "", `the tagger of ${tag}`, "tag tagger", ctx));
+    const body = rest.join(SEP);
+    const inLines = body.split("\n").flatMap((l) => scanLine(l, `the message of ${tag}`, { ...ctx, file: "tag message" }));
+    hits.push(...inLines, ...messageHits(body, `the message of ${tag}`, ctx, inLines));
   }
   return { hits, covered };
 }
