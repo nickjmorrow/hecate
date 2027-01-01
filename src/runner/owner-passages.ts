@@ -198,14 +198,10 @@ export function loadOwnerPassages(dir: string, strict = true): OwnerPassages | n
  * reader never sees half of it. Throws when it can't (the sync fails, and the session runs without his setup).
  */
 export function recordPassages(dir: string): void {
-  // The history as it is. One that can't be read is kept exactly as it is, and nothing is written: the history never
+  // The history as it is. One that can't be read throws, so the sync changes no copy and writes nothing: the history never
   // shrinks (the gate refuses until it can be read). One with damaged lines is kept aside whole before it is rewritten.
-  let raw: string | null;
-  try {
-    raw = readIfThere(dir, HISTORY, HISTORY_LIMIT);
-  } catch {
-    return;
-  }
+  // Throws through to the sync, which then changes nothing: no copy comes or goes unrecorded.
+  const raw = readIfThere(dir, HISTORY, HISTORY_LIMIT);
   const lines = raw === null ? [] : raw.split("\n").filter(Boolean);
   const good = lines.filter((l) => /^[rl]:[A-Za-z0-9+/]{22}$/.test(l));
   // A file in the copy's folders that Hecate didn't put there is left for the gate to refuse on, not recorded.
